@@ -28,7 +28,12 @@ globalThis.document = {
   readyState: "complete",
   querySelector: () => null,
   querySelectorAll: () => [],
-  addEventListener: () => {},
+  addEventListener: (type, fn) => (docListeners[type] ??= []).push(fn),
+};
+const docListeners = {};
+const setVisibility = (state) => {
+  document.visibilityState = state;
+  for (const fn of docListeners.visibilitychange ?? []) fn();
 };
 Object.defineProperty(globalThis, "navigator", { value: { userAgent: "Safari" }, configurable: true });
 
@@ -248,6 +253,29 @@ window.__papeoAudioKeep(voice);
 fire();
 await flush();
 check(voice.state === "running", "contexto da limpeza de voz não é suspenso");
+
+// Fora de vista (conta oculta, temporizadores congelados): suspende já.
+const shown = new window.AudioContext();
+setVisibility("hidden");
+await flush();
+check(shown.state === "suspended", "página oculta suspende na hora");
+const born = new window.AudioContext();
+await flush();
+check(born.state === "suspended", "contexto criado oculto é suspenso na hora");
+const ring = new AudioScheduledSourceNode(born);
+ring.start();
+await flush();
+check(born.state === "running", "som com a página oculta religa");
+ring.emit("ended");
+await flush();
+check(born.state === "suspended", "oculta, suspende assim que o som acaba");
+const busyHidden = new window.AudioContext();
+new window.AudioWorkletNode(busyHidden);
+setVisibility("visible");
+setVisibility("hidden");
+await flush();
+check(busyHidden.state === "running", "oculta, não suspende processamento próprio");
+setVisibility("visible");
 
 // Contexto offline não é tocado.
 const offline = new OfflineAudioContext();

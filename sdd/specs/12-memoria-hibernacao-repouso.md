@@ -31,7 +31,12 @@ sites podem ficar presos carregando.
   o `coreaudiod` gasta ~15% de CPU e o Mac não entra em repouso ocioso
   (medido em 28/11/2026, com o Papeo segurando a saída sem tocar nada).
   Sem som em andamento por 5 s, o Papeo deve suspender o contexto e
-  religá-lo no próximo som. O som em andamento inclui fonte tocando,
+  religá-lo no próximo som. Com a página fora de vista (conta oculta), deve
+  suspender na hora: o WebKit congela os temporizadores de webviews
+  ocultas, e a contagem de 5 s nunca terminaria (visto na 0.18.3). Causa
+  medida: o WhatsApp Web cria, ao carregar, um `AudioContext` de teste
+  (polyfill de Web Audio) que nunca fecha; com o autoplay liberado do
+  Tauri, ele roda e segura o alto-falante. O som em andamento inclui fonte tocando,
   elemento de mídia tocando, microfone/fluxo vivo e processamento próprio
   (AudioWorklet, ScriptProcessor: chamadas e a limpeza de voz).
   Contexto que o próprio site suspendeu fica como está.
@@ -55,4 +60,4 @@ limpeza de voz marca o seu contexto com `__papeoAudioKeep` ao criá-lo.
 | R4 | — | não verificado (disparo real) | não verificado |
 | R5 | teste `detects_sleep_by_wall_clock_gap`; logs de um repouso real | parcial | não verificado |
 | R7 | `memory::children_of` | — | não verificado (só CI) |
-| R8 | `tests/notification-shim.test.mjs` (suspende parado; religa no som, inclusive `AudioBufferSourceNode` e durante a suspensão; não toca em microfone/worklet, na limpeza de voz nem no que o site suspendeu) | pendente (`pmset -g assertions` sem audio-out do Papeo) | não verificado |
+| R8 | `tests/notification-shim.test.mjs` (suspende parado; religa no som, inclusive `AudioBufferSourceNode` e durante a suspensão; oculta, suspende na hora; não toca em microfone/worklet, na limpeza de voz nem no que o site suspendeu) | harness WKWebView com o WhatsApp Web (deslogado), visível e oculto: sem audio-out após a suspensão; app logado pendente | não verificado |

@@ -416,6 +416,8 @@
     const realSuspend = Ctx.suspend;
     const realResume = Ctx.resume;
     const audioState = new WeakMap();
+    // Contextos abertos, para conferir todos quando a página some de vista.
+    const contexts = new Set();
     const track = (ctx) => {
       if (!(ctx instanceof RealAudioContext)) return null;
       let s = audioState.get(ctx);
@@ -424,8 +426,14 @@
         // religar até o contexto voltar a rodar.
         s = { playing: 0, own: false, elements: new Set(), streams: new Set(), timer: 0, ours: false, wanted: false };
         audioState.set(ctx, s);
+        contexts.add(ctx);
         try {
           ctx.addEventListener("statechange", () => {
+            if (ctx.state === "closed") {
+              clearTimeout(s.timer);
+              contexts.delete(ctx);
+              return;
+            }
             if (ctx.state === "running") {
               s.ours = false;
               s.wanted = false;
@@ -448,22 +456,31 @@
       s.own ||
       [...s.elements].some((m) => m.paused === false && !m.ended) ||
       [...s.streams].some(liveStream);
+    const pause = (ctx, s) => {
+      s.ours = true;
+      realSuspend.call(ctx).catch(() => (s.ours = false));
+    };
     // Recomeça a contagem: suspende depois de `AUDIO_IDLE` sem som; com som,
-    // confere de novo depois.
+    // confere de novo depois. Fora de vista, suspende já: o WebKit congela os
+    // temporizadores de uma webview oculta (as contas que não estão na tela),
+    // e a contagem nunca terminaria.
     const idleCheck = (ctx) => {
       const s = audioState.get(ctx);
       if (!s) return;
       clearTimeout(s.timer);
       s.timer = 0;
       if (ctx.state !== "running" || s.own) return;
+      if (document.visibilityState === "hidden" && !busy(s)) return pause(ctx, s);
       s.timer = setTimeout(() => {
         s.timer = 0;
         if (ctx.state !== "running") return;
         if (busy(s)) return idleCheck(ctx);
-        s.ours = true;
-        realSuspend.call(ctx).catch(() => (s.ours = false));
+        pause(ctx, s);
       }, AUDIO_IDLE);
     };
+    document.addEventListener("visibilitychange", () => {
+      for (const ctx of contexts) idleCheck(ctx);
+    });
     // Vai tocar: religa o que o Papeo suspendeu. Com a suspensão ainda em
     // curso, `wanted` religa quando ela terminar (ver `statechange`).
     const wake = (ctx) => {
