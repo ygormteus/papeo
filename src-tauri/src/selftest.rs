@@ -97,8 +97,12 @@ addEventListener("load", () => fetch("/loaded"));
 /// PDF mínimo de uma página em branco.
 const ATTACHMENT_PDF: &str = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n";
 
-const TARGET_PAGE: &str =
-    "<!doctype html><meta charset=\"utf-8\"><title>Alvo da prévia</title><h1>Alvo</h1>";
+const TARGET_PAGE: &str = r#"<!doctype html><meta charset="utf-8"><title>Alvo da prévia</title><h1>Alvo</h1>
+<script>
+if (location.pathname + location.search === "/target?preview") {
+  addEventListener("load", () => fetch("/preview-loaded"));
+}
+</script>"#;
 
 fn serve(listener: TcpListener) {
     // Uma thread por conexão: o WebKit abre conexões antecipadas que podem
@@ -264,8 +268,12 @@ fn run(app: &AppHandle) -> Result<(), String> {
     })?;
     eval(app, &id, "runCase('preview')")?;
     wait_for("prévia abrir o link", Duration::from_secs(15), || {
-        app.get_window(crate::preview::PREVIEW).is_some()
-            && lock(&REQUESTS).iter().any(|p| p == "/target?preview")
+        // O WebView2 pode pedir a URL antes de o Tauri registrar a webview.
+        let page_ready = app.get_webview("preview-page").is_some();
+        let requests = lock(&REQUESTS);
+        page_ready
+            && requests.iter().any(|p| p == "/target?preview")
+            && requests.iter().any(|p| p == "/preview-loaded")
     })
     .map_err(|e| {
         format!(
