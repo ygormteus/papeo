@@ -45,4 +45,7 @@ pub use store::{
     encode_config, export_backup, load, load_guarded, read_backup, save, write_atomic, Backup,
     Config, STORE_VERSION,
 };
-pub use util::{attachment_view, clip, parse_unread, safe_file_name, unique_path, AttachmentView};
+pub use util::{
+    attachment_view, clip, create_unique, create_unique_dir, parse_unread, safe_file_name,
+    unique_path, AttachmentView,
+};

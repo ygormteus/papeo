@@ -84,11 +84,24 @@ pub fn replace(app: &AppHandle, id: &str, previous: &str, saved: &Saved) -> Resu
     imp::store_one(&store, id, saved).map(|()| true)
 }
 
-pub fn delete(app: &AppHandle, id: &str) {
-    if let Some(store) = app.try_state::<SecretStore>() {
-        let _guard = store.file.lock().unwrap_or_else(|e| e.into_inner());
-        imp::remove_one(&store, id);
-    }
+/// Apaga a senha de `id`. `Err`: o cofre não pôde ser lido ou gravado (a
+/// senha pode continuar lá).
+pub fn delete(app: &AppHandle, id: &str) -> Result<(), String> {
+    let Some(store) = app.try_state::<SecretStore>() else {
+        return Ok(());
+    };
+    let _guard = store.file.lock().unwrap_or_else(|e| e.into_inner());
+    imp::remove_one(&store, id)
+}
+
+/// Apaga todas as senhas guardadas ("Esqueci o PIN"). `ids`: as contas
+/// (o cofre do Windows é por conta).
+pub fn delete_all(app: &AppHandle, ids: &[String]) -> Result<(), String> {
+    let Some(store) = app.try_state::<SecretStore>() else {
+        return Ok(());
+    };
+    let _guard = store.file.lock().unwrap_or_else(|e| e.into_inner());
+    imp::remove_all(&store, ids)
 }
 
 /// Grava um arquivo que só o usuário lê (0600 no macOS/Linux), trocando o
@@ -147,13 +160,51 @@ fn header(bytes: &[u8]) -> Option<(String, usize)> {
 #[cfg(not(windows))]
 mod imp {
     use super::{write_private, Saved, SecretStore};
+    use papeo_core::i18n::trf;
     use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
 
-    fn load(store: &SecretStore) -> BTreeMap<String, Saved> {
-        std::fs::read(&store.path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+    /// Onde fica um cofre ilegível (o mais antigo não é substituído).
+    fn kept_path(path: &Path) -> PathBuf {
+        let kept = path.with_extension("json.corrompido");
+        if !kept.exists() {
+            return kept;
+        }
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or_default();
+        path.with_extension(format!("json.corrompido-{secs}"))
+    }
+
+    /// Lê o cofre. Sem arquivo: vazio. Falha de leitura (preso, sem
+    /// permissão): erro, e ninguém grava por cima. Conteúdo inválido: o
+    /// original sai do caminho (`.corrompido`) antes de seguir vazio, para
+    /// uma gravação não substituir as outras senhas sem deixar cópia.
+    pub(super) fn load(store: &SecretStore) -> Result<BTreeMap<String, Saved>, String> {
+        let bytes = match std::fs::read(&store.path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(e) => {
+                return Err(trf(
+                    "Não deu para ler o cofre de senhas: {erro}",
+                    &[("erro", &e)],
+                ))
+            }
+        };
+        match serde_json::from_slice(&bytes) {
+            Ok(all) => Ok(all),
+            Err(_) => {
+                std::fs::rename(&store.path, kept_path(&store.path)).map_err(|e| {
+                    trf(
+                        "Não deu para ler o cofre de senhas: {erro}",
+                        &[("erro", &e)],
+                    )
+                })?;
+                eprintln!("papeo: cofre de senhas ilegível; guardado como .corrompido");
+                Ok(BTreeMap::new())
+            }
+        }
     }
 
     fn save(store: &SecretStore, all: &BTreeMap<String, Saved>) -> Result<(), String> {
@@ -168,21 +219,82 @@ mod imp {
     }
 
     pub fn load_one(store: &SecretStore, id: &str) -> Option<Saved> {
-        load(store).remove(id)
+        load(store).ok()?.remove(id)
     }
 
     pub fn store_one(store: &SecretStore, id: &str, saved: &Saved) -> Result<(), String> {
-        let mut all = load(store);
+        let mut all = load(store)?;
         all.insert(id.to_owned(), saved.clone());
         save(store, &all)
     }
 
-    pub fn remove_one(store: &SecretStore, id: &str) {
-        let mut all = load(store);
+    pub fn remove_one(store: &SecretStore, id: &str) -> Result<(), String> {
+        let mut all = load(store)?;
         if all.remove(id).is_some() {
-            let _ = save(store, &all);
+            save(store, &all)?;
         }
+        Ok(())
     }
+
+    /// Apaga o cofre inteiro, com as cópias `.corrompido` (que também
+    /// guardam senhas). "Esqueci o PIN".
+    pub fn remove_all(store: &SecretStore, _ids: &[String]) -> Result<(), String> {
+        let gone = |p: &Path| match std::fs::remove_file(p) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        };
+        gone(&store.path)?;
+        let (Some(dir), Some(name)) = (store.path.parent(), store.path.file_name()) else {
+            return Ok(());
+        };
+        let prefix = format!("{}.corrompido", name.to_string_lossy());
+        let prefix_alt = format!(
+            "{}.json.corrompido",
+            store.path.file_stem().unwrap_or_default().to_string_lossy()
+        );
+        if let Ok(list) = std::fs::read_dir(dir) {
+            for e in list.flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if n.starts_with(&prefix) || n.starts_with(&prefix_alt) {
+                    gone(&e.path())?;
+                }
+            }
+        }
+        gone(&store.path.with_extension("tmp-papeo"))
+    }
+}
+
+/// Prefixo das credenciais do Papeo no Gerenciador de Credenciais.
+#[cfg_attr(not(windows), allow(dead_code))]
+const CRED_PREFIX: &str = "Papeo/mail/";
+/// Partes no máximo de uma senha/token no Gerenciador de Credenciais.
+#[cfg_attr(not(windows), allow(dead_code))]
+const CRED_PARTS_MAX: usize = 8;
+
+/// A credencial `target` é do Papeo: exatamente `Papeo/mail/svc-<12 hex>`
+/// ou essa com `#1`…`#7` (as partes de um token longo). Nada além disso é
+/// tocado ao apagar tudo, mesmo que o nome comece igual.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn owned_target(target: &str) -> bool {
+    let Some(rest) = target.strip_prefix(CRED_PREFIX) else {
+        return false;
+    };
+    let (id, part) = match rest.split_once('#') {
+        Some((id, part)) => (id, Some(part)),
+        None => (rest, None),
+    };
+    let id_ok = id
+        .strip_prefix("svc-")
+        .is_some_and(|hex| hex.len() == 12 && hex.bytes().all(|b| b.is_ascii_hexdigit()));
+    let part_ok = match part {
+        None => true,
+        Some(p) => {
+            p.len() == 1
+                && p.parse::<usize>()
+                    .is_ok_and(|n| (1..CRED_PARTS_MAX).contains(&n))
+        }
+    };
+    id_ok && part_ok
 }
 
 /// Windows: Gerenciador de Credenciais. Cada credencial guarda até 2560
@@ -192,23 +304,29 @@ mod imp {
 mod imp {
     use super::{Saved, SecretStore};
     use papeo_core::i18n::{tr, trf};
-    use windows::core::{HSTRING, PWSTR};
+    use windows::core::{HRESULT, HSTRING, PWSTR};
+    use windows::Win32::Foundation::ERROR_NOT_FOUND;
     use windows::Win32::Security::Credentials::{
-        CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE,
-        CRED_TYPE_GENERIC,
+        CredDeleteW, CredEnumerateW, CredFree, CredReadW, CredWriteW, CREDENTIALW,
+        CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
     };
 
     /// Bytes por parte (abaixo do limite de 2560 do sistema).
     const PART: usize = 2048;
     /// Partes no máximo (16 KB).
-    const PARTS_MAX: usize = 8;
+    const PARTS_MAX: usize = super::CRED_PARTS_MAX;
 
     fn name(id: &str, part: usize) -> String {
         if part == 0 {
-            format!("Papeo/mail/{id}")
+            format!("{}{id}", super::CRED_PREFIX)
         } else {
-            format!("Papeo/mail/{id}#{part}")
+            format!("{}{id}#{part}", super::CRED_PREFIX)
         }
+    }
+
+    /// "Não existe" (`ERROR_NOT_FOUND`): apagar o que não está lá não é erro.
+    fn not_found(err: &windows::core::Error) -> bool {
+        err.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0)
     }
 
     fn read_part(target: &str) -> Option<Vec<u8>> {
@@ -246,9 +364,60 @@ mod imp {
             .map_err(|e| trf("Não deu para guardar a senha: {erro}", &[("erro", &e)]))
     }
 
-    fn delete_part(target: &str) -> bool {
+    /// Apaga uma credencial genérica. `Ok` também se ela não existe; outro
+    /// erro do sistema (acesso negado, serviço parado) volta como `Err`.
+    fn delete_part(target: &str) -> Result<(), String> {
         // SAFETY: só lê o nome passado.
-        unsafe { CredDeleteW(&HSTRING::from(target), CRED_TYPE_GENERIC, None) }.is_ok()
+        match unsafe { CredDeleteW(&HSTRING::from(target), CRED_TYPE_GENERIC, None) } {
+            Ok(()) => Ok(()),
+            Err(e) if not_found(&e) => Ok(()),
+            Err(e) => Err(trf(
+                "Não deu para apagar a senha guardada: {erro}",
+                &[("erro", &e)],
+            )),
+        }
+    }
+
+    /// Nomes das credenciais genéricas do Papeo (`Papeo/mail/*`), também de
+    /// contas que já não estão na configuração. Só as do formato do app.
+    fn owned_targets() -> Result<Vec<String>, String> {
+        let filter = HSTRING::from(format!("{}*", super::CRED_PREFIX));
+        let mut count = 0u32;
+        let mut list: *mut *mut CREDENTIALW = std::ptr::null_mut();
+        // SAFETY: o sistema aloca `list` (com `count` ponteiros), liberado
+        // com CredFree depois de copiar os nomes.
+        unsafe {
+            match CredEnumerateW(&filter, None, &mut count, &mut list) {
+                Ok(()) => {}
+                Err(e) if not_found(&e) => return Ok(Vec::new()),
+                Err(e) => {
+                    return Err(trf(
+                        "Não deu para listar as senhas guardadas: {erro}",
+                        &[("erro", &e)],
+                    ))
+                }
+            }
+            if list.is_null() {
+                return Ok(Vec::new());
+            }
+            let mut names = Vec::new();
+            for &cred in std::slice::from_raw_parts(list, count as usize) {
+                if cred.is_null() || (*cred).Type != CRED_TYPE_GENERIC {
+                    continue;
+                }
+                let target = (*cred).TargetName;
+                if target.is_null() {
+                    continue;
+                }
+                if let Ok(name) = target.to_string() {
+                    if super::owned_target(&name) {
+                        names.push(name);
+                    }
+                }
+            }
+            CredFree(list as *const _);
+            Ok(names)
+        }
     }
 
     pub fn load_one(_store: &SecretStore, id: &str) -> Option<Saved> {
@@ -293,23 +462,143 @@ mod imp {
             &saved.user,
             parts.first().copied().unwrap_or(&[]),
         )?;
-        // Sobras de um conteúdo maior gravado antes (ignoradas na leitura).
+        // Sobras de um conteúdo maior gravado antes (ignoradas na leitura;
+        // a gravação já valeu, então uma falha aqui não a desfaz).
         for part in parts.len()..PARTS_MAX {
-            delete_part(&name(id, part));
+            let _ = delete_part(&name(id, part));
         }
         Ok(())
     }
 
-    pub fn remove_one(_store: &SecretStore, id: &str) {
-        for part in 0..PARTS_MAX {
-            delete_part(&name(id, part));
+    /// Apaga todas as partes, tentando cada uma mesmo depois de um erro
+    /// (devolve o primeiro).
+    fn delete_all_of(targets: impl IntoIterator<Item = String>) -> Result<(), String> {
+        let mut first = None;
+        for target in targets {
+            if let Err(e) = delete_part(&target) {
+                first.get_or_insert(e);
+            }
         }
+        first.map_or(Ok(()), Err)
+    }
+
+    pub fn remove_one(_store: &SecretStore, id: &str) -> Result<(), String> {
+        delete_all_of((0..PARTS_MAX).map(|part| name(id, part)))
+    }
+
+    /// "Esqueci o PIN": as partes das contas atuais e qualquer outra
+    /// credencial do Papeo no cofre (contas removidas, `services.json`
+    /// trocado). Erro na listagem não impede apagar as conhecidas.
+    pub fn remove_all(_store: &SecretStore, ids: &[String]) -> Result<(), String> {
+        let mut targets: Vec<String> = ids
+            .iter()
+            .flat_map(|id| (0..PARTS_MAX).map(move |part| name(id, part)))
+            .collect();
+        let listed = owned_targets();
+        if let Ok(found) = &listed {
+            for t in found {
+                if !targets.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+                    targets.push(t.clone());
+                }
+            }
+        }
+        let deleted = delete_all_of(targets);
+        listed.and(deleted)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_papeo_credentials_are_owned() {
+        for ok in [
+            "Papeo/mail/svc-0123456789ab",
+            "Papeo/mail/svc-0123456789AB",
+            "Papeo/mail/svc-0123456789ab#1",
+            "Papeo/mail/svc-0123456789ab#7",
+        ] {
+            assert!(owned_target(ok), "{ok}");
+        }
+        for no in [
+            "Papeo/mail/",
+            "Papeo/mail/svc-0123456789ab#0",
+            "Papeo/mail/svc-0123456789ab#8",
+            "Papeo/mail/svc-0123456789ab#12",
+            "Papeo/mail/svc-0123456789ab#",
+            "Papeo/mail/svc-0123456789abc",
+            "Papeo/mail/svc-0123456789zz",
+            "Papeo/mail/svc-0123456789ab/x",
+            "Papeo/mail/outra-coisa",
+            "Papeo/talk/svc-0123456789ab",
+            "papeo/mail/svc-0123456789ab",
+            "OutroApp/mail/svc-0123456789ab",
+            "Papeo/mail/svc-0123456789ab#1#2",
+        ] {
+            assert!(!owned_target(no), "{no}");
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn store(name: &str) -> SecretStore {
+        let dir = std::env::temp_dir().join(format!(
+            "papeo-secrets-{name}-{}",
+            papeo_core::new_item_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        SecretStore {
+            path: dir.join("mail-secrets.json"),
+            file: Mutex::new(()),
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn saved(user: &str) -> Saved {
+        Saved {
+            host: "h".into(),
+            port: 993,
+            user: user.into(),
+            secret: "s".into(),
+        }
+    }
+
+    /// Cofre danificado: gravar uma senha nova guarda o original antes,
+    /// em vez de substituí-lo por um mapa só com a nova.
+    #[cfg(not(windows))]
+    #[test]
+    fn broken_vault_is_kept_before_writing() {
+        let s = store("broken");
+        std::fs::write(&s.path, b"{quebrado").unwrap();
+        imp::store_one(&s, "svc-3", &saved("c")).unwrap();
+        assert_eq!(
+            std::fs::read(s.path.with_extension("json.corrompido")).unwrap(),
+            b"{quebrado"
+        );
+        assert_eq!(imp::load_one(&s, "svc-3").unwrap().user, "c");
+        imp::remove_all(&s, &[]).unwrap();
+        assert!(!s.path.exists());
+        assert!(!s.path.with_extension("json.corrompido").exists());
+        let _ = std::fs::remove_dir_all(s.path.parent().unwrap());
+    }
+
+    /// Cofre que existe mas não abre: nada é gravado por cima.
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_vault_is_not_overwritten() {
+        use std::os::unix::fs::PermissionsExt;
+        let s = store("locked");
+        imp::store_one(&s, "svc-1", &saved("a")).unwrap();
+        std::fs::set_permissions(&s.path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&s.path).is_ok() {
+            let _ = std::fs::remove_dir_all(s.path.parent().unwrap());
+            return;
+        }
+        assert!(imp::store_one(&s, "svc-2", &saved("b")).is_err());
+        std::fs::set_permissions(&s.path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(imp::load_one(&s, "svc-1").unwrap().user, "a");
+        let _ = std::fs::remove_dir_all(s.path.parent().unwrap());
+    }
 
     #[test]
     fn part_header() {

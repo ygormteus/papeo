@@ -18,7 +18,7 @@
   } from "@lucide/svelte";
   import type { Snippet } from "svelte";
   import RecentChats from "./RecentChats.svelte";
-  import { HEAVY_BYTES, freeMemory as freeMemoryOf, home, watchMemory } from "./homeState.svelte";
+  import { HEAVY_BYTES, freeMemory as freeMemoryOf, home, onScreen, watchMemory } from "./homeState.svelte";
   import ServiceAvatar from "./ServiceAvatar.svelte";
   import Switch from "./Switch.svelte";
   import Modal from "./Modal.svelte";
@@ -136,7 +136,7 @@
     const bytes = memory?.services[service.id] ?? 0;
     return (
       service.loaded &&
-      service.id !== snap.active &&
+      !onScreen(snap, service) &&
       bytes >= HEAVY_BYTES &&
       (service.idleMinutes ?? Infinity) >= IDLE_MINUTES
     );
@@ -204,6 +204,10 @@
       return url;
     }
   }
+
+  /** Hibernada de verdade: o site está fora da memória e a conta não está
+   *  no leitor do Papeo (IMAP, Talk), que não tem página para carregar. */
+  const asleep = (s: ServiceView) => !s.loaded && !s.reader;
 
   const mailboxes = $derived(snap.services.filter(isEmail));
   const mailUnread = $derived(mailboxes.reduce((a, s) => a + s.unread, 0));
@@ -320,14 +324,14 @@
       <ul class="mailboxes">
         {#each mailboxes as s (s.id)}
           <li>
-            <ServiceAvatar service={s} size={26} dimmed={!s.loaded} />
+            <ServiceAvatar service={s} size={26} dimmed={asleep(s)} />
             <span class="mailbox-text">
               <span class="svc-name">{s.name}</span>
               <span class="mailbox-state" class:warn-text={s.status === "loggedOut"} title={mailState(s)}>
                 {mailState(s)}
               </span>
             </span>
-            {#if s.unread && s.loaded}<span class="count-badge" aria-hidden="true">{s.unread}</span>{/if}
+            {#if s.unread && (!asleep(s) || s.mailStatus?.state === "ok")}<span class="count-badge" aria-hidden="true">{s.unread}</span>{/if}
             <button class="btn small" onclick={() => onopen(s.id)} aria-label={t("Abrir {nome}", { nome: s.name })}>{t("Abrir")}</button>
           </li>
         {/each}

@@ -10,6 +10,8 @@
     references?: string[];
     replyFolder?: string | null;
     replyUid?: number | null;
+    /** Geração da pasta da original (UIDVALIDITY). */
+    replyValidity?: number | null;
     /** E-mail que voltou ao editor (desfeito, falhou ou sobrou). */
     bcc?: string;
     attachments?: { name: string; mime: string; data: string }[];
@@ -19,7 +21,7 @@
     /** Rascunho no servidor (spec 18): token das versões salvas e, para um
      * rascunho de outro programa, a mensagem que ele substitui. */
     draftToken?: string | null;
-    replaces?: { folder: string; uid: number } | null;
+    replaces?: import("./api").MailRef | null;
     /** Veio de fora do servidor (desfeito, falha, sobra): conta como não
      * salvo, para fechar guardar nos Rascunhos. */
     unsaved?: boolean;
@@ -186,6 +188,8 @@
   let noDrafts = $state(false);
   /** Salvamento em curso (o envio e o fechamento esperam por ele). */
   let saving: Promise<boolean> | null = null;
+  /** Conteúdo que o salvamento em curso está gravando. */
+  let savingKey = "";
   /** Enviado ou descartado: nada mais a salvar. */
   let finished = false;
   const dirty = $derived(contentKey() !== savedKey);
@@ -205,17 +209,29 @@
       references: start.references ?? [],
       replyFolder: start.replyFolder ?? null,
       replyUid: start.replyUid ?? null,
+      replyValidity: start.replyValidity ?? null,
       attachments: files.map(({ name, mime, data }) => ({ name, mime, data })),
       draftToken: token,
       replaces,
     };
   }
 
-  /** Salva no servidor; `false` com erro (fica em `draftError`). */
+  /** Salva no servidor; `false` com erro (fica em `draftError`). Com um
+   * salvamento em curso, espera por ele e salva de novo se o texto mudou
+   * no meio (o fechamento depende disso); o erro dele também volta. Nunca
+   * durante um envio (ele apaga o rascunho). */
   function saveDraft(): Promise<boolean> {
     if (finished) return Promise.resolve(true);
-    if (saving) return saving.then(() => (dirty && !finished && !sending && !closing ? saveDraft() : true));
+    if (saving) {
+      const inFlight = savingKey;
+      return saving.then((ok) => {
+        if (finished || sending) return true;
+        // Mudou depois do que estava sendo salvo: salva a versão nova.
+        return contentKey() !== inFlight ? saveDraft() : ok;
+      });
+    }
     const key = contentKey();
+    savingKey = key;
     const draft = draftOf();
     saving = (async () => {
       try {
@@ -261,23 +277,53 @@
   // nunca durante um envio (ele apaga o rascunho).
   $effect(() => () => {
     if (finished || sending || noDrafts || contentKey() === savedKey || !hasContent) return;
+    // O texto é o de agora; o token e o rascunho a trocar são lidos só
+    // depois do salvamento em curso (o primeiro salvamento cria o token:
+    // sem esperar por ele, este criaria um segundo rascunho).
+    const key = contentKey();
     const draft = draftOf();
     void (saving ?? Promise.resolve(true))
-      .then(() => api.mailSaveDraft(accountId, draft))
+      .then(() => {
+        if (savedKey === key) return;
+        return api.mailSaveDraft(accountId, { ...draft, draftToken: token, replaces });
+      })
       .catch(() => {});
   });
 
-  /** Fechar: salva antes (se mudou); com erro, o editor fica aberto. */
+  /** Espera as leituras de arquivos (também as que começarem durante a
+   * espera). Devolve o erro de alguma delas, se falhou. */
+  async function settleReading(): Promise<string | null> {
+    let failed: string | null = null;
+    while (reading.size) {
+      for (const r of await Promise.allSettled([...reading])) {
+        if (r.status === "fulfilled" && r.value) failed ??= r.value;
+      }
+    }
+    return failed;
+  }
+
+  /** Fechar: salva antes (se mudou, inclusive com um salvamento já em
+   * curso) e só fecha com a versão atual no servidor; com erro, o editor
+   * fica aberto. */
   async function close() {
     if (sending || closing) return;
-    if (dirty && hasContent) {
-      closing = true;
-      const ok = await saveDraft();
+    // Já fechando (também enquanto um anexo é lido): um segundo Fechar ou
+    // um Enviar no meio não corre junto.
+    closing = true;
+    try {
+      await settleReading();
+      if (dirty && hasContent) {
+        // Digitou enquanto salvava: salva de novo (poucas voltas bastam).
+        for (let i = 0; i < 5 && contentKey() !== savedKey; i++) {
+          if (!(await saveDraft())) return;
+        }
+        if (contentKey() !== savedKey) return;
+      }
+      finished = true;
+      onclose();
+    } finally {
       closing = false;
-      if (!ok) return;
     }
-    finished = true;
-    onclose();
   }
   let closing = $state(false);
 
@@ -324,29 +370,63 @@
     });
   }
 
-  async function addFiles(list: FileList | null) {
+  /** Leituras de arquivos ainda em curso: o envio (e o fechamento)
+   * esperam por elas, e o tamanho delas já conta no limite. */
+  let reading = $state(new Set<Promise<string | null>>());
+  let pendingBytes = $state(0);
+
+  function addFiles(list: FileList | null) {
     if (!list) return;
     error = "";
-    for (const file of Array.from(list)) {
-      if (total + file.size > MAX_TOTAL) {
-        error = t("Os anexos passam de 25 MB.");
-        break;
-      }
-      try {
-        const data = await readFile(file);
-        files = [...files, { name: file.name, mime: file.type || "application/octet-stream", size: file.size, data }];
-      } catch {
-        error = t("Não deu para ler {nome}.", { nome: file.name });
-      }
-    }
+    const chosen = Array.from(list);
     if (picker) picker.value = "";
+    // Cada leitura devolve o próprio erro: o envio que esperou por ela o
+    // vê mesmo que `error` tenha sido limpo ou trocado no meio.
+    const job = (async (): Promise<string | null> => {
+      let failed: string | null = null;
+      for (const file of chosen) {
+        if (total + pendingBytes + file.size > MAX_TOTAL) {
+          failed ??= t("Os anexos passam de 25 MB.");
+          error = failed;
+          break;
+        }
+        pendingBytes += file.size;
+        try {
+          const data = await readFile(file);
+          files = [...files, { name: file.name, mime: file.type || "application/octet-stream", size: file.size, data }];
+        } catch {
+          const message = t("Não deu para ler {nome}.", { nome: file.name });
+          failed ??= message;
+          error = message;
+        } finally {
+          pendingBytes -= file.size;
+        }
+      }
+      return failed;
+    })();
+    reading = new Set(reading).add(job);
+    void job.finally(() => {
+      const next = new Set(reading);
+      next.delete(job);
+      reading = next;
+    });
   }
 
   async function send(e: SubmitEvent) {
     e.preventDefault();
-    if (sending || empty) return;
+    if (sending || closing || empty) return;
     sending = true;
     error = "";
+    // Arquivo escolhido ainda sendo lido: o envio espera por ele (senão
+    // sairia sem o anexo). Algum não pôde ser lido (também um que falhou
+    // antes do clique, numa leitura ainda em curso): a pessoa decide antes
+    // de enviar sem ele.
+    const failed = await settleReading();
+    if (failed) {
+      error = failed;
+      sending = false;
+      return;
+    }
     // Um salvamento em curso termina antes: o envio apaga o rascunho, e um
     // salvamento atrasado o recriaria.
     await saving?.catch(() => {});
@@ -451,6 +531,7 @@
       {/each}
     </ul>
   {/if}
+  {#if reading.size}<p class="reading" role="status"><LoaderCircle size={13} class="spin" /> {t("Lendo anexos…")}</p>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if draftError}<p class="error" role="alert">{draftError}</p>{/if}
   <footer>
@@ -483,6 +564,15 @@
     border-radius: 8px;
     background: #fff;
     flex-shrink: 0;
+  }
+  .reading {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    padding: 4px 16px;
+    font-size: 12px;
+    color: var(--text-muted);
   }
   .rich-note {
     margin: 0;

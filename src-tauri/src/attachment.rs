@@ -95,10 +95,22 @@ fn remove_temp(app: &AppHandle, file: &Path) {
     }
 }
 
-/// Ao abrir o app: sobras de anexos de uma sessão anterior.
-pub fn clear_temp(app: &AppHandle) {
-    if let Some(root) = temp_root(app) {
-        let _ = std::fs::remove_dir_all(root);
+/// Apaga a pasta temporária de anexos inteira (ao abrir o app: sobras de
+/// uma sessão anterior; na recuperação do PIN: nada protegido fica no
+/// disco). `Err` se algo ficou (ex.: arquivo aberto em outro app no
+/// Windows); pasta que não existe não é erro.
+pub fn clear_temp(app: &AppHandle) -> Result<(), String> {
+    match temp_root(app) {
+        Some(root) => remove_tree(&root),
+        None => Ok(()),
+    }
+}
+
+fn remove_tree(root: &Path) -> Result<(), String> {
+    match std::fs::remove_dir_all(root) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{}: {e}", root.display())),
     }
 }
 
@@ -160,6 +172,55 @@ pub fn show_bytes(
     crate::mailbox::mark_downloaded(&path);
     open(app, service_id, path);
     Ok(true)
+}
+
+/// Como `show_bytes`, para um arquivo já no disco (baixado aos pedaços):
+/// o arquivo é movido para a pasta temporária e aberto. `Ok(false)`: o tipo
+/// não tem visualização (o arquivo fica onde está).
+pub fn show_file(
+    app: &AppHandle,
+    service_id: &str,
+    name: &str,
+    source: &Path,
+) -> Result<bool, String> {
+    let file_name = papeo_core::safe_file_name(name);
+    if papeo_core::attachment_view(&file_name, quick_look()).is_none() {
+        return Ok(false);
+    }
+    let dir = temp_root(app)
+        .ok_or(tr("Não foi possível abrir o anexo."))?
+        .join(papeo_core::new_item_id());
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(&file_name);
+    if let Err(e) = move_file(source, &path) {
+        remove_temp(app, &path);
+        return Err(trf(
+            "Não deu para salvar o anexo ({erro}).",
+            &[("erro", &e)],
+        ));
+    }
+    crate::mailbox::mark_downloaded(&path);
+    open(app, service_id, path);
+    Ok(true)
+}
+
+/// Move (ou, entre volumes, copia e apaga a origem). O destino pode ser um
+/// arquivo vazio já reservado por `papeo_core::create_unique`.
+pub fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    std::fs::copy(from, to)?;
+    let _ = std::fs::remove_file(from);
+    Ok(())
+}
+
+/// Pasta temporária para um download em andamento (dentro da do Papeo,
+/// apagada ao abrir o app).
+pub fn transfer_dir(app: &AppHandle) -> Option<PathBuf> {
+    let dir = temp_root(app)?.join(papeo_core::new_item_id());
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
 }
 
 /// Fim de um download. `true` se era um anexo para visualizar (já tratado).
@@ -513,20 +574,25 @@ pub fn close(app: &AppHandle) {
 /// Ao bloquear: o anexo à vista sai da tela, mas um que ainda não foi
 /// salvo vai para a pasta de downloads (como sem a visualização).
 pub fn close_for_lock(app: &AppHandle) {
+    // Reserva a cópia sob o mutex (`saving`): um "Salvar" que chegue junto
+    // vê a cópia em curso e não copia de novo.
     let unsaved = current()
-        .as_ref()
+        .as_mut()
         .filter(|c| c.saved.is_none() && !c.saving)
         .map(|c| {
+            c.saving = true;
             (
                 c.service_id.clone(),
                 c.temp.clone(),
                 c.info.file_name.clone(),
             )
         });
+    // Sai da tela já; com `saving`, o temporário fica para a cópia.
+    close(app);
     if let Some((service_id, temp, name)) = unsaved {
         let _ = save_to_downloads(app, &service_id, &temp, &name);
+        remove_temp(app, &temp);
     }
-    close(app);
 }
 
 /// Copia para a pasta de downloads e põe na lista de downloads recentes. A
@@ -539,30 +605,35 @@ fn save_to_downloads(
 ) -> Result<PathBuf, String> {
     let dir = crate::downloads::downloads_dir(app);
     let state = app.state::<AppState>();
-    let (path, id) = {
-        let mut inner = state.lock();
-        let reserved: Vec<_> = inner
-            .downloads
-            .iter()
-            .filter(|d| d.state == DownloadState::Downloading)
-            .map(|d| d.path.clone())
-            .collect();
-        let path = papeo_core::unique_path(&dir, file_name, &reserved);
-        let id = inner.push_download(DownloadEntry {
-            id: 0,
-            service_id: service_id.to_owned(),
-            file_name: path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| file_name.to_owned()),
-            url: String::new(),
-            path: path.clone(),
-            state: DownloadState::Downloading,
-            at: now_secs(),
-        });
-        (path, id)
-    };
-    let copied = std::fs::copy(temp, &path);
+    let reserved = crate::downloads::reserved(app);
+    // Fora do lock e com criação exclusiva: outro salvamento do mesmo nome
+    // (e-mail, Talk, outro anexo) não fica com o mesmo destino.
+    let (path, mut file) = std::fs::create_dir_all(&dir)
+        .and_then(|()| papeo_core::create_unique(&dir, file_name, &reserved))
+        .map_err(|e| trf("Não foi possível salvar: {erro}", &[("erro", &e)]))?;
+    // Veio da internet: marca de quarentena (macOS) / Mark-of-the-Web
+    // (Windows) já no arquivo criado, antes dos bytes (a cópia byte a byte
+    // não leva a marca do temporário).
+    crate::mailbox::mark_downloaded(&path);
+    let id = state.lock().push_download(DownloadEntry {
+        id: 0,
+        service_id: service_id.to_owned(),
+        file_name: path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| file_name.to_owned()),
+        url: String::new(),
+        path: path.clone(),
+        state: DownloadState::Downloading,
+        at: now_secs(),
+    });
+    let copied = std::fs::File::open(temp)
+        .and_then(|mut src| std::io::copy(&mut src, &mut file))
+        .and_then(|_| file.sync_all());
+    drop(file);
+    if copied.is_err() {
+        let _ = std::fs::remove_file(&path);
+    }
     {
         let mut inner = state.lock();
         if let Some(entry) = inner.downloads.iter_mut().find(|d| d.id == id) {
@@ -825,5 +896,37 @@ pub fn relabel(app: &AppHandle) {
     }
     if let Some(bar) = app.get_webview(BAR) {
         let _ = bar.eval(crate::lang::set_script());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::remove_tree;
+
+    #[test]
+    fn temp_tree_is_removed_and_missing_is_ok() {
+        let root = std::env::temp_dir().join(format!("papeo-anexos-{}", papeo_core::new_item_id()));
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("a").join("x.pdf"), b"x").unwrap();
+        assert_eq!(remove_tree(&root), Ok(()));
+        assert!(!root.exists());
+        // Já apagada (ou nunca criada): não é erro.
+        assert_eq!(remove_tree(&root), Ok(()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temp_tree_that_cannot_be_removed_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("papeo-anexos-{}", papeo_core::new_item_id()));
+        let inner = root.join("a");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("x.pdf"), b"x").unwrap();
+        // Pasta sem permissão de escrita: o arquivo dentro não sai.
+        std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let result = remove_tree(&root);
+        std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(result.is_err());
     }
 }

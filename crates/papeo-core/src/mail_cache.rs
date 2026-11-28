@@ -16,6 +16,10 @@ pub struct CachedList {
     pub path: String,
     pub total: u32,
     pub messages: Vec<Summary>,
+    /// UIDVALIDITY da pasta quando a lista foi guardada (sem: arquivo de
+    /// antes deste campo).
+    #[serde(default)]
+    pub validity: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +58,11 @@ impl MailCache {
         self.folders = folders;
     }
 
+    /// Esquece a lista de `path` (a pasta mudou no servidor).
+    pub fn drop_list(&mut self, path: &str) {
+        self.lists.retain(|l| l.path != path);
+    }
+
     /// Guarda as mais novas de `path` (a primeira leva, sem busca).
     pub fn set_list(&mut self, path: &str, page: &Page) {
         self.lists.retain(|l| l.path != path);
@@ -65,6 +74,7 @@ impl MailCache {
                 path: path.to_owned(),
                 total: page.total,
                 messages,
+                validity: page.validity,
             },
         );
         self.lists.truncate(FOLDERS_MAX);
@@ -94,6 +104,7 @@ mod tests {
                 })
                 .collect(),
             total: n,
+            validity: Some(7),
         }
     }
 

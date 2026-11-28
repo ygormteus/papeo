@@ -40,6 +40,7 @@
   import {
     api,
     errorMessage,
+    isStaleMail,
     type MailAddr,
     type MailCache,
     type MailFilter,
@@ -47,6 +48,8 @@
     type MailMessage,
     type MailRole,
     type MailSummary,
+    type MailValidity,
+    type MailMoved,
     type ServiceView,
     type MenuItem,
   } from "./api";
@@ -62,7 +65,7 @@
   }: {
     service: ServiceView;
     /** Assunto a procurar (clique num aviso); muda a cada pedido. */
-    reveal: { query: string; n: number; uid?: number | null } | null;
+    reveal: { query: string; n: number; uid?: number | null; validity?: MailValidity } | null;
     /** Espera para desfazer o envio (spec 16); 0 envia na hora. */
     undoSecs: number;
     onsite: () => void;
@@ -117,6 +120,9 @@
   let folders = $state<MailFolder[]>([]);
   let folder = $state("INBOX");
   let messages = $state<MailSummary[]>([]);
+  /** Geração (UIDVALIDITY) da lista em `messages`: toda ação por UID dela
+   * leva esta; outra no servidor, nada é feito e a lista recarrega. */
+  let validity = $state<MailValidity>(null);
   let total = $state(0);
   /** Buscando a próxima leva da rolagem infinita (spec 27). */
   let more = $state(false);
@@ -133,6 +139,8 @@
   let error = $state("");
   let selected = $state<number | null>(null);
   let message = $state<MailMessage | null>(null);
+  /** Geração da lista de onde `message` foi aberta. */
+  let messageGen: MailValidity = null;
   let opening = $state(false);
   let openError = $state("");
   let showImages = $state(false);
@@ -176,25 +184,63 @@
     const kept = filter === "all" ? recent.get(path) : undefined;
     messages = kept ? kept.messages : [];
     total = kept ? kept.total : 0;
+    // Lista guardada antes da geração: `null`, e o servidor recusa agir
+    // por ela até a lista nova chegar.
+    validity = kept?.validity ?? null;
+  }
+
+  /** A pasta `path` mudou no servidor (UIDVALIDITY): esquece o guardado
+   * dela (lista, mensagens, seleção) e recarrega; a ação não é repetida. */
+  function invalidate(path: string, err: unknown) {
+    recent.delete(path);
+    for (const k of [...cache.keys()]) if (k.startsWith(`${path}\u0000`)) cache.delete(k);
+    if (path === folder) {
+      picked = [];
+      closeMessage();
+      validity = null;
+      void loadList();
+    }
+    ontoast(errorMessage(err));
+  }
+
+  /** Erro de uma ação em `path`: lista antiga invalida e recarrega. */
+  function failed(path: string, err: unknown) {
+    if (isStaleMail(err)) invalidate(path, err);
+    else ontoast(errorMessage(err));
   }
 
   /** `true` se esta resposta ainda é a atual (não trocaram de pasta). */
   async function loadList(quiet = false): Promise<boolean> {
     const seq = ++listSeq;
+    // Geração nova: uma leva pendente da anterior não segura a paginação
+    // (ela sai sem limpar `more`, porque a sequência mudou).
+    more = false;
     if (!quiet) loading = true;
     error = "";
     moreError = "";
+    // Pasta e filtros deste pedido (a resposta é guardada sob eles).
+    const path = folder;
+    const plain = !searched && filter === "all";
     try {
-      const result = await api.mailList(service.id, folder, 0, searched, filter);
+      const result = await api.mailList(service.id, path, 0, searched, filter);
       if (seq !== listSeq) return false;
       const fresh = result.messages;
       // Atualização sozinha com mais levas na tela: troca só as mais novas e
       // mantém as antigas já carregadas (a lista vem por UID decrescente).
       const oldest = fresh.length ? fresh[fresh.length - 1].uid : Infinity;
       const tail = quiet && fresh.length >= PAGE ? messages.filter((m) => m.uid < oldest) : [];
-      messages = [...fresh, ...tail];
+      // Outra geração: as levas antigas não são da mesma pasta.
+      const gen = result.validity ?? null;
+      const same = gen === validity;
+      // Geração trocada (pasta recriada no servidor, ou lista guardada sem
+      // geração): as escolhidas e a mensagem aberta são UIDs de outra
+      // geração e nunca podem ser usadas com a nova.
+      if (!same) picked = [];
+      if (selected !== null && messageGen !== gen) closeMessage();
+      messages = same ? [...fresh, ...tail] : fresh;
+      validity = gen;
       total = result.total;
-      if (!searched && filter === "all") recent.set(folder, { path: folder, total: result.total, messages: fresh });
+      if (plain) recent.set(path, { path, total: result.total, messages: fresh, validity: gen });
       return true;
     } catch (err) {
       if (seq === listSeq && !quiet) error = errorMessage(err);
@@ -208,10 +254,11 @@
   async function loadMore() {
     if (more || loading || error || messages.length >= total) return;
     const seq = listSeq;
+    const path = folder;
     more = true;
     moreError = "";
     try {
-      const result = await api.mailList(service.id, folder, messages.length, searched, filter);
+      const result = await api.mailList(service.id, path, messages.length, searched, filter, validity);
       if (seq !== listSeq) return;
       // Mensagem nova no meio empurra as outras: a repetida não entra.
       const have = new Set(messages.map((m) => m.uid));
@@ -220,7 +267,9 @@
       // Nada novo: o total mudou no servidor; para de pedir.
       total = added.length ? result.total : messages.length;
     } catch (err) {
-      if (seq === listSeq) moreError = errorMessage(err);
+      if (seq !== listSeq) return;
+      if (isStaleMail(err)) invalidate(path, err);
+      else moreError = errorMessage(err);
     } finally {
       if (seq === listSeq) more = false;
     }
@@ -247,6 +296,7 @@
     folders = [];
     folder = "INBOX";
     messages = [];
+    validity = null;
     total = 0;
     recent = new Map();
     query = searched = "";
@@ -294,6 +344,7 @@
       references: d.references ?? [],
       replyFolder: d.replyFolder ?? null,
       replyUid: d.replyUid ?? null,
+      replyValidity: d.replyValidity ?? null,
       attachments: d.attachments,
       draftToken: d.draftToken ?? null,
       replaces: d.replaces ?? null,
@@ -365,15 +416,25 @@
         if (current && messages[0]) void openMessage(messages[0].uid);
       });
     };
-    // Aviso de e-mail novo: abre a mensagem certa direto (spec 28); se ela
-    // já saiu da caixa, procura pelo assunto.
+    // Aviso de e-mail novo: abre a mensagem certa direto (spec 28), pelo UID
+    // e pela geração da Caixa de Entrada em que o vigia a viu. A lista
+    // atual vem antes: só com a mesma geração o UID vale; outra geração (ou
+    // a mensagem já fora da caixa) procura pelo assunto.
     if (uid) {
+      const gen = reveal.validity ?? null;
+      const n = reveal.n;
       query = searched = "";
+      closeMessage();
       showRecent(inbox);
-      void loadList();
-      void openMessage(uid).then(() => {
-        if (openError && selected === uid) bySubject();
-      });
+      void (async () => {
+        // Outra leitura (a da troca de conta, a do contador) pode passar na
+        // frente desta: então espera a dela com mais uma leitura.
+        if (!(await loadList()) && revealed === n) await loadList();
+        if (revealed !== n || folder !== inbox || searched || filter !== "all") return;
+        if (validity !== gen) return bySubject();
+        const result = await openMessage(uid, gen);
+        if (revealed === n && (result === "error" || result === "stale")) bySubject();
+      })();
     } else bySubject();
   });
 
@@ -427,6 +488,7 @@
     openSeq++;
     selected = null;
     message = null;
+    messageGen = null;
     openError = "";
     confirmDelete = false;
   }
@@ -434,11 +496,14 @@
   // Mensagens já baixadas (abrir de novo ou a próxima da lista é na hora).
   const CACHE_MAX = 40;
   const PREFETCH_MAX = 400 * 1024;
+  // Chave: pasta, geração da lista e UID (a mesma pasta recriada no
+  // servidor não reaproveita o corpo de outra mensagem com o mesmo UID).
   const cache = new Map<string, MailMessage>();
-  const key = (uid: number) => `${folder}\u0000${uid}`;
-  function remember(view: MailMessage, path = folder) {
-    cache.delete(`${path}\u0000${view.uid}`);
-    cache.set(`${path}\u0000${view.uid}`, view);
+  const keyOf = (path: string, gen: MailValidity, uid: number) => `${path}\u0000${gen ?? ""}\u0000${uid}`;
+  const key = (uid: number) => keyOf(folder, validity, uid);
+  function remember(view: MailMessage, k: string) {
+    cache.delete(k);
+    cache.set(k, view);
     while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value!);
   }
   let prefetching = false;
@@ -453,12 +518,13 @@
     const next = messages[index + 1];
     if (!next || next.size > PREFETCH_MAX || cache.has(key(next.uid))) return;
     const path = folder;
+    const gen = validity;
     prefetching = true;
     const k = key(next.uid);
-    const request = api.mailOpen(service.id, path, next.uid, true, next.size);
+    const request = api.mailOpen(service.id, path, next.uid, gen, true, next.size);
     inflight.set(k, request);
     try {
-      remember(await request, path);
+      remember(await request, k);
     } catch {
       // Só adiantamento: abre normalmente depois.
     } finally {
@@ -471,12 +537,16 @@
   async function openDraft(uid: number) {
     const seq = ++openSeq;
     selected = uid;
+    // Geração do pedido: a lista trocar de geração no meio o cancela.
+    const gen = validity;
+    messageGen = gen;
     openError = "";
     message = null;
     composing = null;
     opening = true;
+    const path = folder;
     try {
-      const d = await api.mailOpenDraft(service.id, folder, uid);
+      const d = await api.mailOpenDraft(service.id, path, uid, gen);
       if (seq !== openSeq) return;
       composing = {
         to: d.to.join(", "),
@@ -492,54 +562,85 @@
         replaces: d.replaces,
       };
     } catch (err) {
-      if (seq === openSeq) openError = errorMessage(err);
+      if (seq !== openSeq) return;
+      if (isStaleMail(err)) invalidate(path, err);
+      else openError = errorMessage(err);
     } finally {
       if (seq === openSeq) opening = false;
     }
   }
 
-  async function openMessage(uid: number) {
-    if (current?.role === "drafts") return openDraft(uid);
+  /** Abre `uid` da pasta atual, na geração `gen` (a da lista, se não
+   * vier). Diz como terminou: `cancel` se outra abertura/pasta passou na
+   * frente. */
+  async function openMessage(
+    uid: number,
+    gen: MailValidity = validity,
+  ): Promise<"ok" | "stale" | "error" | "cancel"> {
+    if (current?.role === "drafts") {
+      await openDraft(uid);
+      return "ok";
+    }
     const seq = ++openSeq;
+    // Pasta deste pedido: trocar de pasta enquanto ele corre não grava o
+    // corpo sob a chave de outra pasta.
+    const path = folder;
+    const k = keyOf(path, gen, uid);
+    // O resumo da lista só vale se ela é da mesma geração.
+    const sameList = gen === validity;
     composing = null;
     selected = uid;
+    // A geração vale já durante o pedido: uma lista de outra geração que
+    // chegue no meio fecha (e cancela) esta abertura.
+    messageGen = gen;
     openError = "";
     confirmDelete = false;
-    const summary = messages.find((m) => m.uid === uid);
+    const summary = sameList ? messages.find((m) => m.uid === uid) : undefined;
     // Imagens de fora: decide pela mensagem aberta (o mesmo remetente que o
     // aviso mostra), não pelo resumo da lista.
     showImages = false;
-    const pending = inflight.get(key(uid));
+    const pending = inflight.get(k);
     if (pending) {
       message = null;
       opening = true;
       await pending.catch(() => {});
-      if (seq !== openSeq) return;
+      if (seq !== openSeq) return "cancel";
     }
-    const cached = cache.get(key(uid));
+    const cached = cache.get(k);
     if (cached) {
       message = { ...cached, flagged: summary?.flagged ?? cached.flagged, seen: true };
       showImages = trusted(cached.from[0]?.email);
       opening = false;
       if (summary && !summary.seen) {
         messages = messages.map((m) => (m.uid === uid ? { ...m, seen: true } : m));
-        api.mailSetFlag(service.id, folder, [uid], "seen", true).catch(() => {});
+        api.mailSetFlag(service.id, path, [uid], "seen", true, gen).catch((err) => {
+          if (isStaleMail(err)) invalidate(path, err);
+        });
       }
-      void prefetchAfter(uid);
-      return;
+      if (sameList) void prefetchAfter(uid);
+      return "ok";
     }
     message = null;
     opening = true;
     try {
-      const view = await api.mailOpen(service.id, folder, uid, false, summary?.size);
-      remember(view);
-      if (seq !== openSeq) return;
+      const view = await api.mailOpen(service.id, path, uid, gen, false, summary?.size);
+      remember(view, k);
+      if (seq !== openSeq || folder !== path) return "cancel";
       message = view;
       showImages = trusted(view.from[0]?.email);
-      messages = messages.map((m) => (m.uid === uid ? { ...m, seen: true } : m));
-      void prefetchAfter(uid);
+      if (validity === gen) {
+        messages = messages.map((m) => (m.uid === uid ? { ...m, seen: true } : m));
+        void prefetchAfter(uid);
+      }
+      return "ok";
     } catch (err) {
-      if (seq === openSeq) openError = errorMessage(err);
+      if (seq !== openSeq) return "cancel";
+      if (isStaleMail(err)) {
+        invalidate(path, err);
+        return "stale";
+      }
+      openError = errorMessage(err);
+      return "error";
     } finally {
       if (seq === openSeq) opening = false;
     }
@@ -557,45 +658,63 @@
 
   // Ação em mensagens: tira da lista na hora e abre a seguinte. Se o
   // servidor diz os UIDs novos no destino, o aviso oferece desfazer.
-  async function removeFromList(uids: number[], action: () => Promise<number[]>, done: string, target?: string) {
+  // `action` recebe a geração da lista de onde as mensagens saíram.
+  async function removeFromList(
+    uids: number[],
+    action: (gen: MailValidity) => Promise<MailMoved>,
+    done: string,
+    target?: string,
+    gen: MailValidity = genOf(uids),
+  ) {
     const gone = new Set(uids);
-    uids.forEach((u) => cache.delete(key(u)));
     const path = folder;
+    uids.forEach((u) => cache.delete(keyOf(path, gen, u)));
+    // Só mexe na lista se ela é da geração dos UIDs (senão os mesmos
+    // números são outras mensagens).
+    const inList = gen === validity;
     const before = messages;
-    const index = messages.findIndex((m) => gone.has(m.uid));
-    messages = messages.filter((m) => !gone.has(m.uid));
+    const index = inList ? messages.findIndex((m) => gone.has(m.uid)) : -1;
+    if (inList) messages = messages.filter((m) => !gone.has(m.uid));
     total = Math.max(0, total - (before.length - messages.length));
     picked = [];
     if (selected !== null && gone.has(selected)) {
-      const next = messages[Math.min(index, messages.length - 1)];
+      const next = inList ? messages[Math.min(index, messages.length - 1)] : undefined;
       if (next && uids.length === 1) void openMessage(next.uid);
       else closeMessage();
     }
     try {
-      const moved = await action();
+      const moved = await action(gen);
       const back = target && rolePath(target);
-      if (back && moved.length === uids.length) {
+      // Desfazer age nos UIDs do destino, com a geração dele (COPYUID).
+      if (back && moved.uids.length === uids.length) {
         ontoast(done, {
           label: t("Desfazer"),
           run: () => {
             api
-              .mailMove(service.id, back, moved, path)
+              .mailMove(service.id, back, moved.uids, path, moved.validity ?? null)
               .then(() => {
                 if (folder === path) void loadList(true);
               })
-              .catch((err) => ontoast(errorMessage(err)));
+              .catch((err) => failed(back, err));
           },
         });
       } else ontoast(done);
     } catch (err) {
+      if (isStaleMail(err)) return invalidate(path, err);
       // Volta só as que saíram (outras mudanças no meio tempo ficam).
-      if (folder === path) {
+      if (inList && folder === path && validity === gen) {
         const removed = before.filter((m) => gone.has(m.uid) && !messages.some((x) => x.uid === m.uid));
         messages = [...messages, ...removed].sort((a, b) => b.uid - a.uid);
         total += removed.length;
       }
       ontoast(errorMessage(err));
     }
+  }
+
+  /** Geração dos UIDs de uma ação: a da mensagem aberta, se é só ela (pode
+   * ter vindo de um aviso); senão a da lista (escolhidas, linhas). */
+  function genOf(uids: number[]): MailValidity {
+    return !picked.length && uids.length === 1 && uids[0] === selected ? messageGen : validity;
   }
 
   /** Alvo das ações: as escolhidas, senão a aberta. */
@@ -614,9 +733,10 @@
     }
     confirmDelete = false;
     const n = uids.length;
+    const path = folder;
     void removeFromList(
       uids,
-      () => api.mailDelete(service.id, folder, uids),
+      (gen) => api.mailDelete(service.id, path, uids, gen),
       permanent
         ? n > 1 ? t("{n} excluídas de vez.", { n }) : t("Excluída de vez.")
         : n > 1 ? t("{n} movidas para a Lixeira.", { n }) : t("Movida para a Lixeira."),
@@ -627,7 +747,8 @@
   function moveTo(uid: number | undefined, target: string, done: string) {
     const uids = targets(uid);
     if (!uids.length) return;
-    void removeFromList(uids, () => api.mailMove(service.id, folder, uids, target), done, target);
+    const path = folder;
+    void removeFromList(uids, (gen) => api.mailMove(service.id, path, uids, target, gen), done, target);
   }
 
   /** "Mover para…": menu com as outras pastas. */
@@ -699,12 +820,21 @@
   async function markPicked(flag: "seen" | "flagged", on: boolean) {
     const uids = [...picked];
     const set = new Set(uids);
-    const before = messages;
+    const path = folder;
+    const gen = validity;
+    // O valor de antes de cada uma, para desfazer só esta marcação.
+    const was = new Map(messages.filter((m) => set.has(m.uid)).map((m) => [m.uid, m[flag]]));
     messages = messages.map((m) => (set.has(m.uid) ? { ...m, [flag]: on } : m));
     try {
-      await api.mailSetFlag(service.id, folder, uids, flag, on);
+      await api.mailSetFlag(service.id, path, uids, flag, on, gen);
     } catch (err) {
-      messages = before;
+      if (isStaleMail(err)) return invalidate(path, err);
+      // Volta só a marca destas (o que chegou ou mudou no meio tempo fica).
+      if (folder === path && validity === gen) {
+        messages = messages.map((m) =>
+          was.has(m.uid) && m[flag] === on ? { ...m, [flag]: was.get(m.uid)! } : m,
+        );
+      }
       ontoast(errorMessage(err));
     }
   }
@@ -716,7 +846,7 @@
 
   function dragStart(e: DragEvent, uid: number) {
     const uids = picked.includes(uid) ? [...picked] : [uid];
-    e.dataTransfer?.setData(DRAG_TYPE, JSON.stringify({ id: service.id, folder, uids }));
+    e.dataTransfer?.setData(DRAG_TYPE, JSON.stringify({ id: service.id, folder, uids, validity }));
     if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
   }
 
@@ -733,15 +863,19 @@
     if (!raw) return;
     e.preventDefault();
     try {
-      const data = JSON.parse(raw) as { id: string; folder: string; uids: number[] };
+      const data = JSON.parse(raw) as { id: string; folder: string; uids: number[]; validity?: MailValidity };
       if (data.id !== service.id || data.folder !== folder || f.path === folder) return;
+      // Arrastado de uma lista de outra geração: não vale mais.
+      if ((data.validity ?? null) !== validity) return;
       const uids = data.uids.filter((u) => messages.some((m) => m.uid === u));
       if (!uids.length) return;
+      const path = folder;
       void removeFromList(
         uids,
-        () => api.mailMove(service.id, folder, uids, f.path),
+        (gen) => api.mailMove(service.id, path, uids, f.path, gen),
         t("Movida para {pasta}.", { pasta: folderName(f) }),
         f.path,
+        validity,
       );
     } catch {
       // Arrasto de outra coisa: ignora.
@@ -813,14 +947,19 @@
     };
   }
 
-  async function toggle(m: MailSummary, flag: "seen" | "flagged") {
+  async function toggle(m: MailSummary, flag: "seen" | "flagged", gen: MailValidity = genOf([m.uid])) {
     const on = !m[flag];
-    messages = messages.map((x) => (x.uid === m.uid ? { ...x, [flag]: on } : x));
-    if (message?.uid === m.uid && flag === "flagged") message = { ...message, flagged: on };
+    const path = folder;
+    const inList = gen === validity;
+    if (inList) messages = messages.map((x) => (x.uid === m.uid ? { ...x, [flag]: on } : x));
+    if (message?.uid === m.uid && messageGen === gen && flag === "flagged") message = { ...message, flagged: on };
     try {
-      await api.mailSetFlag(service.id, folder, [m.uid], flag, on);
+      await api.mailSetFlag(service.id, path, [m.uid], flag, on, gen);
     } catch (err) {
-      messages = messages.map((x) => (x.uid === m.uid ? { ...x, [flag]: !on } : x));
+      if (isStaleMail(err)) return invalidate(path, err);
+      if (inList && folder === path && validity === gen) {
+        messages = messages.map((x) => (x.uid === m.uid ? { ...x, [flag]: !on } : x));
+      }
       ontoast(errorMessage(err));
     }
   }
@@ -829,7 +968,8 @@
     if (picked.length) return void markPicked("seen", false);
     const m = messages.find((x) => x.uid === selected);
     if (!m) return;
-    void toggle({ ...m, seen: true }, "seen");
+    // Geração da mensagem aberta, capturada antes de fechá-la.
+    void toggle({ ...m, seen: true }, "seen", messageGen);
     closeMessage();
   }
 
@@ -842,11 +982,12 @@
   async function openAttachment(index: number) {
     if (!message || viewing !== null) return;
     viewing = index;
+    const path = folder;
     try {
-      const shown = await api.mailPreviewAttachment(service.id, folder, message.uid, index);
+      const shown = await api.mailPreviewAttachment(service.id, path, message.uid, index, messageGen);
       if (!shown) await saveAttachment(index);
     } catch (err) {
-      ontoast(errorMessage(err));
+      failed(path, err);
     } finally {
       viewing = null;
     }
@@ -867,12 +1008,13 @@
 
   async function saveAttachment(index: number) {
     if (!message) return;
+    const from = folder;
     try {
-      const path = await api.mailSaveAttachment(service.id, folder, message.uid, index);
+      const path = await api.mailSaveAttachment(service.id, from, message.uid, index, messageGen);
       const name = path.split(/[\\/]/).pop() ?? path;
       ontoast(t("Anexo salvo: {nome}", { nome: name }), { label: t("Mostrar na pasta"), run: () => void api.mailRevealFile(path) });
     } catch (err) {
-      ontoast(errorMessage(err));
+      failed(from, err);
     }
   }
 
@@ -882,16 +1024,18 @@
   async function saveAll() {
     if (!message || savingAll) return;
     savingAll = true;
+    const from = folder;
     try {
       const m = message;
-      const dir = await api.mailSaveAttachments(service.id, folder, m.uid, m.attachments.map((a) => a.index), m.subject);
+      const indices = m.attachments.map((a) => a.index);
+      const dir = await api.mailSaveAttachments(service.id, from, m.uid, indices, m.subject, messageGen);
       const name = dir.split(/[\\/]/).pop() ?? dir;
       ontoast(t("{n} anexos salvos em {pasta}", { n: m.attachments.length, pasta: name }), {
         label: t("Mostrar na pasta"),
         run: () => void api.mailRevealFile(dir),
       });
     } catch (err) {
-      ontoast(errorMessage(err));
+      failed(from, err);
     } finally {
       savingAll = false;
     }
@@ -949,6 +1093,7 @@
       references: m.references,
       replyFolder: folder,
       replyUid: m.uid,
+      replyValidity: messageGen,
     };
   }
 
@@ -1313,16 +1458,21 @@
 
     <section class="view" aria-label={t("Mensagem")}>
       {#if composing}
-        <MailComposer
-          {service}
-          start={composing}
-          {undoSecs}
-          onclose={() => (composing = null)}
-          onsent={sent}
-          ondraftsaved={() => {
-            if (current?.role === "drafts") void loadList(true);
-          }}
-        />
+        <!-- Cada composição é um editor novo: "Escrever" com outro aberto
+             desmonta o anterior (que guarda o rascunho dele) em vez de
+             trocar as propriedades de um editor já montado. -->
+        {#key composing}
+          <MailComposer
+            {service}
+            start={composing}
+            {undoSecs}
+            onclose={() => (composing = null)}
+            onsent={sent}
+            ondraftsaved={() => {
+              if (current?.role === "drafts") void loadList(true);
+            }}
+          />
+        {/key}
       {:else if opening}
         {@const s = messages.find((x) => x.uid === selected)}
         {#if s}

@@ -46,6 +46,7 @@ const en: Record<string, string> = {
   "Rascunho não salvo: {erro}": "Draft not saved: {erro}",
   "Não deu para apagar o rascunho: {erro}": "Couldn't delete the draft: {erro}",
   "Os anexos passam de 25 MB.": "Attachments exceed 25 MB.",
+  "Lendo anexos…": "Reading attachments…",
   "Não deu para ler {nome}.": "Couldn't read {nome}.",
   "Escrever e-mail": "Write email",
   "Responder": "Reply",

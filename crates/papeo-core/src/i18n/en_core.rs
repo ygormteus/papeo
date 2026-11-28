@@ -60,6 +60,8 @@ pub(super) fn get(pt: &str) -> Option<&'static str> {
             "pasta inválida" => "invalid folder",
             "identificador do rascunho inválido" => "invalid draft identifier",
             "marcação inválida: {marca}" => "invalid flag: {marca}",
+            "A pasta mudou no servidor; a lista foi atualizada." => "The folder changed on the server; the list was refreshed.",
+            "tarefa ou anotação inválida" => "invalid task or note",
         _ => return None,
     })
 }

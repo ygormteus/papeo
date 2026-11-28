@@ -245,24 +245,32 @@ fn set_mode(app: &AppHandle, id: &str) {
         "all" => Mode::All,
         _ => return,
     };
-    let state = app.state::<AppState>();
-    let _ = state.update(|inner| {
-        crate::state::choose_mode(inner, mode);
-        Ok(())
+    // Gravar a configuração é disco: fora da thread principal (o evento de
+    // menu chega nela).
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _ = state.update(|inner| {
+            crate::state::choose_mode(inner, mode);
+            Ok(())
+        });
+        publish(&app);
     });
-    publish(app);
 }
 
 fn set_dnd(app: &AppHandle, until: Option<u64>) {
-    let state = app.state::<AppState>();
-    let _ = state.update(|inner| {
-        inner.config.settings.dnd_until = until;
-        Ok(())
-    });
-    publish(app);
-    // Fora do evento de menu (thread principal): a notificação do resumo.
+    // Como em `set_mode`: a gravação e a notificação do resumo fora da
+    // thread principal.
     let app = app.clone();
-    tauri::async_runtime::spawn(async move { crate::silence::check(&app) });
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _ = state.update(|inner| {
+            inner.config.settings.dnd_until = until;
+            Ok(())
+        });
+        publish(&app);
+        crate::silence::check(&app);
+    });
 }
 
 fn on_menu(app: &AppHandle, id: &str) {
@@ -402,10 +410,11 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
             if keep {
                 api.prevent_close();
                 let _ = window.hide();
-                // Bloqueio "ao esconder a janela".
+                // Bloqueio "ao esconder a janela": só se nenhuma janela
+                // separada continua à vista ou em uso (spec 05, R12).
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    let hide_locks = app
+                    let hide_mode = app
                         .state::<AppState>()
                         .lock()
                         .config
@@ -413,7 +422,25 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
                         .lock
                         .after_minutes
                         == 0;
-                    if hide_locks {
+                    if !hide_mode {
+                        return;
+                    }
+                    // Fora do lock: `is_visible` espera a thread principal.
+                    let detached_visible = crate::detach::windows(&app).into_iter().any(|w| {
+                        w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false)
+                    });
+                    let due = {
+                        let state = app.state::<AppState>();
+                        let inner = state.lock();
+                        crate::lock::auto_lock_due(
+                            inner.config.settings.lock,
+                            inner.locked,
+                            inner.detached_focus.is_some(),
+                            detached_visible,
+                            inner.unfocused_since,
+                        )
+                    };
+                    if due {
                         crate::lock::lock_app(&app);
                     }
                 });

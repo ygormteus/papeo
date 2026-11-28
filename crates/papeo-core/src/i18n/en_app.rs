@@ -225,7 +225,18 @@ pub(super) fn get(pt: &str) -> Option<&'static str> {
             "Arquivo grande demais para abrir pelo Papeo." => "File too large to open in Papeo.",
             "Escolha um arquivo." => "Choose a file.",
             "Arquivo grande demais (até 100 MB)." => "File too large (up to 100 MB).",
+            "O arquivo mudou durante o envio; tente de novo." => "The file changed while sending; try again.",
+            "O envio foi cancelado." => "The sending was canceled.",
+            "O Papeo foi bloqueado durante o login. Desbloqueie e conecte de novo." => "Papeo was locked during sign-in. Unlock and connect again.",
             "Já há arquivos demais com esse nome na pasta do Talk." => "There are too many files with that name in the Talk folder.",
+            "A conta saiu, mas alguns dados ficaram no computador: {erro}" => "The account was signed out, but some data stayed on the computer: {erro}",
+            "Não deu para apagar os dados das contas: {erro}" => "Couldn't delete the accounts' data: {erro}",
+            "Não deu para apagar os e-mails não enviados: {erro}" => "Couldn't delete the unsent emails: {erro}",
+            "Não deu para ler o cofre de senhas: {erro}" => "Couldn't read the password vault: {erro}",
+            "Não deu para apagar a senha guardada: {erro}" => "Couldn't delete the saved password: {erro}",
+            "Não deu para listar as senhas guardadas: {erro}" => "Couldn't list the saved passwords: {erro}",
+            "A conta mudou durante o download. Tente de novo." => "The account changed during the download. Try again.",
+            "Não deu para ler os dados da sincronização neste computador; reabra o Papeo." => "Couldn't read the sync data on this computer; reopen Papeo.",
         _ => return None,
     })
 }

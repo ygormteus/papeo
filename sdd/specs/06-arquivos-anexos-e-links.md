@@ -29,6 +29,7 @@ não controla, sem abrir brecha para arquivos maliciosos.
   Papeo deve abri-lo no navegador ou numa prévia própria (sem dados em
   disco), conforme a opção. Links internos do site continuam no site.
 - **R8.** O Papeo deve deixar o site receber arquivos arrastados para ele.
+- **R9.** Salvar um anexo (e-mail, Talk, visualização) deve reservar o destino por criação exclusiva: dois salvamentos com o mesmo nome nunca se sobrescrevem, e esgotados os sufixos o nome ganha um aleatório. O bloqueio que salva o anexo à vista reserva a cópia (`saving`) antes de copiar. A cópia da visualização para Downloads recebe a marca de quarentena (macOS) / Mark-of-the-Web (Windows) já ao ser criada.
 
 ## Design
 
@@ -45,3 +46,4 @@ capability `preview`), `disable_drag_drop_handler()`.
 | R3, R5 | Autoteste (anexo salvo, temporário apagado) | ok | ok (CI) |
 | R7 | Autoteste (links: âncora, WhatsApp, `_blank`, direto, interno) | ok | ok (CI) |
 | R3 (planilha real no Quick Look) | — | não verificado | não verificado |
+| R9 | teste `unique_path_adds_suffix` (`create_unique`, `create_unique_dir`) | ok (teste) | — |

@@ -4,7 +4,7 @@
 // (`mailUnsentTaken`), então um e-mail devolvido não se perde se o app
 // fechar antes de a conta abrir.
 import { t } from "./i18n.svelte";
-import { api, onMailSend, type MailDraft } from "./api";
+import { api, onMailOutbox, onMailSend, type MailDraft } from "./api";
 
 export interface Pending {
   holdId: string;
@@ -44,25 +44,54 @@ function giveBack(r: Returned) {
   outbox.returned.push(r);
 }
 
-/** Liga o ouvinte do resultado dos envios (uma vez por janela). */
+/** Contas cuja espera esta janela acompanha. */
+const watched = new Set<string>();
+const refreshSeq = new Map<string, number>();
+
+/** Relê do backend os envios da conta ainda na espera: a fila é do
+ * backend, então o "Desfazer" aparece em qualquer janela da conta (a
+ * principal ou a separada) e some quando outra desfaz ou ele sai. */
+export async function refreshWaiting(id: string) {
+  watched.add(id);
+  const seq = (refreshSeq.get(id) ?? 0) + 1;
+  refreshSeq.set(id, seq);
+  const list = await api.mailSendWaiting(id).catch(() => null);
+  if (!list || refreshSeq.get(id) !== seq) return;
+  const now = Date.now();
+  outbox.pending = [
+    ...outbox.pending.filter((p) => p.id !== id),
+    ...list
+      .filter((w) => !finished.has(w.holdId))
+      .map((w) => ({ holdId: w.holdId, id, subject: w.subject, until: now + w.leftMs })),
+  ];
+}
+
+/** Liga os ouvintes do resultado dos envios e da espera (uma vez por
+ * janela). */
 export function startOutbox() {
-  started ??= onMailSend((o) => {
-    finished.add(o.holdId);
-    outbox.pending = outbox.pending.filter((p) => p.holdId !== o.holdId);
-    if (o.error && o.draft) {
-      giveBack({ holdId: o.holdId, id: o.id, draft: o.draft, notice: o.error, error: true });
-    } else if (!o.error) {
-      outbox.sent = { id: o.id, n: ++sentCount };
-    }
-  });
+  started ??= Promise.all([
+    onMailSend((o) => {
+      finished.add(o.holdId);
+      outbox.pending = outbox.pending.filter((p) => p.holdId !== o.holdId);
+      if (o.error && o.draft) {
+        giveBack({ holdId: o.holdId, id: o.id, draft: o.draft, notice: o.error, error: true });
+      } else if (!o.error) {
+        outbox.sent = { id: o.id, n: ++sentCount };
+      }
+    }),
+    onMailOutbox((id) => {
+      if (watched.has(id)) void refreshWaiting(id);
+    }),
+  ]);
   return started;
 }
 
 /** Confere e agenda; erro de validação sobe para o editor. */
 export async function queueSend(id: string, draft: MailDraft) {
   await startOutbox();
+  watched.add(id);
   const hold = await api.mailSendLater(id, draft);
-  if (finished.has(hold.holdId)) return;
+  if (finished.has(hold.holdId) || outbox.pending.some((p) => p.holdId === hold.holdId)) return;
   outbox.pending.push({
     holdId: hold.holdId,
     id,
@@ -82,8 +111,10 @@ export async function undoSend(holdId: string): Promise<boolean> {
   return true;
 }
 
-/** Busca os e-mails guardados da conta que ainda não voltaram ao editor. */
+/** Busca os e-mails guardados da conta que ainda não voltaram ao editor
+ * e os que ainda estão na espera. */
 export async function loadUnsent(id: string) {
+  void refreshWaiting(id);
   const list = await api.mailUnsent(id);
   for (const u of list) {
     giveBack({

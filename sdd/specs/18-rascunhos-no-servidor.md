@@ -45,6 +45,8 @@ rascunho começado no celular ou no webmail não abre para continuar.
   ou, sem um, ainda marcado como rascunho).
 - **R11.** Quando o app bloquear com o editor aberto, o Papeo deve salvar o
   que faltava antes de esconder o editor.
+- **R12.** Fechar com um salvamento em curso deve esperar por ele, salvar de novo o que mudou no meio e só fechar com a versão atual salva; erro de qualquer um deles mantém o editor aberto.
+- **R13.** Cada composição é um editor novo ("Escrever" com outro aberto desmonta o anterior, que guarda o rascunho). O salvamento da desmontagem espera o salvamento em curso e usa o token que ele criou (nunca um segundo rascunho). Fechar já vale enquanto um anexo é lido: um segundo Fechar ou Enviar no meio é ignorado.
 
 ## Design
 
@@ -102,3 +104,4 @@ em "Fora do escopo"); re-checagem aprovada, com 2 baixos novos corrigidos
 | R10 | teste `foreign_draft_is_only_discarded_if_still_there` | não verificado | não verificado |
 | R1, R2, R4, R8, R9, R11 | `MailComposer.svelte`; mock `?semrascunhos` | não verificado | não verificado |
 | Gmail (`[Gmail]/Drafts`, expurgo) | — | não verificado | — |
+| R12, R13 | `MailComposer.saveDraft`/`close`; `{#key}` no `MailReader` | não verificado no app | — |

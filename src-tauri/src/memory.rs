@@ -102,15 +102,22 @@ fn footprint(pid: u32) -> Option<u64> {
     (rc == 0).then(|| unsafe { info.assume_init() }.ri_phys_footprint)
 }
 
-/// Soma a memória do processo e de todos os descendentes.
+/// Filhos de cada processo. Montado uma vez por relatório (não por
+/// serviço: com S serviços e P processos, seria S × P).
 #[cfg_attr(target_os = "macos", allow(dead_code))]
-fn tree_memory(system: &System, root: Pid) -> u64 {
+fn children_of(system: &System) -> HashMap<Pid, Vec<Pid>> {
     let mut children: HashMap<Pid, Vec<Pid>> = HashMap::new();
     for (pid, process) in system.processes() {
         if let Some(parent) = process.parent() {
             children.entry(parent).or_default().push(*pid);
         }
     }
+    children
+}
+
+/// Soma a memória do processo e de todos os descendentes.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn tree_memory(system: &System, children: &HashMap<Pid, Vec<Pid>>, root: Pid) -> u64 {
     let mut total = 0;
     let mut stack = vec![root];
     while let Some(pid) = stack.pop() {
@@ -159,9 +166,10 @@ pub fn report(app: &AppHandle) -> MemoryReport {
         true,
         ProcessRefreshKind::nothing().with_memory(),
     );
+    let children = children_of(&system);
     let services = pids
         .into_iter()
-        .map(|(id, pid)| (id, tree_memory(&system, Pid::from_u32(pid))))
+        .map(|(id, pid)| (id, tree_memory(&system, &children, Pid::from_u32(pid))))
         .collect();
     let app_memory = system
         .process(Pid::from_u32(std::process::id()))

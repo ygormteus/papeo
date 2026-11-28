@@ -30,6 +30,8 @@ de qual conversa veio e abri-la num clique.
 - **R8.** Tarefas apagadas devem ficar como apagadas por 90 dias (para a
   sincronização) e então sumir.
 - **R9.** O Papeo deve gravar tudo em `organizer.json` e no backup.
+- **R10.** Se a gravação de uma mudança nas tarefas falhar, então a mudança deve sair da memória também (repetir não duplica), a não ser que outra mudança tenha chegado depois.
+- **R11.** A próxima vez de uma tarefa que repete deve depender só do instante recebido (dia local derivado de `now`).
 
 ## Design
 
@@ -46,3 +48,5 @@ manutenção, evento `papeo://organizer`), `when.ts`, `tasks.ts`,
 | R3 | `when.test.mjs` | — | — |
 | R5 | uso real | ok | não verificado |
 | R7 | `tasks.test.mjs`; mock `?demo` | parcial | — |
+| R10 | `organizer::change` | não verificado (disco cheio) | — |
+| R11 | teste `repeats_move_to_the_next_time_after_now` (dia de `now`) | ok (teste) | — |

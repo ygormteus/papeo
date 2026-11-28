@@ -169,8 +169,12 @@ pub fn detach(app: &AppHandle, id: &str) -> Result<Snapshot, String> {
     }
     // A janela principal troca de conta se a separada era a aberta.
     let snap = activate(app, next)?;
-    if let Some(window) = window_of(app, id) {
-        let _ = window.set_focus();
+    // Foco só desbloqueado (conferido de novo: o bloqueio pode ter vindo
+    // durante a troca); focar mostraria de novo a janela escondida.
+    if !state.lock().locked {
+        if let Some(window) = window_of(app, id) {
+            let _ = window.set_focus();
+        }
     }
     Ok(snap)
 }
@@ -206,6 +210,19 @@ fn build_window(
             e.to_string()
         })?;
     if reader {
+        // O leitor tem rótulo fixo por conta: o de uma janela fechada há
+        // pouco pode ainda existir (o `Destroyed` chega depois). Fecha e
+        // espera um instante, senão `add_child` recusa o rótulo repetido.
+        let reader_label = format!("{READER_PREFIX}{id}");
+        if let Some(old) = app.get_webview(&reader_label) {
+            let _ = old.close();
+            for _ in 0..20 {
+                if app.get_webview(&reader_label).is_none() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
         let size = inner_size(&window).unwrap_or(LogicalSize::new(area.width, area.height));
         let id_json = serde_json::to_string(&id).map_err(|e| e.to_string())?;
         let script = format!(
@@ -225,6 +242,13 @@ fn build_window(
                 size,
             )
             .map_err(|e| {
+                // O `Destroyed` abaixo ainda não foi instalado: o rótulo
+                // sai do mapa aqui, senão a próxima abertura o reusaria.
+                if let Some(m) = labels().as_mut() {
+                    if m.get(&id) == Some(&label) {
+                        m.remove(&id);
+                    }
+                }
                 let _ = window.destroy();
                 e.to_string()
             })?;
@@ -237,10 +261,16 @@ fn build_window(
                 let state = app2.state::<AppState>();
                 let mut inner = state.lock();
                 let before = inner.detached_focus.clone();
+                // Trabalhar na janela separada é usar o Papeo: o bloqueio
+                // automático conta como a principal (spec 05, R11).
                 if *focused {
                     inner.detached_focus = Some(id.clone());
+                    inner.unfocused_since = None;
                 } else if inner.detached_focus.as_deref() == Some(id.as_str()) {
                     inner.detached_focus = None;
+                    if !inner.window_focused && inner.unfocused_since.is_none() {
+                        inner.unfocused_since = Some(std::time::Instant::now());
+                    }
                 }
                 before != inner.detached_focus
             };
@@ -289,8 +319,12 @@ fn forget(app: &AppHandle, id: &str, label: &str) {
     publish(app);
 }
 
-/// Traz a janela separada da conta para a frente.
+/// Traz a janela separada da conta para a frente (nunca com o app
+/// bloqueado: ela fica escondida até desbloquear).
 pub fn focus(app: &AppHandle, id: &str) {
+    if app.state::<AppState>().lock().locked {
+        return;
+    }
     if let Some(window) = window_of(app, id) {
         let _ = window.unminimize();
         let _ = window.show();

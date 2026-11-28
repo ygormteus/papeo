@@ -252,7 +252,12 @@
         if (chunk.messages.length) {
           const stick = atBottom();
           const have = new Set(messages.map((m) => m.id));
-          messages = [...messages, ...chunk.messages.filter((m) => !have.has(m.id))];
+          const merged = [...messages, ...chunk.messages.filter((m) => !have.has(m.id))];
+          // Mensagem de outra pessoa anterior a uma enviada daqui (que já
+          // estava na tela) entra no lugar dela, pela ordem do servidor.
+          messages = merged.some((m, i) => i > 0 && m.id < merged[i - 1].id)
+            ? merged.sort((a, b) => a.id - b.id)
+            : merged;
           if (stick) toBottom();
           markRead();
           void loadRooms(true);
@@ -314,6 +319,12 @@
     clearTimeout(readTimer);
     chatSeq++;
   });
+  // Mensagens que chegaram com a janela sem foco: lidas quando ela volta.
+  $effect(() => {
+    const back = () => markRead();
+    window.addEventListener("focus", back);
+    return () => window.removeEventListener("focus", back);
+  });
 
   // Clique num aviso: abre a conversa.
   let revealed = 0;
@@ -337,18 +348,27 @@
     const reply = replyTo;
     const room = token;
     sending = true;
+    // O texto enviado sai do campo já: o que for digitado durante o pedido
+    // é o próximo rascunho e nunca é apagado pela confirmação deste.
+    draft = "";
+    replyTo = null;
     try {
       const sent = await api.talkSend(service.id, room, text, reply?.id);
       if (room !== token) return;
-      draft = "";
-      replyTo = null;
+      // Só na tela: o cursor do recebimento (`last`) avança só com o que a
+      // consulta trouxe, senão uma mensagem de outra pessoa anterior a esta
+      // e ainda não recebida seria pulada. O eco do envio é ignorado pelo id.
       if (sent && !messages.some((m) => m.id === sent.id)) {
         messages = [...messages, sent];
-        last = Math.max(last, sent.id);
       }
       toBottom();
       void loadRooms(true);
     } catch (err) {
+      // Não enviou: o texto volta (antes do que já foi digitado depois).
+      if (room === token) {
+        draft = draft.trim() ? `${text}\n${draft}` : text;
+        replyTo ??= reply;
+      }
       ontoast(errorMessage(err));
     } finally {
       sending = false;
@@ -358,9 +378,11 @@
 
   async function attach() {
     if (!token || uploading) return;
-    const picked = await pickFile({ multiple: false, directory: false }).catch(() => null);
-    if (typeof picked !== "string") return;
+    // A conversa de quando a pessoa pediu: trocar de conversa com o seletor
+    // aberto não manda o arquivo para a outra.
     const room = token;
+    const picked = await pickFile({ multiple: false, directory: false }).catch(() => null);
+    if (typeof picked !== "string" || token !== room || uploading) return;
     uploading = true;
     try {
       await api.talkUpload(service.id, room, picked);
@@ -471,12 +493,16 @@
         if (!existing && on) reactions = [...reactions, { emoji, count: 1, mine: true }];
         return { ...x, reactions: reactions.filter((r) => r.count > 0) };
       });
-    const before = messages;
+    const oldReactions = messages.find((x) => x.id === m.id)?.reactions;
     messages = update(messages);
     try {
       await api.talkReact(service.id, token, m.id, emoji, on);
     } catch (err) {
-      messages = before;
+      // Volta só a reação desta mensagem: mensagens que chegaram durante o
+      // pedido ficam na tela.
+      if (oldReactions) {
+        messages = messages.map((x) => (x.id === m.id ? { ...x, reactions: oldReactions } : x));
+      }
       ontoast(errorMessage(err));
     }
   }

@@ -30,6 +30,7 @@ muitos destinatários, a lista ocupa a tela.
 - **R4.** Com mais de três destinatários numa linha, o leitor deve mostrar
   os três primeiros e "e mais N"; ao abrir, todos com nome e endereço, e
   "mostrar menos".
+- **R5.** O envio (e o fechamento) deve esperar a leitura dos anexos escolhidos; a tela mostra "Lendo anexos…" e o tamanho pendente conta no limite; se um não puder ser lido, o envio para.
 
 ## Design
 
@@ -58,3 +59,4 @@ muitos destinatários, a lista ocupa a tela.
 |---|---|---|---|
 | R1, R2 | `mailbox::save_attachments`, `MailReader.saveAll` | não verificado | não verificado |
 | R3, R4 | `AddressList.svelte` | não verificado | — |
+| R5 | `MailComposer.addFiles`/`send`/`settleReading` (cada leitura devolve o próprio erro; o envio que esperou por ela não sai sem o anexo que falhou, mesmo com o erro da tela limpo) | não verificado no app | — |

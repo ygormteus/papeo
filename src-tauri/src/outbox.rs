@@ -22,6 +22,9 @@ use tauri::{AppHandle, Emitter, Manager};
 
 /// Resultado de um envio que saiu da espera.
 pub const EVENT: &str = "papeo://mail-send";
+/// A espera de uma conta mudou (agendado, desfeito, saiu ou apagado): as
+/// janelas da conta releem `waiting` (o "Desfazer" vale em qualquer uma).
+pub const CHANGED: &str = "papeo://mail-outbox";
 /// Sobra de envio mais antiga que isto é apagada ao abrir o app.
 const KEEP_SECS: u64 = 30 * 24 * 60 * 60;
 
@@ -48,14 +51,30 @@ struct Waiting {
     account: String,
     from: String,
     draft: Draft,
+    /// Fim da espera.
+    due: std::time::Instant,
+}
+
+/// Envio ainda na espera, como as janelas mostram.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitingView {
+    pub hold_id: String,
+    pub subject: String,
+    /// Quanto falta para sair (ms).
+    pub left_ms: u64,
 }
 
 #[derive(Default)]
 struct Queue {
     /// Agendados, ainda dentro da espera.
     waiting: HashMap<String, Waiting>,
-    /// Saíram da espera e estão sendo enviados agora.
-    sending: HashSet<String>,
+    /// Saíram da espera e estão sendo enviados agora (id → conta). Quem
+    /// sai daqui antes do fim (`forget`) não grava mais nada no disco.
+    sending: HashMap<String, String>,
+    /// Quantos `forget` já passaram. Quem confere a conta fora deste lock
+    /// (`hold`) só entra na espera se nenhum passou no meio.
+    forgets: u64,
 }
 
 pub struct Outbox {
@@ -122,6 +141,23 @@ fn write(dir: &Path, hold: &str, held: &Held) -> Result<(), String> {
     crate::secrets::write_private(&path_of(dir, hold), &body)
 }
 
+/// Grava só se `live` (conferido sob o lock da fila, que fica preso durante
+/// a gravação): um `forget` que já passou não é desfeito por uma gravação
+/// atrasada, e um que vem depois apaga o que foi gravado. `false`: não
+/// gravou porque a entrada saiu da fila.
+fn write_live(
+    outbox: &Outbox,
+    hold: &str,
+    held: &Held,
+    live: impl FnOnce(&Queue) -> bool,
+) -> Result<bool, String> {
+    let queue = outbox.queue.lock().unwrap_or_else(|e| e.into_inner());
+    if !live(&queue) {
+        return Ok(false);
+    }
+    write(&outbox.dir, hold, held).map(|()| true)
+}
+
 fn read(path: &Path) -> Option<Held> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
@@ -140,13 +176,18 @@ fn entries(dir: &Path) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
-/// Apaga sobras ilegíveis, antigas ou de contas que não existem mais (ou
-/// que não usam mais o leitor, onde nunca voltariam ao editor).
-fn prune(dir: &Path, alive: &HashSet<String>, now: u64) {
+/// Apaga ao abrir as sobras antigas e as de conteúdo inválido. Nunca por
+/// conta: a configuração pode ter vindo dos padrões de recuperação
+/// (`services.json` ilegível) e não dizer quais contas existem; as de uma
+/// conta removida saem em `forget`, quando há certeza. Uma falha de leitura
+/// do arquivo (preso, sem permissão) também nunca apaga.
+fn prune(dir: &Path, now: u64) {
     for (_, path) in entries(dir) {
-        let keep = read(&path).is_some_and(|h| {
-            alive.contains(&h.account) && now.saturating_sub(h.created) < KEEP_SECS
-        });
+        let keep = match std::fs::read(&path) {
+            Err(_) => true,
+            Ok(bytes) => serde_json::from_slice::<Held>(&bytes)
+                .is_ok_and(|h| now.saturating_sub(h.created) < KEEP_SECS),
+        };
         if !keep {
             let _ = std::fs::remove_file(&path);
         }
@@ -163,20 +204,129 @@ fn prune(dir: &Path, alive: &HashSet<String>, now: u64) {
 
 pub fn init(app: &AppHandle, local_data: &Path) {
     let dir = local_data.join("outbox");
-    let alive: HashSet<String> = app
-        .state::<AppState>()
-        .lock()
-        .config
-        .services
-        .iter()
-        .filter(|s| s.mail.is_some())
-        .map(|s| s.id.clone())
-        .collect();
-    prune(&dir, &alive, now());
+    prune(&dir, now());
     app.manage(Outbox {
         dir,
         queue: Mutex::new(Queue::default()),
     });
+}
+
+/// Conta removida ou com os dados apagados: tira da espera os envios dela
+/// (não saem mais), marca os que estão no SMTP para não gravarem mais nada
+/// e apaga os arquivos guardados. Um envio já em curso no SMTP não pode ser
+/// desfeito. `Err`: algum arquivo da conta não pôde ser apagado.
+pub fn forget(app: &AppHandle, id: &str) -> Result<(), String> {
+    let Ok(outbox) = outbox(app) else {
+        return Ok(());
+    };
+    let (accounts, result) = forget_in(&outbox, Some(id));
+    for account in accounts {
+        changed(app, &account);
+    }
+    result
+}
+
+/// "Esqueci o PIN": a fila inteira sai, de todas as contas, inclusive
+/// arquivos de contas que não existem mais (órfãos), ilegíveis ou pela
+/// metade. `Err`: algum arquivo não pôde ser apagado.
+pub fn forget_all(app: &AppHandle) -> Result<(), String> {
+    let Ok(outbox) = outbox(app) else {
+        return Ok(());
+    };
+    let (accounts, result) = forget_in(&outbox, None);
+    for account in accounts {
+        changed(app, &account);
+    }
+    result
+}
+
+/// `only`: só a conta; `None`: tudo. Devolve as contas cuja espera mudou.
+fn forget_in(outbox: &Outbox, only: Option<&str>) -> (Vec<String>, Result<(), String>) {
+    let matches = |account: &str| only.is_none_or(|id| id == account);
+    let (cancelled, accounts) = {
+        let mut queue = outbox.queue.lock().unwrap_or_else(|e| e.into_inner());
+        queue.forgets += 1;
+        let mut cancelled: Vec<String> = Vec::new();
+        let mut accounts: Vec<String> = Vec::new();
+        queue.waiting.retain(|hold, w| {
+            let keep = !matches(&w.account);
+            if !keep {
+                cancelled.push(hold.clone());
+                if !accounts.contains(&w.account) {
+                    accounts.push(w.account.clone());
+                }
+            }
+            keep
+        });
+        queue.sending.retain(|hold, account| {
+            let keep = !matches(account);
+            if !keep {
+                cancelled.push(hold.clone());
+            }
+            keep
+        });
+        (cancelled, accounts)
+    };
+    let mut failed = None;
+    let mut fail = |err: std::io::Error| {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            failed.get_or_insert(err.to_string());
+        }
+    };
+    match only {
+        Some(id) => {
+            for (hold, path) in entries(&outbox.dir) {
+                let mine = cancelled.contains(&hold)
+                    || match std::fs::read(&path) {
+                        Ok(bytes) => {
+                            serde_json::from_slice::<Held>(&bytes).is_ok_and(|h| h.account == id)
+                        }
+                        // Sem ler, não dá para saber de quem é; sem
+                        // certeza, falha.
+                        Err(err) => {
+                            fail(err);
+                            false
+                        }
+                    };
+                if mine {
+                    if let Err(err) = std::fs::remove_file(&path) {
+                        fail(err);
+                    }
+                }
+            }
+        }
+        // Tudo o que está na pasta, sem precisar ler (órfão, ilegível,
+        // gravação pela metade).
+        None => match std::fs::read_dir(&outbox.dir) {
+            Ok(list) => {
+                for e in list {
+                    match e {
+                        Ok(e) => {
+                            let path = e.path();
+                            let gone = if path.is_dir() {
+                                std::fs::remove_dir_all(&path)
+                            } else {
+                                std::fs::remove_file(&path)
+                            };
+                            if let Err(err) = gone {
+                                fail(err);
+                            }
+                        }
+                        Err(err) => fail(err),
+                    }
+                }
+            }
+            Err(err) => fail(err),
+        },
+    }
+    let result = match failed {
+        Some(err) => Err(trf(
+            "Não deu para apagar os e-mails não enviados: {erro}",
+            &[("erro", &err)],
+        )),
+        None => Ok(()),
+    };
+    (accounts, result)
 }
 
 fn outbox(app: &AppHandle) -> Result<tauri::State<'_, Outbox>, String> {
@@ -192,6 +342,33 @@ fn fingerprint(app: &AppHandle, id: &str) -> Option<String> {
     Some(format!("{}@{}:{}", mail.user, mail.host, mail.port))
 }
 
+/// Entra na espera com a conta conferida por `check` (fora do lock da fila,
+/// que nunca é preso junto com o `AppState::lock()`). Um `forget` (conta
+/// removida, dados apagados, "Esqueci o PIN") entre conferir e entrar
+/// obriga a conferir de novo: a conta já saiu da configuração antes do
+/// `forget`, então a nova conferência recusa.
+fn enqueue(
+    outbox: &Outbox,
+    mut check: impl FnMut() -> Result<String, String>,
+    entry: impl Fn(&str) -> (String, Waiting),
+) -> Result<String, String> {
+    loop {
+        let seen = outbox
+            .queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .forgets;
+        let from = check()?;
+        let mut queue = outbox.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if queue.forgets != seen {
+            continue;
+        }
+        let (hold, waiting) = entry(&from);
+        queue.waiting.insert(hold, waiting);
+        return Ok(from);
+    }
+}
+
 /// Confere o e-mail, guarda e agenda o envio para o fim da espera.
 pub fn hold(app: &AppHandle, id: String, draft: Draft) -> Result<Hold, String> {
     mailbox::validate(app, &id, &draft)?;
@@ -201,41 +378,53 @@ pub fn hold(app: &AppHandle, id: String, draft: Draft) -> Result<Hold, String> {
         .config
         .settings
         .mail_undo_secs;
-    let from =
-        fingerprint(app, &id).ok_or(tr("Esta conta não tem o e-mail por IMAP configurado."))?;
     let outbox = outbox(app)?;
     let hold_id = new_id();
+    // Na fila antes do arquivo: `unsent` nunca vê o arquivo como sobra.
+    let from = enqueue(
+        &outbox,
+        || {
+            fingerprint(app, &id)
+                .ok_or(tr("Esta conta não tem o e-mail por IMAP configurado.").into())
+        },
+        |from| {
+            (
+                hold_id.clone(),
+                Waiting {
+                    account: id.clone(),
+                    from: from.to_owned(),
+                    draft: draft.clone(),
+                    due: std::time::Instant::now() + Duration::from_secs(secs.into()),
+                },
+            )
+        },
+    )?;
     let held = Held {
         account: id.clone(),
-        from: from.clone(),
+        from,
         draft,
         created: now(),
         sending: false,
         error: None,
     };
-    // Na fila antes do arquivo: `unsent` nunca vê o arquivo como sobra.
-    outbox
-        .queue
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .waiting
-        .insert(
-            hold_id.clone(),
-            Waiting {
-                account: id,
-                from,
-                draft: held.draft.clone(),
-            },
-        );
-    if let Err(err) = write(&outbox.dir, &hold_id, &held) {
-        outbox
-            .queue
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .waiting
-            .remove(&hold_id);
-        return Err(err);
+    // Só se ainda na espera: um `forget` no meio (conta removida, "Esqueci
+    // o PIN") não ganha um arquivo depois de apagar a fila.
+    match write_live(&outbox, &hold_id, &held, |q| {
+        q.waiting.contains_key(&hold_id)
+    }) {
+        Ok(true) => {}
+        Ok(false) => return Err(tr("O envio foi cancelado.").into()),
+        Err(err) => {
+            outbox
+                .queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .waiting
+                .remove(&hold_id);
+            return Err(err);
+        }
     }
+    changed(app, &id);
     let app = app.clone();
     let fire_id = hold_id.clone();
     // Um thread por envio em espera (são poucos e curtos).
@@ -254,8 +443,8 @@ async fn fire(app: AppHandle, hold_id: String) {
     let taken = {
         let mut queue = outbox.queue.lock().unwrap_or_else(|e| e.into_inner());
         let taken = queue.waiting.remove(&hold_id);
-        if taken.is_some() {
-            queue.sending.insert(hold_id.clone());
+        if let Some(w) = &taken {
+            queue.sending.insert(hold_id.clone(), w.account.clone());
         }
         taken
     };
@@ -263,11 +452,14 @@ async fn fire(app: AppHandle, hold_id: String) {
         account: id,
         from,
         draft,
+        ..
     }) = taken
     else {
         return;
     };
+    changed(&app, &id);
     let dir = outbox.dir.clone();
+    let live = |q: &Queue| q.sending.contains_key(&hold_id);
     let held = |sending: bool, error: Option<String>| Held {
         account: id.clone(),
         from: from.clone(),
@@ -278,14 +470,18 @@ async fn fire(app: AppHandle, hold_id: String) {
     };
     let result = if fingerprint(&app, &id).as_deref() != Some(from.as_str()) {
         Err(tr("A conta de e-mail mudou durante a espera. Confira antes de enviar.").to_owned())
-    } else if let Err(err) = write(&dir, &hold_id, &held(true, None)) {
-        // Sem a marca, um fechamento no meio do envio viraria "não enviado".
-        Err(trf(
-            "Não deu para preparar o envio: {erro}",
-            &[("erro", &err)],
-        ))
     } else {
-        mailbox::send(app.clone(), id.clone(), draft.clone()).await
+        match write_live(&outbox, &hold_id, &held(true, None), live) {
+            // Sem a marca, um fechamento no meio do envio viraria "não
+            // enviado".
+            Err(err) => Err(trf(
+                "Não deu para preparar o envio: {erro}",
+                &[("erro", &err)],
+            )),
+            // Saiu da fila (`forget`) antes do SMTP: não envia.
+            Ok(false) => Err(tr("O envio foi cancelado.").to_owned()),
+            Ok(true) => mailbox::send(app.clone(), id.clone(), draft.clone()).await,
+        }
     };
     let outcome = match result {
         Ok(()) => {
@@ -298,8 +494,15 @@ async fn fire(app: AppHandle, hold_id: String) {
             }
         }
         Err(error) => {
-            // Fica no disco até voltar ao editor (`taken`).
-            let _ = write(&dir, &hold_id, &held(false, Some(error.clone())));
+            // Fica no disco até voltar ao editor (`taken`), a não ser que a
+            // conta tenha saído do IMAP na espera (`forget`): aí o e-mail
+            // não volta a ser gravado.
+            let kept = fingerprint(&app, &id).is_some()
+                && write_live(&outbox, &hold_id, &held(false, Some(error.clone())), live)
+                    .unwrap_or(false);
+            if !kept {
+                let _ = std::fs::remove_file(path_of(&dir, &hold_id));
+            }
             Outcome {
                 hold_id: hold_id.clone(),
                 id,
@@ -308,12 +511,18 @@ async fn fire(app: AppHandle, hold_id: String) {
             }
         }
     };
-    outbox
+    let dropped = outbox
         .queue
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .sending
-        .remove(&hold_id);
+        .remove(&hold_id)
+        .is_none();
+    let mut outcome = outcome;
+    if dropped {
+        // A conta saiu (`forget`) no meio: o e-mail não volta ao editor.
+        outcome.draft = None;
+    }
     let _ = app.emit_to(UI_WEBVIEW, EVENT, &outcome);
     // Leitor da conta em janela separada (spec 32).
     let _ = app.emit_to(
@@ -333,7 +542,49 @@ pub fn cancel(app: &AppHandle, hold_id: &str) -> Result<Option<Draft>, String> {
         .unwrap_or_else(|e| e.into_inner())
         .waiting
         .remove(hold_id);
+    if let Some(w) = &taken {
+        changed(app, &w.account);
+    }
     Ok(taken.map(|w| w.draft))
+}
+
+/// Envios da conta ainda na espera (o "Desfazer" em qualquer janela).
+pub fn waiting(app: &AppHandle, id: &str) -> Result<Vec<WaitingView>, String> {
+    let outbox = outbox(app)?;
+    let now = std::time::Instant::now();
+    let queue = outbox.queue.lock().unwrap_or_else(|e| e.into_inner());
+    let mut list: Vec<(std::time::Instant, WaitingView)> = queue
+        .waiting
+        .iter()
+        .filter(|(_, w)| w.account == id)
+        .map(|(hold, w)| {
+            (
+                w.due,
+                WaitingView {
+                    hold_id: hold.clone(),
+                    subject: w.draft.subject.clone(),
+                    left_ms: u64::try_from(w.due.saturating_duration_since(now).as_millis())
+                        .unwrap_or(u64::MAX),
+                },
+            )
+        })
+        .collect();
+    list.sort_by_key(|(due, _)| *due);
+    Ok(list.into_iter().map(|(_, v)| v).collect())
+}
+
+/// Avisa as janelas da conta que a espera mudou.
+fn changed(app: &AppHandle, id: &str) {
+    #[derive(Clone, Serialize)]
+    struct Changed<'a> {
+        id: &'a str,
+    }
+    let _ = app.emit_to(UI_WEBVIEW, CHANGED, Changed { id });
+    let _ = app.emit_to(
+        format!("{}{id}", crate::detach::READER_PREFIX).as_str(),
+        CHANGED,
+        Changed { id },
+    );
 }
 
 /// Ids na espera ou sendo enviados agora.
@@ -342,7 +593,7 @@ fn busy(outbox: &Outbox) -> HashSet<String> {
     queue
         .waiting
         .keys()
-        .chain(queue.sending.iter())
+        .chain(queue.sending.keys())
         .cloned()
         .collect()
 }
@@ -470,14 +721,176 @@ mod tests {
         let broken = new_id();
         std::fs::write(path_of(&dir, &broken), b"{").unwrap();
         std::fs::write(dir.join("x.tmp-papeo"), b"").unwrap();
-        let alive: HashSet<String> = ["svc-1".to_owned()].into();
-        prune(&dir, &alive, now);
+        prune(&dir, now);
         let left: HashSet<String> = entries(&dir).into_iter().map(|(id, _)| id).collect();
         assert!(left.contains(&fresh));
         assert!(!left.contains(&old));
-        assert!(!left.contains(&orphan));
+        // Conta desconhecida ao abrir: fica (só `forget` apaga por conta).
+        assert!(left.contains(&orphan));
         assert!(!left.contains(&broken));
         assert!(!dir.join("x.tmp-papeo").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn held(account: &str) -> Held {
+        Held {
+            account: account.into(),
+            draft: draft("x"),
+            created: now(),
+            sending: false,
+            error: None,
+            from: String::new(),
+        }
+    }
+
+    fn waiting(account: &str) -> Waiting {
+        Waiting {
+            account: account.into(),
+            from: String::new(),
+            draft: draft("x"),
+            due: std::time::Instant::now() + Duration::from_secs(60),
+        }
+    }
+
+    /// `hold` conferiu a conta e, antes de entrar na espera, veio um
+    /// `forget` (que já tirou a conta da configuração): confere de novo,
+    /// recusa e não deixa nada na fila nem no disco.
+    #[test]
+    fn forget_between_check_and_enqueue_is_not_undone() {
+        let dir = temp_dir("hold-race");
+        let outbox = Outbox {
+            dir: dir.clone(),
+            queue: Mutex::new(Queue::default()),
+        };
+        let mut configured = true;
+        let mut checks = 0;
+        let hold = new_id();
+        let result = enqueue(
+            &outbox,
+            || {
+                checks += 1;
+                if !configured {
+                    return Err("sem conta".into());
+                }
+                // Primeira conferência ok; o `forget` chega logo depois
+                // (a conta já saiu da configuração).
+                configured = false;
+                let (_, r) = forget_in(&outbox, Some("svc-a"));
+                r.map(|()| "a@host:993".to_owned())
+            },
+            |from| {
+                let mut w = waiting("svc-a");
+                w.from = from.to_owned();
+                (hold.clone(), w)
+            },
+        );
+        assert_eq!(result, Err("sem conta".into()));
+        assert_eq!(checks, 2);
+        assert!(outbox.queue.lock().unwrap().waiting.is_empty());
+        let live = |q: &Queue| q.waiting.contains_key(&hold);
+        assert!(!write_live(&outbox, &hold, &held("svc-a"), live).unwrap());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+
+        // Sem `forget` no meio: entra na primeira.
+        let mut checks = 0;
+        let result = enqueue(
+            &outbox,
+            || {
+                checks += 1;
+                Ok("a@host:993".to_owned())
+            },
+            |_| (hold.clone(), waiting("svc-a")),
+        );
+        assert_eq!(result, Ok("a@host:993".into()));
+        assert_eq!(checks, 1);
+        assert!(outbox.queue.lock().unwrap().waiting.contains_key(&hold));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// "Esqueci o PIN" em estado isolado: a fila inteira sai (espera, envio
+    /// em curso, arquivo de conta que não existe mais, ilegível, pela
+    /// metade) e nenhuma gravação atrasada volta a criar arquivo.
+    #[test]
+    fn forget_all_clears_everything_and_late_writes_are_dropped() {
+        let dir = temp_dir("forget-all");
+        let outbox = Outbox {
+            dir: dir.clone(),
+            queue: Mutex::new(Queue::default()),
+        };
+        // Na espera (conta A), enviando agora (conta B), sobra de conta
+        // removida (órfã), arquivo ilegível e gravação interrompida.
+        let (wait_id, send_id, orphan_id, broken_id) = (new_id(), new_id(), new_id(), new_id());
+        {
+            let mut q = outbox.queue.lock().unwrap();
+            q.waiting.insert(wait_id.clone(), waiting("svc-a"));
+            q.sending.insert(send_id.clone(), "svc-b".into());
+        }
+        write(&dir, &wait_id, &held("svc-a")).unwrap();
+        write(&dir, &send_id, &held("svc-b")).unwrap();
+        write(&dir, &orphan_id, &held("svc-removida")).unwrap();
+        std::fs::write(path_of(&dir, &broken_id), b"{").unwrap();
+        std::fs::write(dir.join("y.tmp-papeo"), b"pela metade").unwrap();
+
+        let (accounts, result) = forget_in(&outbox, None);
+        result.unwrap();
+        assert_eq!(accounts, vec!["svc-a".to_owned()]);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        {
+            let q = outbox.queue.lock().unwrap();
+            assert!(q.waiting.is_empty());
+            assert!(q.sending.is_empty());
+        }
+        // O envio que estava no SMTP termina depois: a marca de erro (ou de
+        // "enviando") não é gravada; o agendamento atrasado também não.
+        let live_send = |q: &Queue| q.sending.contains_key(&send_id);
+        assert!(!write_live(&outbox, &send_id, &held("svc-b"), live_send).unwrap());
+        let live_wait = |q: &Queue| q.waiting.contains_key(&wait_id);
+        assert!(!write_live(&outbox, &wait_id, &held("svc-a"), live_wait).unwrap());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Conta removida: só os dela saem; os de outra conta ficam e continuam
+    /// gravando. Sem ler um arquivo, não dá para saber de quem é: falha.
+    #[test]
+    fn forget_one_account_keeps_the_others() {
+        let dir = temp_dir("forget-one");
+        let outbox = Outbox {
+            dir: dir.clone(),
+            queue: Mutex::new(Queue::default()),
+        };
+        let (mine, other, mine_sending) = (new_id(), new_id(), new_id());
+        {
+            let mut q = outbox.queue.lock().unwrap();
+            q.waiting.insert(other.clone(), waiting("svc-b"));
+            q.sending.insert(mine_sending.clone(), "svc-a".into());
+        }
+        write(&dir, &mine, &held("svc-a")).unwrap();
+        write(&dir, &other, &held("svc-b")).unwrap();
+        write(&dir, &mine_sending, &held("svc-a")).unwrap();
+        let (_, result) = forget_in(&outbox, Some("svc-a"));
+        result.unwrap();
+        let left: HashSet<String> = entries(&dir).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(left, HashSet::from([other.clone()]));
+        assert!(outbox.queue.lock().unwrap().sending.is_empty());
+        let live = |q: &Queue| q.waiting.contains_key(&other);
+        assert!(write_live(&outbox, &other, &held("svc-b"), live).unwrap());
+        #[cfg(unix)]
+        {
+            // Ilegível (sem permissão): `forget` de uma conta não sabe de
+            // quem é e avisa; o de tudo apaga sem ler.
+            use std::os::unix::fs::PermissionsExt;
+            let locked = new_id();
+            write(&dir, &locked, &held("svc-a")).unwrap();
+            let path = path_of(&dir, &locked);
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let readable = std::fs::read(&path).is_ok(); // root lê tudo
+            let (_, result) = forget_in(&outbox, Some("svc-a"));
+            assert_eq!(result.is_err(), !readable);
+            let (_, result) = forget_in(&outbox, None);
+            result.unwrap();
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -25,6 +25,8 @@
 - **R8.** Todo campo novo deve ler arquivos antigos (`serde(default)`) com
   teste.
 - **R9.** O Papeo deve listar as sessões órfãs e deixar a pessoa apagá-las.
+- **R10.** O cofre de senhas (macOS/Linux) e `sync.json` ilegíveis não podem ser substituídos por dados vazios: conteúdo inválido vai para `.corrompido` antes de gravar; arquivo que existe e não abre não é gravado por cima nesta sessão.
+- **R11.** A restauração deve recusar o backup com qualquer tarefa ou anotação inválida (`Organizer::validated`) e trocar tarefas e contas no mesmo lock, gravando fora dele; se as tarefas ou as contas (`services.json`) não gravarem, tudo volta, na memória e no disco.
 
 ## Design
 
@@ -38,3 +40,5 @@ backup), `state.rs` (`DiskWriter`), comandos `export_config`,
 |---|---|
 | R1–R2, R4–R8 | testes de `store.rs` e `settings.rs` |
 | R3, R9 | uso real no macOS |
+| R10 | testes `broken_vault_is_kept_before_writing`, `unreadable_vault_is_not_overwritten` |
+| R11 | teste `backup_with_broken_task_is_refused` |

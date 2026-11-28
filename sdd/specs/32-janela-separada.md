@@ -41,6 +41,8 @@ dividida dentro dela).
 - **R7.** Remover, hibernar ou apagar os dados da conta fecha a janela
   separada antes.
 - **R8.** Sem janela separada, nada muda (nenhum custo).
+- **R9.** "Abrir no site" e "Configurar e-mail" do leitor separado devem ser uma chamada só que o backend completa (`mail_show_site`; `attach_service(id, configure)` pede o diálogo à principal), porque a janela separada some no meio.
+- **R10.** Falha ao criar o leitor da janela separada tira o rótulo do mapa; o estado inicial da janela não substitui um evento mais novo; "Liberar memória" não sugere conta à vista (separada ou em metade da tela).
 
 ## Design
 
@@ -74,3 +76,4 @@ dividida dentro dela).
 |---|---|---|---|
 | R1–R8 | não verificado no app | — | — |
 | Concorrência, ACL | revisão crítica independente: sem deadlock; `rd-*` não fica ao alcance de sites (ids de serviço são `svc-` + hex). Corrigidos: restaurar backup e "Esqueci o PIN" fecham as janelas separadas; trocar site/leitor (IMAP, Talk) volta à principal; rótulo novo a cada janela (o fechamento atrasado de uma não desfaz a nova); limite de memória não recarrega conta separada; bloqueio durante a abertura; site do leitor escondido; desfaz a abertura se falhar; janela principal fechada de vez fecha as separadas | — | — |
+| R9, R10 | `DetachedReader.svelte`, `detach::build_window`, `homeState.onScreen` | não verificado no app | não verificado |

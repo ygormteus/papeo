@@ -42,8 +42,10 @@ remetentes confiáveis.
   intacta.
 - **R2.** A conexão de leitura deve fechar só depois de 20 min parada.
 - **R3.** O clique no aviso de e-mail novo deve abrir aquela mensagem no
-  leitor pelo UID; se ela não estiver mais na Caixa de Entrada, procurar
-  pelo assunto.
+  leitor pelo UID, só na geração (UIDVALIDITY) da Caixa de Entrada em que o
+  vigia a viu, conferida com a lista atual carregada antes; outra geração,
+  falha ou mensagem fora da caixa procura pelo assunto. Um UID nunca é
+  usado com outra geração.
 - **R4.** Com Cmd/Ctrl ou Shift no clique (ou Shift com as setas, Cmd+A
   na lista), o Papeo deve selecionar várias mensagens e oferecer
   arquivar, spam, excluir, mover, marcar como lidas/não lidas e estrela
@@ -86,7 +88,8 @@ remetentes confiáveis.
   - `src-tauri/src/mailbox.rs`: `IDLE_CLOSE` 20 min; anexo de mensagem
     aberta aos pedaços baixa a inteira e a guarda para o próximo.
   - `src-tauri/src/mail.rs`/`webviews.rs`: últimos 100 avisos (conta,
-    assunto, UID) só na memória; `papeo://mail-reveal` leva o `uid`.
+    assunto, UID, geração) só na memória; `papeo://mail-reveal` leva o
+    `uid` e a `validity`.
   - `MailReader.svelte`, `ContextMenu.svelte` (rola com muitas pastas).
 - **Dados persistidos:** remetentes confiáveis em `localStorage` da
   interface (`papeo.mail.trustedImages`), fora do backup e da
@@ -135,7 +138,7 @@ Revisão: Sonnet (geral, achados corrigidos) e crítica independente (privacidad
 |---|---|---|---|
 | R1 | testes do núcleo (estrutura, remontagem, índices com partes vazias, separador não forjável, aninhamento) | não verificado no app | — |
 | R2 | constante `IDLE_CLOSE` | — | — |
-| R3 | não verificado no app | — | — |
+| R3 | teste `watch_counts_and_announces_new_mail` (o aviso leva a geração da caixa); `MailReader` (reveal espera a lista e compara a geração); mock `papeoMockReveal` | não verificado no app | — |
 | R4, R5 | não verificado no app | — | — |
 | R6, R7 | servidor falso (`UNSEEN`, `STORE 1:*`) | não verificado no app | — |
 | R8 | `reads_copied_uids`, servidor falso (`MOVE` → UID novo) | não verificado no app | — |

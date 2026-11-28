@@ -67,6 +67,10 @@ Papeo, como já existe para o e-mail (IMAP).
   pessoas, com o nome da conversa; o clique abre a conversa no leitor.
 - **R12.** Senha de app recusada (revogada no servidor) deve marcar a conta
   para conectar de novo, sem insistir.
+- **R13.** O texto enviado sai do campo no envio; o digitado durante o pedido fica, e um erro devolve o texto. O cursor do recebimento só avança com o que a consulta trouxe (mensagens de outros anteriores ao eco entram na ordem).
+- **R14.** Reação que falha volta só a reação daquela mensagem.
+- **R15.** Arquivo baixado do Talk vai aos pedaços para um temporário (teto de 200 MB) e só então ao destino. O envio lê o arquivo do disco aos pedaços (sem carregá-lo na memória), com `Content-Length` medido e `If-None-Match: *` (nunca sobrescreve); cada tentativa de nome reabre o arquivo do início. Arquivo que cresce ou encolhe depois de medido interrompe o envio com erro (nada truncado, nada além do limite de 100 MB); o último pedaço só sai depois de conferir o fim do arquivo, então o servidor nunca recebe o corpo completo de um arquivo que cresceu. Download e medida usam disco assíncrono (o executor não para).
+- **R16.** Anexar envia para a conversa de quando a pessoa pediu: trocar de conversa com o seletor aberto cancela. Mensagens que chegam com a janela sem foco são marcadas como lidas quando ela volta ao foco.
 
 ## Design
 
@@ -126,3 +130,6 @@ Papeo, como já existe para o e-mail (IMAP).
 | R5, R8 | testes de leitura das conversas e dos marcadores | não verificado | — |
 | R6, R7, R9–R12 | não verificado no app | — | — |
 | Segurança | revisão crítica independente (2 médios e 6 leves corrigidos: leitura com teto, backup que apagava a senha sem revogar, `https_only`, cancelar o login, marcar como lida na conversa errada, cache por bytes, `talk:` só no Nextcloud, botão e "desconectar" no leitor) | — | — |
+| R13–R15 | `TalkReader.sendDraft`/`listen`/`react`; `talk::file`/`stream_to` | não verificado no app | — |
+| R15 (envio) | testes `upload_sends_exactly_the_measured_bytes`, `upload_body_goes_with_content_length` (pedido real a servidor local: `Content-Length`, sem `chunked`, corpo idêntico) | ok (teste) | — |
+| R16 | `TalkReader.attach`, foco da janela | não verificado no app | — |

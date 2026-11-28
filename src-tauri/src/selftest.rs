@@ -335,6 +335,159 @@ fn attachment_case(app: &AppHandle, id: &str) -> Result<(), String> {
         return Err("anexo: o arquivo temporário ficou depois de fechar".into());
     }
     println!("SELFTEST ok   anexo salvo e temporário apagado");
+    #[cfg(not(windows))]
+    recovery_case(app, id)?;
+    Ok(())
+}
+
+/// "Esqueci o PIN" no app de verdade, com dados sintéticos na pasta
+/// temporária: uma falha ao apagar mantém o app bloqueado com o PIN e as
+/// integrações; a recuperação completa apaga a fila inteira (inclusive de
+/// conta que não existe mais, ilegível ou pela metade), o cofre, os
+/// endereços e as listas, cancela o envio em espera e nada volta a ser
+/// gravado depois. Só macOS/Linux: o cofre do Windows é o do sistema, e o
+/// autoteste não mexe nele.
+#[cfg(not(windows))]
+fn recovery_case(app: &AppHandle, id: &str) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let base = base_dir();
+    crate::secrets::init(app, &base);
+    crate::mail::init(app);
+    crate::mailbox::init(app);
+    crate::address_book::init(app, base.join("mail-contacts.json"));
+    crate::outbox::init(app, &base);
+    crate::mail_cache::init(app, base.join("mail-cache"));
+    crate::talk::init(app);
+    // Conta de e-mail sintética (porta fechada: nenhum servidor responde).
+    let user = "autoteste@exemplo.invalid";
+    let account = papeo_core::mail::MailAccount {
+        host: "127.0.0.1".into(),
+        port: 9,
+        user: user.into(),
+        sleep_site: false,
+        starttls: false,
+        whole_inbox: false,
+        auth: papeo_core::mail::MailAuth::Password,
+        signature: String::new(),
+        signature_html: "".into(),
+    };
+    app.state::<AppState>().update(|inner| {
+        inner.service_mut(id)?.mail = Some(account.clone());
+        inner.config.settings.mail_undo_secs = 5;
+        inner.config.lock_pin = Some(papeo_core::LockPin::new("2468")?);
+        inner.config.settings.lock.enabled = true;
+        Ok(())
+    })?;
+    crate::secrets::write(
+        app,
+        id,
+        &crate::secrets::Saved {
+            host: account.host.clone(),
+            port: account.port,
+            user: user.into(),
+            secret: "senha-sintetica".into(),
+        },
+    )?;
+    let outbox = base.join("outbox");
+    let hex = |c: char| std::iter::repeat_n(c, 24).collect::<String>();
+    let held = |account: &str| {
+        format!(
+            r#"{{"account":"{account}","draft":{{"to":["a@exemplo.invalid"],"subject":"s","body":"b"}},"created":{}}}"#,
+            crate::state::now_secs()
+        )
+    };
+    let write = |p: PathBuf, body: &str| std::fs::write(p, body).map_err(|e| e.to_string());
+    std::fs::create_dir_all(&outbox).map_err(|e| e.to_string())?;
+    write(outbox.join(format!("{}.json", hex('a'))), &held(id))?;
+    write(
+        outbox.join(format!("{}.json", hex('b'))),
+        &held("svc-removida"),
+    )?;
+    write(outbox.join(format!("{}.json", hex('c'))), "{")?;
+    write(outbox.join("x.tmp-papeo"), "pela metade")?;
+    std::fs::create_dir_all(base.join("mail-cache")).map_err(|e| e.to_string())?;
+    write(base.join("mail-cache").join(format!("{id}.json")), "{}")?;
+    write(base.join("mail-contacts.json"), "{}")?;
+    // Envio na espera (5 s) quando a recuperação acontece.
+    let draft: crate::mailbox::Draft = serde_json::from_value(serde_json::json!({
+        "to": ["a@exemplo.invalid"], "subject": "em espera", "body": "oi", "attachments": []
+    }))
+    .map_err(|e| e.to_string())?;
+    let hold = crate::outbox::hold(app, id.to_owned(), draft)?;
+    let held_file = outbox.join(format!("{}.json", hold.hold_id));
+    if !held_file.is_file() {
+        return Err("recuperação: o envio em espera não foi guardado".into());
+    }
+    crate::lock::lock_app(app);
+    if !app.state::<AppState>().lock().locked {
+        return Err("recuperação: o app não bloqueou".into());
+    }
+
+    // Falha local (a pasta da fila não deixa apagar): continua bloqueado,
+    // com o PIN e o IMAP; nada é dado como recuperado.
+    let perms = |mode| {
+        std::fs::set_permissions(&outbox, std::fs::Permissions::from_mode(mode))
+            .map_err(|e| e.to_string())
+    };
+    perms(0o500)?;
+    let failed = tauri::async_runtime::block_on(crate::lock::forget_pin(app));
+    perms(0o700)?;
+    {
+        let state = app.state::<AppState>();
+        let inner = state.lock();
+        let mail_kept = inner.service(id).is_ok_and(|s| s.mail.is_some());
+        if failed.is_ok() || !inner.locked || inner.config.lock_pin.is_none() || !mail_kept {
+            return Err(format!(
+                "recuperação com falha: resultado {failed:?}, bloqueado {}, PIN {}, IMAP {mail_kept}",
+                inner.locked,
+                inner.config.lock_pin.is_some()
+            ));
+        }
+    }
+    println!("SELFTEST ok   falha ao apagar mantém o app bloqueado com o PIN");
+
+    tauri::async_runtime::block_on(crate::lock::forget_pin(app))?;
+    let check = |when: &str| -> Result<(), String> {
+        let state = app.state::<AppState>();
+        let inner = state.lock();
+        if inner.locked || inner.config.lock_pin.is_some() {
+            return Err(format!("recuperação ({when}): app bloqueado ou com PIN"));
+        }
+        if inner
+            .config
+            .services
+            .iter()
+            .any(|s| s.mail.is_some() || s.talk.is_some())
+        {
+            return Err(format!(
+                "recuperação ({when}): IMAP/Talk ficaram na configuração"
+            ));
+        }
+        drop(inner);
+        let left: Vec<_> = std::fs::read_dir(&outbox)
+            .map(|l| l.flatten().map(|e| e.file_name()).collect())
+            .unwrap_or_default();
+        if !left.is_empty() {
+            return Err(format!("recuperação ({when}): fila ficou com {left:?}"));
+        }
+        for gone in ["mail-secrets.json", "mail-contacts.json", "mail-cache"] {
+            if base.join(gone).exists() {
+                return Err(format!("recuperação ({when}): {gone} ficou"));
+            }
+        }
+        let disk = std::fs::read_to_string(base.join("services.json")).unwrap_or_default();
+        if disk.contains(user) || disk.contains("argon2id") {
+            return Err(format!(
+                "recuperação ({when}): services.json guarda IMAP ou PIN"
+            ));
+        }
+        Ok(())
+    };
+    check("logo depois")?;
+    // A espera do envio termina depois da limpeza: não envia nem regrava.
+    std::thread::sleep(Duration::from_secs(7));
+    check("depois da espera do envio")?;
+    println!("SELFTEST ok   recuperação apaga a fila inteira e nada é regravado");
     Ok(())
 }
 

@@ -264,6 +264,25 @@ export function installDevMock() {
   const siteView = new Set<string>();
   const mailSetup = new Set<string>();
   const mailbox = mockMailbox();
+  // Geração (UIDVALIDITY) de cada pasta. `papeoMockRecreate("INBOX")` no
+  // console simula a pasta recriada no servidor: ações da lista antiga
+  // recebem o erro de geração, como o backend devolve.
+  const gens = new Map<string, number>();
+  const gen = (folder: unknown) => gens.get(String(folder)) ?? 1;
+  (window as unknown as { papeoMockRecreate: (f: string) => void }).papeoMockRecreate = (f) =>
+    gens.set(f, gen(f) + 1);
+  // Clique num aviso de e-mail novo: `papeoMockReveal(id, assunto, uid,
+  // geração)` emite o mesmo evento do backend (geração omitida: a atual da
+  // Caixa de Entrada).
+  (window as unknown as { papeoMockReveal: (id: string, query: string, uid: number, validity?: number | null) => void }).papeoMockReveal = (
+    id,
+    query,
+    uid,
+    validity,
+  ) => void emit("papeo://mail-reveal", { id, query, uid, validity: validity === undefined ? gen("INBOX") : validity });
+  const checkGen = (args: Record<string, unknown>) => {
+    if ((args.validity ?? null) !== gen(args.folder)) throw "papeo-stale:A pasta mudou no servidor; a lista foi atualizada.";
+  };
   const snap = (): Snapshot => {
     const mode = currentMode();
     const list = structuredClone(services).map((s) => ({
@@ -466,19 +485,23 @@ export function installDevMock() {
           (m) => !q || `${m.subject} ${m.from.name} ${m.preview}`.toLowerCase().includes(q),
         );
         const skip = Number(args.skip ?? 0);
-        return { messages: all.slice(skip, skip + 50), total: all.length };
+        if (skip > 0) checkGen(args);
+        return { messages: all.slice(skip, skip + 50), total: all.length, validity: gen(args.folder) };
       }
       case "mail_cached":
         return { folders: [], lists: [] };
       case "mail_open":
+        checkGen(args);
         return mailbox.open(String(args.folder), Number(args.uid));
       case "mail_set_flag":
+        checkGen(args);
         mailbox.flag(String(args.folder), args.uids as number[], String(args.flag), Boolean(args.on));
         return undefined;
       case "mail_move":
       case "mail_delete":
+        checkGen(args);
         mailbox.remove(String(args.folder), args.uids as number[]);
-        return [];
+        return { uids: [], validity: null };
       case "mail_mark_all_read":
         return undefined;
       // Leitor do Talk (spec 29): conversas de exemplo, sem servidor.
@@ -520,6 +543,7 @@ export function installDevMock() {
       case "talk_file":
         return "/Users/voce/Downloads/arquivo";
       case "mail_save_attachment":
+        checkGen(args);
         return "/Users/voce/Downloads/anexo.pdf";
       case "mail_contacts": {
         const q = String(args.query).trim().toLowerCase();
@@ -532,8 +556,10 @@ export function installDevMock() {
         return q ? known.filter((a) => a.name.toLowerCase().includes(q) || a.email.includes(q)) : [];
       }
       case "mail_save_attachments":
+        checkGen(args);
         return `/Users/voce/Downloads/${String(args.subject || "Anexos")}`;
       case "mail_preview_attachment":
+        checkGen(args);
         // Sem a janela nativa no navegador: finge que abriu.
         return true;
       case "mail_reveal_file":
@@ -552,6 +578,7 @@ export function installDevMock() {
       case "mail_discard_draft":
         return undefined;
       case "mail_open_draft":
+        checkGen(args);
         return {
           to: ["ana@exemplo.com"],
           cc: [],
@@ -595,6 +622,9 @@ export function installDevMock() {
         held.delete(holdId);
         return drafts.get(holdId) ?? null;
       }
+      case "mail_send_waiting":
+        // A lista desta janela já vem de `queueSend`; o mock não tem outras.
+        return [];
       case "mail_unsent":
         // `?naoenviado`: um e-mail que sobrou da sessão anterior.
         if (new URLSearchParams(location.search).has("naoenviado") && !unsentTaken) {

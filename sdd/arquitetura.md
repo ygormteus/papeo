@@ -252,14 +252,14 @@ Todos ficam na pasta de dados do app (`app_config_dir`/`app_data_dir`).
 | `services.json` | `store.rs` | `version` 2. Versão mais nova: recusa e preserva como `.json.corrompido`. Serviço inválido: descartado sozinho, com cópia do original. Ilegível: vai para `.corrompido` e entram os padrões. Sem permissão de gravação: a sessão grava em `services.sessao.json`. Campos só locais: `pending_removal`, `open`, `lock_pin` |
 | `organizer.json` | `organizer.rs` | `version` 1. Versão mais nova bloqueia a gravação. Inválido: renomeado para `.corrompido-<s>` e começa vazio |
 | `sessions/<session>/` | `sessions.rs` | Dados do site (Windows). No macOS, `WKWebsiteDataStore` pelo identificador da sessão |
-| `mail-secrets.json` | `secrets.rs` | Só macOS. Senha presa a host, porta e usuário, modo 0600. No Windows, Gerenciador de Credenciais. Também guarda a senha de app do Talk (spec 29): `host` = servidor, `port` 0, `user` = login |
-| `sync.json` | `sync.rs` | Token do Google, chave derivada e base da junção, modo 0600 |
+| `mail-secrets.json` | `secrets.rs` | Só macOS. Senha presa a host, porta e usuário, modo 0600. No Windows, Gerenciador de Credenciais. Também guarda a senha de app do Talk (spec 29): `host` = servidor, `port` 0, `user` = login. Ilegível: vai para `.corrompido` antes de gravar; existindo sem abrir, nada é gravado por cima. "Esqueci o PIN" apaga o arquivo e as cópias |
+| `sync.json` | `sync.rs` | Token do Google, chave derivada e base da junção, modo 0600. Inválido: `.corrompido` e padrões; existindo sem abrir: nada é gravado nesta sessão |
 | `webcrypto-master.key` | `webcrypto.rs` | macOS 15+, 16 bytes, 0600 |
 | Backup (`*.json` exportado) | `store.rs` | `kind: "papeo-backup"`, validação estrita, inclui o organizador visível, nunca o PIN nem as atualizações |
 | `app_cache_dir/anexos/` | `attachment.rs` | Temporários da visualização de anexos (sites e e-mail), apagados ao fechar e ao abrir |
 | `mail-contacts.json` | `address_book.rs` | Em `app_local_data_dir`. Endereços que cada conta do leitor usou (nome, endereço, contagens, última vez), por `id` do serviço. Ilegível: começa vazio. Sai junto com o IMAP da conta (`mail::forget`). Fora do backup e da sincronização |
-| `mail-cache/<id>.json` | `mail_cache.rs` | Em `app_local_data_dir`, modo 0600 (spec 27). `version` 1 e `account` (`usuário@servidor:porta`): de outra versão, de outra conta ou ilegível é ignorado e regravado. Pastas e as 50 mais novas (sem busca) de até 8 pastas usadas há pouco, para o leitor abrir na hora. Sai com `mail::forget`. Fora do backup e da sincronização |
-| `outbox/<id>.json` | `outbox.rs` | Em `app_local_data_dir`. E-mail em espera para desfazer (texto e anexos), modo 0600. Apagado quando o envio dá certo ou quando o e-mail volta ao editor (`mail_unsent_taken`); desfeito ou com falha fica até lá. Sobra de conta removida, sem o leitor ou com mais de 30 dias é apagada ao abrir. Nunca é enviado sozinho depois de reabrir. Fora do backup |
+| `mail-cache/<id>.json` | `mail_cache.rs` | Em `app_local_data_dir`, modo 0600 (spec 27). `version` 1 e `account` (`usuário@servidor:porta`): de outra versão, de outra conta ou ilegível é ignorado e regravado. Pastas e as 50 mais novas (sem busca) de até 8 pastas usadas há pouco, para o leitor abrir na hora; cada lista guarda a UIDVALIDITY (`validity`, opcional): a tela manda a geração da lista em cada ação por UID e, se a pasta mudou (ou a lista é de antes do campo), a lista daquela pasta sai do arquivo (`drop_list`) e a tela recarrega (spec 09, R15). Sai com `mail::forget`. Fora do backup e da sincronização |
+| `outbox/<id>.json` | `outbox.rs` | Em `app_local_data_dir`. E-mail em espera para desfazer (texto e anexos), modo 0600. Apagado quando o envio dá certo ou quando o e-mail volta ao editor (`mail_unsent_taken`); desfeito ou com falha fica até lá. Ao abrir, só sobra com mais de 30 dias ou de conteúdo inválido é apagada (nunca por conta nem por falha de leitura: a configuração pode ter vindo dos padrões). A de uma conta sai em `mail::forget` (conta removida, sem o IMAP, dados apagados); "Esqueci o PIN" apaga a pasta inteira (`outbox::forget_all`, inclusive órfãos e ilegíveis). Gravações da fila conferem, sob o lock da fila, que a entrada ainda está nela (`write_live`): nada volta depois de um `forget` (spec 16, R13). Nunca é enviado sozinho depois de reabrir. A espera (agendados) fica na memória do backend: `mail_send_waiting` e o evento `papeo://mail-outbox`. Fora do backup |
 
 **Regra de compatibilidade:** todo campo novo precisa de `serde(default)` e
 de um teste que leia o arquivo antigo. Um **valor novo de enum** (por
@@ -271,7 +271,7 @@ aceito e documentado nas notas da versão.
 
 ### 7.1 Comandos e ACL
 
-Os 118 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
+Os 119 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
 `generate_handler!` (`lib.rs`). As duas listas são mantidas à mão. Cada
 janela só chama o que sua capability libera:
 
@@ -298,11 +298,12 @@ certa, em `api.ts` e em `devMock.ts`.
 | `papeo://command` | ação pedida pelo menu, pela bandeja ou por uma notificação (ir para, buscar…) |
 | `papeo://download` | andamento de download |
 | `papeo://sync` | estado da sincronização |
-| `papeo://mail-reveal` | abrir um e-mail no leitor a partir de um aviso |
+| `papeo://mail-reveal` | abrir um e-mail no leitor a partir de um aviso (`uid` e `validity` da Caixa de Entrada em que o vigia o viu) |
 | `papeo://mail-send` | fim de um envio em espera: enviado, ou o erro com o e-mail de volta |
+| `papeo://mail-outbox` | a espera de envios da conta mudou (`{id}`): as janelas da conta releem `mail_send_waiting` |
 | `papeo://talk-login` | fim do Login Flow v2 do Talk (`{id, ok, error}`) |
 | `papeo://talk-reveal` | abrir uma conversa do Talk no leitor a partir de um aviso (`{id, token}`) |
-| `papeo://talk-rooms` | lista de conversas de cada consulta do vigia do Talk (`{id, rooms}`); a tela não consulta por conta própria |
+| `papeo://talk-rooms` | lista de conversas de cada consulta do vigia do Talk (`{id, rooms}`), só para a `ui` e o leitor separado da conta e só desbloqueado; a tela não consulta por conta própria |
 | `papeo://preview`, `papeo://attachment` | estado das janelas de prévia e anexo |
 
 ### 7.3 Protocolo com os sites (`notification_shim.js`)
@@ -383,7 +384,8 @@ nas contas separadas e esconde ou mostra as janelas delas no bloqueio;
 `on_screen` inclui as separadas; `in_main` é só a janela principal; o aviso
 da conversa aberta some com a janela principal em foco (`in_main`) ou a
 janela separada da conta em foco. Comandos `detach_service`,
-`attach_service`.
+`attach_service(id, configure)` (`configure`: a principal abre a
+configuração do e-mail por `papeo://command` `mail-setup:<id>`).
 
 ### 8.3 Notificação de mensagem
 
@@ -434,7 +436,13 @@ repetido e confere o nome no cabeçalho antes de enviar.
   `BODYSTRUCTURE`, cabeçalho de cada parte, texto e imagens do corpo; o
   anexo baixa a mensagem inteira quando pedido. Filtros (`UNSEEN`,
   `FLAGGED`, anexo) são buscas no servidor; mover e excluir devolvem os
-  UIDs do `[COPYUID]` para desfazer; o clique no aviso abre pelo UID
+  UIDs do `[COPYUID]` e a UIDVALIDITY do destino (`Moved {uids,
+  validity}`) para desfazer. Toda ação por UID (`mail_open`,
+  `mail_set_flag`, `mail_move`, `mail_delete`, `mail_save_attachment(s)`,
+  `mail_preview_attachment`, `mail_open_draft`, `mail_list` com `skip` > 0)
+  recebe `validity`, a geração da lista ou mensagem de onde veio; outra
+  geração devolve erro começado por `papeo-stale:` e nada é feito (spec 09,
+  R15). Rascunho guarda `replyValidity` e `replaces.validity`. O clique no aviso abre pelo UID
   guardado na memória. Ao abrir, mostra as pastas e as mais novas guardadas em
   `mail-cache/` e troca pelas do servidor quando ele responde (spec 27);
   a lista rola sem fim, pedindo `mail_list` a partir de quantas já estão
@@ -526,7 +534,7 @@ oculta).
 |---|---|
 | Site remoto chamando comandos do app | Capability `services` só com dois comandos; a conta é identificada pelo rótulo da webview, nunca pelo payload |
 | Página de terceiros dentro da conta (link, iframe) se passando pelo serviço | Notificação, "desconectado", microfone/câmera e resposta rápida exigem a página do próprio site (`same_site`) |
-| Alguém com acesso físico ao computador | Bloqueio (Touch ID/Windows Hello ou PIN com Argon2id e espera crescente); webviews escondidas e interface `inert`; proteção contra captura de tela opcional |
+| Alguém com acesso físico ao computador | Bloqueio (Touch ID/Windows Hello ou PIN com Argon2id e espera crescente); webviews escondidas e interface `inert`; proteção contra captura de tela opcional (também na mini janela). "Esqueci o PIN" só desbloqueia depois de sair das contas e encerrar IMAP/Talk com os dados locais deles (senhas, endereços, listas, fila); falha local mantém bloqueado ([spec 05](specs/05-bloqueio-e-privacidade.md), R11); login do Talk/Drive que termina bloqueado ou depois de uma recuperação começada não grava nada e revoga a credencial (`lock::wipes`, R15) |
 | Prévia indiscreta | `notification_preview`: tudo, só remetente ou nada |
 | Arquivo baixado malicioso | `safe_file_name` (separadores, bidi, nomes reservados do Windows), nunca sobrescreve, marca de arquivo baixado (quarentena no macOS, `Zone.Identifier` no Windows); visualização sem HTML/SVG |
 | E-mail com HTML hostil | ammonia com lista curta de tags, `cid:` vira `data:`, quadro sem scripts e com CSP, imagens de fora só com clique |
@@ -575,6 +583,9 @@ qualquer domínio: a tela de visitante (`#body-login`) marca
   frase em português exige mudar a chave no catálogo.
 - Script injetado: `notification_shim.js` (e os testes
   `tests/*-shim.test.mjs`).
+- Geração das ações do e-mail: parâmetro `validity` dos comandos `mail_*`
+  por UID e a marca `papeo-stale:` do erro (`papeo_core::mail::STALE_MARK`,
+  `api.isStaleMail`).
 
 ## 13. Decisões
 

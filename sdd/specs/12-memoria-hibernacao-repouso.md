@@ -25,6 +25,7 @@ sites podem ficar presos carregando.
   primeiro e as demais a cada 3 s.
 - **R6.** O botão Recarregar e ⌘R devem fechar e recriar a webview (com
   download em curso, só recarregar).
+- **R7.** O relatório de memória no Windows deve montar o mapa de processos filhos uma vez por relatório.
 
 ## Design
 
@@ -39,3 +40,4 @@ sites podem ficar presos carregando.
 | R1 | medição real (~1,1–2,4 GB por WhatsApp) | ok | não verificado |
 | R4 | — | não verificado (disparo real) | não verificado |
 | R5 | teste `detects_sleep_by_wall_clock_gap`; logs de um repouso real | parcial | não verificado |
+| R7 | `memory::children_of` | — | não verificado (só CI) |

@@ -83,6 +83,9 @@ pub struct SyncRuntime {
     /// `meta.json` já lido (id, data na nuvem): não baixa de novo a cada rodada.
     meta: Mutex<Option<(String, String, SyncMeta)>>,
     stored: Mutex<Stored>,
+    /// `false`: `sync.json` existe e não abriu; nada grava por cima nesta
+    /// sessão (reabrir lê o original de novo).
+    writable: bool,
     access: Mutex<Option<(String, Instant)>>,
     running: AtomicBool,
     dirty_at: Mutex<Option<Instant>>,
@@ -96,11 +99,26 @@ fn now_secs() -> u64 {
     crate::state::now_secs()
 }
 
-fn read_stored(path: &PathBuf) -> Stored {
-    let mut stored: Stored = std::fs::read(path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
+/// Lê `sync.json`. Devolve também se dá para gravar por cima: sem arquivo
+/// ou com conteúdo inválido (o original vai para `.corrompido`), sim; com o
+/// arquivo existindo e sem abrir (preso, sem permissão), não, senão a
+/// identidade do dispositivo e a conexão seriam trocadas pelos padrões.
+fn read_stored(path: &PathBuf) -> (Stored, bool) {
+    let (mut stored, writable): (Stored, bool) = match std::fs::read(path) {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(stored) => (stored, true),
+            Err(_) => {
+                eprintln!("papeo: sync.json inválido; guardado como .corrompido");
+                let kept = path.with_extension("json.corrompido");
+                (Stored::default(), std::fs::rename(path, kept).is_ok())
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Stored::default(), true),
+        Err(e) => {
+            eprintln!("papeo: não foi possível ler sync.json ({e}); sem gravar nesta sessão");
+            (Stored::default(), false)
+        }
+    };
     if !core::is_device_id(&stored.device_id) {
         stored.device_id = core::new_device_id();
     }
@@ -111,7 +129,7 @@ fn read_stored(path: &PathBuf) -> Stored {
             .unwrap_or_else(|| "Computador".into());
     }
     stored.base = std::mem::take(&mut stored.base).sanitized(crate::organizer::now_ms());
-    stored
+    (stored, writable)
 }
 
 fn write_stored(path: &std::path::Path, stored: &Stored) -> Result<(), String> {
@@ -123,14 +141,17 @@ fn write_stored(path: &std::path::Path, stored: &Stored) -> Result<(), String> {
 /// perfil do Windows).
 pub fn init(app: &AppHandle, dir: PathBuf) {
     let path = dir.join("sync.json");
-    let stored = read_stored(&path);
-    let _ = write_stored(&path, &stored);
+    let (stored, writable) = read_stored(&path);
+    if writable {
+        let _ = write_stored(&path, &stored);
+    }
     app.manage(SyncRuntime {
         path,
         gate: tauri::async_runtime::Mutex::new(()),
         cache: Mutex::new(HashMap::new()),
         meta: Mutex::new(None),
         stored: Mutex::new(stored),
+        writable,
         access: Mutex::new(None),
         running: AtomicBool::new(false),
         dirty_at: Mutex::new(None),
@@ -151,6 +172,12 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 fn save(app: &AppHandle) -> Result<(), String> {
     let rt = rt(app);
+    if !rt.writable {
+        return Err(tr(
+            "Não deu para ler os dados da sincronização neste computador; reabra o Papeo.",
+        )
+        .into());
+    }
     let stored = lock(&rt.stored).clone();
     write_stored(&rt.path, &stored)
 }
@@ -624,6 +651,7 @@ pub async fn sync_status(app: AppHandle) -> SyncStatus {
 #[tauri::command]
 pub async fn sync_connect(app: AppHandle) -> Result<SyncStatus, String> {
     ensure_unlocked(&app)?;
+    let wipes = crate::lock::wipes();
     let opener = app.clone();
     let code = tauri::async_runtime::spawn_blocking(move || {
         drive::login(|url| {
@@ -645,6 +673,19 @@ pub async fn sync_connect(app: AppHandle) -> Result<SyncStatus, String> {
     }
     let rt = rt(&app);
     let _gate = rt.gate.lock().await;
+    // O login no navegador pode levar minutos: bloqueado ou com "Esqueci o
+    // PIN" desde o começo, o acesso não é guardado (a recuperação desligou
+    // a sincronização e não pode ser desfeita) e é revogado no Google.
+    if app.state::<AppState>().lock().locked || crate::lock::wipes() != wipes {
+        let token = tokens
+            .refresh_token
+            .as_deref()
+            .unwrap_or(&tokens.access_token);
+        drive::revoke(token).await;
+        return Err(
+            tr("O Papeo foi bloqueado durante o login. Desbloqueie e conecte de novo.").into(),
+        );
+    }
     forget_downloads(&rt);
     let refresh = tokens
         .refresh_token

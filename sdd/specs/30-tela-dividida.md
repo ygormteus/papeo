@@ -42,6 +42,10 @@ WhatsApp e e-mail) precisa alternar na barra lateral a cada mensagem.
   em nenhuma delas, sem hibernar, e o alarme de "não responde" vale para
   as duas.
 - **R7.** Sem divisão, nada muda (nenhum custo de memória ou consulta).
+- **R8.** Conta à vista fora do modo atual (a outra metade da tela
+  dividida ou uma janela separada) continua na barra lateral, como a
+  aberta; os vizinhos de "Mover para cima/baixo" seguem a mesma lista.
+  O fim do arraste do divisor não troca o estado por um mais antigo.
 
 ## Design
 
@@ -83,5 +87,6 @@ WhatsApp e e-mail) precisa alternar na barra lateral a cada mensagem.
 |---|---|---|---|
 | R2 | teste `split_panes_divide_the_area` | não verificado (app) | — |
 | R1, R3–R6 | não verificado no app (0.17.0: o menu só aparecia em conta diferente da aberta; 0.17.1 acrescenta arrastar e o botão da barra) | — | — |
+| R8 | `api.inSidebar` (`Sidebar.svelte`, `App.menuItems`); `dragDivider` com `fresher`; navegador comum (mock) — ver handoff | não verificado (app) | — |
 | R1 (arrastar) | navegador comum (mock, Playwright): áreas aparecem, o lado sob o cursor acende, soltar divide; reordenar, clique e Esc seguem funcionando | não verificado (app) | — |
 | Concorrência, R7 | revisão crítica independente: sem deadlock nem estado inconsistente; corrigidos o aviso de foco tratado como sinal de vida (agora só muda o foco), a metade de trás em branco ao tirar o IMAP, o leitor recarregando ao dividir/fechar, "apagar dados" na metade em foco e o arraste com moldura | — | — |

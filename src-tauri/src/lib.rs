@@ -352,20 +352,22 @@ fn spawn_maintenance(app: AppHandle) {
             }
             // Fora do lock: `is_visible` espera a thread principal.
             // Minimizada conta como escondida (no Windows ela segue "visível").
-            let visible = app.get_window(MAIN_WINDOW).is_none_or(|w| {
+            let shown = |w: tauri::Window| {
                 w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false)
-            });
+            };
+            let visible = app.get_window(MAIN_WINDOW).is_none_or(shown);
+            // Uma janela separada à vista também é o Papeo à vista (spec 05).
+            let any_visible = visible || detach::windows(&app).into_iter().any(shown);
             let lock_due = {
                 let inner = state.lock();
-                let lock = inner.config.settings.lock;
-                lock.enabled
-                    && !inner.locked
-                    && match lock.after_minutes {
-                        0 => !visible,
-                        n => inner
-                            .unfocused_since
-                            .is_some_and(|t| t.elapsed() >= Duration::from_secs(u64::from(n) * 60)),
-                    }
+                // Em uso numa janela separada: nunca está parado.
+                lock::auto_lock_due(
+                    inner.config.settings.lock,
+                    inner.locked,
+                    inner.detached_focus.is_some(),
+                    any_visible,
+                    inner.unfocused_since,
+                )
             };
             if lock_due {
                 lock::lock_app(&app);
@@ -522,7 +524,9 @@ pub fn run() {
                 webviews::restore_open(handle);
                 lock::check_availability(handle);
                 // Anexos visualizados numa sessão anterior (pasta temporária).
-                attachment::clear_temp(handle);
+                if let Err(err) = attachment::clear_temp(handle) {
+                    eprintln!("papeo: sobras de anexos ficaram no disco: {err}");
+                }
                 // Termina de apagar sessões de serviços removidos (nada está aberto ainda).
                 let cleanup = handle.clone();
                 tauri::async_runtime::spawn(async move {
@@ -594,6 +598,7 @@ pub fn run() {
             commands::mail_open_draft,
             commands::mail_send_later,
             commands::mail_send_cancel,
+            commands::mail_send_waiting,
             commands::mail_unsent,
             commands::mail_unsent_taken,
             commands::dismiss_silence_summary,

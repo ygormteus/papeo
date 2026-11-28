@@ -17,6 +17,7 @@
   import ServiceAvatar from "./ServiceAvatar.svelte";
   import {
     MODE_LABEL,
+    inSidebar,
     isMac,
     isMuted,
     modKey,
@@ -73,8 +74,9 @@
 
   const MODE_ICON = { work: Briefcase, personal: Sofa, all: Layers };
   const modes = $derived(usesModes(snap));
-  // Só as contas do modo atual (e a aberta, se veio da busca).
-  const shown = $derived(snap.services.filter((s) => s.inMode || s.id === snap.active));
+  // Só as contas do modo atual (e as à vista: a aberta, se veio da busca,
+  // a outra metade da tela dividida e as em janela separada).
+  const shown = $derived(snap.services.filter((s) => inSidebar(snap, s)));
   const hiddenCount = $derived(snap.services.length - shown.length);
   /** Número do atalho ({modKey}1–9): só as contas do modo, como no menu. */
   const numberOf = $derived(

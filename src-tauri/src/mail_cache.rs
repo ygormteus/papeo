@@ -1,6 +1,7 @@
 //! Lista do leitor guardada no disco (spec 27): um arquivo por conta em
 //! `mail-cache/<id>.json`, só do usuário (0600), fora do backup. Lock
-//! próprio, nunca junto do `AppState` nem de uma conexão de leitura.
+//! próprio, nunca junto de uma conexão de leitura; com ele seguro, o do
+//! `AppState` pode ser pego por um instante (`has_mail`), nunca o contrário.
 
 use papeo_core::mail::MailAccount;
 use papeo_core::mail_cache::MailCache;
@@ -37,12 +38,25 @@ fn path(app: &AppHandle, id: &str) -> Option<PathBuf> {
     ok.then(|| app.state::<MailCaches>().dir.join(format!("{id}.json")))
 }
 
+/// A conta ainda usa o IMAP (o lock do estado só por um instante).
+pub fn has_mail(app: &AppHandle, id: &str) -> bool {
+    app.state::<crate::state::AppState>()
+        .lock()
+        .service(id)
+        .is_ok_and(|s| s.mail.is_some())
+}
+
 fn update(app: &AppHandle, id: &str, account: &MailAccount, f: impl FnOnce(&mut MailCache)) {
     let Some(path) = path(app, id) else {
         return;
     };
     let caches = app.state::<MailCaches>();
     let _lock = caches.lock.lock().unwrap_or_else(|e| e.into_inner());
+    // Conferido sob o lock do arquivo: um `forget` que veio antes desta
+    // gravação (conta saiu do IMAP no meio da leitura) não é desfeito.
+    if !has_mail(app, id) {
+        return;
+    }
     let old = std::fs::read(&path).ok();
     let mut cache = MailCache::read(old.as_deref(), &owner(account));
     f(&mut cache);
@@ -66,6 +80,20 @@ pub fn put_list(app: &AppHandle, id: &str, account: &MailAccount, folder: &str, 
     update(app, id, account, |c| c.set_list(folder, page));
 }
 
+/// A lista guardada de `folder` deixou de valer (a pasta mudou no
+/// servidor): sai do disco. Sem a conta configurada, nada a fazer.
+pub fn drop_list(app: &AppHandle, id: &str, folder: &str) {
+    let account = app
+        .state::<crate::state::AppState>()
+        .lock()
+        .service(id)
+        .ok()
+        .and_then(|s| s.mail.clone());
+    if let Some(account) = account {
+        update(app, id, &account, |c| c.drop_list(folder));
+    }
+}
+
 /// O guardado da conta (vazio se não há ou é de outra).
 pub fn get(app: &AppHandle, id: &str, account: &MailAccount) -> MailCache {
     let caches = app.state::<MailCaches>();
@@ -74,11 +102,27 @@ pub fn get(app: &AppHandle, id: &str, account: &MailAccount) -> MailCache {
     MailCache::read(bytes.as_deref(), &owner(account))
 }
 
-/// Conta removida ou sem o IMAP: o arquivo sai.
-pub fn forget(app: &AppHandle, id: &str) {
-    if let Some(path) = path(app, id) {
-        let caches = app.state::<MailCaches>();
-        let _lock = caches.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = std::fs::remove_file(path);
+/// Conta removida ou sem o IMAP: o arquivo sai. `Err`: ficou no disco.
+pub fn forget(app: &AppHandle, id: &str) -> Result<(), String> {
+    let Some(path) = path(app, id) else {
+        return Ok(());
+    };
+    let caches = app.state::<MailCaches>();
+    let _lock = caches.lock.lock().unwrap_or_else(|e| e.into_inner());
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
+/// "Esqueci o PIN": a pasta inteira (todas as contas) sai.
+pub fn forget_all(app: &AppHandle) -> Result<(), String> {
+    let Some(caches) = app.try_state::<MailCaches>() else {
+        return Ok(());
+    };
+    let _lock = caches.lock.lock().unwrap_or_else(|e| e.into_inner());
+    match std::fs::remove_dir_all(&caches.dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
     }
 }

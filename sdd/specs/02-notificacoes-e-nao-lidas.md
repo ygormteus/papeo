@@ -46,6 +46,9 @@ dizem quantas mensagens faltam ler.
   contador deve pulsar duas vezes (~2,4 s), nas duas larguras da barra; sem
   movimento se o sistema pedir menos animação. Só usa o número que o
   Papeo já recebe (nenhuma consulta a mais).
+- **R13.** No Início, a conta no leitor do Papeo (IMAP, Talk) sem o site
+  carregado não aparece como hibernada e mostra o número de não lidas,
+  como a barra lateral; conta hibernada com avisos por IMAP também mostra.
 
 ## Design
 
@@ -67,3 +70,4 @@ dizem quantas mensagens faltam ler.
 | R8 | uso real | ok | não verificado |
 | R10 | `parse_unread`; shim do WhatsApp e do e-mail | ok | — |
 | R12 | `pnpm check`; `Sidebar.svelte` (`badge`, `fresh`) | não verificado (app) | não verificado |
+| R13 | `Home.svelte` (`asleep`); navegador comum (mock) — ver handoff | não verificado (app) | — |

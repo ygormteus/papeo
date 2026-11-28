@@ -55,6 +55,9 @@ digitada à mão.
   encaminhamento, o Papeo deve pôr a assinatura, depois de uma linha
   `-- `, entre o espaço do texto e a mensagem citada. A pessoa pode
   apagá-la antes de enviar.
+- **R11.** Ao abrir, a fila deve apagar só sobras com mais de 30 dias ou de conteúdo inválido, nunca por conta (a configuração pode ter vindo dos padrões de recuperação) nem por falha de leitura; as de uma conta saem quando ela sai do IMAP (`outbox::forget`).
+- **R13.** Tirar envios da fila (conta removida, dados apagados, "Esqueci o PIN") deve valer também para o que está em voo: o agendamento que grava depois do `forget` não cria arquivo, o envio que sai da espera depois não vai ao SMTP, e o que já estava no SMTP não regrava a marca nem o erro nem devolve o e-mail ao editor. "Esqueci o PIN" apaga a pasta da fila inteira, inclusive arquivos de contas que já não existem, ilegíveis ou pela metade.
+- **R12.** A espera é do backend (`mail_send_waiting`, evento `papeo://mail-outbox`): o "Desfazer" aparece em qualquer janela da conta e some quando outra desfaz ou o envio sai.
 
 ## Perguntas
 
@@ -132,3 +135,6 @@ devolvido duas vezes numa corrida), corrigido com o conjunto `inEditor`.
 | R8 | testes `file_round_trip_keeps_the_draft` (0600), `prune_drops_old_orphan_and_broken_files`, `ids_are_hex_only` | não verificado | não verificado (sem 0600) |
 | R9 | teste `signature_is_cleaned_and_optional`; `SignatureDialog.svelte` (leitor e Configurações → E-mail → Assinaturas); mock | não verificado | — |
 | R10 | `MailReader.svelte` (nova, resposta, encaminhar) | não verificado | — |
+| R11 | testes `prune_drops_old_orphan_and_broken_files` | ok (teste) | — |
+| R12 | `outbox::waiting`, `outbox.svelte.ts` | não verificado no app | — |
+| R13 | testes `forget_all_clears_everything_and_late_writes_are_dropped`, `forget_one_account_keeps_the_others`; autoteste `recovery_case` (envio na espera durante a recuperação) | ok (teste, autoteste) | não verificado |

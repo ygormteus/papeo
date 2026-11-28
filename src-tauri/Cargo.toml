@@ -32,12 +32,15 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 papeo-core = { path = "../crates/papeo-core" }
 # Sincronização pelo Google Drive (o mesmo reqwest do atualizador).
-reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "query", "system-proxy"] }
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "query", "system-proxy", "stream"] }
 sha2 = "0.10"
 getrandom = "0.3"
 base64 = "0.21"
 # Corpo do envio de arquivo do Talk sem cópia a cada nova tentativa (já vem com o reqwest).
 bytes = "1"
+# Envio de arquivo do Talk lido do disco aos pedaços (já vêm com o reqwest/Tauri).
+tokio = { version = "1", default-features = false, features = ["fs", "io-util"] }
+futures-util = { version = "0.3", default-features = false }
 url = "2"
 # Avisos de e-mail por IMAP (o mesmo TLS do sistema que o reqwest usa).
 native-tls = "0.2"

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mail-send-waiting"
+description = "Enables the mail_send_waiting command without any pre-configured scope."
+commands.allow = ["mail_send_waiting"]
+
+[[permission]]
+identifier = "deny-mail-send-waiting"
+description = "Denies the mail_send_waiting command without any pre-configured scope."
+commands.deny = ["mail_send_waiting"]

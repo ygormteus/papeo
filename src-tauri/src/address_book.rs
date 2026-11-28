@@ -21,8 +21,12 @@ pub struct MailContacts {
 struct Inner {
     book: Option<AddressBook>,
     dirty: bool,
-    /// Contas lendo os enviados antigos agora.
+    /// Contas lendo os enviados antigos agora. `forget` tira a conta daqui:
+    /// uma leitura que termine depois não marca nada.
     backfilling: Vec<String>,
+    /// Quantos `forget` já passaram: quem conferiu a conta fora deste lock
+    /// (`note`) descarta o que leu se algum passou no meio.
+    forgets: u64,
 }
 
 pub fn init(app: &AppHandle, path: PathBuf) {
@@ -46,7 +50,13 @@ fn now() -> i64 {
 }
 
 fn with_book<T>(app: &AppHandle, f: impl FnOnce(&mut AddressBook, &mut Inner) -> T) -> T {
-    let contacts = app.state::<MailContacts>();
+    with_book_in(&app.state::<MailContacts>(), f)
+}
+
+fn with_book_in<T>(
+    contacts: &MailContacts,
+    f: impl FnOnce(&mut AddressBook, &mut Inner) -> T,
+) -> T {
     let mut inner = contacts.inner.lock().unwrap_or_else(|e| e.into_inner());
     let mut book = inner.book.take().unwrap_or_else(|| {
         std::fs::read(&contacts.path)
@@ -61,6 +71,13 @@ fn with_book<T>(app: &AppHandle, f: impl FnOnce(&mut AddressBook, &mut Inner) ->
 
 /// Grava, se algo mudou desde a última vez.
 pub fn save(app: &AppHandle) {
+    if let Err(err) = save_checked(app) {
+        eprintln!("papeo: não deu para gravar os contatos do e-mail: {err}");
+    }
+}
+
+/// Como `save`, devolvendo a falha (a mudança volta a ficar pendente).
+fn save_checked(app: &AppHandle) -> Result<(), String> {
     let contacts = app.state::<MailContacts>();
     let _saving = contacts.saving.lock().unwrap_or_else(|e| e.into_inner());
     let body = with_book(app, |book, inner| {
@@ -70,11 +87,17 @@ pub fn save(app: &AppHandle) {
         inner.dirty = false;
         serde_json::to_vec(book).ok()
     });
-    if let Some(body) = body {
-        if let Err(err) = papeo_core::write_atomic(&contacts.path, &body) {
-            eprintln!("papeo: não deu para gravar os contatos do e-mail: {err}");
-        }
-    }
+    let Some(body) = body else {
+        return Ok(());
+    };
+    papeo_core::write_atomic(&contacts.path, &body).inspect_err(|_| {
+        // Tenta de novo na próxima gravação.
+        contacts
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .dirty = true;
+    })
 }
 
 /// Registra endereços vistos na conta `id` (`own`: o endereço da conta).
@@ -84,8 +107,35 @@ pub fn note<'a>(
     own: &str,
     seen: impl IntoIterator<Item = (&'a Addr, Seen)>,
 ) {
+    // Uma leitura que terminou depois de a conta sair do IMAP (removida,
+    // dados apagados, "Esqueci o PIN") não grava os endereços de volta. A
+    // conta é conferida sem o lock daqui (nunca junto do `AppState`); um
+    // `forget` entre a conferência e a anotação a descarta (quem chama
+    // `forget` já tirou a conta da configuração antes).
+    let has_mail = || crate::mail_cache::has_mail(app, id);
+    note_in(&app.state::<MailContacts>(), has_mail, id, own, seen);
+}
+
+fn note_in<'a>(
+    contacts: &MailContacts,
+    has_mail: impl FnOnce() -> bool,
+    id: &str,
+    own: &str,
+    seen: impl IntoIterator<Item = (&'a Addr, Seen)>,
+) {
+    let forgets = contacts
+        .inner
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .forgets;
+    if !has_mail() {
+        return;
+    }
     let when = now();
-    with_book(app, |book, inner| {
+    with_book_in(contacts, |book, inner| {
+        if inner.forgets != forgets {
+            return;
+        }
         let account = book.accounts.entry(id.to_owned()).or_default();
         for (addr, how) in seen {
             if account.note(addr, how, when, own) {
@@ -112,21 +162,136 @@ pub fn search(app: &AppHandle, id: &str, query: &str) -> (Vec<Addr>, bool) {
 
 /// Fim da leitura dos enviados antigos (`ok`: não precisa repetir).
 pub fn backfilled(app: &AppHandle, id: &str, ok: bool) {
-    with_book(app, |book, inner| {
+    backfilled_in(&app.state::<MailContacts>(), id, ok);
+}
+
+fn backfilled_in(contacts: &MailContacts, id: &str, ok: bool) {
+    with_book_in(contacts, |book, inner| {
+        // Fora da lista: um `forget` passou durante a leitura.
+        let live = inner.backfilling.iter().any(|b| b == id);
         inner.backfilling.retain(|b| b != id);
-        if ok {
+        if ok && live {
             book.accounts.entry(id.to_owned()).or_default().backfilled = true;
             inner.dirty = true;
         }
     });
 }
 
-/// Conta removida: os endereços dela saem.
-pub fn forget(app: &AppHandle, id: &str) {
-    with_book(app, |book, inner| {
+/// Conta removida: os endereços dela saem. `Err`: não deu para gravar.
+pub fn forget(app: &AppHandle, id: &str) -> Result<(), String> {
+    forget_memory(&app.state::<MailContacts>(), id);
+    save_checked(app)
+}
+
+fn forget_memory(contacts: &MailContacts, id: &str) {
+    with_book_in(contacts, |book, inner| {
+        inner.forgets += 1;
+        inner.backfilling.retain(|b| b != id);
         if book.accounts.remove(id).is_some() {
             inner.dirty = true;
         }
     });
-    save(app);
+}
+
+/// "Esqueci o PIN": apaga o arquivo e a cópia na memória de todas as contas.
+pub fn forget_all(app: &AppHandle) -> Result<(), String> {
+    let Some(contacts) = app.try_state::<MailContacts>() else {
+        return Ok(());
+    };
+    let _saving = contacts.saving.lock().unwrap_or_else(|e| e.into_inner());
+    {
+        let mut inner = contacts.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.book = Some(AddressBook::default());
+        inner.dirty = false;
+        inner.forgets += 1;
+        inner.backfilling.clear();
+    }
+    match std::fs::remove_file(&contacts.path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn contacts() -> MailContacts {
+        MailContacts {
+            // Nunca lido nem gravado nos testes (só a memória).
+            path: std::env::temp_dir().join(format!(
+                "papeo-contacts-{}/nao-existe.json",
+                papeo_core::new_item_id()
+            )),
+            inner: Mutex::new(Inner::default()),
+            saving: Mutex::new(()),
+        }
+    }
+
+    fn addr(email: &str) -> Addr {
+        Addr {
+            name: String::new(),
+            email: email.into(),
+        }
+    }
+
+    /// Leitura conferiu a conta e, antes de anotar, a conta foi esquecida:
+    /// nada volta à memória (nem ao disco pelo timer).
+    #[test]
+    fn forget_between_check_and_note_drops_the_addresses() {
+        let c = contacts();
+        let a = addr("ana@exemplo.test");
+        note_in(
+            &c,
+            || {
+                forget_memory(&c, "svc-a");
+                true
+            },
+            "svc-a",
+            "eu@exemplo.test",
+            [(&a, Seen::Received)],
+        );
+        let inner = c.inner.lock().unwrap();
+        assert!(inner.book.as_ref().is_none_or(|b| b.accounts.is_empty()));
+        assert!(!inner.dirty);
+        drop(inner);
+
+        // Sem `forget` no meio: anota.
+        note_in(
+            &c,
+            || true,
+            "svc-a",
+            "eu@exemplo.test",
+            [(&a, Seen::Received)],
+        );
+        let inner = c.inner.lock().unwrap();
+        assert!(inner
+            .book
+            .as_ref()
+            .is_some_and(|b| b.accounts.contains_key("svc-a")));
+        assert!(inner.dirty);
+    }
+
+    /// Leitura dos enviados antigos que termina depois do `forget` não
+    /// recria a conta.
+    #[test]
+    fn backfill_finished_after_forget_marks_nothing() {
+        let c = contacts();
+        c.inner.lock().unwrap().backfilling.push("svc-a".into());
+        forget_memory(&c, "svc-a");
+        c.inner.lock().unwrap().dirty = false;
+        backfilled_in(&c, "svc-a", true);
+        let inner = c.inner.lock().unwrap();
+        assert!(inner.book.as_ref().is_none_or(|b| b.accounts.is_empty()));
+        assert!(!inner.dirty);
+        drop(inner);
+
+        c.inner.lock().unwrap().backfilling.push("svc-a".into());
+        backfilled_in(&c, "svc-a", true);
+        let inner = c.inner.lock().unwrap();
+        assert!(inner
+            .book
+            .as_ref()
+            .is_some_and(|b| b.accounts["svc-a"].backfilled));
+    }
 }

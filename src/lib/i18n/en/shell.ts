@@ -44,7 +44,7 @@ const en: Record<string, string> = {
   "Aguardando o sistema…": "Waiting for the system…",
   "Esqueci o PIN": "Forgot PIN",
   "Desbloquear sem o PIN?": "Unlock without the PIN?",
-  "Para proteger suas conversas, o Papeo sai de todas as contas, apaga as tarefas e anotações deste computador e desliga a sincronização. Depois, entre em cada serviço de novo. Notificações já mostradas e arquivos baixados continuam no computador. Isso não pode ser desfeito.": "To protect your chats, Papeo signs out of all accounts, deletes the tasks and notes on this computer and turns off sync. Afterwards, sign in to each service again. Notifications already shown and downloaded files stay on the computer. This can't be undone.",
+  "Para proteger suas conversas, o Papeo sai de todas as contas (inclusive do e-mail por IMAP e do Talk, sem enviar os e-mails ainda na espera), apaga as tarefas e anotações deste computador e desliga a sincronização. Depois, entre em cada serviço de novo. Notificações já mostradas e arquivos baixados continuam no computador. Isso não pode ser desfeito.": "To protect your chats, Papeo signs out of all accounts (including IMAP email and Talk, without sending emails still waiting to go out), deletes the tasks and notes on this computer and turns off sync. Afterwards, sign in to each service again. Notifications already shown and downloaded files stay on the computer. This can't be undone.",
   "Sair de tudo e desbloquear": "Sign out of everything and unlock",
   "Criar PIN do Papeo": "Create Papeo PIN",
   "Trocar PIN": "Change PIN",

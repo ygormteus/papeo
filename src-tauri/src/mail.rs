@@ -283,11 +283,30 @@ pub fn kick(app: &AppHandle) {
     }
 }
 
-/// Esquece o IMAP de uma conta (removida ou com os dados apagados).
-pub fn forget(app: &AppHandle, id: &str) {
-    secrets::delete(app, id);
-    crate::address_book::forget(app, id);
-    crate::mail_cache::forget(app, id);
+/// Esquece o IMAP de uma conta (removida ou com os dados apagados): senha,
+/// conexão do leitor e tokens, endereços, lista guardada e e-mails na
+/// espera ou guardados para voltar ao editor. Tenta tudo e devolve a
+/// primeira falha (algo daquela conta ficou no disco).
+pub fn forget(app: &AppHandle, id: &str) -> Result<(), String> {
+    crate::mailbox::forget(app, id);
+    let results = [
+        crate::outbox::forget(app, id),
+        secrets::delete(app, id),
+        crate::address_book::forget(app, id),
+        crate::mail_cache::forget(app, id),
+    ];
+    results
+        .into_iter()
+        .collect::<Result<Vec<()>, String>>()
+        .map(|_| ())
+}
+
+/// Esquece o IMAP de uma conta sem quem chama poder fazer nada com a falha
+/// (só registra).
+pub fn forget_logged(app: &AppHandle, id: &str) {
+    if let Err(err) = forget(app, id) {
+        eprintln!("papeo: dados do e-mail de {id} ficaram no disco: {err}");
+    }
 }
 
 /// Grava a situação, se este vigia ainda é o dono do registro. Publica se
@@ -446,6 +465,12 @@ pub(crate) fn describe(err: &ImapError) -> String {
         ImapError::Rejected(text) | ImapError::Protocol(text) => {
             trf("O servidor respondeu: {texto}", &[("texto", &text)])
         }
+        // Marca + texto: a tela reconhece, invalida e recarrega a lista.
+        ImapError::Stale => format!(
+            "{}{}",
+            papeo_core::mail::STALE_MARK,
+            tr("A pasta mudou no servidor; a lista foi atualizada.")
+        ),
     }
 }
 
@@ -583,7 +608,7 @@ impl core::Sink for AppSink<'_> {
             };
             // Clique: no leitor, abre esta mensagem (pelo UID guardado);
             // no site, busca o assunto.
-            remember_notified(self.id, &subject, mail.uid);
+            remember_notified(self.id, &subject, mail.uid, mail.validity);
             let _ =
                 crate::notify::deliver(self.app, self.id, &from, &subject, Some(&subject), false);
         }
@@ -599,8 +624,16 @@ impl core::Sink for AppSink<'_> {
 }
 
 /// Avisos recentes de e-mail novo (conta, assunto como a busca recebe,
-/// UID na Caixa de Entrada): o clique abre a mensagem certa no leitor.
-type Notified = (String, String, u32, Instant);
+/// UID na Caixa de Entrada e a geração dela): o clique abre a mensagem
+/// certa no leitor, só se a lista estiver na mesma geração.
+type Notified = (String, String, Notice, Instant);
+
+/// UID avisado e a UIDVALIDITY da caixa quando o vigia o viu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Notice {
+    pub uid: u32,
+    pub validity: Option<u32>,
+}
 static NOTIFIED: std::sync::Mutex<Vec<Notified>> = std::sync::Mutex::new(Vec::new());
 const NOTIFIED_MAX: usize = 100;
 /// Aviso mais velho que isto não abre pelo UID (o clique procura o assunto).
@@ -612,17 +645,22 @@ fn notified_key(subject: &str) -> String {
     papeo_core::clip(&clean, 100).to_string()
 }
 
-fn remember_notified(id: &str, subject: &str, uid: u32) {
+fn remember_notified(id: &str, subject: &str, uid: u32, validity: Option<u32>) {
     let mut list = NOTIFIED.lock().unwrap_or_else(|e| e.into_inner());
     list.retain(|n| n.3.elapsed() < NOTIFIED_TTL);
-    list.push((id.to_owned(), notified_key(subject), uid, Instant::now()));
+    list.push((
+        id.to_owned(),
+        notified_key(subject),
+        Notice { uid, validity },
+        Instant::now(),
+    ));
     let extra = list.len().saturating_sub(NOTIFIED_MAX);
     list.drain(..extra);
 }
 
 /// UID do aviso recente da conta com este assunto; usado uma vez só (um
 /// clique depois, numa lista de recentes com o mesmo assunto, procura).
-pub fn notified_uid(id: &str, subject: &str) -> Option<u32> {
+pub fn notified_uid(id: &str, subject: &str) -> Option<Notice> {
     let key = notified_key(subject);
     let mut list = NOTIFIED.lock().unwrap_or_else(|e| e.into_inner());
     list.retain(|n| n.3.elapsed() < NOTIFIED_TTL);
@@ -630,8 +668,10 @@ pub fn notified_uid(id: &str, subject: &str) -> Option<u32> {
     Some(list.remove(at).2)
 }
 
-/// Token de acesso da Microsoft e quando vence.
-pub(crate) type Access = Option<(String, Instant)>;
+/// Token de acesso da Microsoft e quando vence, pelo relógio monotônico e
+/// pelo de parede: o monotônico para durante o repouso (macOS), então um
+/// token vencido enquanto o computador dormia ainda pareceria válido.
+pub(crate) type Access = Option<(String, Instant, std::time::SystemTime)>;
 
 /// Token de acesso válido (renovando se preciso). O token de renovação
 /// novo vai para o cofre só se o guardado ainda é o que este vigia usou.
@@ -644,8 +684,8 @@ pub(crate) fn microsoft_token(
     scope: crate::microsoft::Scope,
 ) -> Result<String, ImapError> {
     use crate::microsoft::TokenError;
-    if let Some((token, until)) = access.as_ref() {
-        if Instant::now() < *until {
+    if let Some((token, until, wall)) = access.as_ref() {
+        if Instant::now() < *until && std::time::SystemTime::now() < *wall {
             return Ok(token.clone());
         }
     }
@@ -685,8 +725,13 @@ pub(crate) fn microsoft_token(
     }
     // Margem de 5 min antes do vencimento informado (em geral 1 h).
     let life = Duration::from_secs(tokens.expires_in.clamp(60, 24 * 3600));
-    let until = Instant::now() + life.saturating_sub(Duration::from_secs(300));
-    *access = Some((tokens.access_token.clone(), until));
+    let margin = life.saturating_sub(Duration::from_secs(300));
+    let until = Instant::now() + margin;
+    *access = Some((
+        tokens.access_token.clone(),
+        until,
+        std::time::SystemTime::now() + margin,
+    ));
     Ok(tokens.access_token)
 }
 

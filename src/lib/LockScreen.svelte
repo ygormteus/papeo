@@ -99,7 +99,7 @@
 {#if confirmForget}
   <ConfirmDialog
     title={t("Desbloquear sem o PIN?")}
-    message={t("Para proteger suas conversas, o Papeo sai de todas as contas, apaga as tarefas e anotações deste computador e desliga a sincronização. Depois, entre em cada serviço de novo. Notificações já mostradas e arquivos baixados continuam no computador. Isso não pode ser desfeito.")}
+    message={t("Para proteger suas conversas, o Papeo sai de todas as contas (inclusive do e-mail por IMAP e do Talk, sem enviar os e-mails ainda na espera), apaga as tarefas e anotações deste computador e desliga a sincronização. Depois, entre em cada serviço de novo. Notificações já mostradas e arquivos baixados continuam no computador. Isso não pode ser desfeito.")}
     confirmLabel={t("Sair de tudo e desbloquear")}
     onclose={() => (confirmForget = false)}
     onconfirm={forget}

@@ -10,7 +10,7 @@ use papeo_core::{
 };
 use serde::Deserialize;
 use std::path::PathBuf;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -93,7 +93,7 @@ pub async fn remove_service(app: AppHandle, state: State<'_, AppState>, id: Stri
     // Apaga cookies e dados locais da sessão (pasta e, no macOS, o
     // armazenamento do WebKit), com novas tentativas se ainda estiver em uso.
     crate::sessions::remove_later(&app, vec![removed.session]);
-    crate::mail::forget(&app, &id);
+    crate::mail::forget_logged(&app, &id);
     crate::mail::sync(&app);
     crate::talk::sync(&app);
     apply_layout(&app);
@@ -204,7 +204,7 @@ pub async fn set_mail_account(
             inner.service_mut(&id)?.mail = None;
             Ok(())
         })?;
-        crate::mail::forget(&app, &id);
+        crate::mail::forget_logged(&app, &id);
         crate::mail::sync(&app);
         {
             let mut inner = state.lock();
@@ -345,6 +345,9 @@ pub async fn mail_microsoft_login(
         return Err(tr("O login da Microsoft vale só para contas do Outlook.").into());
     }
     let _busy = LoginBusy::take()?;
+    // Recuperação do PIN ("Esqueci o PIN") durante o login: o resultado não
+    // vale mais, mesmo com o app já desbloqueado por ela.
+    let wipes = crate::lock::wipes();
     let opener = app.clone();
     let code = tauri::async_runtime::spawn_blocking(move || {
         crate::microsoft::login(|url| {
@@ -368,8 +371,12 @@ pub async fn mail_microsoft_login(
         .ok_or(tr(
             "A Microsoft não informou o e-mail da conta. Tente de novo.",
         ))?;
-    // O login levou minutos: confere de novo o bloqueio e a conta.
+    // O login levou minutos: confere de novo o bloqueio, a recuperação e a
+    // conta.
     ensure_unlocked(&app)?;
+    if crate::lock::wipes() != wipes {
+        return Err(tr("A conta mudou durante o login. Tente de novo.").into());
+    }
     let previous = state.lock().service(&id)?.mail.clone();
     let slept = previous.as_ref().is_some_and(|m| m.sleep_site);
     let account = MailAccount {
@@ -392,6 +399,10 @@ pub async fn mail_microsoft_login(
     .sanitized()?;
     // Conta primeiro, token depois (como em `set_mail_account`).
     state.update(|inner| {
+        // Sob o lock: bloqueado ou com recuperação desde o começo, não grava.
+        if inner.locked || crate::lock::wipes() != wipes {
+            return Err(tr("A conta mudou durante o login. Tente de novo.").into());
+        }
         inner.service_mut(&id)?.mail = Some(account.clone());
         Ok(())
     })?;
@@ -402,22 +413,29 @@ pub async fn mail_microsoft_login(
         secret: refresh,
     };
     if let Err(err) = crate::secrets::write(&app, &id, &saved) {
+        // Volta a conta anterior só se nada a apagou no meio (recuperação
+        // do PIN ou outra gravação): nunca devolve dados já limpos.
         let _ = state.update(|inner| {
-            inner.service_mut(&id)?.mail = previous;
+            let service = inner.service_mut(&id)?;
+            if crate::lock::wipes() == wipes && service.mail.as_ref() == Some(&account) {
+                service.mail = previous;
+            }
             Ok(())
         });
         crate::mail::sync(&app);
         return Err(err);
     }
-    // Conta removida ou com os dados apagados enquanto gravava: o `forget`
-    // dela pode ter vindo antes desta gravação.
-    let still = state.lock().service(&id).is_ok_and(|s| {
-        s.mail
-            .as_ref()
-            .is_some_and(|m| m.auth == MailAuth::Microsoft && m.user == saved.user)
-    });
+    // Conta removida, com os dados apagados ou recuperação do PIN enquanto
+    // gravava: o `forget`/a limpeza do cofre pode ter vindo antes desta
+    // gravação (o contador sobe antes de a recuperação apagar o cofre).
+    let still = crate::lock::wipes() == wipes
+        && state.lock().service(&id).is_ok_and(|s| {
+            s.mail
+                .as_ref()
+                .is_some_and(|m| m.auth == MailAuth::Microsoft && m.user == saved.user)
+        });
     if !still {
-        crate::secrets::delete(&app, &id);
+        let _ = crate::secrets::delete(&app, &id);
         crate::mail::sync(&app);
         return Err(tr("A conta mudou durante o login. Tente de novo.").into());
     }
@@ -518,8 +536,19 @@ pub async fn detach_service(app: AppHandle, id: String) -> CmdResult {
 
 /// Fecha a janela separada e mostra a conta na janela principal.
 #[tauri::command]
-pub async fn attach_service(app: AppHandle, id: String) -> CmdResult {
-    crate::detach::attach(&app, &id)
+/// `configure`: depois de voltar, a janela principal abre a configuração do
+/// e-mail da conta (pedido feito na janela separada, que some aqui; o
+/// pedido inteiro fica no backend para não depender dela).
+pub async fn attach_service(app: AppHandle, id: String, configure: Option<bool>) -> CmdResult {
+    let snap = crate::detach::attach(&app, &id)?;
+    if configure == Some(true) {
+        let _ = app.emit_to(
+            crate::state::UI_WEBVIEW,
+            crate::state::COMMAND_EVENT,
+            format!("mail-setup:{id}"),
+        );
+    }
+    Ok(snap)
 }
 
 /// Tela dividida (spec 30): `id` ao lado da conta aberta.
@@ -641,12 +670,15 @@ pub async fn set_overlay(app: AppHandle, state: State<'_, AppState>, open: bool)
     state.lock().overlay = open;
     apply_layout(&app);
     if !open {
-        let (active, locked) = {
+        // Bloqueado: o teclado fica na interface (tela de desbloqueio). Conta
+        // no leitor: o leitor é a interface, e o site dela está escondido.
+        let target = {
             let inner = state.lock();
-            (inner.active.clone(), inner.locked)
+            inner
+                .active
+                .clone()
+                .filter(|id| !inner.locked && !inner.reader(id))
         };
-        // Bloqueado: o teclado fica na interface (tela de desbloqueio).
-        let target = if locked { None } else { active };
         if let Some(webview) = target.and_then(|id| app.get_webview(&id)) {
             let _ = webview.set_focus();
         } else if let Some(ui) = app.get_webview(crate::state::UI_WEBVIEW) {
@@ -815,7 +847,11 @@ pub async fn set_preferences(
         if let Some(window) = app.get_window(crate::state::MAIN_WINDOW) {
             window.set_content_protected(v).map_err(|e| e.to_string())?;
         }
-        for label in [crate::preview::PREVIEW, crate::attachment::ATTACHMENT] {
+        for label in [
+            crate::preview::PREVIEW,
+            crate::attachment::ATTACHMENT,
+            crate::popover::POPOVER,
+        ] {
             if let Some(window) = app.get_window(label) {
                 let _ = window.set_content_protected(v);
             }
@@ -1005,31 +1041,10 @@ pub async fn preview_backup(app: AppHandle, path: String) -> CmdResult<BackupPre
 pub async fn import_config(app: AppHandle, state: State<'_, AppState>, path: String) -> CmdResult {
     ensure_unlocked(&app)?;
     let backup = read_backup(path).await?;
-    let config = backup.config;
-    // Tarefas primeiro (grava e troca na memória sob o mesmo lock, antes de
-    // fechar as contas e mexer na configuração): se falhar, nada mudou.
-    // Backup sem tarefas (versão antiga): as atuais continuam.
-    // Grava pela mesma fila das outras gravações (ainda sob o lock): uma
-    // versão anterior já preparada não sobrescreve a restaurada.
-    if let Some(organizer) = backup.organizer {
-        let mut inner = state.lock();
-        // Bloqueado enquanto lia o arquivo: não restaura.
-        if inner.locked {
-            return Err(tr("Desbloqueie o Papeo primeiro.").into());
-        }
-        if let Some(err) = &inner.organizer_error {
-            return Err(err.clone());
-        }
-        let old = std::mem::replace(&mut inner.organizer, organizer);
-        if let Err(err) = state.stage_organizer(&inner).and_then(|s| state.write(s)) {
-            inner.organizer = old;
-            return Err(err);
-        }
-    }
-    close_all(&app);
+    let mut config = backup.config;
     // Mesma conta do Talk (servidor e usuário) na cópia restaurada.
-    let same_talk = |old: &papeo_core::Service| {
-        config.services.iter().any(|new| {
+    let same_talk = |old: &papeo_core::Service, services: &[papeo_core::Service]| {
+        services.iter().any(|new| {
             new.id == old.id
                 && matches!((&old.talk, &new.talk), (Some(a), Some(b))
                     if a.server == b.server && a.user == b.user)
@@ -1037,14 +1052,23 @@ pub async fn import_config(app: AppHandle, state: State<'_, AppState>, path: Str
     };
     // Contas que somem com a restauração (ou voltam sem IMAP nem a mesma
     // conta do Talk) levam a senha junto; a do Talk que some é revogada no
-    // servidor antes (lê a senha do estado atual).
+    // servidor depois que a restauração der certo (a senha é lida agora,
+    // do estado atual).
     let (removed, talk_gone) = {
         let inner = state.lock();
+        if inner.locked {
+            return Err(tr("Desbloqueie o Papeo primeiro.").into());
+        }
+        if backup.organizer.is_some() {
+            if let Some(err) = &inner.organizer_error {
+                return Err(err.clone());
+            }
+        }
         let olds = &inner.config.services;
         let removed: Vec<String> = olds
             .iter()
             .filter(|old| {
-                !same_talk(old)
+                !same_talk(old, &config.services)
                     && !config
                         .services
                         .iter()
@@ -1054,43 +1078,85 @@ pub async fn import_config(app: AppHandle, state: State<'_, AppState>, path: Str
             .collect();
         let talk_gone: Vec<String> = olds
             .iter()
-            .filter(|old| old.talk.is_some() && !same_talk(old))
+            .filter(|old| old.talk.is_some() && !same_talk(old, &config.services))
             .map(|old| old.id.clone())
             .collect();
         (removed, talk_gone)
     };
-    for id in &talk_gone {
-        crate::talk::forget_remote(&app, id);
-    }
-    state.update(|inner| {
+    let revoke: Vec<_> = talk_gone
+        .iter()
+        .filter_map(|id| crate::talk::revoke_later_of(&app, id))
+        .collect();
+    close_all(&app);
+    // Tarefas e contas trocam juntas, sob um lock só (e com o bloqueio
+    // conferido de novo): a restauração nunca fica pela metade na memória.
+    // As gravações saem depois, fora do lock. Backup sem tarefas (versão
+    // antiga): as atuais continuam.
+    let (staged_org, staged_config, old_org, old_config) = {
+        let mut inner = state.lock();
+        if inner.locked {
+            return Err(tr("Desbloqueie o Papeo primeiro.").into());
+        }
         // A limpeza pendente é deste computador; o backup não a traz.
-        let pending = std::mem::take(&mut inner.config.pending_removal);
-        // O aviso e a escolha sobre atualizações valem para este computador.
-        let updates = inner.config.settings.updates;
-        // O bloqueio também: o backup nunca traz o PIN, e restaurar não
-        // pode desligar a proteção deste computador.
-        let lock = inner.config.settings.lock;
-        let lock_pin = inner.config.lock_pin.take();
-        inner.config = config;
+        let pending = inner.config.pending_removal.clone();
         // Sessão na fila de remoção (ex.: saída por "Esqueci o PIN") não
         // volta a ser usada: a conta recebe uma sessão nova.
-        for service in &mut inner.config.services {
+        for service in &mut config.services {
             if pending.contains(&service.session) {
                 service.session = papeo_core::new_session();
             }
         }
-        inner.config.pending_removal = pending;
-        inner.config.settings.updates = updates;
-        inner.config.settings.lock = lock;
-        inner.config.lock_pin = lock_pin;
+        config.pending_removal = pending;
+        // O aviso e a escolha sobre atualizações valem para este computador.
+        config.settings.updates = inner.config.settings.updates;
+        // O bloqueio também: o backup nunca traz o PIN, e restaurar não
+        // pode desligar a proteção deste computador.
+        config.settings.lock = inner.config.settings.lock;
+        config.lock_pin = inner.config.lock_pin.clone();
+        let old_org = backup
+            .organizer
+            .map(|organizer| std::mem::replace(&mut inner.organizer, organizer));
+        let staged_org = old_org.as_ref().map(|_| state.stage_organizer(&inner));
+        let old_config = std::mem::replace(&mut inner.config, config);
+        let staged_config = state.stage(&inner);
         inner.last_used.clear();
         inner.unread.clear();
         inner.page_unread.clear();
         inner.current_chat.clear();
-        Ok(())
-    })?;
+        (staged_org, staged_config, old_org, old_config)
+    };
+    // Tarefas primeiro, contas depois: se qualquer das duas não gravar (ou
+    // nem serializar), tudo volta como estava, na memória e no disco.
+    let org_written = match staged_org {
+        Some(staged) => staged.and_then(|s| state.write(s)),
+        None => Ok(()),
+    };
+    let written = org_written.and_then(|()| staged_config.and_then(|s| state.write(s)));
+    if let Err(err) = written {
+        let mut inner = state.lock();
+        let had_org = old_org.is_some();
+        if let Some(old) = old_org {
+            inner.organizer = old;
+        }
+        inner.config = old_config;
+        // As versões restauradas podem ter chegado ao disco: grava as de
+        // volta (tickets novos vencem os preparados acima).
+        let back_org = had_org.then(|| state.stage_organizer(&inner));
+        let back_config = state.stage(&inner);
+        drop(inner);
+        if let Some(Ok(staged)) = back_org {
+            let _ = state.write(staged);
+        }
+        if let Ok(staged) = back_config {
+            let _ = state.write(staged);
+        }
+        apply_layout(&app);
+        publish(&app);
+        return Err(err);
+    }
+    crate::talk::revoke_all(revoke);
     for id in removed {
-        crate::mail::forget(&app, &id);
+        crate::mail::forget_logged(&app, &id);
     }
     crate::mail::sync(&app);
     crate::talk::sync(&app);
@@ -1131,16 +1197,25 @@ pub async fn clear_service_data(
         Ok((old, was_active))
     })?;
     crate::sessions::remove_later(&app, vec![old]);
-    crate::mail::forget(&app, &id);
+    // A senha do Talk está no mesmo cofre (por conta).
+    let forgotten = crate::mail::forget(&app, &id);
     crate::mail::sync(&app);
     crate::talk::sync(&app);
-    if was_active {
+    let result = if was_active {
         // Reabre já na tela de login da sessão nova.
         activate(&app, Some(id))
     } else {
         apply_layout(&app);
         Ok(publish(&app))
-    }
+    };
+    // A conta já saiu; o que ficou no disco é avisado.
+    forgotten.map_err(|e| {
+        trf(
+            "A conta saiu, mas alguns dados ficaram no computador: {erro}",
+            &[("erro", &e)],
+        )
+    })?;
+    result
 }
 
 /// Quantas sessões no disco não pertencem a nenhum serviço.
@@ -1368,9 +1443,11 @@ pub async fn mail_list(
     skip: u32,
     query: String,
     filter: Option<papeo_core::mailbox::Filter>,
+    validity: Option<u32>,
 ) -> CmdResult<papeo_core::mailbox::Page> {
     ensure_unlocked(&app)?;
-    crate::mailbox::list(app, id, folder, skip, query, filter.unwrap_or_default()).await
+    let filter = filter.unwrap_or_default();
+    crate::mailbox::list(app, id, folder, skip, query, filter, validity).await
 }
 
 /// Lista guardada da última vez (spec 27), para mostrar antes do servidor.
@@ -1391,9 +1468,11 @@ pub async fn mail_open(
     uid: u32,
     peek: Option<bool>,
     size: Option<u32>,
+    validity: Option<u32>,
 ) -> CmdResult<papeo_core::mailbox::MessageView> {
     ensure_unlocked(&app)?;
-    crate::mailbox::open(app, id, folder, uid, peek.unwrap_or(false), size).await
+    let peek = peek.unwrap_or(false);
+    crate::mailbox::open(app, id, folder, uid, peek, size, validity).await
 }
 
 #[tauri::command]
@@ -1404,9 +1483,10 @@ pub async fn mail_set_flag(
     uids: Vec<u32>,
     flag: String,
     on: bool,
+    validity: Option<u32>,
 ) -> CmdResult<()> {
     ensure_unlocked(&app)?;
-    crate::mailbox::set_flag(app, id, folder, uids, flag, on).await
+    crate::mailbox::set_flag(app, id, folder, uids, flag, on, validity).await
 }
 
 #[tauri::command]
@@ -1416,9 +1496,10 @@ pub async fn mail_move(
     folder: String,
     uids: Vec<u32>,
     target: String,
-) -> CmdResult<Vec<u32>> {
+    validity: Option<u32>,
+) -> CmdResult<papeo_core::mailbox::Moved> {
     ensure_unlocked(&app)?;
-    crate::mailbox::move_to(app, id, folder, uids, target).await
+    crate::mailbox::move_to(app, id, folder, uids, target, validity).await
 }
 
 #[tauri::command]
@@ -1427,9 +1508,10 @@ pub async fn mail_delete(
     id: String,
     folder: String,
     uids: Vec<u32>,
-) -> CmdResult<Vec<u32>> {
+    validity: Option<u32>,
+) -> CmdResult<papeo_core::mailbox::Moved> {
     ensure_unlocked(&app)?;
-    crate::mailbox::delete(app, id, folder, uids).await
+    crate::mailbox::delete(app, id, folder, uids, validity).await
 }
 
 /// Marca todas as mensagens da pasta como lidas (spec 28).
@@ -1447,9 +1529,10 @@ pub async fn mail_preview_attachment(
     folder: String,
     uid: u32,
     index: u32,
+    validity: Option<u32>,
 ) -> CmdResult<bool> {
     ensure_unlocked(&app)?;
-    crate::mailbox::preview_attachment(app, id, folder, uid, index).await
+    crate::mailbox::preview_attachment(app, id, folder, uid, index, validity).await
 }
 
 #[tauri::command]
@@ -1459,9 +1542,10 @@ pub async fn mail_save_attachment(
     folder: String,
     uid: u32,
     index: u32,
+    validity: Option<u32>,
 ) -> CmdResult<String> {
     ensure_unlocked(&app)?;
-    crate::mailbox::save_attachment(app, id, folder, uid, index).await
+    crate::mailbox::save_attachment(app, id, folder, uid, index, validity).await
 }
 
 /// Salva vários anexos numa pasta em Downloads (spec 24); devolve a pasta.
@@ -1473,9 +1557,10 @@ pub async fn mail_save_attachments(
     uid: u32,
     indices: Vec<u32>,
     subject: String,
+    validity: Option<u32>,
 ) -> CmdResult<String> {
     ensure_unlocked(&app)?;
-    crate::mailbox::save_attachments(app, id, folder, uid, indices, subject).await
+    crate::mailbox::save_attachments(app, id, folder, uid, indices, subject, validity).await
 }
 
 /// Endereços conhecidos da conta que combinam com `query` (spec 25).
@@ -1530,9 +1615,10 @@ pub async fn mail_open_draft(
     id: String,
     folder: String,
     uid: u32,
+    validity: Option<u32>,
 ) -> CmdResult<crate::mailbox::OpenedDraft> {
     ensure_unlocked(&app)?;
-    crate::mailbox::open_draft(app, id, folder, uid).await
+    crate::mailbox::open_draft(app, id, folder, uid, validity).await
 }
 
 /// Envio com espera para desfazer (spec 16): confere, guarda e agenda.
@@ -1543,7 +1629,11 @@ pub async fn mail_send_later(
     draft: crate::mailbox::Draft,
 ) -> CmdResult<crate::outbox::Hold> {
     ensure_unlocked(&app)?;
-    crate::outbox::hold(&app, id, draft)
+    // Montar o e-mail (anexos em base64) e gravá-lo é trabalho de CPU e
+    // disco: fora do executor assíncrono.
+    tauri::async_runtime::spawn_blocking(move || crate::outbox::hold(&app, id, draft))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Desfaz um envio em espera; `None` se ele já saiu.
@@ -1556,19 +1646,35 @@ pub async fn mail_send_cancel(
     crate::outbox::cancel(&app, &hold_id)
 }
 
+/// Envios da conta ainda na espera, para o "Desfazer" de qualquer janela.
+#[tauri::command]
+pub async fn mail_send_waiting(
+    app: AppHandle,
+    id: String,
+) -> CmdResult<Vec<crate::outbox::WaitingView>> {
+    ensure_unlocked(&app)?;
+    crate::outbox::waiting(&app, &id)
+}
+
 /// E-mails guardados da conta que ainda não voltaram ao editor (desfeitos,
 /// com falha ou que ficaram na espera quando o app fechou).
 #[tauri::command]
 pub async fn mail_unsent(app: AppHandle, id: String) -> CmdResult<Vec<crate::outbox::Unsent>> {
     ensure_unlocked(&app)?;
-    crate::outbox::unsent(&app, &id)
+    // Lê e interpreta os arquivos da fila (anexos em base64): disco e CPU,
+    // fora do executor assíncrono.
+    tauri::async_runtime::spawn_blocking(move || crate::outbox::unsent(&app, &id))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// O e-mail guardado voltou ao editor: apaga o arquivo.
 #[tauri::command]
 pub async fn mail_unsent_taken(app: AppHandle, hold_id: String) -> CmdResult<()> {
     ensure_unlocked(&app)?;
-    crate::outbox::taken(&app, &hold_id)
+    tauri::async_runtime::spawn_blocking(move || crate::outbox::taken(&app, &hold_id))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Assinatura do leitor de e-mail da conta (spec 16).
@@ -1638,17 +1744,21 @@ pub async fn mail_show_site(app: AppHandle, id: String, site: bool) -> CmdResult
 #[tauri::command]
 pub async fn mail_reveal_file(app: AppHandle, path: String) -> CmdResult<()> {
     use tauri_plugin_opener::OpenerExt;
-    let path = std::path::PathBuf::from(path);
-    // Só o que está na pasta de downloads (onde o leitor salva).
+    // Abre o Finder/Explorer por cima de tudo: não com o app bloqueado (o
+    // aviso "Mostrar na pasta" pode ser clicado depois do bloqueio).
+    ensure_unlocked(&app)?;
+    // Só o que está na pasta de downloads (onde o leitor salva). Mostra o
+    // caminho já resolvido, o mesmo que foi conferido.
     let dir = crate::downloads::downloads_dir(&app);
-    let inside = path
+    let resolved = std::path::PathBuf::from(path)
         .canonicalize()
         .ok()
         .zip(dir.canonicalize().ok())
-        .is_some_and(|(p, d)| p.starts_with(d));
-    if !inside {
+        .filter(|(p, d)| p.starts_with(d))
+        .map(|(p, _)| p);
+    let Some(path) = resolved else {
         return Err(tr("Arquivo fora da pasta de downloads.").into());
-    }
+    };
     app.opener()
         .reveal_item_in_dir(&path)
         .map_err(|e| e.to_string())

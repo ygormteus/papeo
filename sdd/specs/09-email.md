@@ -60,6 +60,10 @@ Gmail e Outlook não oferecem API de leitura sem auditoria paga.
   estado vem do IMAP (conectando, sem conexão, senha recusada ou o número
   de não lidas). Conta pelo site com avisos por IMAP mostra o número do
   servidor mesmo com o site hibernado.
+- **R15.** Toda ação por UID (abrir, adiantar, marcar, mover, excluir, desfazer mover, salvar ou ver anexo, próxima leva, abrir rascunho, apagar rascunho substituído, marcar como respondida) deve levar a geração (UIDVALIDITY) da lista ou mensagem de onde veio — de cada janela e de cada lista, nunca um valor global — e o backend deve conferi-la com a da pasta (abrindo-a de novo nas ações que mudam algo). Se mudou, ou se a lista não tinha geração (guardada no disco antes do campo) e o servidor informa uma, então nada é feito: o erro `papeo-stale:` faz a tela esquecer a lista, as mensagens guardadas (memória e disco) e a seleção daquela pasta e recarregar, sem repetir a ação. Desfazer mover usa a geração do destino (COPYUID); a última mensagem baixada em memória só vale para a mesma pasta, UID e geração; rascunho guardado sem geração não marca a original como respondida nem apaga o rascunho substituído. Uma lista nova de outra geração (atualização silenciosa) esvazia a seleção e fecha a mensagem aberta (ou a abertura em curso); ações sobre a mensagem aberta levam a geração dela, as da seleção e das linhas a da lista, e a lista só é mexida na tela se for da mesma geração.
+- **R16.** O token da Microsoft deve vencer também pelo relógio de parede (repouso); recusa do AUTH no SMTP (535) com token guardado esquece o token, renova e tenta uma vez (antes da mensagem, sem duplicar).
+- **R17.** O leitor deve descartar a conexão IMAP depois de uma resposta inesperada só se um NOOP falhar.
+- **R18.** Sair da conta, tirar o IMAP ou apagar os dados deve apagar também os envios na espera e os guardados da conta; falha ao apagar é avisada.
 
 ## Design
 
@@ -78,3 +82,5 @@ contador e assunto por site (spec 14).
 | R4 (STARTTLS) | testes (sem rebaixamento) | não verificado (servidor real) | — |
 | R9–R12 | testes do leitor e do envio; Hostinger real (ler, enviar, Enviados) | ok | não verificado |
 | R12 (Outlook `SMTP.Send`), Gmail com senha de app | — | não verificado | não verificado |
+| R15 | testes `generation_must_match_the_list`, `action_from_an_old_generation_is_not_sent` (servidor IMAP local: SELECT com outra UIDVALIDITY, nenhum STORE sai), `uid_validity_is_read_from_select`, `reads_copied_uids` (geração do destino); mock com `papeoMockRecreate` (ver handoff) | não verificado (pasta recriada em servidor real) | — |
+| R16–R18 | leitura do código; clippy | não verificado (Outlook real) | não verificado |

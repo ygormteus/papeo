@@ -172,6 +172,9 @@ pub fn load(path: &Path) -> Config {
 /// Como `load`, dizendo também se dá para gravar em `path`. `false`: o
 /// arquivo existe, não abre e não pôde ser tirado do caminho (preso por
 /// outro programa); gravar ali substituiria as contas reais pelos padrões.
+///
+/// Com padrões de recuperação, a configuração não é o inventário real das
+/// contas: nada que limpa dados por conta deve se basear nela ao abrir.
 pub fn load_guarded(path: &Path) -> (Config, bool) {
     let bytes = match read_retrying(path) {
         Ok(bytes) => bytes,
@@ -285,7 +288,14 @@ pub fn read_backup(path: &Path, now_ms: u64) -> Result<Backup, String> {
     if file.kind.as_deref() != Some(BACKUP_KIND) {
         return Err(tr("Este arquivo não é um backup do Papeo.").into());
     }
-    let organizer = file.organizer.take().map(|o| o.sanitized(now_ms));
+    // Estrito como as contas (R2): um item inválido recusa o arquivo
+    // inteiro em vez de sumir na sanitização.
+    let organizer = file
+        .organizer
+        .take()
+        .map(|o| o.validated(now_ms))
+        .transpose()
+        .map_err(|e| trf("Backup inválido: {erro}", &[("erro", &e)]))?;
     sanitize(file, true)
         .map(|(config, _)| Backup { config, organizer })
         .map_err(|e| trf("Backup inválido: {erro}", &[("erro", &e)]))
@@ -345,6 +355,38 @@ mod tests {
         let kept = path.with_extension("json.corrompido");
         fs::set_permissions(&kept, fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(fs::read(&kept).unwrap(), original);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Backup com uma tarefa danificada é recusado inteiro (R2).
+    #[test]
+    fn backup_with_broken_task_is_refused() {
+        let dir = temp_dir();
+        let mut org = Organizer::default();
+        org.add_task(
+            &crate::organizer::TaskInput {
+                text: "ok".into(),
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap();
+        let backup = dir.join("backup.json");
+        export_backup(&backup, &defaults(), &org).unwrap();
+        assert_eq!(
+            read_backup(&backup, 1)
+                .unwrap()
+                .organizer
+                .unwrap()
+                .tasks
+                .len(),
+            1
+        );
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&backup).unwrap()).unwrap();
+        json["organizer"]["tasks"][0]["id"] = "../x".into();
+        fs::write(&backup, serde_json::to_vec(&json).unwrap()).unwrap();
+        assert!(read_backup(&backup, 1).is_err());
         let _ = fs::remove_dir_all(dir);
     }
 

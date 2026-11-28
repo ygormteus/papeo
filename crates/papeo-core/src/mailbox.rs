@@ -283,8 +283,9 @@ fn unsubscribe_target(value: &str) -> Option<String> {
 }
 
 /// UIDs novos de uma cópia ou movimentação (`[COPYUID v origem destino]`),
-/// na ordem dos de origem. Vazio se o servidor não informa.
-fn copied_uids(lines: &[&str]) -> Vec<(u32, u32)> {
+/// na ordem dos de origem (vazio se o servidor não informa), e a
+/// UIDVALIDITY do destino (o `v`).
+fn copied(lines: &[&str]) -> (Option<u32>, Vec<(u32, u32)>) {
     fn expand(set: &str) -> Option<Vec<u32>> {
         let mut out = Vec::new();
         for piece in set.split(',') {
@@ -303,6 +304,7 @@ fn copied_uids(lines: &[&str]) -> Vec<(u32, u32)> {
         Some(out)
     }
     let mut pairs = Vec::new();
+    let mut validity = None;
     for line in lines {
         let upper = line.to_ascii_uppercase();
         let Some(start) = upper.find("[COPYUID ") else {
@@ -311,16 +313,27 @@ fn copied_uids(lines: &[&str]) -> Vec<(u32, u32)> {
         let rest = &line[start + 9..];
         let rest = rest.split(']').next().unwrap_or("");
         let mut words = rest.split_whitespace();
-        let (Some(_), Some(from), Some(to)) = (words.next(), words.next(), words.next()) else {
+        let (Some(v), Some(from), Some(to)) = (words.next(), words.next(), words.next()) else {
             continue;
         };
         if let (Some(from), Some(to)) = (expand(from), expand(to)) {
             if from.len() == to.len() {
                 pairs.extend(from.into_iter().zip(to));
+                validity = validity.or(v.parse().ok());
             }
         }
     }
-    pairs
+    (validity, pairs)
+}
+
+/// Resultado de mover: os UIDs novos no destino (na ordem dos de origem;
+/// vazio se o servidor não diz) e a geração (UIDVALIDITY) do destino, para
+/// que desfazer confira que é a mesma pasta.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Moved {
+    pub uids: Vec<u32>,
+    pub validity: Option<u32>,
 }
 
 /// Filtro rápido da lista (spec 28).
@@ -572,6 +585,9 @@ pub struct Page {
     pub messages: Vec<Summary>,
     /// Total na pasta (ou encontrados na busca).
     pub total: u32,
+    /// UIDVALIDITY da pasta quando a lista foi lida (RFC 9051, §2.3.1.1):
+    /// se mudar, os UIDs desta lista podem ser de outras mensagens.
+    pub validity: Option<u32>,
 }
 
 fn addresses(list: Option<&AddressList<'_>>) -> Vec<Addr> {
@@ -1203,6 +1219,7 @@ pub fn sanitize_html(html: &str, inline: HashMap<String, String>) -> (String, bo
 struct Selected {
     path: String,
     exists: u32,
+    validity: Option<u32>,
 }
 
 /// Conexão IMAP já autenticada, usada pelo leitor.
@@ -1281,9 +1298,11 @@ impl<S: Transport> Reader<S> {
                     .flatten()
             })
             .unwrap_or(0);
+        let validity = responses.iter().find_map(|r| uid_validity(&r.line));
         self.selected = Some(Selected {
             path: path.to_owned(),
             exists,
+            validity,
         });
         Ok(exists)
     }
@@ -1314,20 +1333,14 @@ impl<S: Transport> Reader<S> {
         let query = query.trim();
         if query.is_empty() && filter == Filter::All {
             if exists == 0 {
-                return Ok(Page::default());
+                return Ok(self.page(Vec::new(), 0));
             }
             let Some((low, high)) = seq_range(exists, skip) else {
-                return Ok(Page {
-                    messages: Vec::new(),
-                    total: exists,
-                });
+                return Ok(self.page(Vec::new(), exists));
             };
             let mut messages = self.fetch_summaries(&format!("{low}:{high}"), false)?;
             messages.sort_by_key(|m| std::cmp::Reverse(m.uid));
-            return Ok(Page {
-                messages,
-                total: exists,
-            });
+            return Ok(self.page(messages, exists));
         }
         let mut uids = self.search(query, filter)?;
         uids.sort_unstable_by(|a, b| b.cmp(a));
@@ -1339,10 +1352,7 @@ impl<S: Transport> Reader<S> {
             .take(PAGE_SIZE as usize)
             .collect();
         if chunk.is_empty() {
-            return Ok(Page {
-                messages: Vec::new(),
-                total,
-            });
+            return Ok(self.page(Vec::new(), total));
         }
         let set = chunk
             .iter()
@@ -1351,7 +1361,42 @@ impl<S: Transport> Reader<S> {
             .join(",");
         let mut messages = self.fetch_summaries(&set, true)?;
         messages.sort_by_key(|m| std::cmp::Reverse(m.uid));
-        Ok(Page { messages, total })
+        Ok(self.page(messages, total))
+    }
+
+    /// Página com a UIDVALIDITY da pasta aberta.
+    fn page(&self, messages: Vec<Summary>, total: u32) -> Page {
+        Page {
+            messages,
+            total,
+            validity: self.selected.as_ref().and_then(|s| s.validity),
+        }
+    }
+
+    /// Confere, antes de uma ação por UID vinda de uma lista, que a pasta
+    /// ainda é a daquela lista (`expected`: a UIDVALIDITY que a lista ou a
+    /// mensagem trouxe). Mudou, ou a lista não tinha geração e o servidor
+    /// informa uma (lista guardada antes deste campo): `Stale`, e nada é
+    /// feito. Servidor que não informa UIDVALIDITY: não há o que conferir.
+    /// `fresh`: abre a pasta de novo (ações que mudam algo), em vez de
+    /// confiar na seleção desta conexão.
+    pub fn check_validity(
+        &mut self,
+        path: &str,
+        expected: Option<u32>,
+        fresh: bool,
+    ) -> ImapResult<()> {
+        if fresh {
+            self.select(path)?;
+        } else {
+            self.ensure(path)?;
+        }
+        let now = self.selected.as_ref().and_then(|s| s.validity);
+        if generation_matches(expected, now) {
+            Ok(())
+        } else {
+            Err(ImapError::Stale)
+        }
     }
 
     fn fetch_summaries(&mut self, set: &str, by_uid: bool) -> ImapResult<Vec<Summary>> {
@@ -1638,8 +1683,13 @@ impl<S: Transport> Reader<S> {
     /// Move e devolve os UIDs novos no destino (na ordem de `uids`), quando
     /// o servidor informa (UIDPLUS); senão, vazio.
     pub fn move_to(&mut self, path: &str, uids: &[u32], target: &str) -> ImapResult<Vec<u32>> {
+        self.moved(path, uids, target).map(|m| m.uids)
+    }
+
+    /// Como `move_to`, com a geração do destino.
+    pub fn moved(&mut self, path: &str, uids: &[u32], target: &str) -> ImapResult<Moved> {
         if uids.is_empty() || path == target {
-            return Ok(Vec::new());
+            return Ok(Moved::default());
         }
         check_path(target)?;
         self.ensure(path)?;
@@ -1651,14 +1701,17 @@ impl<S: Transport> Reader<S> {
         let mut lines: Vec<&str> = responses.iter().map(|r| r.line.as_str()).collect();
         let done = self.imap.last_ok.clone();
         lines.push(&done);
-        let pairs = copied_uids(&lines);
+        let (validity, pairs) = copied(&lines);
         if verb == "COPY" {
             self.expunge(&set)?;
         }
-        Ok(uids
-            .iter()
-            .filter_map(|u| pairs.iter().find(|(from, _)| from == u).map(|(_, to)| *to))
-            .collect())
+        Ok(Moved {
+            uids: uids
+                .iter()
+                .filter_map(|u| pairs.iter().find(|(from, _)| from == u).map(|(_, to)| *to))
+                .collect(),
+            validity,
+        })
     }
 
     /// Marca todas as mensagens da pasta como lidas (um comando só).
@@ -1696,15 +1749,20 @@ impl<S: Transport> Reader<S> {
     /// Leva à Lixeira (devolve os UIDs novos lá, para desfazer) ou, sem
     /// ela ou já nela, apaga de vez (vazio).
     pub fn delete(&mut self, path: &str, uids: &[u32]) -> ImapResult<Vec<u32>> {
+        self.deleted(path, uids).map(|m| m.uids)
+    }
+
+    /// Como `delete`, com a geração da Lixeira.
+    pub fn deleted(&mut self, path: &str, uids: &[u32]) -> ImapResult<Moved> {
         if uids.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Moved::default());
         }
         match self.role_path(Role::Trash)? {
-            Some(trash) if trash != path => self.move_to(path, uids, &trash),
+            Some(trash) if trash != path => self.moved(path, uids, &trash),
             _ => {
                 self.ensure(path)?;
                 self.expunge(&uid_set(uids))?;
-                Ok(Vec::new())
+                Ok(Moved::default())
             }
         }
     }
@@ -1811,6 +1869,24 @@ fn uid_set(uids: &[u32]) -> String {
         .join(",")
 }
 
+/// `* OK [UIDVALIDITY 3857529045] ...` → 3857529045.
+/// A geração da lista (`expected`) ainda vale para a pasta aberta (`now`)?
+pub fn generation_matches(expected: Option<u32>, now: Option<u32>) -> bool {
+    match (expected, now) {
+        (Some(e), Some(n)) => e == n,
+        (None, Some(_)) => false,
+        (_, None) => true,
+    }
+}
+
+fn uid_validity(line: &str) -> Option<u32> {
+    let upper = line.to_ascii_uppercase();
+    let at = upper.find("[UIDVALIDITY ")? + "[UIDVALIDITY ".len();
+    let rest = &line[at..];
+    let end = rest.find(']')?;
+    rest[..end].trim().parse().ok()
+}
+
 /// Nome de pasta vindo da tela: sem quebras de linha nem controles.
 fn check_path(path: &str) -> ImapResult<()> {
     if path.is_empty() || path.len() > 1000 || path.chars().any(char::is_control) {
@@ -1821,6 +1897,28 @@ fn check_path(path: &str) -> ImapResult<()> {
 
 #[cfg(test)]
 mod tests {
+    /// Geração da lista contra a da pasta aberta: outra, ou lista sem
+    /// geração (guardada antes do campo) num servidor que informa, não vale.
+    #[test]
+    fn generation_must_match_the_list() {
+        assert!(generation_matches(Some(7), Some(7)));
+        assert!(!generation_matches(Some(7), Some(8)));
+        assert!(!generation_matches(None, Some(8)));
+        // Servidor sem UIDVALIDITY: não há o que conferir.
+        assert!(generation_matches(None, None));
+        assert!(generation_matches(Some(7), None));
+    }
+
+    #[test]
+    fn uid_validity_is_read_from_select() {
+        assert_eq!(
+            uid_validity("* OK [UIDVALIDITY 3857529045] UIDs valid"),
+            Some(3857529045)
+        );
+        assert_eq!(uid_validity("* ok [uidvalidity 7]"), Some(7));
+        assert_eq!(uid_validity("* 3 EXISTS"), None);
+    }
+
     #[test]
     fn subject_sent_as_utf8_but_labeled_latin1_is_fixed() {
         use mail_parser::MessageParser;
@@ -1862,11 +1960,13 @@ mod tests {
             "A3 OK done",
         ];
         assert_eq!(
-            copied_uids(&lines),
+            copied(&lines).1,
             vec![(304, 3956), (319, 3957), (320, 3958)]
         );
-        assert!(copied_uids(&["A1 OK [COPYUID 1 1:3 5] errado"]).is_empty());
-        assert!(copied_uids(&["A1 OK sem código"]).is_empty());
+        assert_eq!(copied(&lines).0, Some(38505));
+        assert!(copied(&["A1 OK [COPYUID 1 1:3 5] errado"]).1.is_empty());
+        assert_eq!(copied(&["A1 OK [COPYUID 1 1:3 5] errado"]).0, None);
+        assert!(copied(&["A1 OK sem código"]).1.is_empty());
     }
 
     #[test]
@@ -2579,6 +2679,49 @@ mod tests {
         let mut reader = Reader::new(imap, false).unwrap();
         reader.discard_checked("Drafts", 4, "abc@x.com").unwrap();
         reader.discard_checked("Drafts", 5, "").unwrap();
+        drop(reader);
+        server.join().unwrap();
+    }
+
+    /// Pasta recriada (UIDVALIDITY 8 → 9) entre a lista e a ação: a ação
+    /// da lista antiga não chega ao servidor; a da lista nova, sim. Lista
+    /// sem geração (guardada antes do campo) também não age.
+    #[test]
+    fn action_from_an_old_generation_is_not_sent() {
+        let (stream, server) = fake_server(|r, w| {
+            let (tag, cmd) = read(r);
+            assert_eq!(cmd, "CAPABILITY");
+            w.write_all(format!("* CAPABILITY IMAP4rev1 UIDPLUS MOVE\r\n{tag} OK\r\n").as_bytes())
+                .unwrap();
+            // Três conferências (geração antiga, sem geração, a atual):
+            // cada uma abre a pasta de novo.
+            for _ in 0..3 {
+                let (tag, cmd) = read(r);
+                assert_eq!(cmd, "SELECT \"INBOX\"");
+                w.write_all(
+                    format!("* 3 EXISTS\r\n* OK [UIDVALIDITY 9] ok\r\n{tag} OK\r\n").as_bytes(),
+                )
+                .unwrap();
+            }
+            // Só a da geração atual chega aqui.
+            let (tag, cmd) = read(r);
+            assert_eq!(cmd, "UID STORE 7 +FLAGS.SILENT (\\Deleted)");
+            w.write_all(format!("{tag} OK\r\n").as_bytes()).unwrap();
+        });
+        let imap = Imap::connect(stream).unwrap();
+        let mut reader = Reader::new(imap, false).unwrap();
+        assert!(matches!(
+            reader.check_validity("INBOX", Some(8), true),
+            Err(ImapError::Stale)
+        ));
+        assert!(matches!(
+            reader.check_validity("INBOX", None, true),
+            Err(ImapError::Stale)
+        ));
+        reader.check_validity("INBOX", Some(9), true).unwrap();
+        reader
+            .set_flags("INBOX", &[7], &["\\Deleted"], true)
+            .unwrap();
         drop(reader);
         server.join().unwrap();
     }

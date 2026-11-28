@@ -30,7 +30,7 @@
       appearance === "system" ? (systemIsDark ? "dark" : "light") : appearance;
   });
 
-  let mailReveal = $state<{ id: string; query: string; uid?: number | null; n: number } | null>(null);
+  let mailReveal = $state<{ id: string; query: string; uid?: number | null; validity?: number | null; n: number } | null>(null);
   let talkReveal = $state<{ id: string; token: string; n: number } | null>(null);
 
   type Toast = { text: string; action?: { label: string; run: () => void } };
@@ -51,10 +51,10 @@
     }
   }
 
-  /** Site ou configuração da conta: na janela principal. */
-  async function backToMain(then?: () => Promise<Snapshot | void>) {
-    await run(api.attachService(id));
-    if (then) await run(then());
+  /** Site ou configuração da conta: na janela principal. Uma chamada só,
+   * que o backend completa: esta janela some no meio dela. */
+  function backToMain(configure = false) {
+    void run(api.attachService(id, configure));
   }
 
   onMount(() => {
@@ -62,7 +62,8 @@
     systemDark.addEventListener("change", onScheme);
     api
       .getState()
-      .then((s) => (snap = s))
+      // Um evento mais novo pode ter chegado antes da resposta.
+      .then((s) => (snap = fresher(s, snap)))
       .catch(() => {});
     const unlisten = [
       onState((s) => (snap = fresher(s, snap))),
@@ -92,7 +93,7 @@
           <TalkReader
             {service}
             reveal={talkReveal}
-            onsite={() => backToMain(() => api.mailShowSite(id, true))}
+            onsite={() => void run(api.mailShowSite(id, true))}
             ontoast={(text, action) => showToast({ text, action }, action ? 8000 : 4000)}
           />
         {:else}
@@ -100,8 +101,8 @@
             {service}
             reveal={mailReveal}
             undoSecs={snap.settings.mailUndoSecs}
-            onsite={() => backToMain(() => api.mailShowSite(id, true))}
-            onconfigure={() => backToMain()}
+            onsite={() => void run(api.mailShowSite(id, true))}
+            onconfigure={() => backToMain(true)}
             ontoast={(text, action) => showToast({ text, action }, action ? 8000 : 4000)}
           />
         {/if}

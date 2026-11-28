@@ -81,8 +81,23 @@ fn handle(app: &AppHandle, id: &str) {
             let _ = activate(app, None);
         }
         "go:reload" => {
+            // A conta em foco: a da janela separada, se é ela que está em
+            // foco; senão, a aberta na principal. Conta no leitor: o site
+            // escondido não é o que está à vista, então nada recarrega.
+            let target = {
+                let inner = state.lock();
+                if inner.locked {
+                    None
+                } else {
+                    inner
+                        .detached_focus
+                        .clone()
+                        .or(active)
+                        .filter(|id| !inner.reader(id))
+                }
+            };
             // Fora da thread principal: criar a webview nova espera por ela.
-            if let Some(id) = active {
+            if let Some(id) = target {
                 let app = app.clone();
                 std::thread::spawn(move || {
                     if crate::webviews::restart(&app, &id).unwrap_or(false) {

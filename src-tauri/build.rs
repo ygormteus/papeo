@@ -46,6 +46,7 @@ const COMMANDS: &[&str] = &[
     "mail_open_draft",
     "mail_send_later",
     "mail_send_cancel",
+    "mail_send_waiting",
     "mail_unsent",
     "mail_unsent_taken",
     "dismiss_silence_summary",

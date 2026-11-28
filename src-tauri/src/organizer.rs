@@ -113,7 +113,12 @@ fn next_occurrence(task: &papeo_core::Task, now: u64) -> Option<(Option<u64>, Op
             })
             .map(|t| t.timestamp().max(0) as u64)
     };
-    let today = Local::now().date_naive();
+    // O dia local vem de `now`, não do relógio: o cálculo (e o teste) só
+    // depende do instante recebido.
+    let today = Local
+        .timestamp_opt(i64::try_from(now).ok()?, 0)
+        .single()
+        .map(|t| t.date_naive())?;
     if let Some(base) = task.anchor_at.or(task.remind_at) {
         let start = Local
             .timestamp_opt(i64::try_from(base).ok()?, 0)
@@ -220,17 +225,36 @@ fn change<T>(
     f: impl FnOnce(&mut Inner, u64) -> Result<T, String>,
 ) -> Result<T, String> {
     let state = app.state::<AppState>();
-    let (out, staged) = {
+    let (out, staged, before, after) = {
         let mut inner = state.lock();
         // Arquivo não lido: nada muda (nem na memória).
         if let Some(err) = &inner.organizer_error {
             return Err(err.clone());
         }
+        let before = inner.organizer.clone();
         let out = f(&mut inner, now_ms())?;
-        let staged = state.stage_organizer(&inner)?;
-        (out, staged)
+        let staged = match state.stage_organizer(&inner) {
+            Ok(staged) => staged,
+            Err(err) => {
+                inner.organizer = before;
+                return Err(err);
+            }
+        };
+        let after = inner.organizer.clone();
+        (out, staged, before, after)
     };
-    state.write(staged)?;
+    if let Err(err) = state.write(staged) {
+        // Não gravou: a mudança sai da memória também (repetir "Adicionar"
+        // não grava duas tarefas). Só se ninguém mudou nada depois: uma
+        // edição que chegou junto nunca é descartada.
+        let mut inner = state.lock();
+        if inner.organizer == after {
+            inner.organizer = before;
+        }
+        drop(inner);
+        publish_organizer(app);
+        return Err(err);
+    }
     crate::sync::mark_dirty(app);
     publish_organizer(app);
     Ok(out)
@@ -581,8 +605,16 @@ fn reminder_text(
 
 /// Botões da notificação: "Adiar 1 h" e "Concluir". `remind_at`: a vez
 /// que a notificação avisou.
+///
+/// Bloqueado (spec 05, R12): "Adiar" continua valendo (só empurra o aviso,
+/// sem mostrar nada); "Concluir" é recusado, porque muda a tarefa sem que
+/// quem está no computador prove ser o dono. O lembrete continua aberto.
 pub fn notification_action(app: &AppHandle, task: &str, remind_at: Option<u64>, action: &str) {
     let task = task.to_owned();
+    if action == "done" && app.state::<AppState>().lock().locked {
+        eprintln!("papeo: lembrete não concluído (Papeo bloqueado)");
+        return;
+    }
     let result = match action {
         "snooze" => change(app, |inner, now| {
             inner.organizer.snooze(&task, now / 1000 + SNOOZE_SECS, now)

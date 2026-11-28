@@ -107,7 +107,56 @@ pub fn unique_path(dir: &Path, file_name: &str, reserved: &[PathBuf]) -> PathBuf
     (2..10_000)
         .map(|n| dir.join(format!("{stem} ({n}){ext}")))
         .find(free)
-        .unwrap_or(candidate)
+        // Todos os sufixos tomados: um aleatório, nunca o nome original
+        // (que já existe e seria substituído).
+        .unwrap_or_else(|| dir.join(format!("{stem} ({}){ext}", crate::new_item_id())))
+}
+
+/// Cria `dir/nome.ext` (ou `nome (2).ext`…) sem substituir nada: a criação
+/// é exclusiva (`create_new`), então dois salvamentos ao mesmo tempo nunca
+/// ficam com o mesmo destino. Devolve o caminho e o arquivo aberto, vazio.
+pub fn create_unique(
+    dir: &Path,
+    file_name: &str,
+    reserved: &[PathBuf],
+) -> std::io::Result<(PathBuf, std::fs::File)> {
+    let mut taken: Vec<PathBuf> = reserved.to_vec();
+    // Cada colisão (outro salvamento chegou antes) reserva o nome e tenta o
+    // próximo; o limite só evita laço sem fim numa pasta estranha.
+    for _ in 0..64 {
+        let path = unique_path(dir, file_name, &taken);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => return Ok((path, file)),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => taken.push(path),
+            Err(err) => return Err(err),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "sem nome livre",
+    ))
+}
+
+/// Como `create_unique`, para uma pasta (`create_dir` também é exclusivo).
+pub fn create_unique_dir(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let mut taken: Vec<PathBuf> = Vec::new();
+    for _ in 0..64 {
+        let path = unique_path(dir, name, &taken);
+        match std::fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => taken.push(path),
+            Err(err) => return Err(err),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "sem nome livre",
+    ))
 }
 
 /// Como um anexo aparece na visualização do Papeo.
@@ -217,6 +266,14 @@ mod tests {
         );
         std::fs::write(dir.join("LEIAME"), b"x").unwrap();
         assert_eq!(unique_path(&dir, "LEIAME", &[]), dir.join("LEIAME (2)"));
+        // Criação exclusiva: dois salvamentos do mesmo nome não colidem.
+        let (a, _) = create_unique(&dir, "par.txt", &[]).unwrap();
+        let (b, _) = create_unique(&dir, "par.txt", &[]).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(b, dir.join("par (2).txt"));
+        let d1 = create_unique_dir(&dir, "Pasta").unwrap();
+        let d2 = create_unique_dir(&dir, "Pasta").unwrap();
+        assert_ne!(d1, d2);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

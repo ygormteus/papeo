@@ -209,6 +209,21 @@ impl Task {
 }
 
 impl Organizer {
+    /// Como `sanitized`, mas para um backup (spec 11, R2): se algum item
+    /// valendo seria descartado (id inválido ou repetido, conta além do
+    /// limite), recusa o conjunto em vez de devolver uma lista menor.
+    pub fn validated(self, now_ms: u64) -> Result<Self, String> {
+        let live_tasks = self.tasks.iter().filter(|t| !t.deleted).count();
+        let live_contacts = self.contacts.iter().filter(|c| !c.deleted).count();
+        let clean = self.sanitized(now_ms);
+        if clean.tasks.iter().filter(|t| !t.deleted).count() != live_tasks
+            || clean.contacts.iter().filter(|c| !c.deleted).count() != live_contacts
+        {
+            return Err(tr("tarefa ou anotação inválida").into());
+        }
+        Ok(clean)
+    }
+
     /// Valida o que veio do disco, de um backup ou de outro computador:
     /// descarta ids inválidos ou repetidos, limita textos e quantidades e
     /// esquece registros apagados há mais de 90 dias.

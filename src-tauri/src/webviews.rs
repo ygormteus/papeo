@@ -452,8 +452,17 @@ pub fn apply_layout(app: &AppHandle) {
 pub fn activate(app: &AppHandle, id: Option<String>) -> Result<Snapshot, String> {
     // Conta em janela separada: a janela dela vem para a frente (spec 32).
     if let Some(id) = id.as_deref() {
-        if app.state::<AppState>().lock().detached.contains(id) {
-            crate::detach::focus(app, id);
+        let (detached, locked) = {
+            let state = app.state::<AppState>();
+            let inner = state.lock();
+            (inner.detached.contains(id), inner.locked)
+        };
+        if detached {
+            // Bloqueado, a janela separada está escondida: trazê-la (`show`)
+            // mostraria a conta por cima da tela de bloqueio.
+            if !locked {
+                crate::detach::focus(app, id);
+            }
             return Ok(publish(app));
         }
     }
@@ -636,11 +645,17 @@ pub fn open_chat(app: &AppHandle, id: &str, query: &str, exact: bool) -> Result<
     }
     // Leitor de e-mail: a tela do Papeo procura (pelo assunto).
     if app.state::<AppState>().lock().reader(id) {
-        // Aviso de e-mail novo: o UID abre a mensagem direto (spec 28).
-        let uid = crate::mail::notified_uid(id, &query);
+        // Aviso de e-mail novo: o UID abre a mensagem direto (spec 28), só
+        // na geração (UIDVALIDITY) em que foi visto.
+        let notice = crate::mail::notified_uid(id, &query);
         let _ = app.emit(
             "papeo://mail-reveal",
-            serde_json::json!({ "id": id, "query": query, "uid": uid }),
+            serde_json::json!({
+                "id": id,
+                "query": query,
+                "uid": notice.map(|n| n.uid),
+                "validity": notice.and_then(|n| n.validity),
+            }),
         );
         return Ok(snap);
     }

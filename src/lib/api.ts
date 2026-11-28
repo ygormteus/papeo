@@ -560,35 +560,57 @@ export const api = {
   mailMicrosoftCancel: () => invoke<void>("mail_microsoft_cancel"),
   mailFolders: (id: string, refresh = false) => invoke<MailFolder[]>("mail_folders", { id, refresh }),
   /** Até 50 mensagens depois das `skip` mais novas (rolagem infinita). */
-  mailList: (id: string, folder: string, skip: number, query: string, filter: MailFilter = "all") =>
-    invoke<MailPage>("mail_list", { id, folder, skip, query, filter }),
+  /** `validity`: geração da lista na tela (UIDVALIDITY), conferida a
+   * partir da segunda leva; outra geração dá erro `isStaleMail`. */
+  mailList: (
+    id: string,
+    folder: string,
+    skip: number,
+    query: string,
+    filter: MailFilter = "all",
+    validity: MailValidity = null,
+  ) => invoke<MailPage>("mail_list", { id, folder, skip, query, filter, validity }),
   /** Pastas e mais novas guardadas no disco da última vez (spec 27). */
   mailCached: (id: string) => invoke<MailCache>("mail_cached", { id }),
   /** Abre a mensagem (e a marca como lida). */
   /** `size`: o da lista; e-mail grande abre sem baixar os anexos (spec 28). */
-  mailOpen: (id: string, folder: string, uid: number, peek = false, size?: number) =>
-    invoke<MailMessage>("mail_open", { id, folder, uid, peek, size: size ?? null }),
-  mailSetFlag: (id: string, folder: string, uids: number[], flag: "seen" | "flagged", on: boolean) =>
-    invoke<void>("mail_set_flag", { id, folder, uids, flag, on }),
+  /** Toda ação por UID leva a geração (`validity`) da lista ou mensagem
+   * de onde veio; outra geração no servidor: nada é feito (`isStaleMail`). */
+  mailOpen: (id: string, folder: string, uid: number, validity: MailValidity, peek = false, size?: number) =>
+    invoke<MailMessage>("mail_open", { id, folder, uid, peek, size: size ?? null, validity }),
+  mailSetFlag: (
+    id: string,
+    folder: string,
+    uids: number[],
+    flag: "seen" | "flagged",
+    on: boolean,
+    validity: MailValidity,
+  ) => invoke<void>("mail_set_flag", { id, folder, uids, flag, on, validity }),
   /** `target`: caminho da pasta ou `role:archive`, `role:junk`, `role:inbox`. */
   /** Devolve os UIDs novos no destino (para desfazer); vazio se o servidor não diz. */
-  mailMove: (id: string, folder: string, uids: number[], target: string) =>
-    invoke<number[]>("mail_move", { id, folder, uids, target }),
+  mailMove: (id: string, folder: string, uids: number[], target: string, validity: MailValidity) =>
+    invoke<MailMoved>("mail_move", { id, folder, uids, target, validity }),
   /** Como `mailMove` (para a Lixeira); vazio quando apaga de vez. */
-  mailDelete: (id: string, folder: string, uids: number[]) =>
-    invoke<number[]>("mail_delete", { id, folder, uids }),
+  mailDelete: (id: string, folder: string, uids: number[], validity: MailValidity) =>
+    invoke<MailMoved>("mail_delete", { id, folder, uids, validity }),
   mailMarkAllRead: (id: string, folder: string) => invoke<void>("mail_mark_all_read", { id, folder }),
   /** Salva o anexo na pasta de downloads; devolve o caminho. */
-  mailSaveAttachment: (id: string, folder: string, uid: number, index: number) =>
-    invoke<string>("mail_save_attachment", { id, folder, uid, index }),
+  mailSaveAttachment: (id: string, folder: string, uid: number, index: number, validity: MailValidity) =>
+    invoke<string>("mail_save_attachment", { id, folder, uid, index, validity }),
   /** Salva vários anexos numa pasta nova em Downloads, com o nome do
    * assunto (spec 24); devolve o caminho da pasta. */
-  mailSaveAttachments: (id: string, folder: string, uid: number, indices: number[], subject: string) =>
-    invoke<string>("mail_save_attachments", { id, folder, uid, indices, subject }),
+  mailSaveAttachments: (
+    id: string,
+    folder: string,
+    uid: number,
+    indices: number[],
+    subject: string,
+    validity: MailValidity,
+  ) => invoke<string>("mail_save_attachments", { id, folder, uid, indices, subject, validity }),
   /** Abre o anexo na janela de visualização (spec 21); `false`: tipo sem
    * visualização (salve em Downloads). */
-  mailPreviewAttachment: (id: string, folder: string, uid: number, index: number) =>
-    invoke<boolean>("mail_preview_attachment", { id, folder, uid, index }),
+  mailPreviewAttachment: (id: string, folder: string, uid: number, index: number, validity: MailValidity) =>
+    invoke<boolean>("mail_preview_attachment", { id, folder, uid, index, validity }),
   /** Endereços que a conta já usou e combinam com `query` (spec 25). */
   mailContacts: (id: string, query: string) => invoke<MailAddr[]>("mail_contacts", { id, query }),
   mailRevealFile: (path: string) => invoke<void>("mail_reveal_file", { path }),
@@ -597,12 +619,14 @@ export const api = {
   mailSaveDraft: (id: string, draft: MailDraft) => invoke<string>("mail_save_draft", { id, draft }),
   mailDiscardDraft: (id: string, token: string | null, replaces: MailDraft["replaces"]) =>
     invoke<void>("mail_discard_draft", { id, token, replaces: replaces ?? null }),
-  mailOpenDraft: (id: string, folder: string, uid: number) =>
-    invoke<MailOpenedDraft>("mail_open_draft", { id, folder, uid }),
+  mailOpenDraft: (id: string, folder: string, uid: number, validity: MailValidity) =>
+    invoke<MailOpenedDraft>("mail_open_draft", { id, folder, uid, validity }),
   /** Confere e agenda o envio para o fim da espera (spec 16). */
   mailSendLater: (id: string, draft: MailDraft) => invoke<MailHold>("mail_send_later", { id, draft }),
   /** Desfaz o envio em espera; `null` se ele já saiu. */
   mailSendCancel: (holdId: string) => invoke<MailDraft | null>("mail_send_cancel", { holdId }),
+  /** Envios da conta ainda na espera (o "Desfazer" de qualquer janela). */
+  mailSendWaiting: (id: string) => invoke<MailWaiting[]>("mail_send_waiting", { id }),
   /** E-mails guardados da conta que ainda não voltaram ao editor. */
   mailUnsent: (id: string) => invoke<MailUnsent[]>("mail_unsent", { id }),
   /** O e-mail guardado voltou ao editor: apaga o arquivo. */
@@ -665,7 +689,9 @@ export const api = {
   /** Tela dividida: `id` à direita da conta aberta (spec 30). */
   /** Conta em janela separada (spec 32). */
   detachService: (id: string) => invoke<Snapshot>("detach_service", { id }),
-  attachService: (id: string) => invoke<Snapshot>("attach_service", { id }),
+  /** `configure`: a principal abre a configuração do e-mail da conta. */
+  attachService: (id: string, configure = false) =>
+    invoke<Snapshot>("attach_service", { id, configure }),
   /** `left`: `id` fica à esquerda (sem valor: à direita). */
   splitOpen: (id: string, ratio: number, left = false) => invoke<Snapshot>("split_open", { id, ratio, left }),
   splitClose: () => invoke<Snapshot>("split_close"),
@@ -859,15 +885,43 @@ export interface MailSummary {
   hasAttachments: boolean;
 }
 
+/** UIDVALIDITY da pasta quando a lista foi lida (RFC 9051 §2.3.1.1): a
+ * geração dos UIDs. `null`: lista guardada antes deste campo, ou servidor
+ * que não informa. */
+export type MailValidity = number | null;
+
 export interface MailPage {
   messages: MailSummary[];
   total: number;
+  validity?: MailValidity;
 }
 
 export interface MailCache {
   folders: MailFolder[];
   /** A pasta usada mais recentemente primeiro. */
-  lists: { path: string; total: number; messages: MailSummary[] }[];
+  lists: { path: string; total: number; messages: MailSummary[]; validity?: MailValidity }[];
+}
+
+/** Marca do erro de ação vinda de uma lista de outra geração (a pasta mudou
+ * no servidor): nada foi feito; a tela invalida e recarrega. */
+const STALE_MARK = "papeo-stale:";
+export function isStaleMail(err: unknown): boolean {
+  return typeof err === "string" && err.startsWith(STALE_MARK);
+}
+
+/** Resultado de mover/excluir: UIDs novos no destino (vazio se o servidor
+ * não diz) e a geração do destino (para desfazer conferir). */
+export interface MailMoved {
+  uids: number[];
+  validity: MailValidity;
+}
+
+/** Referência a uma mensagem de pasta (rascunho de outro programa). */
+export interface MailRef {
+  folder: string;
+  uid: number;
+  messageId?: string;
+  validity?: MailValidity;
 }
 
 export interface MailAttachment {
@@ -914,11 +968,13 @@ export interface MailDraft {
   references?: string[];
   replyFolder?: string | null;
   replyUid?: number | null;
+  /** Geração da pasta da original (a marca de respondida confere). */
+  replyValidity?: MailValidity;
   /** Conteúdo em base64. */
   attachments: { name: string; mime: string; data: string }[];
   /** Rascunho no servidor (spec 18). */
   draftToken?: string | null;
-  replaces?: { folder: string; uid: number } | null;
+  replaces?: MailRef | null;
 }
 
 /** Rascunho da pasta Rascunhos aberto para continuar no editor. */
@@ -933,12 +989,20 @@ export interface MailOpenedDraft {
   references: string[];
   attachments: { name: string; mime: string; data: string }[];
   draftToken: string | null;
-  replaces: { folder: string; uid: number } | null;
+  replaces: MailRef | null;
 }
 
 export interface MailHold {
   holdId: string;
   secs: number;
+}
+
+/** Envio ainda na espera (do backend, valendo em qualquer janela). */
+export interface MailWaiting {
+  holdId: string;
+  subject: string;
+  /** Quanto falta para sair (ms). */
+  leftMs: number;
 }
 
 /** E-mail guardado que ainda não voltou ao editor. */
@@ -963,12 +1027,18 @@ export function onMailSend(cb: (o: MailSendOutcome) => void): Promise<UnlistenFn
   return listen<MailSendOutcome>("papeo://mail-send", (e) => cb(e.payload));
 }
 
+/** A espera de envios da conta mudou (em qualquer janela): reler. */
+export function onMailOutbox(cb: (id: string) => void): Promise<UnlistenFn> {
+  return listen<{ id: string }>("papeo://mail-outbox", (e) => cb(e.payload.id));
+}
+
 /** Clique num aviso de e-mail de conta com o leitor: procura o assunto. */
-/** `uid`: a mensagem na Caixa de Entrada (aviso de e-mail novo), se conhecida. */
+/** `uid`: a mensagem na Caixa de Entrada (aviso de e-mail novo), se conhecida;
+ * `validity`: a geração (UIDVALIDITY) da caixa em que o vigia a viu. */
 export function onMailReveal(
-  cb: (r: { id: string; query: string; uid?: number | null }) => void,
+  cb: (r: { id: string; query: string; uid?: number | null; validity?: number | null }) => void,
 ): Promise<UnlistenFn> {
-  return listen<{ id: string; query: string; uid?: number | null }>("papeo://mail-reveal", (e) => cb(e.payload));
+  return listen<{ id: string; query: string; uid?: number | null; validity?: number | null }>("papeo://mail-reveal", (e) => cb(e.payload));
 }
 
 export function onTalkLogin(cb: (r: { id: string; ok: boolean; error?: string | null }) => void): Promise<UnlistenFn> {
@@ -1045,6 +1115,18 @@ export function onOrganizer(cb: (o: Organizer) => void): Promise<UnlistenFn> {
 }
 
 /** O estado recebido é o atual ou mais novo (não uma resposta atrasada)? */
+/** A conta aparece na barra lateral: do modo atual, ou à vista (aberta, numa
+ * metade da tela dividida ou numa janela separada) mesmo fora do modo. */
+export function inSidebar(snap: Snapshot, s: ServiceView): boolean {
+  return (
+    s.inMode ||
+    s.id === snap.active ||
+    !!s.detached ||
+    snap.split?.left === s.id ||
+    snap.split?.right === s.id
+  );
+}
+
 export function fresher(next: Snapshot, current: Snapshot): Snapshot {
   return next.rev >= current.rev ? next : current;
 }
@@ -1332,6 +1414,7 @@ export const STATUS_LABEL: Record<ServiceStatus, string> = {
 };
 
 export function errorMessage(err: unknown): string {
+  if (isStaleMail(err)) return (err as string).slice(STALE_MARK.length);
   return typeof err === "string" ? err : err instanceof Error ? err.message : t("Algo deu errado.");
 }
 

@@ -39,6 +39,7 @@ e a conversa.
 - **R10.** "Lembrar em 1 h" deve criar uma tarefa ligada à conversa (spec 07)
   com o texto "Responder: <última mensagem>" quando a prévia estiver
   completa.
+- **R11.** A mini janela deve nascer e mudar com a mesma proteção de captura das outras janelas (spec 05, R6).
 
 ## Design
 
@@ -56,3 +57,4 @@ e a conversa.
 | R3–R5 | `notification-shim.test.mjs` (envio, rascunho, vazio) | ok (uso real) | não verificado |
 | R4 (nome repetido fora da tela) | — | não verificado | não verificado |
 | R6–R7 | revisão; leitura do código | — | — |
+| R11 | `popover::window` (`content_protected`), `set_preferences` | não verificado (captura real) | não verificado |

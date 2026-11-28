@@ -271,6 +271,9 @@ pub fn check_secret(secret: &str) -> Result<(), String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewMail {
     pub uid: u32,
+    /// UIDVALIDITY da caixa em que o UID foi visto (`None` se o servidor
+    /// não informa): o clique no aviso só usa o UID nesta geração.
+    pub validity: Option<u32>,
     /// Nome de quem enviou (ou o endereço, sem nome).
     pub from: String,
     pub subject: String,
@@ -455,6 +458,9 @@ pub enum ImapError {
     Rejected(String),
     /// Resposta inesperada ou erro do servidor (BAD e afins).
     Protocol(String),
+    /// A pasta não é mais a da lista que originou a ação (UIDVALIDITY
+    /// mudou, ou a lista não tinha geração): nada foi feito.
+    Stale,
 }
 
 impl ImapError {
@@ -478,11 +484,18 @@ impl std::fmt::Display for ImapError {
             ImapError::Rejected(m) | ImapError::Protocol(m) => {
                 f.write_str(&trf("servidor: {erro}", &[("erro", m)]))
             }
+            ImapError::Stale => {
+                f.write_str(tr("A pasta mudou no servidor; a lista foi atualizada."))
+            }
         }
     }
 }
 
 pub type ImapResult<T> = Result<T, ImapError>;
+
+/// Começo do erro devolvido à tela quando a ação era de uma lista antiga:
+/// a tela invalida o que guardou e recarrega (não repete a ação).
+pub const STALE_MARK: &str = "papeo-stale:";
 
 /// Fluxo da conexão com o tempo máximo de espera ajustável.
 pub trait Transport: Read + Write {
@@ -874,7 +887,12 @@ impl<S: Transport> Imap<S> {
                     .first()
                     .map(|raw| parse_headers(raw))
                     .unwrap_or_default();
-                Some(NewMail { uid, from, subject })
+                Some(NewMail {
+                    uid,
+                    validity: None,
+                    from,
+                    subject,
+                })
             })
             .filter(|m| uids.contains(&m.uid))
             .collect();
@@ -1189,7 +1207,11 @@ pub fn watch<S: Transport>(
             if fresh.len() > NOTIFY_MAX {
                 fresh.drain(..fresh.len() - NOTIFY_MAX);
             }
-            let mails = imap.fetch_headers(&fresh)?;
+            let mut mails = imap.fetch_headers(&fresh)?;
+            // A geração da caixa aberta acompanha cada UID avisado.
+            for mail in &mut mails {
+                mail.validity = mailbox.uid_validity;
+            }
             if !mails.is_empty() {
                 sink.new_mail(mails);
             }
@@ -1712,6 +1734,7 @@ mod tests {
             sink.mails,
             [NewMail {
                 uid: 12,
+                validity: Some(7),
                 from: "João".into(),
                 subject: "Olá".into()
             }]

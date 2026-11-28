@@ -38,6 +38,7 @@ espera de novo. Pastas longas são lidas em páginas de 50 com setas
   fim da lista com "Tentar de novo", sem perder o que já está na tela.
 - **R7.** Com mais de uma leva carregada, a atualização sozinha (contador
   mudou) deve trocar só as mais novas e manter as antigas já carregadas.
+- **R8.** Abrir uma mensagem grava o corpo sob a pasta do pedido (trocar de pasta no meio não mistura); uma lista nova reinicia a paginação (`more`).
 
 ## Design
 
@@ -88,3 +89,4 @@ espera de novo. Pastas longas são lidas em páginas de 50 com setas
 | R5 | teste `lists_from_offset`; rolagem não verificada no app | — | — |
 | R6 | não verificado no app | — | — |
 | R7 | não verificado no app | — | — |
+| R8 | `MailReader.openMessage`/`loadList` | não verificado no app | — |

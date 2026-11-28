@@ -75,13 +75,25 @@ export function freeMemory(ids: string[], run: (action: Promise<Snapshot | void>
   }
 }
 
+/** A conta está à vista: aberta na principal, numa metade da tela dividida
+ * ou numa janela separada (como o backend confere no recarregamento
+ * automático). Recarregar uma delas tiraria a página de quem está usando. */
+export function onScreen(snap: Snapshot, s: { id: string; detached?: boolean }): boolean {
+  return (
+    s.id === snap.active ||
+    !!s.detached ||
+    snap.split?.left === s.id ||
+    snap.split?.right === s.id
+  );
+}
+
 /** Contas em segundo plano pesadas o bastante para recarregar. */
 export function heavyIds(snap: Snapshot): string[] {
   return snap.services
     .filter(
       (s) =>
         s.loaded &&
-        s.id !== snap.active &&
+        !onScreen(snap, s) &&
         (home.memory?.services[s.id] ?? 0) >= HEAVY_BYTES &&
         !home.reloading[s.id],
     )

@@ -51,6 +51,7 @@
     "allow-mail-open-draft",
     "allow-mail-send-later",
     "allow-mail-send-cancel",
+    "allow-mail-send-waiting",
     "allow-mail-unsent",
     "allow-mail-unsent-taken",
     "allow-dismiss-silence-summary",

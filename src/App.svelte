@@ -60,6 +60,7 @@
     onOrganizer,
     onState,
     fresher,
+    inSidebar,
     type ChatLink,
     type Contact,
     type Organizer,
@@ -126,7 +127,7 @@
   // Servidor e usuário já informados ao adicionar a conta.
   let mailStart = $state<{ host: string; user: string } | null>(null);
   // Clique num aviso de e-mail de conta com o leitor: assunto a procurar.
-  let mailReveal = $state<{ id: string; query: string; uid?: number | null; n: number } | null>(null);
+  let mailReveal = $state<{ id: string; query: string; uid?: number | null; validity?: number | null; n: number } | null>(null);
   let talkReveal = $state<{ id: string; token: string; n: number } | null>(null);
   const mailing = $derived(snap.services.find((s) => s.id === mailingId) ?? null);
   let restoring = $state<{
@@ -276,7 +277,7 @@
       api
         .splitRatio(ratio)
         .then(() => api.getState())
-        .then((s) => (snap = s))
+        .then((s) => (snap = fresher(s, snap)))
         .catch(() => {})
         // Outro arraste já começou: o valor é dele.
         .finally(() => seq === dragSeq && (dragRatio = null));
@@ -526,7 +527,7 @@
     const at = menu;
     const index = snap.services.findIndex((s) => s.id === service.id);
     // Vizinhos visíveis na barra (contas fora do modo ficam ocultas).
-    const shown = (s: ServiceView) => s.inMode || s.id === snap.active;
+    const shown = (s: ServiceView) => inSidebar(snap, s);
     const above = snap.services.map((s, i) => (i < index && shown(s) ? i : -1)).reduce((a, b) => Math.max(a, b), -1);
     const below = snap.services.findIndex((s, i) => i > index && shown(s));
     const items: MenuItem[] = [
@@ -628,6 +629,10 @@
     else if (cmd === "panel") {
       if (active) togglePanel();
       else openTasks();
+    }
+    else if (cmd.startsWith("mail-setup:")) {
+      const id = cmd.slice("mail-setup:".length);
+      if (snap.services.some((s) => s.id === id)) mailingId = id;
     }
     else if (cmd === "zoom:in") zoom({ delta: 0.1 });
     else if (cmd === "zoom:out") zoom({ delta: -0.1 });

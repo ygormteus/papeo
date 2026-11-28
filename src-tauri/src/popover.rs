@@ -61,7 +61,16 @@ fn window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     if let Some(window) = app.get_webview_window(POPOVER) {
         return Ok(window);
     }
+    // Mostra prévias de conversas: a mesma proteção de captura das outras
+    // janelas (spec 05, R6).
+    let protected = app
+        .state::<crate::state::AppState>()
+        .lock()
+        .config
+        .settings
+        .protect_screen;
     WebviewWindowBuilder::new(app, POPOVER, WebviewUrl::App(Default::default()))
+        .content_protected(protected)
         // A mesma interface, montando só a mini janela (`src/main.ts`).
         .initialization_script(crate::lang::view_script("popover"))
         .title("Papeo")

@@ -293,7 +293,14 @@ pub fn on_window_focus(app: &AppHandle, focused: bool) {
     let target = {
         let mut inner = state.lock();
         inner.window_focused = focused;
-        inner.unfocused_since = if focused { None } else { Some(Instant::now()) };
+        // A janela separada em foco é o Papeo em uso (o evento dela pode
+        // chegar antes deste): o relógio do bloqueio não começa.
+        inner.unfocused_since = crate::lock::unfocused_after_main(
+            focused,
+            inner.detached_focus.is_some(),
+            inner.unfocused_since,
+            Instant::now(),
+        );
         if focused {
             if let Some(health) = inner
                 .active

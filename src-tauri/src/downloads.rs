@@ -171,6 +171,18 @@ pub fn handle(webview: &Webview, event: DownloadEvent<'_>) -> bool {
 }
 
 /// Caminho de um download conhecido (a interface nunca envia caminhos).
+/// Destinos de downloads dos sites ainda em andamento (o arquivo pode não
+/// existir ainda): quem salva outro arquivo em Downloads não os usa.
+pub fn reserved(app: &AppHandle) -> Vec<PathBuf> {
+    app.state::<AppState>()
+        .lock()
+        .downloads
+        .iter()
+        .filter(|d| d.state == DownloadState::Downloading)
+        .map(|d| d.path.clone())
+        .collect()
+}
+
 pub fn path_of(app: &AppHandle, id: u64) -> Result<PathBuf, String> {
     app.state::<AppState>()
         .lock()
