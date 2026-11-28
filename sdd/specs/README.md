@@ -37,8 +37,8 @@ Como escrever e o ciclo de cada uma: [`../README.md`](../README.md). Modelo:
 | 30 | [Tela dividida](30-tela-dividida.md) | implementada (0.17.0) |
 | 31 | [Formatação no editor de e-mail](31-formatacao-no-editor.md) | implementada (0.17.0) |
 | 32 | [Conta em janela separada](32-janela-separada.md) | implementada (0.18.0) |
-| 33 | [Tempo de uso por conta](33-tempo-de-uso.md) | em andamento |
-| 34 | [Início personalizável](34-inicio-personalizavel.md) | em andamento |
+| 33 | [Tempo de uso por conta](33-tempo-de-uso.md) | implementada (0.19.0) |
+| 34 | [Início personalizável](34-inicio-personalizavel.md) | implementada (0.19.0) |
 
 Nas tabelas de verificação, "não verificado" é dívida conhecida: o
 requisito existe no código, mas ninguém o viu funcionar naquela

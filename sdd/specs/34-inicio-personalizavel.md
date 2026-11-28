@@ -1,7 +1,7 @@
 # 34 — Início personalizável
 
-- **Estado:** em andamento
-- **Versão:** —
+- **Estado:** implementada
+- **Versão:** 0.19.0
 - **Relacionadas:** 07, 17, 33
 
 ## Problema

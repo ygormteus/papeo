@@ -1,7 +1,7 @@
 # 33 — Tempo de uso por conta
 
-- **Estado:** em andamento
-- **Versão:** —
+- **Estado:** implementada
+- **Versão:** 0.19.0
 - **Relacionadas:** 04, 05, 11, 12, 17, 30, 32
 
 ## Problema
