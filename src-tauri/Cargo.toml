@@ -1,6 +1,6 @@
 [package]
 name = "papeo"
-version = "0.18.1"
+version = "0.18.2"
 authors = ["Ygor Moura"]
 description = "Mensageiros num só lugar, leve e rápido"
 edition = "2021"
