@@ -94,6 +94,7 @@ pub async fn remove_service(app: AppHandle, state: State<'_, AppState>, id: Stri
     // armazenamento do WebKit), com novas tentativas se ainda estiver em uso.
     crate::sessions::remove_later(&app, vec![removed.session]);
     crate::mail::forget_logged(&app, &id);
+    crate::usage::forget_logged(&app, &id);
     crate::mail::sync(&app);
     crate::talk::sync(&app);
     apply_layout(&app);
@@ -777,6 +778,9 @@ pub struct Preferences {
     diagnostics: Option<bool>,
     mail_undo_secs: Option<u8>,
     silence_summary: Option<bool>,
+    usage_tracking: Option<bool>,
+    home_order: Option<Vec<String>>,
+    home_hidden: Option<Vec<String>>,
     voice_capture: Option<papeo_core::VoiceCapture>,
     language: Option<papeo_core::Language>,
 }
@@ -832,6 +836,20 @@ pub async fn set_preferences(
             if !v {
                 inner.silence_summary = None;
             }
+        }
+        if let Some(v) = prefs.usage_tracking {
+            s.usage_tracking = v;
+        }
+        // Ids desconhecidos ou repetidos saem no `sanitized` (spec 34 R7).
+        let home = prefs.home_order.is_some() || prefs.home_hidden.is_some();
+        if let Some(v) = prefs.home_order {
+            s.home_order = v;
+        }
+        if let Some(v) = prefs.home_hidden {
+            s.home_hidden = v;
+        }
+        if home {
+            *s = std::mem::take(s).sanitized();
         }
         if let Some(v) = prefs.mail_undo_secs {
             s.mail_undo_secs = v;
@@ -1054,7 +1072,7 @@ pub async fn import_config(app: AppHandle, state: State<'_, AppState>, path: Str
     // conta do Talk) levam a senha junto; a do Talk que some é revogada no
     // servidor depois que a restauração der certo (a senha é lida agora,
     // do estado atual).
-    let (removed, talk_gone) = {
+    let (removed, gone, talk_gone) = {
         let inner = state.lock();
         if inner.locked {
             return Err(tr("Desbloqueie o Papeo primeiro.").into());
@@ -1081,7 +1099,14 @@ pub async fn import_config(app: AppHandle, state: State<'_, AppState>, path: Str
             .filter(|old| old.talk.is_some() && !same_talk(old, &config.services))
             .map(|old| old.id.clone())
             .collect();
-        (removed, talk_gone)
+        // Só a conta que não volta perde o tempo de uso (o IMAP e o Talk
+        // acima valem por credencial, não pela conta).
+        let gone: Vec<String> = olds
+            .iter()
+            .filter(|old| !config.services.iter().any(|new| new.id == old.id))
+            .map(|old| old.id.clone())
+            .collect();
+        (removed, gone, talk_gone)
     };
     let revoke: Vec<_> = talk_gone
         .iter()
@@ -1113,6 +1138,9 @@ pub async fn import_config(app: AppHandle, state: State<'_, AppState>, path: Str
         // pode desligar a proteção deste computador.
         config.settings.lock = inner.config.settings.lock;
         config.lock_pin = inner.config.lock_pin.clone();
+        // Medir o tempo de uso é escolha deste computador (o histórico
+        // também fica nele): o backup não liga nem desliga.
+        config.settings.usage_tracking = inner.config.settings.usage_tracking;
         let old_org = backup
             .organizer
             .map(|organizer| std::mem::replace(&mut inner.organizer, organizer));
@@ -1158,6 +1186,9 @@ pub async fn import_config(app: AppHandle, state: State<'_, AppState>, path: Str
     for id in removed {
         crate::mail::forget_logged(&app, &id);
     }
+    for id in gone {
+        crate::usage::forget_logged(&app, &id);
+    }
     crate::mail::sync(&app);
     crate::talk::sync(&app);
     crate::sync::mark_dirty(&app);
@@ -1199,6 +1230,7 @@ pub async fn clear_service_data(
     crate::sessions::remove_later(&app, vec![old]);
     // A senha do Talk está no mesmo cofre (por conta).
     let forgotten = crate::mail::forget(&app, &id);
+    let forgotten = forgotten.and(crate::usage::forget(&app, &id));
     crate::mail::sync(&app);
     crate::talk::sync(&app);
     let result = if was_active {

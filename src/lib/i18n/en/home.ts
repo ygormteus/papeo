@@ -177,6 +177,16 @@ const en: Record<string, string> = {
   "Entendi": "Got it",
   "Senha recusada: abra para entrar de novo": "Password rejected: open to sign in again",
   "Sem conexão; tentando de novo": "Offline; trying again",
+  "Personalizar o Início": "Customize Home",
+  "Escolha os cartões que aparecem e a ordem deles. Avisos importantes sempre aparecem.":
+    "Choose which cards appear and their order. Important alerts always appear.",
+  "Resumo do silêncio": "Quiet summary",
+  "Mostrar {nome}": "Show {nome}",
+  "Subir {nome}": "Move {nome} up",
+  "Descer {nome}": "Move {nome} down",
+  "Subir": "Move up",
+  "Descer": "Move down",
+  "Restaurar padrão": "Restore default",
 };
 
 export default en;

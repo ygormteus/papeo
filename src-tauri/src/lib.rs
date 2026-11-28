@@ -34,6 +34,7 @@ mod sync;
 mod talk;
 mod tray;
 mod updater;
+mod usage;
 #[cfg(target_os = "macos")]
 mod webcrypto;
 mod webviews;
@@ -275,7 +276,8 @@ fn spawn_maintenance(app: AppHandle) {
                     resume_restart(&app, ids);
                 }
             }
-            if slept(wall, now) {
+            let just_slept = slept(wall, now);
+            if just_slept {
                 resume_pending = true;
                 resume_waited = 0;
                 // Conexões IMAP de antes do repouso costumam estar mortas.
@@ -372,6 +374,8 @@ fn spawn_maintenance(app: AppHandle) {
             if lock_due {
                 lock::lock_app(&app);
             }
+            // Tempo de uso por conta (spec 33).
+            usage::tick(&app, tick, just_slept, visible);
             if tick % 4 == 0 {
                 let away = idle::system_idle().is_some_and(|t| t >= AWAY_AFTER);
                 // Reabrir do zero: a recarga simples mantém o processo do
@@ -542,6 +546,7 @@ pub fn run() {
                 );
                 outbox::init(handle, &app.path().app_local_data_dir()?);
                 mail_cache::init(handle, app.path().app_local_data_dir()?.join("mail-cache"));
+                usage::init(handle, app.path().app_local_data_dir()?.join("usage.json"));
                 talk::init(handle);
                 notifications::init(handle);
                 tray::install(handle)?;
@@ -675,11 +680,16 @@ pub fn run() {
             attachment::attachment_open_app,
             attachment::attachment_reveal,
             attachment::attachment_close,
+            usage::get_usage,
+            usage::clear_usage,
         ])
         .build(tauri::generate_context!())
         .expect("erro ao iniciar o Papeo");
 
     app.run(|_app, _event| {
+        if let tauri::RunEvent::Exit = _event {
+            usage::save(_app);
+        }
         // macOS: clicar no ícone do Dock com a janela escondida a reabre.
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen { .. } = _event {

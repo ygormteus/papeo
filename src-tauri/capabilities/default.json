@@ -55,6 +55,8 @@
     "allow-mail-unsent",
     "allow-mail-unsent-taken",
     "allow-dismiss-silence-summary",
+    "allow-get-usage",
+    "allow-clear-usage",
     "allow-set-mail-signature",
     "allow-mail-show-site",
     "allow-mail-reveal-file",

@@ -409,6 +409,7 @@ fn wipe_integrations(app: &AppHandle, ids: &[String]) -> Result<(), String> {
     note(crate::outbox::forget_all(app));
     note(crate::secrets::delete_all(app, ids));
     note(crate::address_book::forget_all(app));
+    note(crate::usage::forget_all(app));
     note(crate::mail_cache::forget_all(app));
     match first_err {
         Some(err) => Err(failed(err)),

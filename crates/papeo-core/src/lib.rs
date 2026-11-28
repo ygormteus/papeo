@@ -19,6 +19,7 @@ pub mod silence;
 mod store;
 pub mod sync;
 pub mod talk;
+pub mod usage;
 mod util;
 
 pub use i18n::{tr, trf, Lang, Language};

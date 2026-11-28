@@ -7,6 +7,22 @@ use serde::{Deserialize, Serialize};
 /// Valor de `dnd_until` que significa "até eu reativar".
 pub const DND_FOREVER: u64 = u64::MAX;
 
+/// Cartões do Início que a pessoa pode mostrar, esconder e reordenar, na
+/// ordem padrão (spec 34). Texto, não enum: um id de versão mais nova não
+/// quebra a leitura aqui, só é ignorado.
+pub const HOME_CARDS: [&str; 6] = ["silence", "usage", "today", "mail", "recent", "downloads"];
+
+/// Só ids conhecidos, cada um uma vez, na ordem em que vieram (R7).
+fn known_cards(ids: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for id in ids {
+        if HOME_CARDS.contains(&id.as_str()) && !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -59,6 +75,13 @@ pub struct Settings {
     /// Resumo do que chegou durante o não perturbe ou o horário silencioso
     /// (spec 17).
     pub silence_summary: bool,
+    /// Tempo de uso por conta (spec 33). Desligado por padrão.
+    pub usage_tracking: bool,
+    /// Ordem dos cartões do Início (spec 34; ids de `HOME_CARDS`). Vazia ou
+    /// incompleta: os que faltam entram na posição padrão.
+    pub home_order: Vec<String>,
+    /// Cartões do Início escondidos (spec 34).
+    pub home_hidden: Vec<String>,
     /// Idioma da interface (spec 20): o do sistema, português ou inglês.
     /// Instalação nova segue o sistema; arquivo de antes da spec 20 (sem o
     /// campo) fica em português, para quem já usa não mudar de idioma.
@@ -390,6 +413,9 @@ impl Default for Settings {
             diagnostics: false,
             mail_undo_secs: MAIL_UNDO_DEFAULT,
             silence_summary: true,
+            usage_tracking: false,
+            home_order: Vec::new(),
+            home_hidden: Vec::new(),
             language: crate::i18n::Language::System,
         }
     }
@@ -477,6 +503,8 @@ impl Settings {
             .filter_map(QuickReply::sanitized)
             .take(QUICK_REPLIES_MAX)
             .collect();
+        self.home_order = known_cards(std::mem::take(&mut self.home_order));
+        self.home_hidden = known_cards(std::mem::take(&mut self.home_hidden));
         self
     }
 }
@@ -578,6 +606,16 @@ mod tests {
         assert!(!old.diagnostics);
         assert_eq!(old.mail_undo_secs, MAIL_UNDO_DEFAULT);
         assert!(old.silence_summary);
+        assert!(!old.usage_tracking);
+        assert!(old.home_order.is_empty() && old.home_hidden.is_empty());
+        // Cartão de versão mais nova ou repetido sai; o resto fica (spec 34).
+        let custom: Settings = serde_json::from_str(
+            r#"{"homeOrder":["mail","widget-novo","today","mail"],"homeHidden":["downloads","x","downloads"]}"#,
+        )
+        .unwrap();
+        let custom = custom.sanitized();
+        assert_eq!(custom.home_order, ["mail", "today"]);
+        assert_eq!(custom.home_hidden, ["downloads"]);
         // Quem já usa continua em português; instalação nova segue o sistema.
         assert_eq!(old.language, crate::i18n::Language::Pt);
         assert_eq!(Settings::default().language, crate::i18n::Language::System);

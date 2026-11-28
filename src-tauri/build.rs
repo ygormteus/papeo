@@ -50,6 +50,8 @@ const COMMANDS: &[&str] = &[
     "mail_unsent",
     "mail_unsent_taken",
     "dismiss_silence_summary",
+    "get_usage",
+    "clear_usage",
     "set_mail_signature",
     "mail_show_site",
     "mail_reveal_file",

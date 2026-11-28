@@ -20,6 +20,25 @@ Como escrever e o ciclo de cada uma: [`../README.md`](../README.md). Modelo:
 | 13 | [Mensagens de voz](13-mensagens-de-voz.md) | entregue, retroativa |
 | 14 | [Diagnóstico dos sites](14-diagnostico-dos-sites.md) | em andamento (falta o teste no app) |
 | 15 | [Fluidez (segunda leva de desempenho)](15-fluidez.md) | em andamento (falta o uso no app) |
+| 16 | [Desfazer envio e assinatura](16-desfazer-envio-e-assinatura.md) | entregue (0.15.0) |
+| 17 | [Resumo do silêncio](17-resumo-do-silencio.md) | entregue (0.15.0) |
+| 18 | [Rascunhos do leitor no servidor](18-rascunhos-no-servidor.md) | entregue (0.15.0) |
+| 19 | [Slack e Microsoft Teams](19-slack-e-teams.md) | entregue (0.15.0) |
+| 20 | [Interface em inglês](20-interface-em-ingles.md) | entregue (0.15.0) |
+| 21 | [Anexos do e-mail na tela](21-anexos-do-email-na-tela.md) | entregue (0.16.0) |
+| 22 | [Assinatura formatada (HTML)](22-assinatura-formatada.md) | entregue (0.16.0) |
+| 23 | [E-mail pelo site ou pelo leitor](23-email-pelo-site-ou-leitor.md) | entregue (0.16.0) |
+| 24 | [Baixar todos os anexos e ver os destinatários](24-anexos-e-destinatarios.md) | entregue (0.16.0) |
+| 25 | [Endereços conhecidos e pastas em português](25-contatos-e-pastas.md) | entregue (0.16.0) |
+| 26 | [Nextcloud Talk](26-nextcloud-talk.md) | entregue (0.16.0) |
+| 27 | [Lista do e-mail rápida e rolagem infinita](27-lista-do-email-rapida.md) | implementada (0.17.0) |
+| 28 | [Leitor de e-mail mais rápido e mais completo](28-leitor-de-email-mais-rapido-e-completo.md) | implementada (0.17.0) |
+| 29 | [Leitor do Nextcloud Talk](29-leitor-do-talk.md) | implementada (0.17.0) |
+| 30 | [Tela dividida](30-tela-dividida.md) | implementada (0.17.0) |
+| 31 | [Formatação no editor de e-mail](31-formatacao-no-editor.md) | implementada (0.17.0) |
+| 32 | [Conta em janela separada](32-janela-separada.md) | implementada (0.18.0) |
+| 33 | [Tempo de uso por conta](33-tempo-de-uso.md) | em andamento |
+| 34 | [Início personalizável](34-inicio-personalizavel.md) | em andamento |
 
 Nas tabelas de verificação, "não verificado" é dívida conhecida: o
 requisito existe no código, mas ninguém o viu funcionar naquela

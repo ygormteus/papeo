@@ -199,6 +199,19 @@ const en: Record<string, string> = {
   "Arquivos": "Files",
   "Dados": "Data",
   "Cancelar": "Cancel",
+  "Tempo de uso": "Usage time",
+  "Conta quanto tempo você passa em cada conta, só com o Papeo em primeiro plano e você mexendo no computador. Fica só neste computador, por 7 dias, e aparece também no Início.":
+    "Counts how long you spend in each account, only while Papeo is in front and you are using the computer. Stays on this computer only, for 7 days, and also shows on Home.",
+  "Período do tempo de uso": "Usage time period",
+  "7 dias": "7 days",
+  "menos de 1 min": "under 1 min",
+  "{m} min": "{m} min",
+  "{h} h {m} min": "{h} h {m} min",
+  "{h} h": "{h} h",
+  "Nenhum tempo registrado hoje.": "No time recorded today.",
+  "Nenhum tempo registrado nos últimos 7 dias.": "No time recorded in the last 7 days.",
+  "Apagar histórico": "Clear history",
+  "Escolha os cartões da tela inicial e a ordem deles.": "Choose the Home cards and their order.",
 };
 
 export default en;
