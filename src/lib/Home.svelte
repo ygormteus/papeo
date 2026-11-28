@@ -12,6 +12,7 @@
     FolderOpen,
     Palette,
     Plus,
+    SlidersHorizontal,
     Snowflake,
     Trash2,
     TriangleAlert,
@@ -20,6 +21,9 @@
   import RecentChats from "./RecentChats.svelte";
   import { HEAVY_BYTES, freeMemory as freeMemoryOf, home, onScreen, watchMemory } from "./homeState.svelte";
   import ServiceAvatar from "./ServiceAvatar.svelte";
+  import UsageList from "./UsageList.svelte";
+  import HomeCustomize from "./HomeCustomize.svelte";
+  import { shownCards } from "./homeCards";
   import Switch from "./Switch.svelte";
   import Modal from "./Modal.svelte";
   import {
@@ -243,6 +247,10 @@
     return snap.services.find((s) => s.id === id);
   }
 
+  // Ordem e cartões escondidos (spec 34).
+  const cards = $derived(shownCards(snap.settings.homeOrder, snap.settings.homeHidden));
+  let customizing = $state(false);
+
   onMount(watchMemory);
 </script>
 
@@ -272,6 +280,44 @@
     </section>
   {/if}
 
+  <!-- Sem contas: o convite vem antes dos cartões e não pode ser escondido. -->
+  {#if snap.services.length === 0}
+    <section class="card block" aria-labelledby="services-title">
+      <div class="block-head">
+        <h2 id="services-title">{t("Serviços")}</h2>
+      </div>
+      <div class="empty">
+        <p>{t("Nenhum serviço configurado.")}</p>
+        <button class="btn btn-primary" onclick={onadd}><Plus size={16} /> {t("Adicionar o primeiro")}</button>
+      </div>
+    </section>
+  {/if}
+
+  <!-- Cartões na ordem escolhida (spec 34); o escondido nem é montado. -->
+  {#each cards as id (id)}
+    {#if id === "silence"}
+      {@render silenceCard()}
+    {:else if id === "usage"}
+      <UsageList {snap} home />
+    {:else if id === "today"}
+      {@render today?.()}
+    {:else if id === "mail"}
+      {@render mailCard()}
+    {:else if id === "recent"}
+      {@render recentCard()}
+    {:else if id === "downloads"}
+      {@render downloadsCard()}
+    {/if}
+  {/each}
+
+  {#if snap.services.length}
+    <p class="customize">
+      <button class="link-btn" onclick={() => (customizing = true)}><SlidersHorizontal size={14} /> {t("Personalizar o Início")}</button>
+    </p>
+  {/if}
+</div>
+
+{#snippet silenceCard()}
   {#if silence}
     <section class="card block" aria-labelledby="silence-title">
       <div class="block-head">
@@ -312,9 +358,9 @@
       </ul>
     </section>
   {/if}
+{/snippet}
 
-  {@render today?.()}
-
+{#snippet mailCard()}
   {#if mailboxes.length}
     <section class="card block" aria-labelledby="mail-title">
       <div class="block-head">
@@ -338,7 +384,9 @@
       </ul>
     </section>
   {/if}
+{/snippet}
 
+{#snippet recentCard()}
   {#if snap.recent.length}
     <section class="card block" aria-labelledby="recent-title">
       <div class="block-head">
@@ -366,19 +414,9 @@
       />
     </section>
   {/if}
+{/snippet}
 
-  {#if snap.services.length === 0}
-    <section class="card block" aria-labelledby="services-title">
-      <div class="block-head">
-        <h2 id="services-title">{t("Serviços")}</h2>
-      </div>
-      <div class="empty">
-        <p>{t("Nenhum serviço configurado.")}</p>
-        <button class="btn btn-primary" onclick={onadd}><Plus size={16} /> {t("Adicionar o primeiro")}</button>
-      </div>
-    </section>
-  {/if}
-
+{#snippet downloadsCard()}
   {#if snap.downloads.length > 0}
     <section class="card block" aria-labelledby="dl-title">
       <div class="block-head">
@@ -406,7 +444,9 @@
       </ul>
     </section>
   {/if}
-</div>
+{/snippet}
+
+{#if customizing}<HomeCustomize {snap} {run} onclose={() => (customizing = false)} />{/if}
 
 {#if home.servicesOpen && snap.services.length}
   <Modal onclose={closeServices} label={t("Serviços")} width={1040} flush>
@@ -547,6 +587,28 @@
 {/if}
 
 <style>
+  .customize {
+    display: flex;
+    justify-content: center;
+    margin: 4px 0 8px;
+  }
+
+  .customize .link-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+
+  .customize .link-btn:hover {
+    color: var(--accent);
+  }
+
   .home {
     height: 100%;
     overflow-y: auto;

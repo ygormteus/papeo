@@ -38,6 +38,8 @@
   import SignatureDialog from "./SignatureDialog.svelte";
   import Switch from "./Switch.svelte";
   import QuickReplies from "./QuickReplies.svelte";
+  import UsageList from "./UsageList.svelte";
+  import HomeCustomize from "./HomeCustomize.svelte";
   import { home, setConfirmFree } from "./homeState.svelte";
   import { notesHistory } from "./bundledNotes";
   import { dateKey } from "./tasks";
@@ -120,6 +122,7 @@
   const systemName = $derived(isMac ? t("Touch ID ou a senha do Mac") : t("o Windows Hello"));
   let orphans = $state<number | null>(null);
   let confirmOrphans = $state(false);
+  let customizingHome = $state(false);
 
   const refreshOrphans = () =>
     api
@@ -379,7 +382,16 @@
             {/each}
           </div>
         </div>
+
+        <div class="row">
+          <div class="text">
+            <span class="label">{t("Início")}</span>
+            <span class="hint">{t("Escolha os cartões da tela inicial e a ordem deles.")}</span>
+          </div>
+          <button class="btn small" onclick={() => (customizingHome = true)}>{t("Personalizar…")}</button>
+        </div>
       </section>
+      {#if customizingHome}<HomeCustomize {snap} {run} onclose={() => (customizingHome = false)} />{/if}
 
       <section class="card" aria-labelledby="s-mode">
         <h2 id="s-mode"><Briefcase size={18} /> {t("Trabalho e pessoal")}</h2>
@@ -765,6 +777,21 @@
           </div>
           <button class="btn" onclick={() => (confirmOrphans = true)} disabled={!orphans}>{t("Apagar…")}</button>
         </div>
+
+        <div class="row">
+          <div class="text">
+            <span class="label">{t("Tempo de uso")}</span>
+            <span class="hint">
+              {t("Conta quanto tempo você passa em cada conta, só com o Papeo em primeiro plano e você mexendo no computador. Fica só neste computador, por 7 dias, e aparece também no Início.")}
+            </span>
+          </div>
+          <Switch
+            checked={settings.usageTracking}
+            label={t("Tempo de uso")}
+            onchange={(v) => run(api.setPreferences({ usageTracking: v }))}
+          />
+        </div>
+        <UsageList {snap} onerror={(e) => run(Promise.reject(e))} />
         {#if privacyMessage}<p class="message" role="status">{privacyMessage}</p>{/if}
       </section>
     {:else if tab === "sistema"}

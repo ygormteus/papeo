@@ -33,6 +33,7 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { tab: "geral", label: "Hibernar as contas fora do modo", keywords: "memória trabalho pessoal dormir" },
   { tab: "geral", label: "Moldura com a cor da conta", keywords: "borda cor conta errada" },
   { tab: "geral", label: "Idioma", keywords: "idioma língua language english inglês português" },
+  { tab: "geral", label: "Início", keywords: "tela inicial cartões personalizar esconder ordem organizar home" },
   { tab: "geral", label: "Respostas prontas", keywords: "atalho texto modelo resposta rápida barra" },
   {
     tab: "geral",
@@ -50,6 +51,7 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     label: "Trocar para a conta da notificação ao voltar",
     keywords: "notificação abrir conta clicar",
   },
+  { tab: "privacidade", label: "Tempo de uso", keywords: "uso tempo de tela horas quanto tempo conta mais usada estatística" },
   { tab: "privacidade", label: "Prévia nas notificações", keywords: "conteúdo mensagem tela bloqueada remetente oculta" },
   { tab: "privacidade", label: "Bloquear o Papeo", keywords: "senha pin touch id windows hello cadeado trava segurança" },
   {

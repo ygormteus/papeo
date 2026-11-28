@@ -354,6 +354,12 @@ export interface Settings {
   mailUndoSecs: number;
   /** Resumo do que chegou durante o não perturbe (spec 17). */
   silenceSummary: boolean;
+  /** Tempo de uso por conta (spec 33). */
+  usageTracking: boolean;
+  /** Ordem dos cartões do Início (spec 34; ids de `homeCards.ts`). */
+  homeOrder: string[];
+  /** Cartões do Início escondidos (spec 34). */
+  homeHidden: string[];
   /** Idioma: o do sistema, português ou inglês (spec 20). */
   language: Language;
 }
@@ -473,6 +479,18 @@ export interface RecentChat {
 /** Limite de texto da resposta rápida (igual ao backend). */
 export const MAX_REPLY_CHARS = 4096;
 
+/** Segundos de uso de uma conta (spec 33). */
+export interface UsageRow {
+  id: string;
+  secs: number;
+}
+
+/** Tempo de uso de hoje e dos últimos 7 dias, do maior para o menor. */
+export interface UsageView {
+  today: UsageRow[];
+  week: UsageRow[];
+}
+
 export interface MemoryReport {
   /** Bytes por serviço carregado. */
   services: Record<string, number>;
@@ -515,6 +533,9 @@ export const EMPTY_SNAPSHOT: Snapshot = {
     diagnostics: false,
     mailUndoSecs: 5,
     silenceSummary: true,
+    usageTracking: false,
+    homeOrder: [],
+    homeHidden: [],
     language: "system",
   },
   dndActive: false,
@@ -721,6 +742,9 @@ export const api = {
         | "diagnostics"
         | "mailUndoSecs"
         | "silenceSummary"
+        | "usageTracking"
+        | "homeOrder"
+        | "homeHidden"
         | "language"
       >
     >,
@@ -733,6 +757,8 @@ export const api = {
   openDownloadsDir: () => invoke<void>("open_downloads_dir"),
   clearDownloads: () => invoke<Snapshot>("clear_downloads"),
   getMemory: () => invoke<MemoryReport>("get_memory"),
+  getUsage: () => invoke<UsageView>("get_usage"),
+  clearUsage: () => invoke<void>("clear_usage"),
   /** Abre no navegador padrão (plugin opener; só http/https). */
   openUrl: (url: string) => invoke<void>("plugin:opener|open_url", { url }),
   exportConfig: (path: string) => invoke<void>("export_config", { path }),

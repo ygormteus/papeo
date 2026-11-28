@@ -14,6 +14,7 @@ import {
   type Settings,
   type Snapshot,
   type Task,
+  type UsageView,
 } from "./api";
 import { addDays, dateKey, groupOf, startOfDay } from "./tasks";
 
@@ -123,6 +124,16 @@ export function installDevMock() {
     ? { left: "svc-d", right: "svc-f", ratio: 0.55 }
     : null;
   if (split) active = split.left;
+  // `?uso`: tempo de uso ligado, com alguns dias de exemplo (spec 33).
+  let usage: UsageView = { today: [], week: [] };
+  if (params.has("uso")) {
+    settings.usageTracking = true;
+    const ids = services.map((s) => s.id);
+    usage = {
+      today: ids.slice(0, 3).map((id, i) => ({ id, secs: [4680, 1500, 300][i] })),
+      week: ids.map((id, i) => ({ id, secs: [26100, 15300, 7800, 2400, 600][i] ?? 60 })),
+    };
+  }
   const minutesAgo = (m: number) => Math.round(Date.now() / 1000 - m * 60);
   const msg = (body: string, ago: number, mine = false) => ({ body, at: minutesAgo(ago), mine });
   const chat = (serviceId: string, title: string, messages: Snapshot["recent"][number]["messages"]) => {
@@ -768,6 +779,14 @@ export function installDevMock() {
         return null;
       case "preview_state":
         return { url: "https://example.com/artigo", title: "Um artigo de exemplo" };
+      case "get_usage": {
+        if (locked) throw "Desbloqueie o Papeo primeiro.";
+        const shown = (rows: UsageView["today"]) => rows.filter((r) => services.some((s) => s.id === r.id));
+        return { today: shown(usage.today), week: shown(usage.week) };
+      }
+      case "clear_usage":
+        usage = { today: [], week: [] };
+        return undefined;
       case "get_memory":
         return {
           services: Object.fromEntries(
