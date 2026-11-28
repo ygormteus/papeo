@@ -161,6 +161,8 @@
     if (pending) return pending;
     const ready = (async () => {
       const ctx = new AudioContext({ sampleRate: 48000, latencyHint: "interactive" });
+      // Não deixa o shim suspender este áudio parado (spec 12, R8).
+      window.__papeoAudioKeep?.(ctx);
       let denoise = false;
       let module = null;
       if (ctx.sampleRate === 48000 && ctx.audioWorklet) {

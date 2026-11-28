@@ -309,8 +309,9 @@ certa, em `api.ts` e em `devMock.ts`.
 ### 7.3 Protocolo com os sites (`notification_shim.js`)
 
 O shim substitui `window.Notification`, `permissions.query`,
-`ServiceWorkerRegistration.showNotification` e `window.open`, e observa
-`getUserMedia`. Ele envia:
+`ServiceWorkerRegistration.showNotification` e `window.open`, observa
+`getUserMedia` e embrulha o `AudioContext` para suspender o áudio parado
+(spec 12, R8). Ele envia:
 
 - `service_notify {title, body, silent}`, um por notificação do site;
 - `service_status {loggedOut, media, chat, list, unread, probes, focus}`: sinal de
@@ -322,7 +323,8 @@ O shim substitui `window.Notification`, `permissions.query`,
   tela dividida, essa metade fica em foco (spec 30).
 
 E expõe ao backend (`eval`): `__papeoOpenChat`, `__papeoReply`,
-`__papeoReplyStatus` e `__papeoReplyCancel`.
+`__papeoReplyStatus` e `__papeoReplyCancel`. Para o `voice_enhance.js`, expõe
+`__papeoAudioKeep(ctx)`, que impede a suspensão do contexto da limpeza.
 
 O site é reconhecido pelo domínio. O Roundcube é a exceção: é reconhecido
 pela própria página (`window.rcmail`). Os **seletores de DOM** por site

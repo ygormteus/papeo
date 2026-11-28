@@ -401,6 +401,227 @@
     }
   };
 
+  // Áudio parado não segura o alto-falante (spec 12, R8). No WebKit, um
+  // `AudioContext` rodando mantém a saída de áudio do sistema aberta mesmo em
+  // silêncio: o `coreaudiod` gasta CPU e o Mac não entra em repouso. Sem som
+  // em andamento por `AUDIO_IDLE`, o Papeo suspende o contexto e o religa no
+  // próximo som. Som em andamento: fonte tocando, elemento de mídia tocando,
+  // fluxo vivo (microfone, gravação) ou processamento próprio (AudioWorklet,
+  // ScriptProcessor: chamadas e a limpeza de voz, que nunca são suspensas).
+  // Contexto que o próprio site suspendeu fica como está.
+  const AUDIO_IDLE = 5000;
+  const RealAudioContext = window.AudioContext || window.webkitAudioContext;
+  if (typeof RealAudioContext === "function" && RealAudioContext.prototype) {
+    const Ctx = RealAudioContext.prototype;
+    const realSuspend = Ctx.suspend;
+    const realResume = Ctx.resume;
+    const audioState = new WeakMap();
+    const track = (ctx) => {
+      if (!(ctx instanceof RealAudioContext)) return null;
+      let s = audioState.get(ctx);
+      if (!s) {
+        // `ours`: suspenso pelo Papeo; `wanted`: som pedido depois disso,
+        // religar até o contexto voltar a rodar.
+        s = { playing: 0, own: false, elements: new Set(), streams: new Set(), timer: 0, ours: false, wanted: false };
+        audioState.set(ctx, s);
+        try {
+          ctx.addEventListener("statechange", () => {
+            if (ctx.state === "running") {
+              s.ours = false;
+              s.wanted = false;
+            } else if (ctx.state === "suspended" && s.wanted && busy(s)) {
+              // Som pedido enquanto a suspensão do Papeo terminava: religa.
+              realResume.call(ctx).catch(() => {});
+              return;
+            }
+            idleCheck(ctx);
+          });
+        } catch (_) {
+          /* sem eventos: confere só no fim de cada som */
+        }
+      }
+      return s;
+    };
+    const liveStream = (stream) => stream?.getTracks?.().some((t) => t.readyState === "live");
+    const busy = (s) =>
+      s.playing > 0 ||
+      s.own ||
+      [...s.elements].some((m) => m.paused === false && !m.ended) ||
+      [...s.streams].some(liveStream);
+    // Recomeça a contagem: suspende depois de `AUDIO_IDLE` sem som; com som,
+    // confere de novo depois.
+    const idleCheck = (ctx) => {
+      const s = audioState.get(ctx);
+      if (!s) return;
+      clearTimeout(s.timer);
+      s.timer = 0;
+      if (ctx.state !== "running" || s.own) return;
+      s.timer = setTimeout(() => {
+        s.timer = 0;
+        if (ctx.state !== "running") return;
+        if (busy(s)) return idleCheck(ctx);
+        s.ours = true;
+        realSuspend.call(ctx).catch(() => (s.ours = false));
+      }, AUDIO_IDLE);
+    };
+    // Vai tocar: religa o que o Papeo suspendeu. Com a suspensão ainda em
+    // curso, `wanted` religa quando ela terminar (ver `statechange`).
+    const wake = (ctx) => {
+      const s = track(ctx);
+      if (!s) return;
+      if (s.ours) {
+        s.wanted = true;
+        realResume.call(ctx).catch(() => {});
+      }
+      idleCheck(ctx);
+    };
+    // O site suspendeu ou religou por conta própria: a decisão é dele.
+    Ctx.suspend = function (...args) {
+      const s = audioState.get(this);
+      if (s) {
+        s.ours = false;
+        s.wanted = false;
+        clearTimeout(s.timer);
+        s.timer = 0;
+      }
+      return realSuspend.apply(this, args);
+    };
+    Ctx.resume = function (...args) {
+      const s = audioState.get(this);
+      if (s) {
+        s.ours = false;
+        s.wanted = false;
+      }
+      return realResume.apply(this, args);
+    };
+    // Construtores observados por `Proxy`: `instanceof`, protótipo e
+    // `toString` continuam os do navegador.
+    const observe = (name, after) => {
+      const Real = window[name];
+      if (typeof Real !== "function") return;
+      try {
+        window[name] = new Proxy(Real, {
+          construct(target, args, newTarget) {
+            const obj = Reflect.construct(target, args, newTarget);
+            try {
+              after(obj, args);
+            } catch (_) {
+              /* a contagem nunca impede o site de criar o objeto */
+            }
+            return obj;
+          },
+        });
+      } catch (_) {
+        /* fica o original */
+      }
+    };
+    // Contextos criados pelo site entram na contagem desde o início.
+    const created = (ctx) => {
+      track(ctx);
+      idleCheck(ctx);
+    };
+    const prefixed = window.webkitAudioContext;
+    if (window.AudioContext === RealAudioContext) {
+      observe("AudioContext", created);
+      if (prefixed === RealAudioContext) window.webkitAudioContext = window.AudioContext;
+    } else {
+      observe("webkitAudioContext", created);
+    }
+    // A limpeza de voz (`voice_enhance.js`) marca o seu contexto logo ao
+    // criar: o microfone pode demorar mais que `AUDIO_IDLE` para abrir.
+    window.__papeoAudioKeep = (ctx) => {
+      const s = track(ctx);
+      if (!s) return;
+      s.own = true;
+      clearTimeout(s.timer);
+      s.timer = 0;
+    };
+
+    // `start` de cada tipo de fonte (o `AudioBufferSourceNode` tem o seu).
+    const started = (node) => {
+      const ctx = node.context;
+      const s = track(ctx);
+      if (!s) return;
+      s.playing++;
+      let done = false;
+      node.addEventListener("ended", () => {
+        if (done) return;
+        done = true;
+        s.playing = Math.max(0, s.playing - 1);
+        idleCheck(ctx);
+      });
+      wake(ctx);
+    };
+    for (const name of ["AudioScheduledSourceNode", "AudioBufferSourceNode", "OscillatorNode", "ConstantSourceNode"]) {
+      const proto = window[name]?.prototype;
+      if (!proto || !Object.prototype.hasOwnProperty.call(proto, "start")) continue;
+      const start = proto.start;
+      if (typeof start !== "function") continue;
+      proto.start = function (...args) {
+        const result = start.apply(this, args);
+        try {
+          started(this);
+        } catch (_) {
+          /* a contagem nunca impede o som */
+        }
+        return result;
+      };
+    }
+    // Nós ligados a mídia ou a processamento próprio, criados por método ou
+    // por `new`.
+    const note = (ctx, node, kind) => {
+      const s = track(ctx);
+      if (!s) return;
+      if (kind === "element" && node?.mediaElement) {
+        const el = node.mediaElement;
+        s.elements.add(el);
+        el.addEventListener?.("play", () => wake(ctx));
+        el.addEventListener?.("pause", () => idleCheck(ctx));
+        el.addEventListener?.("ended", () => idleCheck(ctx));
+      }
+      if (kind === "stream" && node?.mediaStream) s.streams.add(node.mediaStream);
+      if (kind === "dest" && node?.stream) s.streams.add(node.stream);
+      if (kind === "own") {
+        s.own = true;
+        clearTimeout(s.timer);
+        s.timer = 0;
+        if (s.ours) realResume.call(ctx).catch(() => {});
+      } else {
+        wake(ctx);
+      }
+    };
+    // No próprio `AudioContext.prototype` (lê também o herdado do
+    // `BaseAudioContext`): o `OfflineAudioContext` fica de fora.
+    for (const [method, kind] of [
+      ["createMediaElementSource", "element"],
+      ["createMediaStreamSource", "stream"],
+      ["createMediaStreamDestination", "dest"],
+      ["createScriptProcessor", "own"],
+      ["createMediaStreamTrackSource", "own"],
+    ]) {
+      const real = Ctx[method];
+      if (typeof real !== "function") continue;
+      Ctx[method] = function (...args) {
+        const node = real.apply(this, args);
+        try {
+          note(this, node, kind);
+        } catch (_) {
+          /* a contagem nunca impede o site de criar o nó */
+        }
+        return node;
+      };
+    }
+    for (const [name, kind] of [
+      ["MediaElementAudioSourceNode", "element"],
+      ["MediaStreamAudioSourceNode", "stream"],
+      ["MediaStreamAudioDestinationNode", "dest"],
+      ["AudioWorkletNode", "own"],
+      ["MediaStreamTrackAudioSourceNode", "own"],
+    ]) {
+      observe(name, (node, [ctx]) => note(ctx, node, kind));
+    }
+  }
+
   // Conversa aberta (nome no cabeçalho), para o painel do contato no
   // Papeo. Só nos mensageiros conhecidos; "" = nenhuma conversa aberta.
   const currentChat = () => {
