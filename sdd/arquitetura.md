@@ -7,12 +7,18 @@
 
 ## 1. Propósito e escopo
 
-O Papeo junta mensageiros e e-mail (WhatsApp, Telegram, Discord, Gmail,
-Outlook, webmail, qualquer site) numa janela só no macOS e no Windows. Cada
-conta é o próprio site, aberto numa webview do sistema com sessão isolada.
-Em volta disso o app acrescenta notificações nativas, não perturbe,
-bloqueio, tarefas ligadas a conversas, resposta rápida, leitor de e-mail
-por IMAP e economia de memória.
+O Papeo é uma suíte leve de comunicação e trabalho no macOS e no Windows.
+Ele junta mensageiros e e-mail (WhatsApp, Telegram, Discord, Gmail,
+Outlook, webmail, qualquer site) numa janela só. Cada conta é o próprio
+site, aberto numa webview do sistema com sessão isolada. Em volta disso o
+app acrescenta notificações nativas, não perturbe, bloqueio, tarefas
+ligadas a conversas, resposta rápida, leitor de e-mail por IMAP e economia
+de memória.
+
+A partir da spec 35, o Papeo também edita documentos localmente,
+começando pelas planilhas (`.xlsx` e `.csv`). O motor é próprio, em Rust,
+e preserva o que não foi editado. Documentos de texto virão em uma
+especificação própria.
 
 Este documento descreve **como o Papeo é construído hoje**. O
 comportamento esperado de cada recurso fica nas especificações de
@@ -29,6 +35,9 @@ comportamento esperado de cada recurso fica nas especificações de
    (sincronização opcional, cifrada de ponta a ponta).
 4. **Sites intocados:** o Papeo observa e conversa com o site por um script
    pequeno, sem alterar o funcionamento do site.
+5. **Documentos leves:** editar arquivos de escritório sem instalar outro
+   programa nem enviar o arquivo a um site, com motor próprio em Rust,
+   carregado só quando um documento está aberto.
 
 ### Fora do escopo
 
@@ -83,13 +92,14 @@ flowchart LR
   SY -.-> GD[(Google Drive appData)]
 ```
 
-Três camadas:
+Camadas:
 
 | Camada | Onde | Papel |
 |---|---|---|
 | Interface | `src/` (Svelte 5 + Vite) | Telas, diálogos, atalhos. Não guarda estado de verdade: recebe o `Snapshot` do backend e chama comandos. |
 | App nativo | `src-tauri/src/` (Tauri 2, `unstable` para multiwebview) | Janelas e webviews, ACL de comandos, notificações, bandeja, bloqueio, rede (IMAP, SMTP, OAuth, Drive), laços de fundo. |
 | Núcleo | `crates/papeo-core/` (Rust puro, sem Tauri) | Modelo de dados, validação, formatos em disco, regras puras, cliente IMAP, criptografia da sincronização. Testável em qualquer máquina. |
+| Documentos | `crates/papeo-office/` (Rust puro, sem Tauri) | Planilhas (spec 35): leitura e gravação de `.xlsx` sem perdas; depois fórmulas, formatos e CSV. Testável em qualquer máquina. |
 
 Mais dois scripts injetados em toda webview de serviço:
 `notification_shim.js` (ponte com o site) e `voice_enhance.js` (limpeza de
@@ -163,6 +173,23 @@ voz do WhatsApp).
 
 O núcleo não tem TLS: recebe um transporte `Read + Write` e o app entra
 com o `native-tls`.
+
+### 4.1.1 Documentos (`crates/papeo-office/src`, spec 35)
+
+Rust puro, sem Tauri, como o núcleo. Por enquanto só planilhas, etapa 1:
+o arquivo sem perdas. O app ainda não usa o crate.
+
+| Módulo | Conteúdo |
+|---|---|
+| `workbook.rs` | `Workbook`: abrir (`open`), ler células (`cell`, `cells_in` para a área visível), editar (`set` com `Input`) e gravar (`save`) |
+| `package.rs` | Pacote zip: recusa não-zip e cifrado (OLE), limite de 500 MB descompactado conferido na leitura (zip-bomba), relações (as externas nunca são seguidas) |
+| `read.rs` | Workbook, textos compartilhados (rich text sem fonética, escape `_xHHHH_`) e abas para a grade; aceita células e linhas sem `r` e prefixo de namespace |
+| `grid.rs` | Grade compacta: célula de 16 bytes, fórmula e valor guardado à parte, textos em arena (cerca de 29 B por célula com fórmulas) |
+| `write.rs` | Gravação por recorte: troca só as células editadas e copia o resto do XML; as outras partes vão sem recomprimir. `fullCalcOnLoad` e remoção do `calcChain` ao editar |
+
+Invariante: tudo o que não foi editado sai byte a byte igual (spec 35 R9;
+`tests/xlsx.rs`). A célula mestre de uma fórmula compartilhada do Excel não
+pode ser editada até a etapa 2 (`Error::SharedFormulaMaster`).
 
 ### 4.2 Interface (`src/`)
 

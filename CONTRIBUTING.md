@@ -29,6 +29,7 @@ Rode antes de abrir um PR:
 cargo fmt --all -- --check
 cargo clippy --workspace -- -D warnings
 cargo test -p papeo-core        # modelo e persistência (roda em qualquer SO)
+cargo test -p papeo-office      # planilhas: leitura e gravação sem perdas (roda em qualquer SO)
 pnpm check                      # tipos do frontend (svelte-check)
 pnpm test                       # shim de notificações injetado nos sites
 pnpm build                      # build da interface

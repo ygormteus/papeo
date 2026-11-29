@@ -42,6 +42,7 @@ jobs:
       - run: pnpm test
       - run: pnpm build
       - run: cargo test -p papeo-core
+      - run: cargo test -p papeo-office
       - run: cargo test -p papeo --lib
       - run: cargo clippy -p papeo --all-targets -- -D warnings
       # Abre o app com dados temporários e uma conta de teste num servidor

@@ -1,0 +1,343 @@
+//! Células de uma aba em memória compacta (spec 35 R19: ≤ 40 MB para
+//! 1 milhão de células). Uma célula ocupa 16 bytes; fórmula e valor guardado
+//! ficam numa tabela à parte; textos numa arena só.
+
+/// Textos concatenados num buffer único, indexados por (início, tamanho).
+#[derive(Default)]
+pub(crate) struct Arena {
+    buf: String,
+    spans: Vec<(u32, u32)>,
+}
+
+impl Arena {
+    pub fn push(&mut self, s: &str) -> u32 {
+        let start = self.buf.len() as u32;
+        self.buf.push_str(s);
+        self.spans.push((start, s.len() as u32));
+        (self.spans.len() - 1) as u32
+    }
+
+    /// Como `push`, mas recusa passar do que um índice de 32 bits alcança.
+    pub fn try_push(&mut self, s: &str) -> Option<u32> {
+        let fits = self
+            .buf
+            .len()
+            .checked_add(s.len())
+            .is_some_and(|n| n <= u32::MAX as usize)
+            && self.spans.len() < u32::MAX as usize;
+        fits.then(|| self.push(s))
+    }
+
+    pub fn get(&self, i: u32) -> &str {
+        match self.spans.get(i as usize) {
+            Some(&(s, n)) => self.buf.get(s as usize..(s + n) as usize).unwrap_or(""),
+            None => "",
+        }
+    }
+
+    pub fn shrink(&mut self) {
+        self.buf.shrink_to_fit();
+        self.spans.shrink_to_fit();
+    }
+
+    pub fn heap_bytes(&self) -> usize {
+        self.buf.capacity() + self.spans.capacity() * std::mem::size_of::<(u32, u32)>()
+    }
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Kind {
+    Empty = 0,
+    Number = 1,
+    /// Índice nos textos compartilhados do pacote.
+    Shared = 2,
+    /// Índice nos textos da aba (texto inline, resultado de fórmula).
+    Text = 3,
+    Bool = 4,
+    /// Índice nos textos da aba (`#N/A`, `#DIV/0!`…).
+    Error = 5,
+    /// `payload` é o índice em `Grid::formulas`.
+    Formula = 6,
+}
+
+impl Kind {
+    fn from_u8(v: u8) -> Kind {
+        match v {
+            1 => Kind::Number,
+            2 => Kind::Shared,
+            3 => Kind::Text,
+            4 => Kind::Bool,
+            5 => Kind::Error,
+            6 => Kind::Formula,
+            _ => Kind::Empty,
+        }
+    }
+}
+
+/// 16 bytes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Cell {
+    pub payload: u64,
+    pub style: u32,
+    pub col: u16,
+    kind: u8,
+}
+
+impl Cell {
+    pub fn new(col: u16, style: u32, kind: Kind, payload: u64) -> Cell {
+        Cell {
+            payload,
+            style,
+            col,
+            kind: kind as u8,
+        }
+    }
+
+    pub fn kind(&self) -> Kind {
+        Kind::from_u8(self.kind)
+    }
+}
+
+/// Tipo de fórmula como o Excel grava.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormulaKind {
+    Normal,
+    /// Fórmula compartilhada (`t="shared"`). Na mestre o texto vem escrito;
+    /// nas outras o texto é vazio e vale o da mestre, deslocado.
+    Shared {
+        si: u32,
+        master: bool,
+    },
+    /// Fórmula de matriz (`t="array"`), só na célula do canto.
+    Array,
+}
+
+/// Fórmula com o valor que o arquivo guardou para ela. 24 bytes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Formula {
+    pub value: u64,
+    pub text: u32,
+    pub si: u32,
+    value_kind: u8,
+    fkind: u8,
+}
+
+const F_NORMAL: u8 = 0;
+const F_SHARED: u8 = 1;
+const F_SHARED_MASTER: u8 = 2;
+const F_ARRAY: u8 = 3;
+
+impl Formula {
+    pub fn new(text: u32, kind: FormulaKind) -> Formula {
+        let (fkind, si) = match kind {
+            FormulaKind::Normal => (F_NORMAL, 0),
+            FormulaKind::Shared { si, master: false } => (F_SHARED, si),
+            FormulaKind::Shared { si, master: true } => (F_SHARED_MASTER, si),
+            FormulaKind::Array => (F_ARRAY, 0),
+        };
+        Formula {
+            value: 0,
+            text,
+            si,
+            value_kind: Kind::Empty as u8,
+            fkind,
+        }
+    }
+
+    pub fn kind(&self) -> FormulaKind {
+        match self.fkind {
+            F_SHARED => FormulaKind::Shared {
+                si: self.si,
+                master: false,
+            },
+            F_SHARED_MASTER => FormulaKind::Shared {
+                si: self.si,
+                master: true,
+            },
+            F_ARRAY => FormulaKind::Array,
+            _ => FormulaKind::Normal,
+        }
+    }
+
+    pub fn value_kind(&self) -> Kind {
+        Kind::from_u8(self.value_kind)
+    }
+
+    pub fn set_value(&mut self, kind: Kind, payload: u64) {
+        self.value_kind = kind as u8;
+        self.value = payload;
+    }
+}
+
+/// Valor de uma célula para leitura.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CellValue<'a> {
+    Empty,
+    Number(f64),
+    Text(&'a str),
+    Bool(bool),
+    Error(&'a str),
+}
+
+pub(crate) struct Row {
+    pub r: u32,
+    pub cells: Vec<Cell>,
+}
+
+#[derive(Default)]
+pub(crate) struct Grid {
+    pub rows: Vec<Row>,
+    pub formulas: Vec<Formula>,
+    pub formula_text: Arena,
+    pub texts: Arena,
+}
+
+impl Grid {
+    pub fn cell(&self, row: u32, col: u32) -> Option<&Cell> {
+        let i = self.rows.binary_search_by_key(&row, |r| r.r).ok()?;
+        let cells = &self.rows[i].cells;
+        let col = u16::try_from(col).ok()?;
+        let j = cells.binary_search_by_key(&col, |c| c.col).ok()?;
+        Some(&cells[j])
+    }
+
+    /// Põe (ou troca) a célula, mantendo linhas e colunas em ordem.
+    pub fn put(&mut self, row: u32, cell: Cell) {
+        let i = match self.rows.binary_search_by_key(&row, |r| r.r) {
+            Ok(i) => i,
+            Err(i) => {
+                self.rows.insert(
+                    i,
+                    Row {
+                        r: row,
+                        cells: Vec::new(),
+                    },
+                );
+                i
+            }
+        };
+        let cells = &mut self.rows[i].cells;
+        match cells.binary_search_by_key(&cell.col, |c| c.col) {
+            Ok(j) => cells[j] = cell,
+            Err(j) => cells.insert(j, cell),
+        }
+    }
+
+    /// Tira a célula; a linha que fica vazia sai também.
+    pub fn remove(&mut self, row: u32, col: u32) {
+        let Ok(i) = self.rows.binary_search_by_key(&row, |r| r.r) else {
+            return;
+        };
+        let Ok(col) = u16::try_from(col) else { return };
+        if let Ok(j) = self.rows[i].cells.binary_search_by_key(&col, |c| c.col) {
+            self.rows[i].cells.remove(j);
+            if self.rows[i].cells.is_empty() {
+                self.rows.remove(i);
+            }
+        }
+    }
+
+    /// Ordena e libera a folga dos vetores depois da leitura.
+    pub fn finish(&mut self) {
+        let sorted = self.rows.windows(2).all(|w| w[0].r < w[1].r);
+        if !sorted {
+            self.rows.sort_by_key(|r| r.r);
+            self.rows.dedup_by(|b, a| {
+                if a.r == b.r {
+                    a.cells.append(&mut b.cells);
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+        for r in &mut self.rows {
+            if !r.cells.windows(2).all(|w| w[0].col < w[1].col) {
+                r.cells.sort_by_key(|c| c.col);
+                // Coluna repetida: vale a última, como no Excel.
+                r.cells.reverse();
+                r.cells.dedup_by_key(|c| c.col);
+                r.cells.reverse();
+            }
+            r.cells.shrink_to_fit();
+        }
+        self.rows.retain(|r| !r.cells.is_empty());
+        self.rows.shrink_to_fit();
+        self.formulas.shrink_to_fit();
+        self.formula_text.shrink();
+        self.texts.shrink();
+    }
+
+    pub fn heap_bytes(&self) -> usize {
+        let rows = self.rows.capacity() * std::mem::size_of::<Row>();
+        let cells: usize = self
+            .rows
+            .iter()
+            .map(|r| r.cells.capacity() * std::mem::size_of::<Cell>())
+            .sum();
+        rows + cells
+            + self.formulas.capacity() * std::mem::size_of::<Formula>()
+            + self.formula_text.heap_bytes()
+            + self.texts.heap_bytes()
+    }
+
+    pub fn cell_count(&self) -> usize {
+        self.rows.iter().map(|r| r.cells.len()).sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes() {
+        assert_eq!(std::mem::size_of::<Cell>(), 16);
+        assert_eq!(std::mem::size_of::<Formula>(), 24);
+    }
+
+    #[test]
+    fn put_keeps_order_and_replaces() {
+        let mut g = Grid::default();
+        g.put(5, Cell::new(3, 0, Kind::Number, 1));
+        g.put(2, Cell::new(9, 0, Kind::Number, 2));
+        g.put(5, Cell::new(1, 0, Kind::Number, 3));
+        g.put(5, Cell::new(3, 7, Kind::Number, 4));
+        assert_eq!(g.rows.iter().map(|r| r.r).collect::<Vec<_>>(), [2, 5]);
+        assert_eq!(
+            g.rows[1].cells.iter().map(|c| c.col).collect::<Vec<_>>(),
+            [1, 3]
+        );
+        assert_eq!(g.cell(5, 3).map(|c| (c.style, c.payload)), Some((7, 4)));
+        assert!(g.cell(5, 2).is_none());
+    }
+
+    #[test]
+    fn finish_sorts_and_merges_out_of_order_input() {
+        let mut g = Grid::default();
+        g.rows.push(Row {
+            r: 4,
+            cells: vec![
+                Cell::new(2, 0, Kind::Number, 1),
+                Cell::new(1, 0, Kind::Number, 2),
+            ],
+        });
+        g.rows.push(Row {
+            r: 1,
+            cells: vec![Cell::new(1, 0, Kind::Number, 3)],
+        });
+        g.rows.push(Row {
+            r: 4,
+            cells: vec![Cell::new(2, 0, Kind::Number, 9)],
+        });
+        g.rows.push(Row {
+            r: 7,
+            cells: vec![],
+        });
+        g.finish();
+        assert_eq!(g.rows.iter().map(|r| r.r).collect::<Vec<_>>(), [1, 4]);
+        assert_eq!(g.cell(4, 2).map(|c| c.payload), Some(9));
+        assert_eq!(g.cell(4, 1).map(|c| c.payload), Some(2));
+    }
+}
