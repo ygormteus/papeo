@@ -246,20 +246,22 @@ busca nem miniaturas iguais e não abre PDF do disco.
    padrão; `cargo test -p papeo-pdf --release -- --ignored`) e caso
    `pdf_long_case` no autoteste; idioma e tema já seguiam o app (janela
    criada com o tema da aparência, trocas de aparência e de idioma chegam
-   às janelas `pdf-*`; papel sempre branco). Falta: gates e autoteste no
-   macOS e a conferência manual nos dois sistemas.
+   às janelas `pdf-*`; papel sempre branco). macOS: gates e autoteste
+   passando (`42114d9`). Falta só a conferência manual nos dois sistemas.
 
 ## Verificação
 
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
-| R1, R2 | `Pdf.svelte`: rolagem virtual, zoom, girar, ir para página (`pnpm check`/`build`); conferência visual pendente | — | parcial |
-| R3, R4, R5, R7 | autoteste: texto, busca (resultado com retângulo, consulta longa recusada), sumário, links e link externo pela janela; a principal não alcança os comandos. Interface por `pnpm check`/`build`; conferência visual pendente | — | parcial |
-| R6, R9 | autoteste: posição gravada volta no `pdf_meta`, zoom fora da faixa recusado, cópia salva igual ao original; testes de unidade de `pdf_positions` e `copy_file`. Impressão real (Windows e macOS) e restauração na tela: conferência manual pendente | — | parcial |
-| R10, R11, R13 | autoteste: PDF pedido pelo sistema com o app bloqueado espera e abre no desbloqueio, e entra nos recentes como `pdf`. "Abrir com" no Explorer/Finder e o botão/soltar na tela: conferência manual pendente | — | parcial |
-| R12 | autoteste: anexo baixado de uma conta → "Abrir no leitor" fecha a visualização e abre o leitor; "Salvar uma cópia" grava os bytes iguais com `ZoneId=3`; `close_attachments` fecha o leitor do anexo (o autoteste não prova que um leitor de arquivo aberto ao mesmo tempo sobrevive). Botão na barra: conferência visual pendente | — | parcial |
-| R8 | autoteste: queda do trabalhador → `pdf-worker-failed` na janela, app segue | — | ok (autoteste) |
-| R17 | autoteste: fechar a janela encerra o processo trabalhador; PDF de 500 páginas percorrido (140 páginas) com o trabalhador de 37 MB para 38 MB (teto do caso: +64 MB). Interface: só as páginas visíveis montadas, cache de dados por página limitado | — | ok (autoteste) |
-| R15 | release: 500 páginas A4 com texto abrem e desenham a 1ª página em 14–19 ms (meta 2 s); busca nas 500 em 0,8 s. Autoteste (depuração) abre e desenha em 0,3 s. Rolagem na tela: conferência manual pendente | — | parcial |
-| R16 | código: janela com o tema da aparência e `set_theme`/idioma aplicados às janelas `pdf-*` (`commands.rs`); catálogo en cobre os textos do leitor; papel branco fixo. Conferência visual nos temas pendente | — | parcial |
+| R1, R2 | `Pdf.svelte`: rolagem virtual, zoom, girar, ir para página (`pnpm check`/`build`); conferência visual pendente | parcial | parcial |
+| R3, R4, R5, R7 | autoteste: texto, busca (resultado com retângulo, consulta longa recusada), sumário, links e link externo pela janela; a principal não alcança os comandos. Interface por `pnpm check`/`build`; conferência visual pendente | parcial | parcial |
+| R6, R9 | autoteste: posição gravada volta no `pdf_meta`, zoom fora da faixa recusado, cópia salva igual ao original; testes de unidade de `pdf_positions` e `copy_file`. Impressão real (Windows e macOS) e restauração na tela: conferência manual pendente | parcial | parcial |
+| R10, R11, R13 | autoteste: PDF pedido pelo sistema com o app bloqueado espera e abre no desbloqueio, e entra nos recentes como `pdf`. "Abrir com" no Explorer/Finder e o botão/soltar na tela: conferência manual pendente | parcial | parcial |
+| R12 | autoteste: anexo baixado de uma conta → "Abrir no leitor" fecha a visualização e abre o leitor; "Salvar uma cópia" grava os bytes iguais com `ZoneId=3`; `close_attachments` fecha o leitor do anexo (o autoteste não prova que um leitor de arquivo aberto ao mesmo tempo sobrevive). Botão na barra: conferência visual pendente | parcial | parcial |
+| R8 | autoteste: queda do trabalhador → `pdf-worker-failed` na janela, app segue | ok (autoteste) | ok (autoteste) |
+| R17 | autoteste: fechar a janela encerra o processo trabalhador; PDF de 500 páginas percorrido (140 páginas) com o trabalhador de 37 MB para 38 MB (teto do caso: +64 MB). Interface: só as páginas visíveis montadas, cache de dados por página limitado | ok (autoteste) | ok (autoteste) |
+| R15 | release: 500 páginas A4 com texto abrem e desenham a 1ª página em 14–19 ms (meta 2 s); busca nas 500 em 0,8 s. Autoteste (depuração) abre e desenha em 0,3 s. Rolagem na tela: conferência manual pendente | parcial | parcial |
+| R16 | código: janela com o tema da aparência e `set_theme`/idioma aplicados às janelas `pdf-*` (`commands.rs`); catálogo en cobre os textos do leitor; papel branco fixo. Conferência visual nos temas pendente | parcial | parcial |
 | demais | não verificado | — | — |
+
+macOS (HEAD `42114d9`, MacBook): gates 1–10 com saída 0, autoteste nativo com 27 casos ok (sem a marca de quarentena da cópia, que o autoteste só confere no Windows); 500 páginas em release: 1ª página em 14,5 ms, busca em 0,45 s; trabalhador 30 → 33 MB após 140 páginas.
