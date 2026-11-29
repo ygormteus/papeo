@@ -829,6 +829,8 @@ export const api = {
   attachmentOpenApp: () => invoke<void>("attachment_open_app"),
   /** Planilha do anexo no editor do Papeo (spec 35 R2); erro como código (`sheetError`). */
   attachmentEdit: () => invoke<void>("attachment_edit"),
+  /** PDF do anexo no leitor do Papeo (spec 36 R12); erro como código. */
+  attachmentPdf: () => invoke<void>("attachment_pdf"),
   attachmentReveal: () => invoke<void>("attachment_reveal"),
   attachmentClose: () => invoke<void>("attachment_close"),
 };
@@ -878,6 +880,8 @@ export interface AttachmentInfo {
   saved: boolean;
   /** `.xlsx`: "Editar no Papeo". */
   editable?: boolean;
+  /** `.pdf`: "Abrir no leitor do Papeo". */
+  pdf?: boolean;
 }
 
 export function onAttachment(cb: (a: AttachmentInfo) => void): Promise<UnlistenFn> {

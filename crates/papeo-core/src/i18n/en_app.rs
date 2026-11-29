@@ -12,6 +12,7 @@ pub(super) fn get(pt: &str) -> Option<&'static str> {
             "Planilhas" => "Spreadsheets",
             "O arquivo não é uma planilha .xlsx ou .csv." => "The file isn't an .xlsx or .csv spreadsheet.",
             "O arquivo não é um PDF." => "The file isn't a PDF.",
+            "O PDF passa de 500 MB ou pede memória demais para abrir." => "The PDF is over 500 MB or needs too much memory to open.",
             "O Papeo abre planilhas .xlsx ou .csv e PDFs." => "Papeo opens .xlsx or .csv spreadsheets and PDFs.",
             "Documento PDF" => "PDF document",
             "O arquivo é grande demais." => "The file is too large.",

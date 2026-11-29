@@ -38,6 +38,8 @@ export function sheetError(err: unknown): string {
       return t("Este arquivo não é uma planilha .xlsx ou .csv.");
     case "notPdf":
       return t("Este arquivo não é um PDF.");
+    case "pdfTooLarge":
+      return t("O PDF passa de 500 MB ou pede memória demais para abrir.");
     case "notDocument":
       return t("O Papeo abre planilhas .xlsx ou .csv e PDFs.");
     case "notXlsx":

@@ -227,7 +227,19 @@ busca nem miniaturas iguais e não abre PDF do disco.
    do sistema despacha pela extensão (`sheets::open_document`), com a fila
    do bloqueio. NSIS `Papeo.pdf` e plist `com.adobe.pdf` (Viewer,
    Alternate), sem tomar o lugar do leitor padrão.
-6. [ ] Anexos: "Abrir no leitor do Papeo" e marca de internet (R12).
+6. [x] Anexos: "Abrir no leitor do Papeo" e marca de internet (R12).
+   `attachment_pdf` (capability `attachment`) lê o temporário como o
+   "Editar no Papeo" da planilha, fecha a visualização e abre o leitor com
+   os bytes na memória (`Entry.attachment`): fora dos recentes e da
+   posição. "Salvar uma cópia" grava esses bytes, na pasta de downloads
+   por padrão, com a marca de internet (`mailbox::mark_downloaded`).
+   "Esqueci o PIN" fecha os leitores de anexo (`pdf::close_attachments`);
+   anexo que termina de abrir com o app já bloqueado é descartado.
+   PDF grande demais tem código próprio (`pdfTooLarge`). Aceitos sem
+   mudança: a corrida entre bloquear e "Abrir no leitor" é a mesma do
+   "Editar no Papeo" (o leitor esconde no bloqueio); cópia em volume sem
+   fluxos alternativos (FAT32) fica sem a marca, como na spec 06; os
+   bytes ficam duplicados por instantes ao entregar ao trabalhador.
 7. [ ] Desempenho com 500 páginas (R15, R17), idioma e temas (R16);
    autoteste e conferência manual no macOS e no Windows.
 
@@ -239,6 +251,7 @@ busca nem miniaturas iguais e não abre PDF do disco.
 | R3, R4, R5, R7 | autoteste: texto, busca (resultado com retângulo, consulta longa recusada), sumário, links e link externo pela janela; a principal não alcança os comandos. Interface por `pnpm check`/`build`; conferência visual pendente | — | parcial |
 | R6, R9 | autoteste: posição gravada volta no `pdf_meta`, zoom fora da faixa recusado, cópia salva igual ao original; testes de unidade de `pdf_positions` e `copy_file`. Impressão real (Windows e macOS) e restauração na tela: conferência manual pendente | — | parcial |
 | R10, R11, R13 | autoteste: PDF pedido pelo sistema com o app bloqueado espera e abre no desbloqueio, e entra nos recentes como `pdf`. "Abrir com" no Explorer/Finder e o botão/soltar na tela: conferência manual pendente | — | parcial |
+| R12 | autoteste: anexo baixado de uma conta → "Abrir no leitor" fecha a visualização e abre o leitor; "Salvar uma cópia" grava os bytes iguais com `ZoneId=3`; `close_attachments` fecha o leitor do anexo (o autoteste não prova que um leitor de arquivo aberto ao mesmo tempo sobrevive). Botão na barra: conferência visual pendente | — | parcial |
 | R8 | autoteste: queda do trabalhador → `pdf-worker-failed` na janela, app segue | — | ok (autoteste) |
 | R17 | autoteste: fechar a janela encerra o processo trabalhador | — | ok (autoteste) |
 | demais | não verificado | — | — |

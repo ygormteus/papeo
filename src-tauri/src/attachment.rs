@@ -43,6 +43,8 @@ pub struct AttachmentInfo {
     saved: bool,
     /// Planilha `.xlsx`: dá para editar no Papeo (spec 35 R2).
     editable: bool,
+    /// `.pdf`: dá para abrir no leitor do Papeo (spec 36 R12).
+    pdf: bool,
 }
 
 struct Current {
@@ -326,6 +328,7 @@ fn open(app: &AppHandle, service_id: &str, file: PathBuf) {
             editable: Path::new(&file_name)
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("xlsx")),
+            pdf: crate::pdf::is_pdf_file(Path::new(&file_name)),
             file_name,
             view: Some(view),
             saved: false,
@@ -757,13 +760,33 @@ pub async fn attachment_reveal(app: AppHandle) -> Result<(), String> {
 /// (spec 35 R2). Erros voltam como código (`sheetError`).
 #[tauri::command]
 pub async fn attachment_edit(app: AppHandle) -> Result<(), String> {
+    hand_over(app, Target::Sheet).await
+}
+
+/// Abre o PDF do anexo no leitor do Papeo e fecha a visualização (spec 36
+/// R12). Erros voltam como código (`sheetError`).
+#[tauri::command]
+pub async fn attachment_pdf(app: AppHandle) -> Result<(), String> {
+    hand_over(app, Target::Pdf).await
+}
+
+#[derive(Clone, Copy)]
+enum Target {
+    Sheet,
+    Pdf,
+}
+
+/// Lê o anexo e o entrega ao editor ou ao leitor do Papeo.
+async fn hand_over(app: AppHandle, target: Target) -> Result<(), String> {
     // Reserva o temporário (como no salvar): fechar ou trocar de anexo
     // durante a leitura não o apaga debaixo dela.
     let (temp, name, window) = {
         let mut cur = current();
         let c = cur.as_mut().ok_or_else(|| "io:closed".to_string())?;
-        if !c.info.editable {
-            return Err("notXlsx".into());
+        match target {
+            Target::Sheet if !c.info.editable => return Err("notXlsx".into()),
+            Target::Pdf if !c.info.pdf => return Err("notPdf".into()),
+            _ => {}
         }
         if c.saving {
             return Err("io:busy".into());
@@ -791,8 +814,9 @@ pub async fn attachment_edit(app: AppHandle) -> Result<(), String> {
     }
     let bytes = read?;
     let handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::sheets::open_attachment(&handle, bytes, &name)
+    tauri::async_runtime::spawn_blocking(move || match target {
+        Target::Sheet => crate::sheets::open_attachment(&handle, bytes, &name),
+        Target::Pdf => crate::pdf::open_attachment(&handle, bytes, &name),
     })
     .await
     .map_err(|e| format!("io:{e}"))??;

@@ -454,6 +454,9 @@ fn process_memory(system: &mut System, pid: u32) -> Option<u64> {
 struct Entry {
     /// Caminho sem prefixo `\\?\`, para reconhecer o mesmo arquivo.
     path: Option<PathBuf>,
+    /// PDF de anexo (sem arquivo no disco): os bytes, para "Salvar uma
+    /// cópia" (R12). Só na memória do app, enquanto a janela existir.
+    attachment: Option<Arc<Vec<u8>>>,
     title: String,
     worker: Arc<Worker>,
     pages: Pages,
@@ -501,6 +504,25 @@ pub fn relabel(app: &AppHandle) {
     let script = crate::lang::set_script();
     for w in windows(app) {
         let _ = w.eval(&script);
+    }
+}
+
+/// "Esqueci o PIN": fecha os leitores de anexos (dados das contas, que a
+/// recuperação apaga); os bytes saem da memória com a entrada do registro.
+pub fn close_attachments(app: &AppHandle) {
+    let labels: Vec<String> = docs()
+        .as_ref()
+        .map(|m| {
+            m.iter()
+                .filter(|(_, e)| e.attachment.is_some())
+                .map(|(l, _)| l.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    for label in labels {
+        if let Some(w) = app.get_webview_window(&label) {
+            let _ = w.destroy();
+        }
     }
 }
 
@@ -554,7 +576,7 @@ fn title_of(path: &Path) -> String {
 /// memória enquanto abre apontam para o arquivo: ilegível ou grande demais.
 fn open_error(code: &str) -> String {
     match code {
-        "memory" => "tooLarge",
+        "memory" | "tooLarge" => "pdfTooLarge",
         "timeout" | "crashed" | "closed" | "protocol" => "corrupt",
         other => other,
     }
@@ -562,7 +584,7 @@ fn open_error(code: &str) -> String {
 }
 
 /// Abre o PDF numa janela nova (ou traz a que já o mostra). Bloqueante:
-/// chamar fora da thread principal. Erros: `locked`, `tooLarge`, `notPdf`,
+/// chamar fora da thread principal. Erros: `locked`, `pdfTooLarge`, `notPdf`,
 /// `encrypted`, `corrupt` e `io:…`.
 pub(crate) fn open_path(app: &AppHandle, path: PathBuf) -> CmdResult<()> {
     if locked(app) {
@@ -602,12 +624,42 @@ fn open_new(app: &AppHandle, path: &Path, canon: PathBuf) -> CmdResult<()> {
         .map_err(|e| format!("io:{e}"))?
         .len();
     if len > max {
-        return Err("tooLarge".into());
+        return Err("pdfTooLarge".into());
     }
     let bytes = std::fs::read(path).map_err(|e| format!("io:{e}"))?;
     if bytes.len() as u64 > max {
-        return Err("tooLarge".into());
+        return Err("pdfTooLarge".into());
     }
+    start(app, bytes, Some(canon.clone()), None, title_of(path))?;
+    // Recentes da tela Documentos (R11).
+    crate::docs::touch(app, &canon);
+    Ok(())
+}
+
+/// Abre um anexo PDF no leitor (R12): sem arquivo no disco, fora dos
+/// recentes e da posição; "Salvar uma cópia" grava os bytes com a marca de
+/// arquivo vindo da internet. Bloqueante: chamar fora da thread principal.
+pub(crate) fn open_attachment(app: &AppHandle, bytes: Vec<u8>, file_name: &str) -> CmdResult<()> {
+    if locked(app) {
+        return Err("locked".into());
+    }
+    if bytes.len() > papeo_pdf::MAX_BYTES {
+        return Err("pdfTooLarge".into());
+    }
+    let title = title_of(Path::new(file_name));
+    let copy = Arc::new(bytes);
+    start(app, copy.to_vec(), None, Some(copy), title)
+}
+
+/// Confere o cabeçalho, inicia o trabalhador, abre o PDF nele e cria a
+/// janela. Falha em qualquer passo encerra o trabalhador.
+fn start(
+    app: &AppHandle,
+    bytes: Vec<u8>,
+    path: Option<PathBuf>,
+    attachment: Option<Arc<Vec<u8>>>,
+    title: String,
+) -> CmdResult<()> {
     let head = &bytes[..bytes.len().min(1024)];
     if !head.windows(5).any(|w| w == b"%PDF-") {
         return Err("notPdf".into());
@@ -620,11 +672,17 @@ fn open_new(app: &AppHandle, path: &Path, canon: PathBuf) -> CmdResult<()> {
         Ok(_) => return Err(open_error("protocol")),
         Err(code) => return Err(open_error(code)),
     };
-    let title = title_of(path);
+    // Anexo: bloquear (e "Esqueci o PIN") durante a abertura não pode
+    // deixar o leitor aparecer depois com os bytes (R12).
+    if attachment.is_some() && locked(app) {
+        worker.shutdown();
+        return Err("locked".into());
+    }
     docs().get_or_insert_with(HashMap::new).insert(
         label.clone(),
         Entry {
-            path: Some(canon.clone()),
+            path,
+            attachment,
             title: title.clone(),
             worker: worker.clone(),
             pages,
@@ -636,8 +694,6 @@ fn open_new(app: &AppHandle, path: &Path, canon: PathBuf) -> CmdResult<()> {
         worker.shutdown();
         return Err(format!("io:{e}"));
     }
-    // Recentes da tela Documentos (R11).
-    crate::docs::touch(app, &canon);
     Ok(())
 }
 
@@ -901,6 +957,42 @@ fn source_of(webview: &Webview) -> CmdResult<(Option<PathBuf>, usize, String)> {
         .ok_or_else(|| "io:closed".to_string())
 }
 
+/// De onde vem a cópia: o arquivo do disco ou os bytes do anexo.
+enum CopySource {
+    File(PathBuf),
+    Attachment(Arc<Vec<u8>>),
+}
+
+fn copy_source_of(webview: &Webview) -> CmdResult<(CopySource, String)> {
+    docs()
+        .as_ref()
+        .and_then(|m| m.get(webview.label()))
+        .ok_or_else(|| "io:closed".to_string())
+        .and_then(|e| {
+            let source = match (&e.path, &e.attachment) {
+                (Some(p), _) => CopySource::File(p.clone()),
+                (None, Some(b)) => CopySource::Attachment(b.clone()),
+                (None, None) => return Err("noSource".to_string()),
+            };
+            Ok((source, e.title.clone()))
+        })
+}
+
+/// Grava `bytes` em `dst` sem deixar `dst` pela metade (temporário na pasta
+/// de destino e troca).
+pub(crate) fn write_file(bytes: &[u8], dst: &Path) -> std::io::Result<()> {
+    let name = dst
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "copia.pdf".into());
+    let tmp = dst.with_file_name(format!(".{name}.papeo-tmp"));
+    let done = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, dst));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
+}
+
 /// Guarda onde a pessoa está (R9). PDF sem caminho (anexo) não guarda.
 #[tauri::command]
 pub async fn pdf_position(webview: Webview, page: usize, zoom: f64) -> CmdResult<()> {
@@ -964,20 +1056,21 @@ pub(crate) fn copy_file(src: &Path, dst: &Path) -> std::io::Result<bool> {
 }
 
 /// "Salvar uma cópia" (R6): o arquivo como ele é, onde a pessoa escolher.
-/// `None` se ela cancelar. Sem caminho de origem (anexo): `noSource`.
+/// `None` se ela cancelar. De anexo (R12): os bytes, na pasta de downloads
+/// por padrão, com a marca de arquivo vindo da internet.
 #[tauri::command]
 pub async fn pdf_save_copy(webview: Webview) -> CmdResult<Option<String>> {
     let app = webview.app_handle().clone();
     if locked(&app) {
         return Err("locked".into());
     }
-    let (path, _, title) = source_of(&webview)?;
-    let src = path.ok_or_else(|| "noSource".to_string())?;
+    let (source, title) = copy_source_of(&webview)?;
     let label = webview.label().to_string();
-    let dir = src
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| crate::downloads::downloads_dir(&app));
+    let dir = match &source {
+        CopySource::File(src) => src.parent().map(Path::to_path_buf),
+        CopySource::Attachment(_) => None,
+    }
+    .unwrap_or_else(|| crate::downloads::downloads_dir(&app));
     #[cfg(feature = "selftest")]
     let picked = {
         let _ = (&label, &dir, &title);
@@ -1022,10 +1115,15 @@ pub async fn pdf_save_copy(webview: Webview) -> CmdResult<Option<String>> {
         return Err("locked".into());
     }
     let shown = crate::sheets::plain_path(dst.clone()).display().to_string();
-    tauri::async_runtime::spawn_blocking(move || copy_file(&src, &dst))
-        .await
-        .map_err(|e| format!("io:{e}"))?
-        .map_err(|e| format!("io:{e}"))?;
+    tauri::async_runtime::spawn_blocking(move || match source {
+        CopySource::File(src) => copy_file(&src, &dst).map(|_| ()),
+        CopySource::Attachment(bytes) => write_file(&bytes, &dst).map(|()| {
+            crate::mailbox::mark_downloaded(&dst);
+        }),
+    })
+    .await
+    .map_err(|e| format!("io:{e}"))?
+    .map_err(|e| format!("io:{e}"))?;
     Ok(Some(shown))
 }
 
@@ -1191,6 +1289,21 @@ mod tests {
     }
 
     #[test]
+    fn write_file_replaces_whole_and_leaves_no_temp() {
+        let dir = std::env::temp_dir().join(format!("papeo-pdf-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dst = dir.join("anexo.pdf");
+        std::fs::write(&dst, b"antigo e mais comprido").unwrap();
+        write_file(b"%PDF-novo", &dst).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"%PDF-novo");
+        // Pasta que não existe: erro, sem temporário largado.
+        assert!(write_file(b"x", &dir.join("nao").join("a.pdf")).is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().flatten().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn image_path_refuses_scales_outside_the_list() {
         for file in [
             "0.png",
@@ -1273,7 +1386,8 @@ mod tests {
 
     #[test]
     fn open_errors_are_codes_for_the_interface() {
-        assert_eq!(open_error("memory"), "tooLarge");
+        assert_eq!(open_error("memory"), "pdfTooLarge");
+        assert_eq!(open_error("tooLarge"), "pdfTooLarge");
         assert_eq!(open_error("crashed"), "corrupt");
         assert_eq!(open_error("timeout"), "corrupt");
         assert_eq!(open_error("encrypted"), "encrypted");

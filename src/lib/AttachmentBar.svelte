@@ -1,7 +1,7 @@
 <script lang="ts">
   import { t } from "./i18n.svelte";
   import { onMount } from "svelte";
-  import { AppWindow, Check, Download, FilePen, FileText, FolderOpen, X } from "@lucide/svelte";
+  import { AppWindow, BookOpen, Check, Download, FilePen, FileText, FolderOpen, X } from "@lucide/svelte";
   import { api, errorMessage, isMac, onAttachment, type AttachmentInfo } from "./api";
   import { sheetError } from "./sheet/errors";
 
@@ -40,19 +40,22 @@
   const save = () => act(api.attachmentSave);
   const reveal = () => act(api.attachmentReveal);
   const openApp = () => act(api.attachmentOpenApp);
-  /** Planilha no editor do Papeo (spec 35 R2); o erro vem como código. */
-  async function edit() {
+  /** Planilha no editor do Papeo (spec 35 R2) ou PDF no leitor (spec 36
+   *  R12); o erro vem como código. */
+  async function handOver(action: () => Promise<void>) {
     if (busy) return;
     busy = true;
     error = "";
     try {
-      await api.attachmentEdit();
+      await action();
     } catch (e) {
       error = sheetError(e);
     } finally {
       busy = false;
     }
   }
+  const edit = () => handOver(api.attachmentEdit);
+  const read = () => handOver(api.attachmentPdf);
   // Fechar não espera um salvamento em curso (a cópia termina sozinha).
   const close = () => api.attachmentClose().catch(() => {});
 
@@ -102,6 +105,11 @@
   {#if info.editable}
     <button class="btn small" onclick={edit} disabled={busy} title={t("Abre a planilha no editor do Papeo; salvar pede o local")}>
       <FilePen size={15} /> {t("Editar no Papeo")}
+    </button>
+  {/if}
+  {#if info.pdf}
+    <button class="btn small" onclick={read} disabled={busy} title={t("Abre o PDF no leitor do Papeo, com busca, miniaturas e impressão")}>
+      <BookOpen size={15} /> {t("Abrir no leitor do Papeo")}
     </button>
   {/if}
   <button

@@ -11,6 +11,7 @@
     "allow-attachment-open-app",
     "allow-attachment-reveal",
     "allow-attachment-close",
-    "allow-attachment-edit"
+    "allow-attachment-edit",
+    "allow-attachment-pdf"
   ]
 }

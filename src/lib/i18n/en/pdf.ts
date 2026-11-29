@@ -44,6 +44,8 @@ const en: Record<string, string> = {
   "Cópia salva em {path}": "Copy saved to {path}",
   "Este PDF não tem arquivo de origem para copiar.": "This PDF has no source file to copy.",
   "Não foi possível salvar a cópia.": "Could not save the copy.",
+  "Abrir no leitor do Papeo": "Open in Papeo's reader",
+  "Abre o PDF no leitor do Papeo, com busca, miniaturas e impressão": "Opens the PDF in Papeo's reader, with search, thumbnails and printing",
   "Já existe um arquivo com esse nome. Escolha outro.": "A file with that name already exists. Choose another.",
 };
 

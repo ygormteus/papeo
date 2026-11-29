@@ -856,9 +856,72 @@ fn attachment_case(app: &AppHandle, id: &str) -> Result<(), String> {
         return Err("anexo: o arquivo temporário ficou depois de fechar".into());
     }
     println!("SELFTEST ok   anexo salvo e temporário apagado");
+    attachment_pdf_case(app, id, &downloads)?;
     #[cfg(not(windows))]
     recovery_case(app, id)?;
     Ok(())
+}
+
+/// Anexo PDF no leitor do Papeo (spec 36 R12): "Abrir no leitor" fecha a
+/// visualização e abre o leitor; "Salvar uma cópia" grava os bytes do anexo
+/// (não há arquivo no disco) com a marca de arquivo vindo da internet.
+fn attachment_pdf_case(
+    app: &AppHandle,
+    id: &str,
+    downloads: &std::path::Path,
+) -> Result<(), String> {
+    // O download pela página já foi conferido; aqui o anexo entra pelo
+    // caminho do e-mail (a mesma visualização), sem depender do navegador
+    // aceitar um segundo download automático.
+    if !crate::attachment::show_bytes(app, id, "anexo.pdf", ATTACHMENT_PDF.as_bytes())? {
+        return Err("anexo no leitor: PDF sem visualização".into());
+    }
+    wait_for("anexo abrir de novo", Duration::from_secs(20), || {
+        crate::attachment::inspect(app).is_some_and(|(_, temp, shown)| shown && temp.is_file())
+    })?;
+    let labels = || -> Vec<String> {
+        crate::pdf::windows(app)
+            .iter()
+            .map(|w| w.label().to_string())
+            .collect()
+    };
+    let old = labels();
+    let before = old.len();
+    tauri::async_runtime::block_on(crate::attachment::attachment_pdf(app.clone()))
+        .map_err(|e| format!("anexo no leitor: {e}"))?;
+    wait_for("leitor do anexo abrir", Duration::from_secs(20), || {
+        crate::pdf::windows(app).len() == before + 1
+            && app.get_window(crate::attachment::ATTACHMENT).is_none()
+    })?;
+    let label = labels()
+        .into_iter()
+        .find(|l| !old.contains(l))
+        .ok_or("anexo no leitor: janela sumiu")?;
+    let webview = app
+        .get_webview(&label)
+        .ok_or("anexo no leitor: webview sumiu")?;
+    let target = downloads.join("leitor-copia.pdf");
+    let _ = std::fs::remove_file(&target);
+    *lock(&crate::pdf::SAVE_TARGET) = Some(target.clone());
+    let saved = tauri::async_runtime::block_on(crate::pdf::pdf_save_copy(webview))
+        .map_err(|e| format!("anexo no leitor: salvar cópia: {e}"))?;
+    if saved.is_none() || std::fs::read(&target).ok().as_deref() != Some(ATTACHMENT_PDF.as_bytes())
+    {
+        return Err(format!("anexo no leitor: cópia errada ({saved:?})"));
+    }
+    #[cfg(windows)]
+    {
+        let zone = format!("{}:Zone.Identifier", target.display());
+        if !std::fs::read_to_string(&zone).is_ok_and(|z| z.contains("ZoneId=3")) {
+            return Err("anexo no leitor: cópia sem a marca de internet".into());
+        }
+    }
+    println!("SELFTEST ok   anexo PDF abre no leitor; cópia salva com a marca de internet");
+    // "Esqueci o PIN" fecha o leitor do anexo (só os de anexo).
+    crate::pdf::close_attachments(app);
+    wait_for("leitor do anexo fechar", Duration::from_secs(10), || {
+        crate::pdf::windows(app).len() == before
+    })
 }
 
 /// "Esqueci o PIN" no app de verdade, com dados sintéticos na pasta

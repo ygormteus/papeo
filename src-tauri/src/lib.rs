@@ -719,6 +719,7 @@ pub fn run() {
             attachment::attachment_reveal,
             attachment::attachment_close,
             attachment::attachment_edit,
+            attachment::attachment_pdf,
             sheets::sheet_new,
             sheets::sheet_open,
             sheets::sheet_meta,

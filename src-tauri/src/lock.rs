@@ -392,6 +392,8 @@ fn wipe_integrations(app: &AppHandle, ids: &[String]) -> Result<(), String> {
     // recusa o resultado de um que termine depois).
     crate::microsoft::cancel_login();
     crate::attachment::close(app);
+    // Anexo PDF aberto no leitor: some junto (spec 36 R12).
+    crate::pdf::close_attachments(app);
     crate::attachment::clear_temp(app).map_err(failed)?;
     crate::mail::sync(app);
     crate::talk::sync(app);

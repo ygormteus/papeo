@@ -338,7 +338,7 @@ janela só chama o que sua capability libera:
 | `popover` | `popover` | `get_state`, `send_reply`, `show_app`, `hide_popover`, `set_dnd`, `lock_now`, `get_organizer`, `set_task_done`, `show_task`, `reply_later` |
 | `services` | `svc-*` (remoto `http(s)://*`) | **só** `service_notify` e `service_status` |
 | `preview` | `preview-bar` | `preview_state`, `preview_open_browser`, `preview_close` |
-| `attachment` | `attachment-bar` | `attachment_state`, `attachment_save`, `attachment_open_app`, `attachment_reveal`, `attachment_close` |
+| `attachment` | `attachment-bar` | `attachment_state`, `attachment_save`, `attachment_open_app`, `attachment_reveal`, `attachment_close`, `attachment_edit` (planilha no editor, spec 35), `attachment_pdf` (PDF no leitor, spec 36 R12: bytes só na memória, cópia com a marca de internet; "Esqueci o PIN" fecha) |
 | `docs` | `docs-*` (camada da tela Documentos, spec 35 R29) | `docs_recent`, `docs_forget`, `docs_clear`, `docs_reveal`, `docs_ready`, `sheet_new`, `sheet_open`, `pdf_open` (spec 36 R11) |
 | `sheets` | `sheet-*` (editor de planilhas, spec 35) | os `sheet_*` do próprio documento (o rótulo da webview identifica o documento; nenhum recebe caminho), menos `sheet_new` e `sheet_open`, que ficam na `default` |
 | `pdf` | `pdf-*` (leitor de PDF, spec 36) | `pdf_meta`, `pdf_text`, `pdf_find` (lotes de 25 páginas; `next` continua), `pdf_outline`, `pdf_links`, `pdf_open_link` (relê o link pelo trabalhador; só `http`/`https`/`mailto`, pelo `webviews::open_link` das contas), `pdf_position`, `pdf_print` (impressão da webview), `pdf_save_copy` (diálogo do sistema; cópia por temporário e troca), `pdf_close` (o rótulo da webview identifica o documento; nenhum recebe caminho nem endereço) |

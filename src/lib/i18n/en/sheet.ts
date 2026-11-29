@@ -115,6 +115,7 @@ const en: Record<string, string> = {
   "Abrir PDF…": "Open PDF…",
   "Ler, buscar e imprimir no Papeo": "Read, search and print in Papeo",
   "Este arquivo não é um PDF.": "This file is not a PDF.",
+  "O PDF passa de 500 MB ou pede memória demais para abrir.": "The PDF is over 500 MB or needs too much memory to open.",
   "O Papeo abre planilhas .xlsx ou .csv e PDFs.": "Papeo opens .xlsx or .csv spreadsheets and PDFs.",
   "Solte para abrir": "Drop to open",
   "Os arquivos que você abrir ou salvar aparecem aqui.": "Files you open or save show up here.",

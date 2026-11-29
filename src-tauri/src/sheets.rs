@@ -858,6 +858,7 @@ fn open_failed(app: &AppHandle, path: &Path, code: &str) {
         "notPdf" => tr("O arquivo não é um PDF."),
         "notDocument" => tr("O Papeo abre planilhas .xlsx ou .csv e PDFs."),
         "tooLarge" => tr("O arquivo é grande demais."),
+        "pdfTooLarge" => tr("O PDF passa de 500 MB ou pede memória demais para abrir."),
         "corrupt" => tr("O arquivo está corrompido ou não pôde ser lido."),
         "encrypted" => tr("O arquivo é protegido por senha."),
         _ => tr("Não foi possível ler o arquivo."),
