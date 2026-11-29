@@ -59,5 +59,7 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 objc2-local-authentication = { version = "0.3", default-features = false, features = ["std", "block2", "LAContext", "LAError"] }
 
 [target.'cfg(windows)'.dependencies]
+# "Abrir com" (spec 35 R28): a segunda execução passa o arquivo para a aberta.
+tauri-plugin-single-instance = "2.5"
 windows = { version = "0.62", features = ["Security_Credentials_UI", "Win32_Foundation", "Win32_Security", "Win32_Security_Credentials", "Win32_System_SystemInformation", "Win32_System_WinRT", "Win32_UI_Input_KeyboardAndMouse", "Foundation", "Foundation_Collections", "Data_Xml_Dom", "UI_Notifications"] }
 windows-future = "0.3"

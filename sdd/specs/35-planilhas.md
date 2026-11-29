@@ -236,12 +236,18 @@ gravado e recalculou certo.
   - `papeo-office::csv`: leitura com detecção de separador e codificação,
     gravação da aba ativa (R25, R26). Ao salvar como CSV, o documento
     continua `.xlsx` na memória até a pessoa fechar.
-  - "Abrir com" (R27, R28): `bundle.fileAssociations` no `tauri.conf.json`
-    para `.xlsx` e `.csv` (registro como opção, sem virar padrão).
-    Windows: `tauri-plugin-single-instance` (plugin oficial do Tauri)
-    passa o caminho da segunda execução para a instância aberta. macOS:
-    evento `RunEvent::Opened`. Um arquivo pedido durante o bloqueio fica
-    numa fila e abre depois do desbloqueio.
+  - "Abrir com" (R27, R28): no Windows, ganchos do instalador NSIS
+    (`src-tauri/nsis/hooks.nsh`) registram o ProgID `Papeo.xlsx`/
+    `Papeo.csv`, a entrada em `OpenWithProgids` e
+    `Applications\papeo.exe` (o `bundle.fileAssociations` do Tauri não
+    serve: ele troca o padrão da extensão); o desinstalador remove só
+    isso. No macOS, `CFBundleDocumentTypes` no `Info.plist`, papel Editor
+    e rank Alternate. Windows: `tauri-plugin-single-instance` passa os
+    argumentos da segunda execução para a instância aberta (sem arquivo,
+    mostra a janela principal); arquivo na linha de comando da primeira
+    abre no `RunEvent::Ready`. macOS: `RunEvent::Opened`. Um arquivo
+    pedido durante o bloqueio espera numa lista (`sheets.rs`) e abre no
+    desbloqueio; o erro ao abrir vai num diálogo do sistema.
 - **Correção (R13):** cada `.xlsx` salvo pelo Excel guarda o valor que o
   Excel calculou para cada fórmula. O teste abre um acervo desses
   arquivos, recalcula com o motor e compara célula a célula; a cobertura
@@ -440,8 +446,13 @@ Cada etapa sai pronta e testável.
    depois do aviso (`csvConfirm`). Anexo `.csv` ainda não tem "Editar no
    Papeo" (fica para depois). Hora junto da data (`29/11/2026 10:30`) e
    lógicos (`VERDADEIRO`) ficam texto.
-10. [ ] "Abrir com" e instância única (R27, R28) — teste: autoteste abrindo
-   arquivo com o app aberto, fechado e bloqueado.
+10. [x] **"Abrir com" e instância única (R27, R28):** ganchos NSIS,
+   `CFBundleDocumentTypes`, `tauri-plugin-single-instance` (fora do
+   autoteste, para não entregar a um Papeo de verdade aberto),
+   `sheets::open_requested` com espera no bloqueio. Autoteste
+   (`open_with_case`): pedido abre, repetido não duplica, bloqueado espera
+   e abre no desbloqueio. App fechado (argumento no início) e a segunda
+   execução real ficam para a conferência manual.
 11. [ ] Autoteste e conferência manual em macOS e Windows, incluindo abrir
     no Excel o arquivo salvo pelo Papeo.
 
@@ -461,5 +472,6 @@ Cada etapa sai pronta e testável.
 | R5, R10, R11 | `deleting_a_row_adjusts_everything_that_points_to_it`, `inserting_columns_shifts_and_grows_ranges`, `structure_refusals`, `drawings_tables_and_note_shapes_follow_rows`, `sheets_add_rename_move_delete`, `widths_heights_freeze_and_merges_round_trip`, `review_regressions_stage4`, `renaming_or_deleting_a_sheet_keeps_array_formulas`; `formula::adjust` (18). Release, 200 mil fórmulas compartilhadas: inserir linha no meio 0,5 s (crate; falta a interface e abrir no Excel) | — | crate ok |
 | R17 | release, 100 mil linhas e 200 mil fórmulas: editar célula com 10 001 dependentes 8,9 ms (mediana; pior 11,0 ms), com 1 dependente 47 µs (2026-11-29) | — | crate ok |
 | R1, R2, R6, R7, R8, R15, R18, R20, R23 | `sheets::tests` (desfazer rápido e por reconstrução, ponto da gravação, colar que falha, histórico longo, texto com tabulação, formatos da tela), `ui::tests::inputs_round_trip_and_formulas_shift`, `tests/capabilities.test.mjs` (`sheetApi` na capability `sheets`); interface exercitada no navegador com o modelo de teste (`pnpm dev`, `#sheet`): digitar, fórmula, erro de fórmula, formatos, desfazer, inserir linha com avisos, abas, rolagem até a linha 100 000, copiar, pergunta ao fechar. Falta o app nativo: janelas, salvar, arrastar arquivo, bloqueio, saída pela bandeja e área de transferência no WebView2/WKWebView | — | parcial |
+| R27, R28 | `path_tests::files_from_the_command_line`; autoteste `open_with_case` (Windows, local). Falta: instalador (registro "Abrir com" sem trocar o padrão), duplo clique com o app fechado e aberto, macOS | — | parcial |
 | R25, R26 | `csv::tests` (separadores, `sep=`, empate `;`/`,`, UTF-8/BOM, UTF-16, Windows-1252, aspas e quebras, números/%/datas em pt e en, textos preservados, controles, gravação pt/en e reabrir), `path_tests::csv_files_and_sheet_names`; release, 100 mil linhas × 10 colunas (4 MB): converter 1,1 s, abrir 0,75 s, gravar 1,3 s. Falta o app nativo (diálogos, aviso, soltar) | — | parcial |
 | demais | não verificado | — | — |

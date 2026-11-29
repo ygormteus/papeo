@@ -28,6 +28,9 @@ mod reply;
 mod secrets;
 #[cfg(feature = "selftest")]
 mod selftest;
+// O autoteste não registra a instância única (ver `run`).
+#[cfg(all(windows, feature = "selftest"))]
+use tauri_plugin_single_instance as _;
 mod sessions;
 mod sheets;
 mod silence;
@@ -445,7 +448,21 @@ fn build_main_window(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Uma instância só (spec 35 R28; o plugin vem antes dos outros): a
+    // segunda execução entrega os argumentos a esta e sai. Arquivo de
+    // planilha abre; sem arquivo, a janela principal aparece. Fora do
+    // autoteste, que não pode entregar para um Papeo de verdade aberto.
+    #[cfg(all(windows, not(feature = "selftest")))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+        let files = sheets::files_in_args(&args, std::path::Path::new(&cwd));
+        if files.is_empty() {
+            tray::show_main(app);
+        } else {
+            sheets::open_requested(app, files);
+        }
+    }));
+    let app = builder
         // Sem o script que o plugin injeta em toda webview para abrir links
         // de nova aba pelo app: nas contas (sem permissão para o plugin) ele
         // cancelava o clique e o link não abria. Os links das contas vão pelo
@@ -735,6 +752,23 @@ pub fn run() {
         }
         if let tauri::RunEvent::Exit = _event {
             usage::save(_app);
+        }
+        // Aberto por duplo clique ou "Abrir com" (R28): o arquivo vem nos
+        // argumentos (Windows) ou no evento `Opened` (macOS).
+        if let tauri::RunEvent::Ready = _event {
+            // `args_os`: nome de arquivo fora do Unicode não derruba o app.
+            let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+            let cwd = std::env::current_dir().unwrap_or_default();
+            sheets::open_requested(_app, sheets::files_in_args(&args, &cwd));
+        }
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Opened { urls } = &_event {
+            let files = urls
+                .iter()
+                .filter_map(|u| u.to_file_path().ok())
+                .filter(|p| sheets::is_sheet_file(p))
+                .collect();
+            sheets::open_requested(_app, files);
         }
         // macOS: clicar no ícone do Dock com a janela escondida a reabre.
         #[cfg(target_os = "macos")]

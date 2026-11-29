@@ -652,7 +652,7 @@ fn is_csv(path: &Path) -> bool {
 }
 
 /// O que o editor abre: `.xlsx` e `.csv` (R25).
-fn is_sheet_file(path: &Path) -> bool {
+pub fn is_sheet_file(path: &Path) -> bool {
     is_xlsx(path) || is_csv(path)
 }
 
@@ -774,9 +774,98 @@ fn open_path(app: &AppHandle, path: PathBuf) -> CmdResult<()> {
     Ok(())
 }
 
+// ------------------------------------------- pedidos do sistema (R27, R28)
+
+/// Arquivos pedidos pelo sistema com o app bloqueado: abrem no desbloqueio
+/// (R28). Lock próprio, nunca junto do `AppState`.
+static WAITING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn waiting() -> MutexGuard<'static, Vec<PathBuf>> {
+    WAITING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Argumentos de uma execução (o primeiro é o programa) → planilhas a
+/// abrir. Opções (`-…`) ficam de fora; caminho relativo vale a partir de
+/// `cwd` (a pasta de quem executou).
+pub fn files_in_args<A: AsRef<std::ffi::OsStr>>(args: &[A], cwd: &Path) -> Vec<PathBuf> {
+    args.iter()
+        .skip(1)
+        .filter(|a| !a.as_ref().to_string_lossy().starts_with('-'))
+        .map(|a| cwd.join(a.as_ref()))
+        .filter(|p| is_sheet_file(p))
+        .collect()
+}
+
+/// O sistema pediu para abrir arquivos (duplo clique, "Abrir com", segunda
+/// execução, `RunEvent::Opened`). Bloqueado: esperam o desbloqueio e a
+/// janela principal aparece com a tela de bloqueio. Não bloqueia.
+pub fn open_requested(app: &AppHandle, paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    if locked(app) {
+        let mut list = waiting();
+        for p in paths {
+            if !list.contains(&p) {
+                list.push(p);
+            }
+        }
+        drop(list);
+        // Desbloqueou entre a conferência e a lista: abre já.
+        if !locked(app) {
+            let list = std::mem::take(&mut *waiting());
+            open_requested(app, list);
+            return;
+        }
+        crate::tray::show_main(app);
+        return;
+    }
+    for path in paths {
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || match open_path(&app, path.clone()) {
+            Ok(()) => {}
+            // Bloqueou no meio: espera também.
+            Err(e) if e == "locked" => open_requested(&app, vec![path]),
+            Err(e) => open_failed(&app, &path, &e),
+        });
+    }
+}
+
+/// Erro de um pedido do sistema: não há janela de planilha para mostrá-lo,
+/// então vai num diálogo do sistema.
+fn open_failed(app: &AppHandle, path: &Path, code: &str) {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let why = match code.split(':').next().unwrap_or_default() {
+        "notSheet" | "notXlsx" => tr("O arquivo não é uma planilha .xlsx ou .csv."),
+        "tooLarge" => tr("O arquivo é grande demais."),
+        "corrupt" => tr("O arquivo está corrompido ou não pôde ser lido."),
+        "encrypted" => tr("O arquivo é protegido por senha."),
+        _ => tr("Não foi possível ler o arquivo."),
+    };
+    let text = trf(
+        "Não foi possível abrir {arquivo}. {motivo}",
+        &[("arquivo", &name), ("motivo", &why)],
+    );
+    let mut dialog = app.dialog().message(text).title("Papeo");
+    if let Some(main) = app.get_webview_window(MAIN_WINDOW) {
+        dialog = dialog.parent(&main);
+    }
+    dialog.show(|_| {});
+}
+
 /// Bloqueio (R23): esconde as janelas de planilha e as mostra de volta.
 pub fn sync_lock(app: &AppHandle) {
     let locked = locked(app);
+    // Desbloqueado: os arquivos pedidos no bloqueio abrem agora (R28),
+    // mesmo que as janelas nunca tenham sido escondidas (o app abriu
+    // bloqueado e desbloqueou antes do primeiro ajuste).
+    if !locked {
+        let list = std::mem::take(&mut *waiting());
+        open_requested(app, list);
+    }
     if HIDDEN.swap(locked, Ordering::SeqCst) == locked {
         return;
     }
@@ -2070,8 +2159,32 @@ mod tests {
 
 #[cfg(test)]
 mod path_tests {
-    use super::{is_csv, is_sheet_file, plain_path, sheet_name_of};
+    use super::{files_in_args, is_csv, is_sheet_file, plain_path, sheet_name_of};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn files_from_the_command_line() {
+        let cwd = Path::new("pasta");
+        let args: Vec<String> = [
+            "papeo.exe",
+            "--hidden",
+            "a.xlsx",
+            "b.txt",
+            "sub/c.CSV",
+            "-x.csv",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            files_in_args(&args, cwd),
+            vec![cwd.join("a.xlsx"), cwd.join("sub/c.CSV")]
+        );
+        // Só o programa: nada; caminho absoluto fica como está.
+        assert!(files_in_args(&args[..1], cwd).is_empty());
+        let abs = std::env::temp_dir().join("x.xlsx");
+        let args = vec!["papeo".to_string(), abs.display().to_string()];
+        assert_eq!(files_in_args(&args, cwd), vec![abs]);
+    }
 
     #[test]
     fn csv_files_and_sheet_names() {

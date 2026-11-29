@@ -637,6 +637,7 @@ qualquer domínio: a tela de visitante (`#body-login`) marca
 | Anexos | Quick Look (`QLPreviewView`) | webview com `file://`; Excel/Word só "Abrir no app" |
 | Memória | footprint (`proc_pid_rusage`) | árvore de processos do WebView2 |
 | Instalador | `.dmg` / `.app`, certificado autoassinado | NSIS, sem assinatura |
+| "Abrir com" `.xlsx`/`.csv` (spec 35 R27, R28) | `CFBundleDocumentTypes` no `Info.plist` (Editor, rank Alternate); arquivo chega por `RunEvent::Opened` | ganchos NSIS (`src-tauri/nsis/hooks.nsh`): ProgID `Papeo.<ext>`, `OpenWithProgids` e `Applications\papeo.exe`, sem trocar o padrão da extensão (o `bundle.fileAssociations` do Tauri trocaria); `tauri-plugin-single-instance` entrega os argumentos da segunda execução; arquivo na linha de comando abre no `RunEvent::Ready` |
 
 ## 12. Contratos compartilhados (consultar impacto antes de mudar)
 

@@ -13,6 +13,9 @@
 //! - um anexo (PDF) baixado com "Visualizar antes" abre na janela de anexo
 //!   (Quick Look no Mac, página no Windows) sem ir para os downloads; salvar
 //!   copia para lá e fechar apaga o temporário.
+//! - "Abrir com" (spec 35 R28): arquivo pedido pelo sistema abre numa
+//!   janela de planilha, uma vez só, e com o app bloqueado espera o
+//!   desbloqueio.
 //!
 //! Uso: `pnpm build && cargo run -p papeo --features selftest`. Sai com
 //! código 0 se tudo passou. Os links "abertos no navegador" só são anotados.
@@ -301,7 +304,71 @@ fn run(app: &AppHandle) -> Result<(), String> {
     )?;
     println!("SELFTEST ok   prévia fechou pelo atalho");
 
+    open_with_case(app)?;
     attachment_case(app, &id)
+}
+
+/// "Abrir com" (spec 35 R28) pelo mesmo caminho da segunda execução e do
+/// `Opened` do macOS: abre a planilha; o mesmo arquivo de novo não cria
+/// outra janela; com o app bloqueado o pedido espera e abre no desbloqueio.
+fn open_with_case(app: &AppHandle) -> Result<(), String> {
+    let dir = base_dir().join("abrir-com");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let first = dir.join("vendas.csv");
+    let second = dir.join("estoque.csv");
+    std::fs::write(&first, "produto;qtd\nCaneta;3\n").map_err(|e| e.to_string())?;
+    std::fs::write(&second, "item;saldo\nPapel;10\n").map_err(|e| e.to_string())?;
+    let count = || crate::sheets::windows(app).len();
+    let before = count();
+    let args = |p: &std::path::Path| {
+        vec![
+            "papeo.exe".to_string(),
+            "--hidden".to_string(),
+            p.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+        ]
+    };
+
+    let files = crate::sheets::files_in_args(&args(&first), &dir);
+    crate::sheets::open_requested(app, files.clone());
+    wait_for("planilha pedida abrir", Duration::from_secs(20), || {
+        count() == before + 1
+    })?;
+    crate::sheets::open_requested(app, files);
+    std::thread::sleep(Duration::from_secs(2));
+    if count() != before + 1 {
+        return Err("abrir com: o mesmo arquivo abriu outra janela".into());
+    }
+    println!("SELFTEST ok   abrir com: arquivo pedido abre uma vez");
+
+    let set_locked = |locked: bool| {
+        app.state::<AppState>().lock().locked = locked;
+        crate::webviews::apply_layout(app);
+    };
+    set_locked(true);
+    crate::sheets::open_requested(app, crate::sheets::files_in_args(&args(&second), &dir));
+    std::thread::sleep(Duration::from_secs(2));
+    if count() != before + 1 {
+        set_locked(false);
+        return Err("abrir com: abriu com o app bloqueado".into());
+    }
+    set_locked(false);
+    wait_for(
+        "pedido abrir no desbloqueio",
+        Duration::from_secs(20),
+        || count() == before + 2,
+    )?;
+    println!("SELFTEST ok   abrir com: pedido no bloqueio abre depois");
+
+    for w in crate::sheets::windows(app) {
+        let _ = w.destroy();
+    }
+    wait_for("planilhas fecharem", Duration::from_secs(10), || {
+        count() == before
+    })?;
+    Ok(())
 }
 
 /// Anexo com "Visualizar antes": abre na janela, salva e limpa.
