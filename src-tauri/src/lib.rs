@@ -22,6 +22,8 @@ mod notifications;
 mod notify;
 mod organizer;
 mod outbox;
+mod pdf;
+mod pdf_worker;
 mod popover;
 mod preview;
 mod reply;
@@ -364,7 +366,13 @@ fn spawn_maintenance(app: AppHandle) {
             };
             let visible = app.get_window(MAIN_WINDOW).is_none_or(shown);
             // Uma janela separada à vista também é o Papeo à vista (spec 05).
-            let any_visible = visible || detach::windows(&app).into_iter().any(shown);
+            // Planilhas e PDFs à vista também.
+            let any_visible = visible
+                || detach::windows(&app).into_iter().any(shown)
+                || sheets::windows(&app)
+                    .into_iter()
+                    .chain(pdf::windows(&app))
+                    .any(|w| w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false));
             let lock_due = {
                 let inner = state.lock();
                 // Em uso numa janela separada: nunca está parado.
@@ -448,6 +456,14 @@ fn build_main_window(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Trabalhador do leitor de PDF (spec 36): o mesmo executável, sem
+    // webview nem instância única. Fica antes de tudo o mais.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == pdf_worker::WORKER_ARG)
+    {
+        std::process::exit(pdf_worker::run());
+    }
     let builder = tauri::Builder::default();
     // Uma instância só (spec 35 R28; o plugin vem antes dos outros): a
     // segunda execução entrega os argumentos a esta e sai. Arquivo de
@@ -463,6 +479,8 @@ pub fn run() {
         }
     }));
     let app = builder
+        // Imagens das páginas do leitor de PDF (só para a janela dona).
+        .register_asynchronous_uri_scheme_protocol(pdf::SCHEME, pdf::protocol)
         // Sem o script que o plugin injeta em toda webview para abrir links
         // de nova aba pelo app: nas contas (sem permissão para o plugin) ele
         // cancelava o clique e o link não abria. Os links das contas vão pelo
@@ -727,6 +745,8 @@ pub fn run() {
             sheets::sheet_save_as,
             sheets::sheet_close,
             sheets::sheet_cancel_close,
+            pdf::pdf_meta,
+            pdf::pdf_close,
             docs::docs_recent,
             docs::docs_forget,
             docs::docs_clear,

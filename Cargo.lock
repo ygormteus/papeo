@@ -3373,6 +3373,7 @@ dependencies = [
  "objc2-user-notifications",
  "papeo-core",
  "papeo-office",
+ "papeo-pdf",
  "reqwest",
  "security-framework",
  "serde",

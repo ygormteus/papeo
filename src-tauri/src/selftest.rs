@@ -313,6 +313,7 @@ fn run(app: &AppHandle) -> Result<(), String> {
 
     open_with_case(app)?;
     editor_case(app)?;
+    pdf_case(app)?;
     attachment_case(app, &id)
 }
 
@@ -453,6 +454,187 @@ fn editor_case(app: &AppHandle) -> Result<(), String> {
         let _ = w.destroy();
     }
     Ok(())
+}
+
+/// Leitor de PDF (spec 36): abre um PDF, a janela pede a imagem da página
+/// pelo protocolo `papeo-pdf` e a recebe; outra webview não; fechar a janela
+/// encerra o processo trabalhador, e a queda dele avisa a janela. A CSP não
+/// deixa o `fetch` chegar ao protocolo (só `img-src` o libera), então a
+/// webview pede por `<img>` e o status e o tipo da resposta saem de `serve`,
+/// a mesma função que o protocolo usa.
+fn pdf_case(app: &AppHandle) -> Result<(), String> {
+    let dir = base_dir().join("pdf");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join("exemplo.pdf");
+    let crash = dir.join("queda.pdf");
+    std::fs::write(&file, crate::pdf_worker::sample_pdf()).map_err(|e| e.to_string())?;
+    std::fs::write(&crash, crate::pdf_worker::sample_pdf()).map_err(|e| e.to_string())?;
+    let labels = || -> Vec<String> {
+        crate::pdf::windows(app)
+            .iter()
+            .map(|w| w.label().to_string())
+            .collect()
+    };
+    let open = |path: &std::path::Path| -> Result<String, String> {
+        let before = labels();
+        crate::pdf::open_path(app, path.to_path_buf())?;
+        let mut label = None;
+        wait_for("janela do PDF", Duration::from_secs(20), || {
+            label = labels().into_iter().find(|l| !before.contains(l));
+            label.is_some()
+        })?;
+        label.ok_or_else(|| "janela do PDF".to_string())
+    };
+    // O processo existe? Com `kill`, também o derruba.
+    let alive = |pid: u32, kill: bool| -> bool {
+        let Ok(mut system) = sysinfo::System::new() else {
+            return false;
+        };
+        let pid = sysinfo::Pid::from_u32(pid);
+        system.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::Some(&[pid]),
+            true,
+            sysinfo::ProcessRefreshKind::nothing(),
+        );
+        system
+            .process(pid)
+            .is_some_and(|p| if kill { p.kill() } else { true })
+    };
+    const INVOKE: &str = "window.__TAURI_INTERNALS__.invoke";
+    lock(&JS_REPLIES).clear();
+    let listener = app.listen_any("papeo-selftest", |event| {
+        lock(&JS_REPLIES).push(event.payload().to_string());
+    });
+    let failures: std::sync::Arc<Mutex<Vec<String>>> = Default::default();
+    let failed_listener = {
+        let failures = failures.clone();
+        app.listen_any(crate::pdf::WORKER_FAILED, move |event| {
+            lock(&failures).push(event.payload().to_string());
+        })
+    };
+
+    let label = open(&file)?;
+    // O mesmo arquivo de novo traz a janela, sem abrir outra.
+    crate::pdf::open_path(app, file.clone())?;
+    if labels().len() != 1 {
+        return Err(format!(
+            "pdf: o mesmo arquivo abriu outra janela: {:?}",
+            labels()
+        ));
+    }
+    let pid = crate::pdf::worker_pid(&label).ok_or("pdf: janela sem trabalhador")?;
+    if !alive(pid, false) {
+        return Err("pdf: o processo trabalhador não está rodando".into());
+    }
+
+    // Protocolo: a janela dona recebe o PNG; outras webviews, 403.
+    let path = format!("/{label}/0/1.png");
+    let ok = crate::pdf::serve(&label, &path);
+    let content_type = ok
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    if ok.status() != 200 || content_type != "image/png" || !ok.body().starts_with(b"\x89PNG") {
+        return Err(format!(
+            "pdf: resposta da própria janela: {} {content_type}",
+            ok.status()
+        ));
+    }
+    for (webview, path, status) in [
+        (crate::state::UI_WEBVIEW, path.clone(), 403),
+        (label.as_str(), format!("/{label}/0/7.png"), 400),
+        (label.as_str(), format!("/{label}/1/1.png"), 404),
+    ] {
+        let got = crate::pdf::serve(webview, &path).status();
+        if got != status {
+            return Err(format!(
+                "pdf: {webview} {path}: esperava {status}, veio {got}"
+            ));
+        }
+    }
+    println!("SELFTEST ok   pdf: protocolo responde PNG à janela dona e recusa as outras");
+
+    // Na webview real: a janela dona carrega a imagem; a principal, não.
+    let ask = |webview: &str, tag: &str, expect: &str| -> Result<(), String> {
+        let js = format!(
+            r#"(() => {{ const img = new Image(); const done = (s) => {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "pdf-img {tag} " + s }}); img.onload = () => done("ok " + img.naturalWidth + "x" + img.naturalHeight); img.onerror = () => done("erro"); img.src = "{base}/{label}/0/1.png?" + Date.now(); }})()"#,
+            base = crate::pdf::IMAGE_BASE
+        );
+        let marker = format!("pdf-img {tag} ");
+        let found = || {
+            lock(&JS_REPLIES)
+                .iter()
+                .find(|r| r.contains(&marker))
+                .cloned()
+        };
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(40) {
+            eval(app, webview, &js)?;
+            if wait_for("resposta da página", Duration::from_secs(3), || {
+                found().is_some()
+            })
+            .is_ok()
+            {
+                let reply = found().unwrap_or_default();
+                return if reply.contains(&format!("{marker}{expect}")) {
+                    Ok(())
+                } else {
+                    Err(format!("pdf: {tag}: esperava {expect:?}, veio {reply}"))
+                };
+            }
+        }
+        Err(format!(
+            "pdf: {tag}: a webview não respondeu ({:?})",
+            lock(&JS_REPLIES)
+        ))
+    };
+    ask(&label, "dona", "ok 200x300")?;
+    ask(crate::state::UI_WEBVIEW, "outra", "erro")?;
+    println!("SELFTEST ok   pdf: a janela carrega a página 1; a principal não");
+
+    // Fechar a janela encerra o processo.
+    let window = app.get_webview_window(&label).ok_or("pdf: janela sumiu")?;
+    window.destroy().map_err(|e| e.to_string())?;
+    wait_for("janela do PDF fechar", Duration::from_secs(10), || {
+        labels().is_empty()
+    })?;
+    wait_for("trabalhador encerrar", Duration::from_secs(10), || {
+        !alive(pid, false)
+    })?;
+    if crate::pdf::worker_pid(&label).is_some() {
+        return Err("pdf: a entrada ficou no registro".into());
+    }
+    println!("SELFTEST ok   pdf: fechar a janela encerra o trabalhador");
+
+    // Queda do trabalhador: a janela é avisada e o pedido seguinte falha.
+    let label = open(&crash)?;
+    let pid = crate::pdf::worker_pid(&label).ok_or("pdf: janela sem trabalhador")?;
+    if !alive(pid, true) {
+        return Err("pdf: não consegui derrubar o trabalhador".into());
+    }
+    let path = format!("/{label}/0/1.png");
+    let reply = crate::pdf::serve(&label, &path);
+    if reply.status() != 500 || reply.body() != b"crashed" {
+        return Err(format!("pdf: depois da queda: {}", reply.status()));
+    }
+    wait_for("aviso de queda", Duration::from_secs(5), || {
+        lock(&failures).iter().any(|p| p.contains("crashed"))
+    })?;
+    if crate::pdf::serve(&label, &path).status() != 500 {
+        return Err("pdf: pedido depois da queda não falhou".into());
+    }
+    println!("SELFTEST ok   pdf: queda do trabalhador avisa a janela");
+
+    app.unlisten(listener);
+    app.unlisten(failed_listener);
+    for w in crate::pdf::windows(app) {
+        let _ = w.destroy();
+    }
+    wait_for("janelas do PDF fecharem", Duration::from_secs(10), || {
+        labels().is_empty()
+    })
 }
 
 /// "Abrir com" (spec 35 R28) pelo mesmo caminho da segunda execução e do

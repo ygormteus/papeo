@@ -35,6 +35,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 papeo-core = { path = "../crates/papeo-core" }
 papeo-office = { path = "../crates/papeo-office" }
+papeo-pdf = { path = "../crates/papeo-pdf" }
 # Sincronização pelo Google Drive (o mesmo reqwest do atualizador).
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "query", "system-proxy", "stream"] }
 sha2 = "0.10"
@@ -64,5 +65,5 @@ objc2-local-authentication = { version = "0.3", default-features = false, featur
 [target.'cfg(windows)'.dependencies]
 # "Abrir com" (spec 35 R28): a segunda execução passa o arquivo para a aberta.
 tauri-plugin-single-instance = "2.5"
-windows = { version = "0.62", features = ["Security_Credentials_UI", "Win32_Foundation", "Win32_Security", "Win32_Security_Credentials", "Win32_System_SystemInformation", "Win32_System_WinRT", "Win32_UI_Input_KeyboardAndMouse", "Foundation", "Foundation_Collections", "Data_Xml_Dom", "UI_Notifications"] }
+windows = { version = "0.62", features = ["Security_Credentials_UI", "Win32_Foundation", "Win32_Security", "Win32_Security_Credentials", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_WinRT", "Win32_UI_Input_KeyboardAndMouse", "Foundation", "Foundation_Collections", "Data_Xml_Dom", "UI_Notifications"] }
 windows-future = "0.3"

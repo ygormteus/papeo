@@ -127,9 +127,14 @@ busca nem miniaturas iguais e não abre PDF do disco.
   arquivo pelo metadado antes de lê-lo (R14). O crate também limita
   glifos por página, itens e bytes do sumário e nós da árvore de nomes.
 - **Entrega à janela:** imagens das páginas pelo protocolo próprio
-  `papeo-pdf://<rótulo>/<página>@<escala>` (PNG com compressão rápida; a
-  webview decodifica fora da thread e guarda em cache); só responde à
-  própria janela do leitor. Texto da página em JSON (palavras e
+  `papeo-pdf` (`<base>/<rótulo>/<página>/<escala>.png`, base
+  `http://papeo-pdf.localhost` no Windows e `papeo-pdf://localhost` no
+  macOS; PNG com compressão rápida, `no-store`: a página não fica no
+  disco do perfil da webview); só responde à própria janela do leitor.
+  A escala vem de faixas fixas (0,5–4) e cai para a maior que caiba no
+  teto de pixels em páginas enormes. A interface só pede a imagem quando
+  a rolagem ou o zoom param um instante, e o app recusa (503, a interface
+  tenta de novo) acima de 12 pedidos na fila do trabalhador. Texto da página em JSON (palavras e
   retângulos) por comando. A interface põe as páginas em `<img>` com a
   camada de texto transparente por cima (seleção e cópia nativas, R5) e
   os realces da busca.
@@ -185,9 +190,15 @@ busca nem miniaturas iguais e não abre PDF do disco.
    53 testes; revisão independente: 3 altos (sumário e árvore de nomes
    sem teto, glifos sem teto), 3 médios (esquemas de link, memória do
    hayro na busca, marca-d'água girada) e baixos corrigidos com teste.
-2. [ ] Trabalhador `--pdf-worker`, protocolo de imagens, `pdf.rs`,
+2. [x] Trabalhador `--pdf-worker`, protocolo de imagens, `pdf.rs`,
    capability `pdf`, `Pdf.svelte` com rolagem, zoom e girar (R1, R2, R8,
    R16, R17) — teste: unidade do protocolo; autoteste abre um PDF.
+   Janelas do leitor seguem tema, proteção de tela, idioma, bloqueio e
+   "app à vista" das planilhas. Revisão independente: 3 médios (cache das
+   imagens entre execuções, fila de desenho sem limite, escala acima do
+   teto de pixels) e baixos corrigidos; ficam a classificação de
+   falta de memória no Windows pelo pico (pode dizer "parou") e a ordem
+   dos eventos de foco no bloqueio automático, herdada das planilhas.
 3. [ ] Interface de busca, miniaturas, sumário, seleção, links (R3–R5,
    R7).
 4. [ ] Imprimir, salvar cópia, posição por arquivo (R6, R9).
@@ -201,4 +212,7 @@ busca nem miniaturas iguais e não abre PDF do disco.
 
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
-| R1–R17 | não verificado | — | — |
+| R1, R2 | `Pdf.svelte`: rolagem virtual, zoom, girar, ir para página (`pnpm check`/`build`); conferência visual pendente | — | parcial |
+| R8 | autoteste: queda do trabalhador → `pdf-worker-failed` na janela, app segue | — | ok (autoteste) |
+| R17 | autoteste: fechar a janela encerra o processo trabalhador | — | ok (autoteste) |
+| demais | não verificado | — | — |

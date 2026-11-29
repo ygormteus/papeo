@@ -1,0 +1,406 @@
+<script lang="ts">
+  import { onMount, tick } from "svelte";
+  import { listen } from "@tauri-apps/api/event";
+  import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+  import { Minus, Plus, RotateCw, MoveHorizontal, Maximize } from "@lucide/svelte";
+  import { PDF_WORKER_FAILED, isMac, isWindows, pdfApi, type PdfMeta } from "./api";
+  import { setLang, t } from "./i18n.svelte";
+  import Page from "./pdf/Page.svelte";
+  import { PAD, buildLayout, clampZoom, pageAt, pageBox, scaleBand } from "./pdf/layout";
+
+  // Janela de um PDF (spec 36, tarefa 2): rolagem contínua virtual. Só as
+  // páginas a ±1 tela da área visível existem no DOM (e têm imagem).
+
+  let meta = $state<PdfMeta>({ title: "", path: null, pages: [], lang: "pt" });
+  let zoom = $state(1);
+  let rot = $state(0);
+  let scrollTop = $state(0);
+  let viewW = $state(800);
+  let viewH = $state(600);
+  let dpr = $state(window.devicePixelRatio || 1);
+  let failure = $state<string | null>(null);
+  let pageInput = $state("1");
+  let editing = false;
+  let theme = $state("light");
+  let scroller: HTMLDivElement | undefined = $state();
+
+  const label = (() => {
+    try {
+      return getCurrentWebviewWindow().label;
+    } catch {
+      return "pdf-1";
+    }
+  })();
+  const base = isWindows ? "http://papeo-pdf.localhost" : "papeo-pdf://localhost";
+  const mock = () => (window as { __PAPEO_PDF_MOCK?: (p: number, w: number, h: number) => string }).__PAPEO_PDF_MOCK;
+
+  const layout = $derived(buildLayout(meta.pages, zoom, rot));
+  const innerW = $derived(Math.max(viewW, layout.maxW + PAD * 2));
+  const visible = $derived.by(() => {
+    const out: number[] = [];
+    if (!meta.pages.length) return out;
+    const a = pageAt(layout.tops, Math.max(0, scrollTop - viewH));
+    const b = pageAt(layout.tops, scrollTop + viewH * 2);
+    for (let i = a; i <= b; i++) out.push(i);
+    return out;
+  });
+  const current = $derived(meta.pages.length ? pageAt(layout.tops, scrollTop + viewH / 2) : 0);
+
+  $effect(() => {
+    document.documentElement.dataset.theme = theme;
+  });
+  $effect(() => {
+    document.title = meta.title;
+  });
+  $effect(() => {
+    const c = current + 1;
+    if (!editing) pageInput = String(c);
+  });
+
+  function url(i: number): string {
+    const m = mock();
+    const p = meta.pages[i];
+    if (m) return m(i, p.w, p.h);
+    return `${base}/${label}/${i}/${scaleBand(zoom, dpr, p)}.png`;
+  }
+
+  // ---- zoom e navegação ----
+
+  /** Troca zoom/rotação mantendo o ponto de leitura (página + deslocamento relativo) sob `py`. */
+  async function relayout(change: () => void, py = viewH / 2, px = viewW / 2) {
+    const el = scroller;
+    if (!el || !meta.pages.length) {
+      change();
+      return;
+    }
+    const y = el.scrollTop + py;
+    const i = pageAt(layout.tops, y);
+    const h = pageBox(meta.pages[i], zoom, rot).h;
+    const rel = h > 0 ? (y - layout.tops[i]) / h : 0;
+    const xr = innerW > 0 ? (el.scrollLeft + px) / innerW : 0.5;
+    change();
+    await tick();
+    const nh = pageBox(meta.pages[i], zoom, rot).h;
+    el.scrollTop = layout.tops[i] + rel * nh - py;
+    el.scrollLeft = xr * innerW - px;
+    scrollTop = el.scrollTop;
+  }
+
+  function setZoom(z: number, py?: number, px?: number) {
+    const nz = clampZoom(z);
+    if (Math.abs(nz - zoom) < 1e-6) return;
+    void relayout(() => (zoom = nz), py, px);
+  }
+  const step = (f: number) => setZoom(zoom * f);
+
+  function fitWidth() {
+    const widest = Math.max(1, ...meta.pages.map((p) => pageBox(p, 1, rot).w));
+    setZoom((viewW - PAD * 2 - 2) / widest);
+  }
+  function fitPage() {
+    const p = meta.pages[current];
+    if (!p) return;
+    const b = pageBox(p, 1, rot);
+    setZoom(Math.min((viewW - PAD * 2 - 2) / b.w, (viewH - PAD * 2) / b.h));
+  }
+  function rotate() {
+    void relayout(() => (rot = (rot + 90) % 360));
+  }
+
+  function goTo(n: number) {
+    const el = scroller;
+    if (!el || !meta.pages.length) return;
+    const i = Math.min(meta.pages.length - 1, Math.max(0, Math.round(n) - 1));
+    el.scrollTop = layout.tops[i] - PAD / 2;
+    scrollTop = el.scrollTop;
+  }
+  function commitPage() {
+    editing = false;
+    const n = parseInt(pageInput, 10);
+    if (Number.isFinite(n)) goTo(n);
+    else pageInput = String(current + 1);
+  }
+
+  function onwheel(e: WheelEvent) {
+    if (!(e.ctrlKey || e.metaKey) || !scroller) return;
+    e.preventDefault();
+    const r = scroller.getBoundingClientRect();
+    const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+    setZoom(zoom * Math.exp(-Math.max(-120, Math.min(120, dy)) * 0.0025), e.clientY - r.top, e.clientX - r.left);
+  }
+
+  function onkeydown(e: KeyboardEvent) {
+    const mod = isMac ? e.metaKey : e.ctrlKey;
+    const key = e.key;
+    if (mod && key.toLowerCase() === "w") {
+      e.preventDefault();
+      void pdfApi.close();
+      return;
+    }
+    if (mod && (key === "=" || key === "+")) {
+      e.preventDefault();
+      step(1.25);
+      return;
+    }
+    if (mod && (key === "-" || key === "_")) {
+      e.preventDefault();
+      step(0.8);
+      return;
+    }
+    if (mod && key === "0") {
+      e.preventDefault();
+      setZoom(1);
+      return;
+    }
+    const target = e.target instanceof Element ? e.target : null;
+    if (target?.closest("input, button, select, textarea") || !scroller || mod || e.altKey) return;
+    const el = scroller;
+    const page = el.clientHeight * 0.9;
+    const move = (dy: number) => {
+      e.preventDefault();
+      el.scrollTop += dy;
+    };
+    if (key === "PageDown" || (key === " " && !e.shiftKey)) move(page);
+    else if (key === "PageUp" || (key === " " && e.shiftKey)) move(-page);
+    else if (key === "ArrowDown") move(48);
+    else if (key === "ArrowUp") move(-48);
+    else if (key === "ArrowRight") {
+      e.preventDefault();
+      el.scrollLeft += 48;
+    } else if (key === "ArrowLeft") {
+      e.preventDefault();
+      el.scrollLeft -= 48;
+    } else if (key === "Home") {
+      e.preventDefault();
+      el.scrollTop = 0;
+    } else if (key === "End") {
+      e.preventDefault();
+      el.scrollTop = el.scrollHeight;
+    }
+  }
+
+  const failureText = $derived(
+    failure === "timeout"
+      ? t("Este PDF não pôde ser exibido: o leitor demorou demais.")
+      : failure === "memory"
+        ? t("Este PDF não pôde ser exibido: faltou memória.")
+        : failure
+          ? t("Este PDF não pôde ser exibido: o leitor parou.")
+          : "",
+  );
+
+  /** Abre ajustado à largura, sem passar de 100%. */
+  function fitWidthInitial() {
+    const widest = Math.max(1, ...meta.pages.map((p) => p.w));
+    zoom = clampZoom(Math.min(1, (viewW - PAD * 2 - 2) / widest));
+  }
+
+  onMount(() => {
+    const dark = window.matchMedia("(prefers-color-scheme: dark)");
+    const onScheme = (e: MediaQueryListEvent) => (theme = e.matches ? "dark" : "light");
+    theme = dark.matches ? "dark" : "light";
+    dark.addEventListener("change", onScheme);
+    const el = scroller!;
+    el.addEventListener("wheel", onwheel, { passive: false });
+    viewW = el.clientWidth;
+    viewH = el.clientHeight;
+    const ro = new ResizeObserver(() => {
+      viewW = el.clientWidth;
+      viewH = el.clientHeight;
+      dpr = window.devicePixelRatio || 1;
+    });
+    ro.observe(el);
+    // Outro monitor, outra densidade: o tamanho em CSS px não muda.
+    let dppx: MediaQueryList | undefined;
+    const onDpr = () => {
+      dpr = window.devicePixelRatio || 1;
+      watchDpr();
+    };
+    const watchDpr = () => {
+      dppx?.removeEventListener("change", onDpr);
+      dppx = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+      dppx.addEventListener("change", onDpr);
+    };
+    watchDpr();
+    let unlisten: (() => void) | undefined;
+    listen<string>(PDF_WORKER_FAILED, (e) => (failure = e.payload || "crashed")).then((fn) => (unlisten = fn));
+    pdfApi
+      .meta()
+      .then((m) => {
+        setLang(m.lang);
+        meta = m;
+        if (m.pages.length) fitWidthInitial();
+      })
+      .catch(() => (failure = "crashed"));
+    el.focus();
+    return () => {
+      dark.removeEventListener("change", onScheme);
+      el.removeEventListener("wheel", onwheel);
+      ro.disconnect();
+      dppx?.removeEventListener("change", onDpr);
+      unlisten?.();
+    };
+  });
+</script>
+
+<svelte:window {onkeydown} oncontextmenu={(e) => e.preventDefault()} />
+
+<div class="pdf">
+  <div class="bar" role="toolbar" aria-label={t("Ferramentas do leitor de PDF")}>
+    <span class="name" title={meta.path ?? meta.title}>{meta.title}</span>
+    <span class="grow"></span>
+    <input
+      class="pg"
+      type="number"
+      min="1"
+      max={meta.pages.length}
+      aria-label={t("Ir para a página")}
+      title={t("Ir para a página")}
+      bind:value={pageInput}
+      onfocus={() => (editing = true)}
+      onblur={commitPage}
+      onkeydown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          (e.currentTarget as HTMLInputElement).blur();
+          scroller?.focus();
+        }
+      }}
+    />
+    <span class="muted">{t("de {n}", { n: meta.pages.length })}</span>
+    <span class="sep"></span>
+    <button aria-label={t("Diminuir zoom")} title={t("Diminuir zoom")} onclick={() => step(0.8)}><Minus size={16} /></button>
+    <span class="zoom" aria-live="polite">{Math.round(zoom * 100)}%</span>
+    <button aria-label={t("Aumentar zoom")} title={t("Aumentar zoom")} onclick={() => step(1.25)}><Plus size={16} /></button>
+    <button aria-label={t("Ajustar à largura")} title={t("Ajustar à largura")} onclick={fitWidth}><MoveHorizontal size={16} /></button>
+    <button aria-label={t("Ajustar à página")} title={t("Ajustar à página")} onclick={fitPage}><Maximize size={16} /></button>
+    <button aria-label={t("Girar 90°")} title={t("Girar 90°")} onclick={rotate}><RotateCw size={16} /></button>
+  </div>
+
+  {#if failure}
+    <div class="warn" role="alert">{failureText}</div>
+  {/if}
+
+  <div
+    class="scroller"
+    bind:this={scroller}
+    tabindex="-1"
+    role="document"
+    aria-label={t("Documento PDF")}
+    onscroll={(e) => (scrollTop = e.currentTarget.scrollTop)}
+  >
+    <div class="inner" style:width="{innerW}px" style:height="{layout.total}px">
+      {#each visible as i (i)}
+        {@const p = meta.pages[i]}
+        {@const b = pageBox(p, zoom, rot)}
+        <div class="slot" style:top="{layout.tops[i]}px" style:left="{(innerW - b.w) / 2}px">
+          <Page
+            url={url(i)}
+            w={b.w}
+            h={b.h}
+            iw={p.w * zoom}
+            ih={p.h * zoom}
+            {rot}
+            label={t("Página {n}", { n: i + 1 })}
+          />
+        </div>
+      {/each}
+    </div>
+  </div>
+</div>
+
+<style>
+  .pdf {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    background: var(--bg-subtle);
+    color: var(--text);
+    font-family: var(--font);
+    font-size: 13px;
+  }
+  .bar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 10px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .name {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .grow {
+    flex: 1;
+  }
+  .sep {
+    width: 1px;
+    height: 18px;
+    background: var(--border);
+    margin: 0 6px;
+  }
+  .muted {
+    color: var(--text-muted);
+    margin-left: 4px;
+    white-space: nowrap;
+  }
+  .zoom {
+    min-width: 46px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+  .pg {
+    width: 52px;
+    text-align: center;
+    padding: 3px 4px;
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+    appearance: textfield;
+  }
+  .pg::-webkit-inner-spin-button,
+  .pg::-webkit-outer-spin-button {
+    display: none;
+  }
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text);
+    cursor: pointer;
+  }
+  button:hover {
+    background: var(--bg-hover);
+  }
+  .warn {
+    padding: 8px 14px;
+    background: var(--warn-bg);
+    color: var(--warn-text);
+    border-bottom: 1px solid var(--warn-border);
+    flex-shrink: 0;
+  }
+  .scroller {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    outline: none;
+  }
+  .inner {
+    position: relative;
+  }
+  .slot {
+    position: absolute;
+  }
+</style>

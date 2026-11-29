@@ -1625,3 +1625,23 @@ export const sheetApi = {
 export const SHEET_ASK_CLOSE = "sheet-ask-close";
 /** Erro fora de um comando (arquivo arrastado que não abriu): código para `sheetError`. */
 export const SHEET_ERROR = "sheet-error";
+
+// ---- Leitor de PDF (spec 36, tarefa 2) ----
+// A janela `pdf-<n>` só recebe `pdf_meta` e `pdf_close` (capability `pdf`);
+// o arquivo é o da própria janela. As imagens vêm do protocolo `papeo-pdf`.
+
+export interface PdfMeta {
+  title: string;
+  path: string | null;
+  /** Tamanho de cada página em pontos, já com /Rotate. */
+  pages: { w: number; h: number }[];
+  lang: "pt" | "en";
+}
+
+export const pdfApi = {
+  meta: () => invoke<PdfMeta>("pdf_meta"),
+  close: () => invoke<void>("pdf_close"),
+};
+
+/** O trabalhador do PDF caiu: payload `crashed` | `timeout` | `memory`. */
+export const PDF_WORKER_FAILED = "pdf-worker-failed";

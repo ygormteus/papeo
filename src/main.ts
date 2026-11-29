@@ -6,6 +6,7 @@ import PreviewBar from "./lib/PreviewBar.svelte";
 import AttachmentBar from "./lib/AttachmentBar.svelte";
 import DetachedReader from "./lib/DetachedReader.svelte";
 import Sheet from "./lib/Sheet.svelte";
+import Pdf from "./lib/Pdf.svelte";
 import Documents from "./lib/Documents.svelte";
 import { setLang } from "./lib/i18n.svelte";
 
@@ -32,6 +33,7 @@ const reader = view === "reader";
 // E a janela de uma planilha (`src-tauri/src/sheets.rs`, spec 35); `#sheet` no navegador.
 const sheet = view === "sheet" || location.hash === "#sheet";
 // E a camada da tela Documentos, que aceita soltar arquivos (`src-tauri/src/docs.rs`).
+const pdf = view === "pdf" || location.hash === "#pdf";
 const documents = view === "documents";
 
 const app = mount(
@@ -43,7 +45,9 @@ const app = mount(
         ? AttachmentBar
         : reader
           ? DetachedReader
-          : sheet
+          : pdf
+            ? Pdf
+            : sheet
             ? Sheet
             : documents
               ? Documents

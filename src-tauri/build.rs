@@ -2,7 +2,8 @@
 /// capability liberar: a interface recebe todos os outros; os sites dos
 /// serviços, só `service_notify` e `service_status`; a barra da prévia de
 /// links, só os `preview_*`; a do anexo, só os `attachment_*`; as janelas
-/// de planilha, só os `sheet_*` (ver `capabilities/`).
+/// de planilha, só os `sheet_*`; as do leitor de PDF, só `pdf_meta` e
+/// `pdf_close` (ver `capabilities/`).
 const COMMANDS: &[&str] = &[
     "get_state",
     "add_service",
@@ -153,6 +154,8 @@ const COMMANDS: &[&str] = &[
     "sheet_save_as",
     "sheet_close",
     "sheet_cancel_close",
+    "pdf_meta",
+    "pdf_close",
     "docs_recent",
     "docs_forget",
     "docs_clear",

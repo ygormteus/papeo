@@ -450,6 +450,7 @@ pub fn apply_layout(app: &AppHandle) {
     }
     crate::detach::sync_lock(app);
     crate::sheets::sync_lock(app);
+    crate::pdf::sync_lock(app);
     crate::docs::sync_view(app, docs_area);
 }
 

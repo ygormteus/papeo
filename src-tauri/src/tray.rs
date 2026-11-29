@@ -438,9 +438,12 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
                     // Fora do lock: `is_visible` espera a thread principal.
                     let detached_visible = crate::detach::windows(&app).into_iter().any(|w| {
                         w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false)
-                    }) || crate::sheets::windows(&app).into_iter().any(
-                        |w| w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false),
-                    );
+                    }) || crate::sheets::windows(&app)
+                        .into_iter()
+                        .chain(crate::pdf::windows(&app))
+                        .any(|w| {
+                            w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false)
+                        });
                     let due = {
                         let state = app.state::<AppState>();
                         let inner = state.lock();
@@ -464,6 +467,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
             tauri::async_runtime::spawn(async move {
                 crate::detach::close_windows(&app);
                 crate::sheets::close_all(&app);
+                crate::pdf::close_all(&app);
             });
         }
         // Alt+F4/Cmd+W na mini janela só esconde (ela fecha sozinha depois).

@@ -100,6 +100,7 @@ Camadas:
 | App nativo | `src-tauri/src/` (Tauri 2, `unstable` para multiwebview) | Janelas e webviews, ACL de comandos, notificações, bandeja, bloqueio, rede (IMAP, SMTP, OAuth, Drive), laços de fundo. |
 | Núcleo | `crates/papeo-core/` (Rust puro, sem Tauri) | Modelo de dados, validação, formatos em disco, regras puras, cliente IMAP, criptografia da sincronização. Testável em qualquer máquina. |
 | Documentos | `crates/papeo-office/` (Rust puro, sem Tauri) | Planilhas (spec 35): leitura e gravação de `.xlsx` sem perdas; depois fórmulas, formatos e CSV. Testável em qualquer máquina. |
+| PDF | `crates/papeo-pdf/` (Rust puro, sem Tauri) | Leitor de PDF (spec 36): desenho pelo `hayro`; extração de texto, busca sem acento e sem caixa, ordem bidi, sumário e links nossos; tetos de bytes, pixels e glifos. Testável em qualquer máquina. |
 
 Mais dois scripts injetados em toda webview de serviço:
 `notification_shim.js` (ponte com o site) e `voice_enhance.js` (limpeza de
@@ -153,6 +154,7 @@ voz do WhatsApp).
 | `docs.rs` | Documentos recentes (spec 35 R30, R31): `recent-docs.json`, comandos `docs_*`, evento `papeo://docs`; camada `docs-<n>` sobre a área de conteúdo na tela Documentos, com o soltar de arquivos nativo (posicionada por `apply_layout`) |
 | `sheets.rs` | Planilhas (spec 35): janela `sheet-<n>` por documento; o `Workbook` (`papeo-office`) vive numa thread própria por documento, que executa as tarefas dos comandos em ordem; registro com lock próprio; desfazer/refazer (conteúdo anterior ou reconstrução a partir da última gravação), copiar/colar, salvar por temporário e troca, pergunta ao fechar ou sair, janelas escondidas no bloqueio; `.csv` aberto pela conversão do crate e gravado pela extensão do caminho: `sheet_save(sheet, csvOk)`/`sheet_save_as(sheet)` recebem a aba ativa e, num `.csv` ainda não confirmado na janela, falham com `csvConfirm` guardando o caminho para o salvar confirmado (R26) |
 | `selftest.rs` | Autoteste no app de verdade (só com `--features selftest`) |
+| `pdf.rs`, `pdf_worker.rs` | Leitor de PDF (spec 36): janela `pdf-<n>` por documento, cada uma com um processo `papeo --pdf-worker` (o mesmo executável, sai antes do `Builder`) que recebe os bytes do PDF e responde por stdin/stdout em quadros `u32 cabeçalho | u32 carga | JSON | bytes` com tetos; um pedido por vez, prazo por pedido, teto de memória (Job Object no Windows, vigia por `sysinfo` no macOS); queda, prazo ou memória encerram o processo e emitem `pdf-worker-failed` à janela. Imagens das páginas pelo esquema `papeo-pdf` (`<base>/<rótulo>/<página>/<escala>.png`, só para a própria webview, `no-store`, 503 com mais de 12 na fila); registro com lock próprio; janelas escondidas no bloqueio |
 
 ### 4.1 Núcleo (`crates/papeo-core/src`)
 
@@ -338,9 +340,10 @@ janela só chama o que sua capability libera:
 | `attachment` | `attachment-bar` | `attachment_state`, `attachment_save`, `attachment_open_app`, `attachment_reveal`, `attachment_close` |
 | `docs` | `docs-*` (camada da tela Documentos, spec 35 R29) | `docs_recent`, `docs_forget`, `docs_clear`, `docs_reveal`, `docs_ready`, `sheet_new`, `sheet_open` |
 | `sheets` | `sheet-*` (editor de planilhas, spec 35) | os `sheet_*` do próprio documento (o rótulo da webview identifica o documento; nenhum recebe caminho), menos `sheet_new` e `sheet_open`, que ficam na `default` |
+| `pdf` | `pdf-*` (leitor de PDF, spec 36) | `pdf_meta`, `pdf_close` (o rótulo da webview identifica o documento; nenhum recebe caminho) |
 
 `tests/capabilities.test.mjs` confere que todo comando chamado em `api.ts`
-(`api`, `syncApi` e `sheetApi`) está liberado na capability da janela que o
+(`api`, `syncApi`, `sheetApi` e `pdfApi`) está liberado na capability da janela que o
 usa.
 
 Comando novo: entra em `COMMANDS`, no `generate_handler!`, na capability
@@ -593,6 +596,10 @@ oculta).
   `spawn_blocking`. O registro dos documentos (`sheets.rs`) tem lock
   próprio, nunca segurado junto do `AppState::lock()` nem durante chamadas
   de janela.
+- Leitor de PDF: o registro (`pdf.rs`) tem lock próprio; cada trabalhador
+  tem o lock `io` (um pedido por vez, segurado durante a espera) e o de
+  falha, nunca junto do registro, do `AppState::lock()` nem de chamadas de
+  janela. O esquema `papeo-pdf` responde em `spawn_blocking`.
 - A interface ignora estado atrasado: `Snapshot.rev` cresce a cada mudança
   publicada e `fresher()` só aceita `rev` igual ou maior.
 
@@ -611,6 +618,7 @@ oculta).
 | Sincronização | Cifra de ponta a ponta (Argon2id + XChaCha20-Poly1305) com frase-senha; o Google só vê blobs cifrados |
 | Atualização adulterada | Pacotes assinados e conferidos pelo plugin; instalação só com clique; Actions fixadas por SHA; atestação de origem |
 | Login OAuth interceptado | PKCE S256 + `state`, retorno só em `localhost` |
+| PDF malformado ou hostil | Lido e desenhado num processo separado sem webview nem comandos, com teto de memória e prazo; queda fecha só aquele leitor com aviso; sem JavaScript nem rede; imagens só para a janela dona e sem cache em disco; links só `http`/`https`/`mailto` |
 
 Riscos aceitos: qualquer página aberta dentro da webview de uma conta pode
 notificar em nome dela (só esse comando, com o limite de frequência).
@@ -645,6 +653,9 @@ qualquer domínio: a tela de visitante (`#body-login`) marca
   `src/lib/api.ts`, `src/lib/devMock.ts`.
 - Estado e locks: `state.rs`, `webviews.rs`, `notify.rs`, `tray.rs`,
   `downloads.rs`, `sheets.rs` (registro dos documentos e saída do app).
+- Leitor de PDF: `pdf.rs` (registro e esquema `papeo-pdf`), `pdf_worker.rs`
+  (quadros app↔trabalhador; os dois lados vêm do mesmo executável) e a CSP
+  (`img-src` com `papeo-pdf:`/`http://papeo-pdf.localhost`).
 - Formato persistido: `crates/papeo-core/src/store.rs`, `service.rs`,
   `settings.rs`, `organizer.rs`, `sync.rs`.
 - Idioma: frases marcadas com `t`/`tr` são chaves dos catálogos

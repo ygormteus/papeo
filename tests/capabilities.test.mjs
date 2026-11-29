@@ -8,8 +8,10 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const read = (p) => readFileSync(join(root, p), "utf8");
 
 // `api.nome` → comando, a partir de src/lib/api.ts.
-// `sheetApi` (planilhas) tem nomes próprios (`meta`, `save`…): entra como `sheet.nome`.
-const [api, sheetPart = ""] = read("src/lib/api.ts").split("export const sheetApi");
+// `sheetApi` (planilhas) e `pdfApi` (leitor de PDF) têm nomes próprios (`meta`,
+// `close`…): entram como `sheet.nome` e `pdf.nome`. `pdfApi` vem depois de `sheetApi`.
+const [api, afterApi = ""] = read("src/lib/api.ts").split("export const sheetApi");
+const [sheetPart, pdfPart = ""] = afterApi.split("export const pdfApi");
 const commandsOf = (text) => {
   const map = new Map();
   // Cada entrada vai do seu nome até o próximo; o comando é o primeiro invoke.
@@ -22,6 +24,7 @@ const commandsOf = (text) => {
 };
 const commandOf = commandsOf(api);
 for (const [name, cmd] of commandsOf(sheetPart)) commandOf.set(`sheet.${name}`, cmd);
+for (const [name, cmd] of commandsOf(pdfPart)) commandOf.set(`pdf.${name}`, cmd);
 
 const files = (dir) =>
   readdirSync(join(root, dir)).flatMap((f) => {
@@ -35,6 +38,7 @@ const used = (paths) => {
     const text = read(p);
     for (const m of text.matchAll(/\b(?:api|syncApi)\.(\w+)\b/g)) names.add(m[1]);
     for (const m of text.matchAll(/\bsheetApi\.(\w+)\b/g)) names.add(`sheet.${m[1]}`);
+    for (const m of text.matchAll(/\bpdfApi\.(\w+)\b/g)) names.add(`pdf.${m[1]}`);
   }
   return names;
 };
@@ -46,6 +50,7 @@ const own = {
   preview: ["src/lib/PreviewBar.svelte"],
   attachment: ["src/lib/AttachmentBar.svelte"],
   sheets: ["src/lib/Sheet.svelte", ...files("src/lib/sheet")],
+  pdf: ["src/lib/Pdf.svelte", ...files("src/lib/pdf")],
 };
 const skip = new Set(["src/lib/api.ts", "src/lib/devMock.ts", ...Object.values(own).flat()]);
 const views = {
@@ -54,6 +59,7 @@ const views = {
   preview: own.preview,
   attachment: own.attachment,
   sheets: own.sheets,
+  pdf: own.pdf,
   // Camada da tela Documentos (a mesma página também roda na interface).
   docs: ["src/lib/Documents.svelte", "src/lib/RecentDocs.svelte"],
 };
