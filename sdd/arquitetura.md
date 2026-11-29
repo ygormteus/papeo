@@ -182,13 +182,15 @@ ainda não usa o crate.
 
 | Módulo | Conteúdo |
 |---|---|
-| `workbook.rs` | `Workbook`: abrir (`open`), ler células (`cell`, `cells_in` para a área visível), editar (`set` com `Input`; fórmula na forma do arquivo, validada e normalizada) e gravar (`save`). `set_locale`, `set_utc_offset_minutes`, `prepare_calc`, `recalc_all` |
+| `workbook.rs` | `Workbook`: abrir (`open`), ler células (`cell`, `cells_in` para a área visível), editar (`set` com `Input`; fórmula na forma do arquivo, validada e normalizada) e gravar (`save`). `set_locale`, `set_utc_offset_minutes`, `prepare_calc`, `recalc_all`. Formato: `style` (estilo resolvido de `CellView::style`) e `set_format` (retângulo até 65.536 células, `FormatChange`) |
 | `calc.rs` | Motor de cálculo, montado na primeira edição: árvores por fórmula (filhas de compartilhada usam a da mestre com deslocamento), índice de dependências em baldes, recálculo só das dependentes e voláteis em ordem topológica, referência circular mostra 0. Resultados numa camada à parte; sem cálculo (R14), vale o valor gravado |
 | `formula/` | Analisador e impressor em inglês (arquivo, `_xlfn.`) e português (tela) (`parse`, `to_file`, `to_display`, `display_to_file`, `file_to_display`); avaliador com as regras de coerção e comparação do Excel (`eval.rs`); funções por família em `functions/` (cerca de 200, anexo A da spec 35 incluso); `locale.rs` com a tabela de nomes |
+| `styles.rs` | `styles.xml`: formatos de número, fontes, preenchimentos e `cellXfs` com alinhamento e quebra; cores RGB, indexadas e de tema (`theme1.xml`) com `tint`. Estilo novo reaproveita ou acrescenta fonte, preenchimento, `numFmt` (ids a partir de 164) e `xf` no fim das listas, sem mexer nos existentes |
+| `numfmt.rs` | Códigos de formato de número do Excel (seções, condições, cores, datas e horas, `[h]`, frações, moeda `[$…-416]`, "Geral") → texto da célula no idioma; formatos internos 0–49; usado também por TEXTO |
 | `package.rs` | Pacote zip: recusa não-zip e cifrado (OLE), limite de 500 MB descompactado conferido na leitura (zip-bomba), relações (as externas nunca são seguidas) |
 | `read.rs` | Workbook, textos compartilhados (rich text sem fonética, escape `_xHHHH_`) e abas para a grade; aceita células e linhas sem `r` e prefixo de namespace |
 | `grid.rs` | Grade compacta: célula de 16 bytes, fórmula e valor guardado à parte, textos em arena (cerca de 29 B por célula com fórmulas) |
-| `write.rs` | Gravação por recorte: troca só as células editadas e copia o resto do XML; as outras partes vão sem recomprimir. Fórmula editada sai com o valor calculado; fórmula recalculada não editada troca só `<v>` e `t`. `fullCalcOnLoad` e remoção do `calcChain` ao editar |
+| `write.rs` | Gravação por recorte: troca só as células editadas e copia o resto do XML; as outras partes vão sem recomprimir. Fórmula editada sai com o valor calculado; fórmula recalculada não editada troca só `<v>` e `t`; célula só reformatada troca só o `s`; `styles.xml` recebe os estilos novos no fim das listas. `fullCalcOnLoad` e remoção do `calcChain` ao editar |
 
 Invariante: tudo o que não foi editado nem recalculado sai byte a byte
 igual (spec 35 R9; `tests/xlsx.rs`). Recalculadas são as dependentes das

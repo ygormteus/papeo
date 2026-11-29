@@ -271,7 +271,27 @@ Cada etapa sai pronta e testável.
    Excel), recálculo em `tests/xlsx.rs`, tempos em release. Pendente: o
    acervo de arquivos gerados num Excel de verdade, comparado célula a
    célula, e a conferência dos nomes em português num Excel pt-BR.
-4. [ ] **Etapa 3 — formatos de número e datas** (R4).
+4. [x] **Etapa 3 — formatos de número, datas e estilos** (R4), no crate:
+   - `numfmt.rs`: interpreta o código de formato do Excel (seções,
+     condições, cores, literais, `0 # ?`, milhar, escala, `%`, científico,
+     frações, datas e horas, tempo decorrido `[h]`, moeda `[$R$-416]`,
+     "Geral") e devolve o texto da célula no idioma; formatos internos
+     0–49 (o 14 segue o idioma); TEXTO usa o mesmo interpretador.
+   - `styles.rs`: lê `styles.xml` (formatos de número, fontes, preenchimentos,
+     `cellXfs`, alinhamento, quebra; cores RGB, indexadas e de tema com
+     `tint`) e expõe o estilo de cada célula; `Workbook::set_format` muda
+     negrito, itálico, sublinhado, cores, alinhamento, quebra e formato de
+     número reaproveitando ou acrescentando `xf`, fonte, preenchimento e
+     `numFmt`; a gravação acrescenta ao `styles.xml` sem mexer no que já
+     existe e troca só o `s` das células afetadas.
+   — testes: formatos de referência do Excel em en e pt-BR; estilo
+   acrescentado e relido; partes e células não tocadas iguais byte a byte.
+   Feito: `set_format` limitado a 65.536 células por vez (linha/coluna
+   inteira fica para os formatos de linha e coluna); `styles.xml` ilegível
+   abre sem formatos e não é regravado; TEXTO com código que o interpretador
+   não entende, ou negativo em formato com condições, fica não calculado
+   (R14). Pendente: conferir num Excel pt-BR os nomes de cor e a letra do
+   ano, e o sinal em formatos com condições.
 5. [ ] **Etapa 4 — estrutura:** inserir/excluir com ajuste de referências
    e aviso (R5, R10, R11).
 6. [ ] **Etapa 5 — app:** `sheets.rs`, capability `sheets`, comandos,
@@ -297,5 +317,6 @@ Cada etapa sai pronta e testável.
 | R12 | `formula::tests::portuguese_form`, `parses_and_prints_back`; nomes pt-BR ainda não conferidos num Excel pt-BR | — | parcial |
 | R13 | testes por família em `formula/functions/*.rs` com valores de referência do Excel; falta o acervo de arquivos do Excel | — | parcial |
 | R14 | `unknown_function_keeps_the_stored_value`, `try_eval` → `None` (função desconhecida, nome, resultado matricial) | — | crate ok |
+| R4 | `numfmt::tests` (en e pt-BR, internos, datas 1900/1904), `styles::tests`, `format_changes_append_styles_and_keep_the_rest`, `format_limits_and_files_without_styles`, `unreadable_styles_still_open_and_save_untouched` (crate; falta a interface e abrir no Excel) | — | crate ok |
 | R17 | release, 100 mil linhas e 200 mil fórmulas: editar célula com 10 001 dependentes 8,9 ms (mediana; pior 11,0 ms), com 1 dependente 47 µs (2026-11-29) | — | crate ok |
 | demais | não verificado | — | — |

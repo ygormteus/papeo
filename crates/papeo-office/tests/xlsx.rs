@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::io::{Cursor, Read, Write};
 
-use papeo_office::{CellValue, Error, FormulaKind, Input, Workbook};
+use papeo_office::{CellValue, Error, FormatChange, FormulaKind, HAlign, Input, Workbook};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -31,6 +31,8 @@ struct Pkg {
     sheet1_rels: Option<String>,
     /// Conteúdo de `<definedNames>`.
     names: String,
+    /// `xl/styles.xml` com relação.
+    styles: Option<String>,
 }
 
 impl Pkg {
@@ -42,6 +44,7 @@ impl Pkg {
             extra: vec![],
             sheet1_rels: None,
             names: String::new(),
+            styles: None,
         }
     }
 
@@ -91,6 +94,13 @@ impl Pkg {
                 "xl/calcChain.xml".into(),
                 format!(r#"<calcChain {NS}><c r="C2" i="1"/></calcChain>"#),
             ));
+        }
+        if let Some(st) = &self.styles {
+            overrides.push_str(r#"<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>"#);
+            wb_rels.push_str(&format!(
+                r#"<Relationship Id="rIdT" Type="{REL}/styles" Target="styles.xml"/>"#
+            ));
+            parts.push(("xl/styles.xml".into(), st.clone()));
         }
         if let Some(r) = &self.sheet1_rels {
             parts.push(("xl/worksheets/_rels/sheet1.xml.rels".into(), r.clone()));
@@ -984,4 +994,177 @@ fn chained_names_do_not_overflow_the_stack() {
     // Um nome só calcula.
     wb.set(0, 2, 1, Input::Formula("Cadeia_32".into())).unwrap();
     assert_eq!(num(&wb, 0, 2, 1), 201.0);
+}
+
+const STYLES: &str = concat!(
+    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+    r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
+    r#"<fonts count="2"><font><sz val="11"/><color theme="1"/><name val="Calibri"/></font>"#,
+    r#"<font><b/><sz val="11"/><color theme="1"/><name val="Calibri"/></font></fonts>"#,
+    r#"<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>"#,
+    r#"<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>"#,
+    r#"<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>"#,
+    r#"<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>"#,
+    r#"<xf numFmtId="4" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyNumberFormat="1"/></cellXfs>"#,
+    r#"<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>"#,
+    r#"<dxfs count="0"/><tableStyles count="0"/></styleSheet>"#
+);
+
+fn styled_book() -> Vec<u8> {
+    let mut p = Pkg::new(&sheet(
+        r#"<row r="1"><c r="A1" s="1"><v>1234.5</v></c><c r="B1"><f>A1*2</f><v>2469</v></c></row><row r="3"><c r="A3"><v>7</v></c></row>"#,
+        "",
+    ));
+    p.styles = Some(STYLES.into());
+    p.build()
+}
+
+#[test]
+fn format_changes_append_styles_and_keep_the_rest() {
+    let bytes = styled_book();
+    let mut wb = Workbook::open(bytes.clone()).unwrap();
+    let a1 = wb.style(wb.cell(0, 1, 1).unwrap().style);
+    assert!(a1.bold && !a1.italic);
+    assert_eq!(a1.num_fmt.as_deref(), Some("#,##0.00"));
+    let italic = FormatChange {
+        italic: Some(true),
+        ..Default::default()
+    };
+    wb.set_format(0, 1..=2, 1..=3, &italic).unwrap();
+    let st = wb.style(wb.cell(0, 1, 1).unwrap().style);
+    assert!(st.bold && st.italic, "mantém o negrito");
+    assert_eq!(num(&wb, 0, 1, 1), 1234.5, "conteúdo intacto");
+    assert!(
+        wb.style(wb.cell(0, 2, 3).unwrap().style).italic,
+        "célula vazia formatada"
+    );
+    assert!(
+        !wb.style(wb.cell(0, 3, 1).unwrap().style).italic,
+        "fora do retângulo"
+    );
+    // Fórmula do arquivo formatada e recalculada: muda `s` e `<v>`.
+    wb.set(0, 1, 1, Input::Number(10.0)).unwrap();
+    assert!(
+        wb.style(wb.cell(0, 1, 1).unwrap().style).italic,
+        "edição mantém o formato"
+    );
+    let right = FormatChange {
+        horizontal: Some(Some(HAlign::Right)),
+        fill: Some(Some(0xFFFF00)),
+        num_fmt: Some("0.000".into()),
+        ..Default::default()
+    };
+    wb.set_format(0, 3..=3, 1..=1, &right).unwrap();
+    let out = wb.save().unwrap();
+
+    let (b, a) = (entries(&bytes), entries(&out));
+    for part in [
+        "_rels/.rels",
+        "xl/_rels/workbook.xml.rels",
+        "[Content_Types].xml",
+    ] {
+        assert_eq!(b[part].1, a[part].1, "{part} copiado cru");
+    }
+    let styles = text(&a, "xl/styles.xml");
+    let original_tail = &STYLES[STYLES.find("<cellStyles").unwrap()..];
+    assert!(styles.ends_with(original_tail), "{styles}");
+    assert!(styles.contains(
+        r#"<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>"#
+    ));
+    assert!(
+        styles.contains(
+            r#"<numFmts count="1"><numFmt numFmtId="164" formatCode="0.000"/></numFmts><fonts"#
+        ),
+        "{styles}"
+    );
+    assert!(styles.contains(r#"<xf numFmtId="4" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyNumberFormat="1"/>"#));
+    let sheet1 = text(&a, "xl/worksheets/sheet1.xml");
+    assert!(sheet1.contains(r#"<v>10</v>"#), "{sheet1}");
+    assert!(sheet1.contains(r#"<f>A1*2</f><v>20</v>"#), "{sheet1}");
+    assert!(sheet1.contains(r#"<c r="C2" s=""#), "{sheet1}");
+
+    let again = Workbook::open(out).unwrap();
+    let st = again.style(again.cell(0, 1, 2).unwrap().style);
+    assert!(st.italic && !st.bold);
+    assert_eq!(num(&again, 0, 1, 2), 20.0);
+    let a3 = again.style(again.cell(0, 3, 1).unwrap().style);
+    assert_eq!(
+        (a3.horizontal, a3.fill, a3.num_fmt.as_deref()),
+        (Some(HAlign::Right), Some(0xFFFF00), Some("0.000"))
+    );
+    assert_eq!(num(&again, 0, 3, 1), 7.0);
+}
+
+#[test]
+fn format_limits_and_files_without_styles() {
+    let mut wb = Workbook::open(styled_book()).unwrap();
+    let bold = FormatChange {
+        bold: Some(true),
+        ..Default::default()
+    };
+    assert!(matches!(
+        wb.set_format(0, 1..=1_048_576, 1..=1, &bold),
+        Err(Error::TooLarge)
+    ));
+    assert!(matches!(
+        wb.set_format(0, 0..=1, 1..=1, &bold),
+        Err(Error::OutOfRange)
+    ));
+    assert!(matches!(
+        wb.set_format(9, 1..=1, 1..=1, &bold),
+        Err(Error::NoSheet)
+    ));
+    // Mudança que não muda nada não suja a pasta.
+    wb.set_format(0, 1..=1, 1..=1, &bold).unwrap();
+    assert!(!wb.is_modified());
+    // Sem `styles.xml` não há onde acrescentar: erro, nada muda.
+    let mut plain =
+        Workbook::open(Pkg::new(&sheet(r#"<row r="1"><c r="A1"><v>1</v></c></row>"#, "")).build())
+            .unwrap();
+    assert!(plain.set_format(0, 1..=1, 1..=1, &bold).is_err());
+    assert!(!plain.is_modified());
+    assert!(!plain.style(0).bold);
+}
+
+#[test]
+fn unreadable_styles_still_open_and_save_untouched() {
+    let mut p = Pkg::new(&sheet(
+        r#"<row r="1"><c r="A1" s="1"><v>1</v></c></row>"#,
+        "",
+    ));
+    p.styles = Some("<styleSheet><fonts></fills></styleSheet>".into());
+    let bytes = p.build();
+    let mut wb = Workbook::open(bytes.clone()).unwrap();
+    assert!(!wb.style(1).bold);
+    let bold = FormatChange {
+        bold: Some(true),
+        ..Default::default()
+    };
+    assert!(wb.set_format(0, 1..=1, 1..=1, &bold).is_err());
+    wb.set(0, 1, 1, Input::Number(2.0)).unwrap();
+    let out = wb.save().unwrap();
+    assert_eq!(
+        entries(&bytes)["xl/styles.xml"].1,
+        entries(&out)["xl/styles.xml"].1
+    );
+}
+
+#[test]
+fn second_save_keeps_style_counts_right() {
+    let mut wb = Workbook::open(styled_book()).unwrap();
+    for (i, code) in ["0.000", "0.0000"].iter().enumerate() {
+        let change = FormatChange {
+            num_fmt: Some((*code).into()),
+            ..Default::default()
+        };
+        wb.set_format(0, 3..=3, 1..=1, &change).unwrap();
+        let out = wb.save().unwrap();
+        let styles = text(&entries(&out), "xl/styles.xml");
+        let n = i + 1;
+        assert!(
+            styles.contains(&format!(r#"<numFmts count="{n}">"#)),
+            "{styles}"
+        );
+        assert_eq!(styles.matches("<numFmt ").count(), n);
+    }
 }

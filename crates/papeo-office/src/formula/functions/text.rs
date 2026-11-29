@@ -10,9 +10,10 @@ use std::rc::Rc;
 
 use super::{arity, tri};
 use crate::formula::ast::Expr;
-use crate::formula::eval::{general, to_number, to_text, Arg, Eval};
+use crate::formula::eval::{to_number, to_text, Arg, Eval};
 use crate::formula::locale::Locale;
 use crate::formula::value::{Array, ErrorKind, Value};
+use crate::numfmt;
 
 /// Maior texto de uma célula.
 const MAX_LEN: usize = 32_767;
@@ -46,7 +47,7 @@ pub(super) fn call(ev: &mut Eval, name: &str, args: &[Expr]) -> Option<Value> {
         "NUMBERVALUE" => (1, 3, number_value),
         "FIXED" => (1, 3, fixed),
         "DOLLAR" => (1, 2, dollar),
-        "TEXT" => (2, 2, text_fmt),
+        "TEXT" => return Some(text_call(ev, args)),
         "CONCAT" => return Some(concat(ev, args)),
         "CONCATENATE" => return Some(concatenate(ev, args)),
         "TEXTJOIN" => return Some(textjoin(ev, args)),
@@ -844,93 +845,63 @@ fn dollar(a: &[Value], loc: Locale, uns: &mut bool) -> Res {
     }
 }
 
-/// TEXT: só formatos numéricos simples (`0`, `00`, `0.00`, `#,##0`,
-/// `#,##0.00`, `0%`, `0.0%`), `General`/`Geral` e `@`. O resto é não
-/// calculado (formatador completo na etapa 3).
-fn text_fmt(a: &[Value], loc: Locale, uns: &mut bool) -> Res {
+/// TEXT: o código vem na forma da tela do idioma (o Excel o lê no idioma do
+/// sistema), passa para a forma do arquivo e o formatador de `numfmt` o
+/// aplica. Código inválido ou data fora da faixa: `#VALUE!`.
+fn text_call(ev: &mut Eval, args: &[Expr]) -> Value {
+    arity!(args, 2, 2);
+    let vals: Vec<Value> = args.iter().map(|e| ev.eval(e)).collect();
+    if crate::formula::eval::too_big(&vals.iter().collect::<Vec<_>>()) {
+        return ev.unsupported();
+    }
+    let loc = ev.locale();
+    let date1904 = ev.ctx.date1904();
+    let mut uns = false;
+    let v = lift_n(&vals, &mut |a| match text_fmt(a, loc, date1904, &mut uns) {
+        Ok(v) => v,
+        Err(k) => Value::Error(k),
+    });
+    if uns {
+        return ev.unsupported();
+    }
+    v
+}
+
+fn text_fmt(a: &[Value], loc: Locale, date1904: bool, uns: &mut bool) -> Res {
     let fmt = txt(a, 1, loc)?;
-    let n = match &a[0] {
+    let v = match &a[0] {
         Value::Error(k) => return Err(*k),
         Value::Bool(_) => return Ok(Value::Text(txt(a, 0, loc)?)),
-        Value::Text(s) => {
-            if &*fmt == "@"
-                || fmt.eq_ignore_ascii_case("general")
-                || fmt.eq_ignore_ascii_case("geral")
-            {
-                return Ok(Value::Text(s.clone()));
-            }
-            *uns = true;
-            return Ok(Value::Empty);
-        }
+        Value::Array(_) => return Err(ErrorKind::Value),
         Value::Empty => {
             if &*fmt == "@" {
                 return Ok(Value::text(""));
             }
-            0.0
+            Value::Number(0.0)
         }
-        Value::Number(n) => *n,
-        Value::Array(_) => return Err(ErrorKind::Value),
+        Value::Text(s) => match parse_value(s, loc) {
+            Parsed::Num(n) => Value::Number(n),
+            Parsed::Bad => a[0].clone(),
+            // Talvez data ou hora: o Excel converteria; o motor não.
+            Parsed::Unsure => {
+                if &*fmt == "@" {
+                    return Ok(a[0].clone());
+                }
+                *uns = true;
+                return Ok(Value::Empty);
+            }
+        },
+        Value::Number(n) => Value::Number(*n),
     };
-    if &*fmt == "@" || fmt.eq_ignore_ascii_case("general") || fmt.eq_ignore_ascii_case("geral") {
-        return Ok(Value::text(general(n, loc)));
-    }
-    // Código de formato no idioma → forma canônica (`.` decimal, `,` milhar).
-    let canon: String = match loc {
-        Locale::En => fmt.to_string(),
-        Locale::PtBr => fmt
-            .chars()
-            .map(|c| match c {
-                '.' => ',',
-                ',' => '.',
-                c => c,
-            })
-            .collect(),
-    };
-    let (body, pct) = match canon.strip_suffix('%') {
-        Some(b) => (b, true),
-        None => (&canon[..], false),
-    };
-    let (ip, fp) = body.split_once('.').unwrap_or((body, ""));
-    let grouped = ip == "#,##0";
-    let zeros = ip.len();
-    let ok_int = grouped || (!ip.is_empty() && ip.bytes().all(|b| b == b'0'));
-    let ok_frac =
-        body.contains('.') == !fp.is_empty() && fp.bytes().all(|b| b == b'0') && fp.len() <= 15;
-    if !ok_int || !ok_frac {
-        *uns = true;
-        return Ok(Value::Empty);
-    }
-    let x = if pct { n * 100.0 } else { n };
-    let d = fp.len() as i64;
-    let Some((mut int, frac, zero)) = round_parts(x, d) else {
-        *uns = true;
-        return Ok(Value::Empty);
-    };
-    if x < 0.0 && zero {
-        *uns = true;
-        return Ok(Value::Empty);
-    }
-    let (dec, grp) = separators(loc);
-    let mut s = String::new();
-    if x < 0.0 {
-        s.push('-');
-    }
-    if grouped {
-        s.push_str(&group(&int, grp));
-    } else {
-        while int.len() < zeros {
-            int.insert(0, '0');
+    let code = numfmt::code_to_file(&fmt, loc);
+    match numfmt::text(&v, &code, loc, date1904) {
+        numfmt::TextOut::Text(s) => out(s),
+        numfmt::TextOut::OutOfRange => Err(ErrorKind::Value),
+        numfmt::TextOut::Unsupported => {
+            *uns = true;
+            Ok(Value::Empty)
         }
-        s.push_str(&int);
     }
-    if d > 0 {
-        s.push(dec);
-        s.push_str(&frac);
-    }
-    if pct {
-        s.push('%');
-    }
-    Ok(Value::text(s))
 }
 
 // ---- Concatenação ----
@@ -1349,9 +1320,60 @@ mod tests {
         st("TEXT(12,\"@\")", "12");
         st("TEXT(\"abc\",\"@\")", "abc");
         assert_eq!(pt("TEXTO(1234,5;\"#.##0,00\")"), t("1.234,50"));
-        assert_eq!(try_eval(&ctx(&[]), "TEXT(1,\"yyyy-mm-dd\")"), None);
-        assert_eq!(try_eval(&ctx(&[]), "TEXT(1,\"0.00;(0.00)\")"), None);
-        assert_eq!(try_eval(&ctx(&[]), "TEXT(1,\"0.0#\")"), None);
+        st("TEXT(1,\"yyyy-mm-dd\")", "1900-01-01");
+        st("TEXT(1,\"0.00;(0.00)\")", "1.00");
+        st("TEXT(-1,\"0.00;(0.00)\")", "(1.00)");
+        st("TEXT(1,\"0.0#\")", "1.0");
+        st("TEXT(1.25,\"0.0#\")", "1.25");
+    }
+
+    #[test]
+    fn text_dates_and_more() {
+        st("TEXT(45366,\"dd/mm/yyyy\")", "15/03/2024");
+        st("TEXT(45366,\"dddd\")", "Friday");
+        st("TEXT(45366.4375,\"h:mm AM/PM\")", "10:30 AM");
+        st("TEXT(1.5,\"[h]:mm\")", "36:00");
+        st("TEXT(1234567,\"0.0,,\")", "1.2");
+        st("TEXT(1.25,\"# ?/?\")", "1 1/4");
+        st("TEXT(12345,\"0.00E+00\")", "1.23E+04");
+        st("TEXT(1/3,\"General\")", "0.333333333");
+        st("TEXT(\"1234.5\",\"#,##0.00\")", "1,234.50");
+        st("TEXT(\"abc\",\"0.00\")", "abc");
+        st("TEXT(5,\"\")", "");
+        st("TEXT(TRUE,\"0\")", "TRUE");
+        st("TEXT(-5,\"#,##0;[Red](#,##0)\")", "(5)");
+        st("TEXT(5,\"0\"\" kg\"\"\")", "5 kg");
+        assert_eq!(s("TEXT(-1,\"yyyy\")"), err(ErrorKind::Value));
+        assert_eq!(s("TEXT(3000000,\"yyyy\")"), err(ErrorKind::Value));
+        // Código que o interpretador recusa e negativo com condições: não
+        // calculado (R14), não `#VALUE!` dado como certo.
+        assert_eq!(try_eval(&ctx(&[]), "TEXT(1,\"0.0x\")"), None);
+        assert_eq!(
+            try_eval(&ctx(&[]), "TEXT(-10,\"[>100]0;[<=-5]\"\"b\"\";0\")"),
+            None
+        );
+        assert_eq!(s("TEXT(1/0,\"0\")"), err(ErrorKind::Div0));
+        // Texto que o Excel talvez leia como data: não calculado.
+        assert_eq!(try_eval(&ctx(&[]), "TEXT(\"2024-03-15\",\"yyyy\")"), None);
+        // 1904.
+        let mut c = ctx(&[]);
+        c.date1904 = true;
+        assert_eq!(eval(&c, "TEXT(0,\"yyyy-mm-dd\")"), t("1904-01-01"));
+        // Matriz elemento a elemento.
+        assert_eq!(eval(&ctx(&[]), "CONCAT(TEXT({1,2},\"0.0\"))"), t("1.02.0"));
+    }
+
+    #[test]
+    fn text_pt() {
+        assert_eq!(pt("TEXTO(45366;\"dd/mm/aaaa\")"), t("15/03/2024"));
+        assert_eq!(pt("TEXTO(45366;\"dddd\")"), t("sexta-feira"));
+        assert_eq!(pt("TEXTO(45366;\"mmm\")"), t("mar"));
+        assert_eq!(pt("TEXTO(1234,5;\"0,00\")"), t("1234,50"));
+        assert_eq!(pt("TEXTO(0,5;\"0%\")"), t("50%"));
+        assert_eq!(pt("TEXTO(2,5;\"[$R$-416] #.##0,00\")"), t("R$ 2,50"));
+        assert_eq!(pt("TEXTO(1234,5;\"Geral\")"), t("1234,5"));
+        assert_eq!(pt("TEXTO(1/3;\"Geral\")"), t("0,333333333"));
+        assert_eq!(pt("TEXTO(0,00001;\"0,00E+00\")"), t("1,00E-05"));
     }
 
     #[test]

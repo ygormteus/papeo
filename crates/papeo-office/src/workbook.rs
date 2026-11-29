@@ -14,6 +14,8 @@ use crate::formula::{parse, to_file, Locale, Value};
 use crate::grid::{Arena, Cell, CellValue, Formula, FormulaKind, Grid, Kind};
 use crate::package::{dir_of, parse_rels, rels_name, Package};
 use crate::read::{shared_strings, sheet_grid, workbook_info, DefinedName};
+use crate::styles::{default_theme, theme_colors, Styles};
+pub use crate::styles::{CellStyle, FormatChange, HAlign, VAlign};
 pub use crate::write::Input;
 use crate::write::{full_calc_on_load, remove_elements, splice_sheet, Edit, OutValue};
 use crate::xml::{MAX_COL, MAX_ROW};
@@ -33,6 +35,13 @@ const REL_OFFICE_DOCUMENT: &str = "/officeDocument";
 const REL_WORKSHEET: &str = "/worksheet";
 const REL_SHARED_STRINGS: &str = "/sharedStrings";
 const REL_CALC_CHAIN: &str = "/calcChain";
+const REL_STYLES: &str = "/styles";
+const REL_THEME: &str = "/theme";
+
+/// Teto de células de uma mudança de formato (célula vazia formatada vira
+/// célula no arquivo). Linha e coluna inteiras ficam para os formatos de
+/// linha/coluna do Excel.
+pub const MAX_FORMAT_CELLS: u64 = 1 << 16;
 
 struct Sheet {
     name: String,
@@ -72,6 +81,8 @@ pub struct Workbook {
     utc_offset_minutes: i32,
     /// Motor de cálculo, montado na primeira edição (ou em `recalc_all`).
     calc: Option<Calc>,
+    styles: Styles,
+    styles_part: Option<String>,
 }
 
 impl Workbook {
@@ -107,6 +118,21 @@ impl Workbook {
             .iter()
             .find(|r| r.kind.ends_with(REL_CALC_CHAIN))
             .map(|r| r.target.clone());
+        let theme = match wb_rels.iter().find(|r| r.kind.ends_with(REL_THEME)) {
+            Some(r) if pkg.has(&r.target) => theme_colors(&pkg.read(&r.target)?),
+            _ => default_theme(),
+        };
+        let styles_part = wb_rels
+            .iter()
+            .find(|r| r.kind.ends_with(REL_STYLES))
+            .map(|r| r.target.clone())
+            .filter(|t| pkg.has(t));
+        let styles = match &styles_part {
+            // Estilos ilegíveis (o Excel repara): a pasta abre, sem formatos,
+            // e `set_format` recusa (nada se grava por cima deles).
+            Some(p) => Styles::parse(&pkg.read(p)?, theme).unwrap_or_else(|_| Styles::empty()),
+            None => Styles::empty(),
+        };
         let info = workbook_info(&pkg.read(&workbook_part)?)?;
         let mut sheets = Vec::new();
         // Posição em `<sheets>` → índice nas abas de planilha.
@@ -169,6 +195,8 @@ impl Workbook {
             locale: Locale::En,
             utc_offset_minutes: 0,
             calc: None,
+            styles,
+            styles_part,
         })
     }
 
@@ -197,7 +225,68 @@ impl Workbook {
     }
 
     pub fn is_modified(&self) -> bool {
-        self.sheets.iter().any(|s| !s.edits.is_empty())
+        self.sheets.iter().any(|s| !s.edits.is_empty()) || self.styles.is_modified()
+    }
+
+    /// Formato resolvido de um índice de estilo ([`CellView::style`]).
+    pub fn style(&self, style: u32) -> CellStyle {
+        self.styles.cell_style(style)
+    }
+
+    /// Muda o formato das células do retângulo, mantendo o conteúdo. Os
+    /// estilos existentes não mudam: o que faltar é acrescentado ao fim.
+    pub fn set_format(
+        &mut self,
+        sheet: usize,
+        rows: RangeInclusive<u32>,
+        cols: RangeInclusive<u32>,
+        change: &FormatChange,
+    ) -> Result<(), Error> {
+        let (r1, r2, c1, c2) = (*rows.start(), *rows.end(), *cols.start(), *cols.end());
+        if r1 == 0 || c1 == 0 || r1 > r2 || c1 > c2 || r2 > MAX_ROW || c2 > MAX_COL {
+            return Err(Error::OutOfRange);
+        }
+        if u64::from(r2 - r1 + 1) * u64::from(c2 - c1 + 1) > MAX_FORMAT_CELLS {
+            return Err(Error::TooLarge);
+        }
+        if sheet >= self.sheets.len() {
+            return Err(Error::NoSheet);
+        }
+        let mut derived: HashMap<u32, u32> = HashMap::new();
+        for row in r1..=r2 {
+            for col in c1..=c2 {
+                let s = &self.sheets[sheet];
+                let current = s.grid.cell(row, col).copied();
+                let base = current.map_or(0, |c| c.style);
+                let new = match derived.get(&base) {
+                    Some(&n) => n,
+                    None => {
+                        let n = self.styles.derive(base, change)?;
+                        derived.insert(base, n);
+                        n
+                    }
+                };
+                if new == base {
+                    continue;
+                }
+                let s = &mut self.sheets[sheet];
+                match current {
+                    Some(c) if c.kind() == Kind::Empty && new == 0 => s.grid.remove(row, col),
+                    Some(mut c) => {
+                        c.style = new;
+                        s.grid.put(row, c);
+                    }
+                    None => s.grid.put(row, Cell::new(col as u16, new, Kind::Empty, 0)),
+                }
+                match s.edits.get_mut(&(row, col)) {
+                    Some(e) => e.style = new,
+                    None => {
+                        s.edits.insert((row, col), Edit::restyle(new));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Pasta com datas a partir de 1904.
@@ -452,6 +541,7 @@ impl Workbook {
         // Confere o próprio resultado antes de aceitá-lo como base.
         Package::open(&out, self.limit.saturating_mul(2))?;
         self.bytes = out.clone();
+        self.styles.saved();
         for s in &mut self.sheets {
             s.edits.clear();
         }
@@ -472,6 +562,15 @@ impl Workbook {
             }
             let Some(out) = out_value(v) else { continue };
             match edits.get_mut(&(row, col)) {
+                Some(e) if e.restyle => {
+                    // Formato novo numa fórmula do arquivo: o valor também
+                    // muda se o Papeo recalculou.
+                    let stored = s.grid.cell(row, col).map(|c| book.stored(sheet, c));
+                    if stored.is_some_and(|st| !same(&st, v)) {
+                        e.revalue = true;
+                        e.value = Some(out);
+                    }
+                }
                 Some(e) if matches!(e.input, Input::Formula(_)) => e.value = Some(out),
                 Some(_) => {}
                 None => {
@@ -496,6 +595,13 @@ impl Workbook {
                 continue;
             }
             changed.insert(s.part.clone(), splice_sheet(&pkg.read(&s.part)?, &edits)?);
+        }
+        if let Some(part) = self
+            .styles_part
+            .as_ref()
+            .filter(|_| self.styles.is_modified())
+        {
+            changed.insert(part.clone(), self.styles.write(&pkg.read(part)?)?);
         }
         // Valores de fórmulas que o Papeo não calcula podem ter ficado velhos:
         // o Excel recalcula ao abrir. A cadeia de cálculo é refeita por ele.

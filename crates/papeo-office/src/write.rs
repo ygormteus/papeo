@@ -28,6 +28,9 @@ pub(crate) struct Edit {
     /// Célula não editada cuja fórmula o Papeo recalculou: só o valor
     /// guardado (`<v>` e `t`) muda; a fórmula e o resto saem iguais.
     pub revalue: bool,
+    /// Só o formato muda (`s`); o conteúdo da célula sai como está (ou com
+    /// o valor novo, se `revalue`).
+    pub restyle: bool,
 }
 
 impl Edit {
@@ -37,6 +40,17 @@ impl Edit {
             style,
             value: None,
             revalue: false,
+            restyle: false,
+        }
+    }
+
+    pub fn restyle(style: u32) -> Edit {
+        Edit {
+            input: Input::Clear,
+            style,
+            value: None,
+            revalue: false,
+            restyle: true,
         }
     }
 
@@ -46,6 +60,7 @@ impl Edit {
             style: 0,
             value: Some(value),
             revalue: true,
+            restyle: false,
         }
     }
 }
@@ -118,7 +133,7 @@ pub(crate) fn writes_cell(edit: &Edit) -> bool {
 }
 
 fn cell_xml(p: &str, row: u32, col: u32, edit: &Edit) -> String {
-    if edit.revalue {
+    if edit.revalue || (edit.restyle && edit.style == 0) {
         // Só existe para células que estão no arquivo; ver `revalue_cell`.
         return String::new();
     }
@@ -302,14 +317,22 @@ pub(crate) fn splice_sheet(
                 emit_row_cells(&mut text, &p, &mut pending, row, col);
                 if let Some((&(r, c), edit)) = pending.next_if(|((r, c), _)| *r == row && *c == col)
                 {
-                    if edit.revalue {
+                    if edit.revalue || edit.restyle {
                         let cell_end = if empty {
                             end
                         } else {
                             skip_to_cell_end(&mut rd)?
                         };
-                        let value = edit.value.as_ref().ok_or_else(|| corrupt("revalue"))?;
-                        text.push_str(&revalue_cell(&xml[start..cell_end], &p, value)?);
+                        let mut cell = if edit.revalue {
+                            let value = edit.value.as_ref().ok_or_else(|| corrupt("revalue"))?;
+                            revalue_cell(&xml[start..cell_end], &p, value)?
+                        } else {
+                            String::from_utf8_lossy(&xml[start..cell_end]).into_owned()
+                        };
+                        if edit.restyle {
+                            cell = restyle_cell(&cell, edit.style)?;
+                        }
+                        text.push_str(&cell);
                         copied = cell_end;
                     } else {
                         text.push_str(&cell_xml(&p, r, c, edit));
@@ -525,7 +548,31 @@ fn insert_calc_pr(xml: &[u8], at: usize, p: &str) -> Vec<u8> {
 
 /// Abertura da tag sem o atributo `skip`; os outros valores saem crus, já
 /// escapados como no original.
-fn open_tag_without(e: &BytesStart, skip: &str) -> Vec<u8> {
+/// Troca só o atributo `s` da abertura da célula (0 tira o atributo).
+fn restyle_cell(cell: &str, style: u32) -> Result<String, Error> {
+    let mut rd = Reader::from_reader(cell.as_bytes());
+    loop {
+        match rd.read_event().map_err(corrupt)? {
+            Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == "c" => {
+                let end = rd.buffer_position() as usize;
+                let empty = cell.as_bytes()[..end].ends_with(b"/>");
+                let mut open = open_tag_without(&e, "s");
+                open.truncate(open.len() - 1);
+                let mut out = String::from_utf8_lossy(&open).into_owned();
+                if style > 0 {
+                    out.push_str(&format!(" s=\"{style}\""));
+                }
+                out.push_str(if empty { "/>" } else { ">" });
+                out.push_str(&cell[end..]);
+                return Ok(out);
+            }
+            Event::Eof => return Err(corrupt("cell without <c>")),
+            _ => {}
+        }
+    }
+}
+
+pub(crate) fn open_tag_without(e: &BytesStart, skip: &str) -> Vec<u8> {
     let mut s = b"<".to_vec();
     s.extend_from_slice(e.name().as_ref().as_bytes());
     for a in e.attributes().with_checks(false).flatten() {

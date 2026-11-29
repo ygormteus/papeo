@@ -3,7 +3,7 @@
 //! `name` vem em inglês, maiúsculo, sem `_xlfn.`.
 
 mod criteria;
-mod date;
+pub(crate) mod date;
 mod financial;
 mod info;
 mod logic;
