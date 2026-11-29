@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pdf-find"
+description = "Enables the pdf_find command without any pre-configured scope."
+commands.allow = ["pdf_find"]
+
+[[permission]]
+identifier = "deny-pdf-find"
+description = "Denies the pdf_find command without any pre-configured scope."
+commands.deny = ["pdf_find"]

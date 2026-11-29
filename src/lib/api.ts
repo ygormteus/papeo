@@ -1626,9 +1626,9 @@ export const SHEET_ASK_CLOSE = "sheet-ask-close";
 /** Erro fora de um comando (arquivo arrastado que não abriu): código para `sheetError`. */
 export const SHEET_ERROR = "sheet-error";
 
-// ---- Leitor de PDF (spec 36, tarefa 2) ----
-// A janela `pdf-<n>` só recebe `pdf_meta` e `pdf_close` (capability `pdf`);
-// o arquivo é o da própria janela. As imagens vêm do protocolo `papeo-pdf`.
+// ---- Leitor de PDF (spec 36, tarefas 2 e 3) ----
+// A janela `pdf-<n>` só recebe os comandos `pdf_*` da capability `pdf`; o
+// arquivo é o da própria janela. As imagens vêm do protocolo `papeo-pdf`.
 
 export interface PdfMeta {
   title: string;
@@ -1638,9 +1638,46 @@ export interface PdfMeta {
   lang: "pt" | "en";
 }
 
+/** Retângulo `[x0, y0, x1, y1]` em pontos, origem no topo, no referencial das
+ *  páginas de `pdf_meta` (já com /Rotate, antes do girar da visualização). */
+export type PdfRect = [number, number, number, number];
+
+/** Texto de uma página: palavras em ordem lógica; `lines[i]` cobre `words[from..to)`. */
+export interface PdfText {
+  words: { t: string; r: PdfRect }[];
+  lines: { from: number; to: number; rtl: boolean }[];
+}
+
+/** Um lote de busca: resultados (cada um pode ter vários retângulos) e a
+ *  próxima página a buscar (`null` no fim). Erros: `queryTooLong`. */
+export interface PdfFind {
+  hits: { page: number; rects: PdfRect[] }[];
+  next: number | null;
+}
+
+export interface PdfOutlineItem {
+  title: string;
+  /** Base 0; `null` quando o marcador não leva a uma página. */
+  page: number | null;
+  children: PdfOutlineItem[];
+}
+
+/** Link da página: `page` (base 0) se interno, `uri` (http/https/mailto) se externo. */
+export interface PdfLink {
+  r: PdfRect;
+  page?: number | null;
+  uri?: string | null;
+}
+
 export const pdfApi = {
   meta: () => invoke<PdfMeta>("pdf_meta"),
   close: () => invoke<void>("pdf_close"),
+  text: (page: number) => invoke<PdfText>("pdf_text", { page }),
+  find: (query: string, from: number) => invoke<PdfFind>("pdf_find", { query, from }),
+  outline: () => invoke<PdfOutlineItem[]>("pdf_outline"),
+  links: (page: number) => invoke<PdfLink[]>("pdf_links", { page }),
+  /** Abre o link externo `index` de `links(page)` (o backend relê os links). */
+  openLink: (page: number, index: number) => invoke<void>("pdf_open_link", { page, index }),
 };
 
 /** O trabalhador do PDF caiu: payload `crashed` | `timeout` | `memory`. */

@@ -16,6 +16,23 @@ const en: Record<string, string> = {
   "Fechar": "Close",
   "Ferramentas do leitor de PDF": "PDF reader tools",
   "Documento PDF": "PDF document",
+  "Painel lateral": "Side panel",
+  "Miniaturas": "Thumbnails",
+  "Miniaturas das páginas": "Page thumbnails",
+  "Sumário": "Contents",
+  "Sumário do documento": "Document contents",
+  "Expandir": "Expand",
+  "Recolher": "Collapse",
+  "Buscar no documento": "Search in document",
+  "Resultado anterior": "Previous result",
+  "Próximo resultado": "Next result",
+  "Fechar busca": "Close search",
+  "{n} de {total}": "{n} of {total}",
+  "Nenhum resultado": "No results",
+  "Buscando…": "Searching…",
+  "Texto muito longo para buscar.": "Search text is too long.",
+  "A busca falhou.": "Search failed.",
+  "Ir para a página {n}": "Go to page {n}",
 };
 
 export default en;

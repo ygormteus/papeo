@@ -109,6 +109,22 @@ pub fn open_external(app: &AppHandle, url: &str) {
     }
 }
 
+/// Link de fora das janelas do app (contas, leitor de PDF): navegador
+/// padrão ou, se escolhido, a prévia do Papeo (só páginas web); `mailto` no
+/// programa padrão; outros esquemas são ignorados.
+pub fn open_link(app: &AppHandle, url: tauri::Url) {
+    let preview = matches!(url.scheme(), "http" | "https")
+        && app.state::<AppState>().lock().config.settings.open_links
+            == papeo_core::LinkTarget::Preview;
+    if preview {
+        // Fora da thread principal: criar a janela espera por ela.
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move { crate::preview::open(&app, url) });
+    } else if matches!(url.scheme(), "http" | "https" | "mailto") {
+        open_external(app, url.as_str());
+    }
+}
+
 /// Teto das não lidas vindas do site (título ou página).
 pub const UNREAD_MAX: u32 = 999_999;
 
@@ -171,18 +187,7 @@ pub fn create_service_webview(
         .on_new_window({
             let app = app.clone();
             move |url, _features| {
-                // Links "abrir em nova janela" vão para o navegador padrão ou,
-                // se escolhido, para a prévia do Papeo (só páginas web).
-                let preview = matches!(url.scheme(), "http" | "https")
-                    && app.state::<AppState>().lock().config.settings.open_links
-                        == papeo_core::LinkTarget::Preview;
-                if preview {
-                    // Fora da thread principal: criar a janela espera por ela.
-                    let app = app.clone();
-                    tauri::async_runtime::spawn(async move { crate::preview::open(&app, url) });
-                } else if matches!(url.scheme(), "http" | "https" | "mailto") {
-                    open_external(&app, url.as_str());
-                }
+                open_link(&app, url);
                 NewWindowResponse::Deny
             }
         });

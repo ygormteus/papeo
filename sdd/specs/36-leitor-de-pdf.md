@@ -199,8 +199,14 @@ busca nem miniaturas iguais e não abre PDF do disco.
    teto de pixels) e baixos corrigidos; ficam a classificação de
    falta de memória no Windows pelo pico (pode dizer "parou") e a ordem
    dos eventos de foco no bloqueio automático, herdada das planilhas.
-3. [ ] Interface de busca, miniaturas, sumário, seleção, links (R3–R5,
-   R7).
+3. [x] Interface de busca, miniaturas, sumário, seleção, links (R3–R5,
+   R7). Busca em lotes de 25 páginas pedidos pela interface (consulta nova
+   ou fechar cancela; lote para em 2 000 resultados ou 6 s; a interface
+   para em 5 000); camada de texto com até 20 000 palavras por página;
+   links externos relidos pelo app e abertos como os das contas. Revisão
+   independente: 2 médios (lote de busca podia estourar o prazo e derrubar
+   o trabalhador; texto sem teto) e 5 baixos corrigidos; fica o `mailto:`
+   com parâmetros, como nas contas.
 4. [ ] Imprimir, salvar cópia, posição por arquivo (R6, R9).
 5. [ ] Entradas: Documentos e recentes, "Abrir com" (NSIS, plist), pedido
    do sistema e bloqueio (R10, R11, R13).
@@ -213,6 +219,7 @@ busca nem miniaturas iguais e não abre PDF do disco.
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
 | R1, R2 | `Pdf.svelte`: rolagem virtual, zoom, girar, ir para página (`pnpm check`/`build`); conferência visual pendente | — | parcial |
+| R3, R4, R5, R7 | autoteste: texto, busca (resultado com retângulo, consulta longa recusada), sumário, links e link externo pela janela; a principal não alcança os comandos. Interface por `pnpm check`/`build`; conferência visual pendente | — | parcial |
 | R8 | autoteste: queda do trabalhador → `pdf-worker-failed` na janela, app segue | — | ok (autoteste) |
 | R17 | autoteste: fechar a janela encerra o processo trabalhador | — | ok (autoteste) |
 | demais | não verificado | — | — |

@@ -594,6 +594,68 @@ fn pdf_case(app: &AppHandle) -> Result<(), String> {
     ask(crate::state::UI_WEBVIEW, "outra", "erro")?;
     println!("SELFTEST ok   pdf: a janela carrega a página 1; a principal não");
 
+    // Comandos da tarefa 3 pela webview real (ACL incluída): texto, busca,
+    // sumário, links e abrir link externo; a principal não os alcança.
+    let commands = |webview: &str, tag: &str| -> Result<String, String> {
+        let js = format!(
+            r#"(async () => {{ const i = {INVOKE}; const r = {{}}; const err = async (f) => {{ try {{ await f(); return "sem erro"; }} catch (e) {{ return String(e); }} }};
+try {{
+  const t = await i("pdf_text", {{ page: 0 }}); r.text = t.words.map((w) => w.t).join(" ") + "|" + t.lines.length;
+  const f = await i("pdf_find", {{ query: "world", from: 0 }}); r.find = f.hits.length + ":" + f.next + ":" + f.hits[0].rects.length;
+  const o = await i("pdf_outline"); r.outline = o.map((x) => x.title + "@" + x.page).join();
+  const l = await i("pdf_links", {{ page: 0 }}); r.links = l.map((x) => x.uri || "p" + x.page).join();
+  await i("pdf_open_link", {{ page: 0, index: 0 }}); r.open = "ok";
+  r.internal = await err(() => i("pdf_open_link", {{ page: 0, index: 1 }}));
+  r.long = await err(() => i("pdf_find", {{ query: "x".repeat(201), from: 0 }}));
+  r.range = await err(() => i("pdf_text", {{ page: 9 }}));
+}} catch (e) {{ r.err = String(e); }}
+{INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "pdf-cmd {tag} " + JSON.stringify(r) }}); }})()"#
+        );
+        let marker = format!("pdf-cmd {tag} ");
+        let found = || {
+            lock(&JS_REPLIES)
+                .iter()
+                .find(|r| r.contains(&marker))
+                .cloned()
+        };
+        eval(app, webview, &js)?;
+        wait_for("comandos do PDF", Duration::from_secs(30), || {
+            found().is_some()
+        })?;
+        Ok(found().unwrap_or_default())
+    };
+    // Navegador (o caso da prévia deixa `Preview`): o link só é anotado.
+    app.state::<AppState>().update(|inner| {
+        inner.config.settings.open_links = papeo_core::LinkTarget::Browser;
+        Ok(())
+    })?;
+    lock(&OPENED).clear();
+    let reply = commands(&label, "dona")?;
+    for expect in [
+        r#"\"text\":\"Hello World|1\""#,
+        r#"\"find\":\"1:null:1\""#,
+        r#"\"outline\":\"Inicio@0\""#,
+        r#"\"links\":\"https://example.com/,p0\""#,
+        r#"\"open\":\"ok\""#,
+        r#"\"internal\":\"badLink\""#,
+        r#"\"long\":\"queryTooLong\""#,
+        r#"\"range\":\"pageOutOfRange\""#,
+    ] {
+        if !reply.contains(expect) {
+            return Err(format!("pdf: comandos: faltou {expect} em {reply}"));
+        }
+    }
+    if !lock(&OPENED).iter().any(|u| u == "https://example.com/") {
+        return Err(format!("pdf: link externo não abriu: {:?}", lock(&OPENED)));
+    }
+    let reply = commands(crate::state::UI_WEBVIEW, "outra")?;
+    if !reply.contains(r#"\"err\""#) || reply.contains("Hello") {
+        return Err(format!(
+            "pdf: a janela principal alcançou pdf_text: {reply}"
+        ));
+    }
+    println!("SELFTEST ok   pdf: texto, busca, sumário e links pela janela; link externo abre");
+
     // Fechar a janela encerra o processo.
     let window = app.get_webview_window(&label).ok_or("pdf: janela sumiu")?;
     window.destroy().map_err(|e| e.to_string())?;

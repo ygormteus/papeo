@@ -373,7 +373,7 @@ export function installDevMock() {
   mockIPC((cmd, payload) => {
     const args = (payload ?? {}) as Record<string, unknown>;
     if (cmd.startsWith("sheet_")) return sheetMock(cmd, args);
-    if (cmd.startsWith("pdf_")) return pdfMock(cmd);
+    if (cmd.startsWith("pdf_")) return pdfMock(cmd, args);
     if (cmd === "docs_recent") return recentDocs;
     if (cmd === "docs_forget") {
       recentDocs = recentDocs.filter((d) => d.path !== args.path);

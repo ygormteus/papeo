@@ -1,26 +1,240 @@
 // Backend de PDF simulado para `pnpm dev` no navegador (`#pdf`): ~300 páginas
 // A4, algumas em paisagem. No navegador não há protocolo `papeo-pdf`; a
-// imagem de cada página é um SVG em data URL (número grande e moldura).
+// imagem de cada página é um SVG em data URL (número grande, moldura e as
+// mesmas palavras que `pdf_text` devolve, cada uma com `textLength` para o
+// retângulo casar com o desenho). Texto, busca, sumário e links são falsos
+// mas seguem o contrato de `pdf_text`/`pdf_find`/`pdf_outline`/`pdf_links`.
 
-import type { PdfMeta } from "../api";
+import type { PdfFind, PdfLink, PdfMeta, PdfOutlineItem, PdfRect, PdfText } from "../api";
+
+interface MWord {
+  t: string;
+  x0: number;
+  x1: number;
+  size: number;
+  base: number;
+  rtl: boolean;
+  link: boolean;
+}
+interface MPage {
+  lines: MWord[][];
+  rtl: boolean[];
+  text: PdfText;
+  links: PdfLink[];
+}
+
+const POOL = [
+  "documento", "leitor", "página", "relatório", "ação", "orçamento", "contrato", "conclusão", "resumo", "análise",
+  "Papeo", "janela", "arquivo", "texto", "busca", "miniatura", "sumário", "capítulo", "seção", "índice",
+  "Lorem", "ipsum", "dolor", "amet", "número", "pesquisa", "São", "Paulo", "café", "coração",
+];
+const ARABIC = ["مرحبا", "بالعالم", "هذا", "نص", "عربي"];
+const PAGE_COUNT = 300;
+const BATCH = 25;
+const MAX_QUERY = 200;
+
+function rng(seed: number) {
+  let a = (seed + 1) * 2654435761;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const norm = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+
+function buildPage(i: number, w: number, h: number): MPage {
+  const rand = rng(i);
+  const lines: MWord[][] = [];
+  const rtl: boolean[] = [];
+  const word = (t: string, x0: number, width: number, size: number, base: number, isRtl = false, link = false): MWord => ({
+    t, x0, x1: x0 + width, size, base, rtl: isRtl, link,
+  });
+  lines.push([word("top-left", 40, 80, 20, 60)]);
+  rtl.push(false);
+  const digits = String(i + 1);
+  const bw = digits.length * 0.55 * 160;
+  lines.push([word(digits, w / 2 - bw / 2, bw, 160, h / 2)]);
+  rtl.push(false);
+
+  const size = 12;
+  const count = Math.min(14, Math.floor((h - 60 - (h / 2 + 40)) / 18));
+  for (let n = 0; n < count; n++) {
+    const base = h / 2 + 40 + n * 18;
+    if (n === 1 && i % 50 === 2) {
+      let x = w - 40;
+      const ws: MWord[] = [];
+      for (const t of ARABIC) {
+        const width = t.length * size * 0.5;
+        ws.push(word(t, x - width, width, size, base, true));
+        x -= width + size * 0.3;
+      }
+      lines.push(ws);
+      rtl.push(true);
+      continue;
+    }
+    const ws: MWord[] = [];
+    let x = 40;
+    for (let k = 0; ; k++) {
+      let t = k === 0 && n === 0 ? "Papeo" : POOL[Math.floor(rand() * POOL.length)];
+      if (n === 3 && k === 2 && i % 4 === 0) t = "relatório";
+      const width = t.length * size * 0.52;
+      if (x + width > w - 40) break;
+      ws.push(word(t, x, width, size, base));
+      x += width + size * 0.3;
+    }
+    lines.push(ws);
+    rtl.push(false);
+  }
+
+  // Links: o 1º e o 2º vocábulo de uma linha viram link (interno, http ou mailto).
+  const links: PdfLink[] = [];
+  const kind = i % 7;
+  if (kind === 1 || kind === 3 || kind === 5) {
+    const ln = lines[2 + kind];
+    const first = ln?.[0];
+    const last = ln?.[Math.min(1, (ln?.length ?? 1) - 1)];
+    if (ln && first && last) {
+      first.link = true;
+      last.link = true;
+      const r: PdfRect = [first.x0, first.base - first.size * 0.85, last.x1, first.base + first.size * 0.25];
+      if (kind === 1) links.push({ r, page: (i + 10) % PAGE_COUNT });
+      else if (kind === 3) links.push({ r, uri: "https://example.com/papeo" });
+      else links.push({ r, uri: "mailto:ola@example.com" });
+    }
+  }
+
+  const text: PdfText = { words: [], lines: [] };
+  for (let l = 0; l < lines.length; l++) {
+    const from = text.words.length;
+    for (const x of lines[l]) {
+      text.words.push({ t: x.t, r: [x.x0, x.base - x.size * 0.85, x.x1, x.base + x.size * 0.25] });
+    }
+    text.lines.push({ from, to: text.words.length, rtl: rtl[l] });
+  }
+  return { lines, rtl, text, links };
+}
+
+/** Linhas de um grupo de palavras que contém `query` (já normalizada). */
+function findInPage(p: MPage, page: number, q: string): { page: number; rects: PdfRect[] }[] {
+  const hits: { page: number; rects: PdfRect[] }[] = [];
+  for (const ln of p.text.lines) {
+    const ws = p.text.words.slice(ln.from, ln.to);
+    let joined = "";
+    const spans: { s: number; e: number }[] = [];
+    ws.forEach((w, k) => {
+      if (k) joined += " ";
+      const s = joined.length;
+      joined += norm(w.t);
+      spans.push({ s, e: joined.length });
+    });
+    for (let at = joined.indexOf(q); at >= 0; at = joined.indexOf(q, at + q.length)) {
+      const end = at + q.length;
+      const a = spans.findIndex((sp) => sp.e > at);
+      let b = a;
+      while (b + 1 < ws.length && spans[b + 1].s < end) b++;
+      if (a < 0) continue;
+      const ra = ws[a].r;
+      const rb = ws[b].r;
+      let x0 = ra[0];
+      let x1 = rb[2];
+      if (!ln.rtl) {
+        const la = Math.max(1, spans[a].e - spans[a].s);
+        const lb = Math.max(1, spans[b].e - spans[b].s);
+        x0 = ra[0] + ((ra[2] - ra[0]) * Math.max(0, at - spans[a].s)) / la;
+        x1 = rb[0] + ((rb[2] - rb[0]) * Math.min(lb, end - spans[b].s)) / lb;
+      } else {
+        x0 = Math.min(ra[0], rb[0]);
+        x1 = Math.max(ra[2], rb[2]);
+      }
+      hits.push({ page, rects: [[x0, Math.min(ra[1], rb[1]), x1, Math.max(ra[3], rb[3])]] });
+    }
+  }
+  return hits;
+}
+
+function outline(): PdfOutlineItem[] {
+  return Array.from({ length: 10 }, (_, c) => ({
+    title: `Capítulo ${c + 1}`,
+    page: c === 8 ? null : c * 30,
+    children: Array.from({ length: 3 }, (_, s) => ({
+      title: `${c + 1}.${s + 1} Seção de exemplo`,
+      page: c * 30 + s * 8 + 2,
+      children: [],
+    })),
+  }));
+}
 
 export function createPdfMock() {
-  const pages = Array.from({ length: 300 }, (_, i) => (i % 17 === 5 ? { w: 842, h: 595 } : { w: 595, h: 842 }));
+  const pages = Array.from({ length: PAGE_COUNT }, (_, i) => (i % 17 === 5 ? { w: 842, h: 595 } : { w: 595, h: 842 }));
+  const cache = new Map<number, MPage>();
+  const page = (i: unknown): MPage => {
+    if (typeof i !== "number" || !Number.isInteger(i) || i < 0 || i >= PAGE_COUNT) throw "pageOutOfRange";
+    let p = cache.get(i);
+    if (!p) {
+      p = buildPage(i, pages[i].w, pages[i].h);
+      cache.set(i, p);
+    }
+    return p;
+  };
+
   (window as { __PAPEO_PDF_MOCK?: unknown }).__PAPEO_PDF_MOCK = (i: number, w: number, h: number) => {
+    const p = page(i);
+    const words = p.lines
+      .flat()
+      .map((x) => {
+        const fill = x.link ? "#2563eb" : x.size > 100 ? "#52525b" : "#3f3f46";
+        return (
+          `<text x="${x.x0}" y="${x.base}" font-size="${x.size}" font-family="sans-serif" fill="${fill}"` +
+          `${x.link ? ' text-decoration="underline"' : ""}${x.rtl ? ' direction="rtl"' : ""}` +
+          ` textLength="${x.x1 - x.x0}" lengthAdjust="spacingAndGlyphs">${esc(x.t)}</text>`
+        );
+      })
+      .join("");
     const svg =
       `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">` +
       `<rect width="${w}" height="${h}" fill="#fff"/>` +
       `<rect x="20" y="20" width="${w - 40}" height="${h - 40}" fill="none" stroke="#3b82f6" stroke-width="3"/>` +
-      `<text x="${w / 2}" y="${h / 2}" font-size="160" font-family="sans-serif" text-anchor="middle" fill="#52525b">${i + 1}</text>` +
-      `<text x="40" y="60" font-size="20" font-family="sans-serif" fill="#a1a1aa">top-left</text></svg>`;
+      words +
+      `</svg>`;
     return "data:image/svg+xml;utf8," + encodeURIComponent(svg);
   };
-  return (cmd: string): unknown => {
-    if (cmd === "pdf_meta") {
-      const m: PdfMeta = { title: "Documento de teste.pdf", path: null, pages, lang: "pt" };
-      return m;
+
+  return (cmd: string, args: Record<string, unknown> = {}): unknown => {
+    switch (cmd) {
+      case "pdf_meta": {
+        const m: PdfMeta = { title: "Documento de teste.pdf", path: null, pages, lang: "pt" };
+        return m;
+      }
+      case "pdf_close":
+        return undefined;
+      case "pdf_text":
+        return page(args.page).text;
+      case "pdf_links":
+        return page(args.page).links;
+      case "pdf_outline":
+        return outline();
+      case "pdf_find": {
+        const query = String(args.query ?? "");
+        const from = typeof args.from === "number" ? Math.max(0, Math.floor(args.from)) : 0;
+        if ([...query].length > MAX_QUERY) throw "queryTooLong";
+        const q = norm(query.trim());
+        if (!q) return { hits: [], next: null } satisfies PdfFind;
+        const hits: PdfFind["hits"] = [];
+        const end = Math.min(PAGE_COUNT, from + BATCH);
+        for (let i = from; i < end; i++) hits.push(...findInPage(page(i), i, q));
+        return { hits, next: end >= PAGE_COUNT ? null : end } satisfies PdfFind;
+      }
+      case "pdf_open_link": {
+        const l = page(args.page).links[Number(args.index)];
+        if (!l || !l.uri) throw "badLink";
+        console.info("[mock] pdf_open_link", args.page, args.index, l.uri);
+        return undefined;
+      }
     }
-    if (cmd === "pdf_close") return undefined;
     throw new Error(`mock: comando ${cmd} não existe`);
   };
 }

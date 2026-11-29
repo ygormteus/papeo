@@ -64,7 +64,8 @@ const MAX_WAITING: usize = 12;
 /// Só o Windows tem o teto no sistema (Job Object); nos outros o app vigia.
 const WATCH_MEMORY: bool = cfg!(not(windows));
 /// Escalas aceitas (pixels por ponto), no texto exato da URL.
-const SCALES: [(&str, f32); 6] = [
+const SCALES: [(&str, f32); 7] = [
+    ("0.25", 0.25),
     ("0.5", 0.5),
     ("1", 1.0),
     ("1.5", 1.5),
@@ -74,6 +75,10 @@ const SCALES: [(&str, f32); 6] = [
 ];
 
 type CmdResult<T> = Result<T, String>;
+/// Páginas por pedido de busca (a interface pede o lote seguinte).
+const FIND_BATCH: usize = 25;
+/// Consulta mais longa aceita, em caracteres.
+const MAX_QUERY_CHARS: usize = 200;
 type Reply = (Response, Vec<u8>);
 /// Tamanhos das páginas em pontos (largura, altura).
 type Pages = Arc<Vec<(f32, f32)>>;
@@ -388,6 +393,42 @@ impl Worker {
             Ok(_) => Err((500, "protocol".into())),
             Err("closed") => Err((410, "closed".into())),
             Err(code) => Err((500, code.into())),
+        }
+    }
+}
+
+impl Worker {
+    /// Texto da página: um por página à vista, como os desenhos, então divide
+    /// a fila com eles; cheia, devolve `busy` (a janela tenta de novo). Os
+    /// outros pedidos JSON são poucos (busca em série, sumário uma vez,
+    /// links depois do texto) e não entram na conta.
+    fn json_queued<T: serde::de::DeserializeOwned>(
+        &self,
+        request: Request,
+        timeout: Duration,
+    ) -> CmdResult<T> {
+        if self.waiting.fetch_add(1, Ordering::SeqCst) >= MAX_WAITING {
+            self.waiting.fetch_sub(1, Ordering::SeqCst);
+            return Err("busy".into());
+        }
+        let result = self.json(request, timeout);
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
+        result
+    }
+
+    /// Pedido com resposta em JSON (texto, busca, sumário, links).
+    fn json<T: serde::de::DeserializeOwned>(
+        &self,
+        request: Request,
+        timeout: Duration,
+    ) -> CmdResult<T> {
+        match self.call(request, Vec::new(), timeout) {
+            Ok((Response::Json, bytes)) => {
+                serde_json::from_slice(&bytes).map_err(|_| "protocol".to_string())
+            }
+            Ok((Response::Error { code }, _)) => Err(code),
+            Ok(_) => Err("protocol".into()),
+            Err(code) => Err(code.into()),
         }
     }
 }
@@ -799,6 +840,105 @@ pub async fn pdf_meta(webview: Webview) -> CmdResult<MetaOut> {
     out.ok_or_else(|| "io:closed".to_string())
 }
 
+/// Trabalhador e páginas do documento da janela que chamou.
+fn worker_of(webview: &Webview) -> CmdResult<(Arc<Worker>, Pages)> {
+    lookup(webview.label()).ok_or_else(|| "io:closed".to_string())
+}
+
+/// Roda um pedido JSON ao trabalhador fora da thread do comando.
+async fn ask<T: serde::de::DeserializeOwned + Send + 'static>(
+    worker: Arc<Worker>,
+    request: Request,
+    timeout: Duration,
+) -> CmdResult<T> {
+    let queued = matches!(request, Request::Text { .. });
+    tauri::async_runtime::spawn_blocking(move || {
+        if queued {
+            worker.json_queued(request, timeout)
+        } else {
+            worker.json(request, timeout)
+        }
+    })
+    .await
+    .map_err(|e| format!("io:{e}"))?
+}
+
+fn check_page(pages: &Pages, page: usize) -> CmdResult<()> {
+    if page < pages.len() {
+        Ok(())
+    } else {
+        Err("pageOutOfRange".into())
+    }
+}
+
+/// Texto da página (camada de seleção, R5).
+#[tauri::command]
+pub async fn pdf_text(webview: Webview, page: usize) -> CmdResult<pdf_worker::TextOut> {
+    let (worker, pages) = worker_of(&webview)?;
+    check_page(&pages, page)?;
+    ask(worker, Request::Text { page }, RENDER_TIMEOUT).await
+}
+
+/// Um lote da busca a partir de `from` (R3); `next` diz de onde continuar.
+#[tauri::command]
+pub async fn pdf_find(
+    webview: Webview,
+    query: String,
+    from: usize,
+) -> CmdResult<pdf_worker::FindOut> {
+    if query.chars().count() > MAX_QUERY_CHARS {
+        return Err("queryTooLong".into());
+    }
+    let (worker, pages) = worker_of(&webview)?;
+    if query.trim().is_empty() || from >= pages.len() {
+        return Ok(pdf_worker::FindOut {
+            hits: Vec::new(),
+            next: None,
+        });
+    }
+    let to = from.saturating_add(FIND_BATCH).min(pages.len());
+    ask(worker, Request::Find { query, from, to }, RENDER_TIMEOUT).await
+}
+
+/// Sumário (marcadores) do documento (R4).
+#[tauri::command]
+pub async fn pdf_outline(webview: Webview) -> CmdResult<Vec<pdf_worker::OutlineOut>> {
+    let (worker, _) = worker_of(&webview)?;
+    ask(worker, Request::Outline, REQUEST_TIMEOUT).await
+}
+
+/// Links da página (R7).
+#[tauri::command]
+pub async fn pdf_links(webview: Webview, page: usize) -> CmdResult<Vec<pdf_worker::LinkOut>> {
+    let (worker, pages) = worker_of(&webview)?;
+    check_page(&pages, page)?;
+    ask(worker, Request::Links { page }, RENDER_TIMEOUT).await
+}
+
+/// Abre o link externo `index` da página (R7). O endereço é relido do
+/// trabalhador, nunca recebido da janela, e abre pelo caminho dos links das
+/// contas (prévia do Papeo ou navegador; `mailto` no programa padrão).
+#[tauri::command]
+pub async fn pdf_open_link(webview: Webview, page: usize, index: usize) -> CmdResult<()> {
+    let app = webview.app_handle().clone();
+    if locked(&app) {
+        return Err("locked".into());
+    }
+    let (worker, pages) = worker_of(&webview)?;
+    check_page(&pages, page)?;
+    let links: Vec<pdf_worker::LinkOut> =
+        ask(worker, Request::Links { page }, RENDER_TIMEOUT).await?;
+    let url = links
+        .into_iter()
+        .nth(index)
+        .and_then(|l| l.uri)
+        .and_then(|u| tauri::Url::parse(&u).ok())
+        .filter(|u| matches!(u.scheme(), "http" | "https" | "mailto"))
+        .ok_or_else(|| "badLink".to_string())?;
+    crate::webviews::open_link(&app, url);
+    Ok(())
+}
+
 /// Fecha a janela (e, com ela, o trabalhador).
 #[tauri::command]
 pub async fn pdf_close(webview: Webview) -> CmdResult<()> {
@@ -843,7 +983,8 @@ mod tests {
     fn image_path_refuses_scales_outside_the_list() {
         for file in [
             "0.png",
-            "0.25.png",
+            "0.2.png",
+            ".25.png",
             "1.0.png",
             "01.png",
             "5.png",

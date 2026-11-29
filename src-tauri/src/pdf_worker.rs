@@ -11,7 +11,8 @@
 //!
 //! O cabeçalho é um [`Request`] (app → trabalhador) ou um [`Response`]
 //! (trabalhador → app); o payload é binário e opcional (tamanho 0): os bytes
-//! do PDF em `Open` e o PNG em `Png`. Os limites ([`MAX_HEADER`] e o do
+//! do PDF em `Open`, o PNG em `Png` e o JSON das respostas grandes em
+//! `Json` (texto, busca, sumário, links), que podem passar do cabeçalho. Os limites ([`MAX_HEADER`] e o do
 //! payload, por sentido) são conferidos antes de alocar. `stdout` carrega só
 //! quadros: nada mais é impresso nele. O trabalhador não abre arquivos nem
 //! usa a rede: só recebe os bytes do app.
@@ -32,8 +33,7 @@ pub const MAX_REQUEST_PAYLOAD: usize = papeo_pdf::MAX_BYTES + (16 << 20);
 /// (120 MB, no pior caso sem compressão).
 pub const MAX_RESPONSE_PAYLOAD: usize = 160 << 20;
 
-/// Pedido do app. Novos pedidos entram aqui (texto, busca…, spec 36
-/// tarefa 3); o `op` fica no JSON.
+/// Pedido do app; o `op` fica no JSON.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum Request {
@@ -44,6 +44,86 @@ pub enum Request {
     /// Página (base 0) em PNG, `scale` pixels por ponto. Resposta:
     /// [`Response::Png`] com o PNG no payload.
     RenderPng { page: usize, scale: f32 },
+    /// Texto da página. Resposta: [`Response::Json`] com [`TextOut`].
+    Text { page: usize },
+    /// Busca nas páginas `from..to`. Resposta: [`Response::Json`] com
+    /// [`FindOut`].
+    Find {
+        query: String,
+        from: usize,
+        to: usize,
+    },
+    /// Sumário. Resposta: [`Response::Json`] com `Vec<`[`OutlineOut`]`>`.
+    Outline,
+    /// Links da página. Resposta: [`Response::Json`] com
+    /// `Vec<`[`LinkOut`]`>`.
+    Links { page: usize },
+}
+
+/// Resultados de uma busca em lote acima disto: o lote para na página e
+/// devolve `next` (a interface continua dali).
+pub const MAX_FIND_HITS: usize = 2_000;
+/// Tempo de um lote de busca: passou, o lote para na página e devolve
+/// `next` (páginas de extração lenta não estouram o prazo do pedido nem
+/// prendem os desenhos).
+pub const FIND_BUDGET: std::time::Duration = std::time::Duration::from_secs(6);
+/// Palavras da camada de texto por página: acima disso o resto da página
+/// fica sem seleção (uma página com milhões de glifos travaria a janela).
+pub const MAX_TEXT_WORDS: usize = 20_000;
+
+/// Retângulo `[x0, y0, x1, y1]` em pontos, origem no topo.
+pub type Rect = [f32; 4];
+
+/// Texto de uma página (`pdf_text`): palavras em ordem lógica e linhas
+/// como faixas de `words`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextOut {
+    pub words: Vec<WordOut>,
+    pub lines: Vec<LineOut>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WordOut {
+    pub t: String,
+    pub r: Rect,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LineOut {
+    pub from: usize,
+    pub to: usize,
+    pub rtl: bool,
+}
+
+/// Lote de busca (`pdf_find`): `next` é a próxima página a buscar.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FindOut {
+    pub hits: Vec<HitOut>,
+    pub next: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HitOut {
+    pub page: usize,
+    pub rects: Vec<Rect>,
+}
+
+/// Item do sumário (`pdf_outline`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OutlineOut {
+    pub title: String,
+    pub page: Option<usize>,
+    pub children: Vec<OutlineOut>,
+}
+
+/// Link da página (`pdf_links`): `page` (interno) ou `uri` (externo).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinkOut {
+    pub r: Rect,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53,6 +133,8 @@ pub enum Response {
         pages: Vec<(f32, f32)>,
     },
     Png,
+    /// O payload é um JSON (ver o pedido).
+    Json,
     /// Código para o app: `notPdf`, `encrypted`, `tooLarge`, `corrupt`,
     /// `notOpen`, `pageOutOfRange`, `badScale`.
     Error {
@@ -180,6 +262,97 @@ fn meta(doc: &Document) -> (Response, Vec<u8>) {
     }
 }
 
+fn json<T: Serialize>(value: &T) -> (Response, Vec<u8>) {
+    match serde_json::to_vec(value) {
+        Ok(bytes) => (Response::Json, bytes),
+        Err(_) => error("corrupt"),
+    }
+}
+
+fn text(doc: &Document, page: usize) -> (Response, Vec<u8>) {
+    match doc.text(page) {
+        Ok(text) => json(&TextOut {
+            words: text
+                .words
+                .into_iter()
+                .take(MAX_TEXT_WORDS)
+                .map(|w| WordOut {
+                    t: w.text,
+                    r: w.rect,
+                })
+                .collect(),
+            lines: text
+                .lines
+                .into_iter()
+                .filter(|l| l.words.start < MAX_TEXT_WORDS)
+                .map(|l| LineOut {
+                    from: l.words.start,
+                    to: l.words.end.min(MAX_TEXT_WORDS),
+                    rtl: l.rtl,
+                })
+                .collect(),
+        }),
+        Err(e) => error(error_code(&e)),
+    }
+}
+
+fn find(doc: &Document, query: &str, from: usize, to: usize) -> (Response, Vec<u8>) {
+    let count = doc.page_count();
+    let to = to.min(count);
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let mut hits = Vec::new();
+    let mut next = from.max(to);
+    let started = std::time::Instant::now();
+    doc.find_range(query, from..to, &stop, |page, found| {
+        hits.extend(found.into_iter().map(|h| HitOut {
+            page: h.page,
+            rects: h.rects,
+        }));
+        next = page + 1;
+        if hits.len() > MAX_FIND_HITS || started.elapsed() >= FIND_BUDGET {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    json(&FindOut {
+        hits,
+        next: (next < count).then_some(next),
+    })
+}
+
+fn outline_out(items: &[papeo_pdf::OutlineItem]) -> Vec<OutlineOut> {
+    items
+        .iter()
+        .map(|i| OutlineOut {
+            title: i.title.clone(),
+            page: i.page,
+            children: outline_out(&i.children),
+        })
+        .collect()
+}
+
+fn links(doc: &Document, page: usize) -> (Response, Vec<u8>) {
+    match doc.links(page) {
+        Ok(links) => json(
+            &links
+                .into_iter()
+                .map(|l| match l.target {
+                    papeo_pdf::LinkTarget::Page(p) => LinkOut {
+                        r: l.rect,
+                        page: Some(p),
+                        uri: None,
+                    },
+                    papeo_pdf::LinkTarget::Uri(u) => LinkOut {
+                        r: l.rect,
+                        page: None,
+                        uri: Some(u),
+                    },
+                })
+                .collect::<Vec<_>>(),
+        ),
+        Err(e) => error(error_code(&e)),
+    }
+}
+
 /// Um pedido sobre o estado do trabalhador (o documento aberto, se houver).
 pub fn handle(
     doc: &mut Option<Document>,
@@ -206,6 +379,22 @@ pub fn handle(
             },
             None => error("notOpen"),
         },
+        Request::Text { page } => match doc {
+            Some(doc) => text(doc, page),
+            None => error("notOpen"),
+        },
+        Request::Find { query, from, to } => match doc {
+            Some(doc) => find(doc, &query, from, to),
+            None => error("notOpen"),
+        },
+        Request::Outline => match doc {
+            Some(doc) => json(&outline_out(doc.outline())),
+            None => error("notOpen"),
+        },
+        Request::Links { page } => match doc {
+            Some(doc) => links(doc, page),
+            None => error("notOpen"),
+        },
     }
 }
 
@@ -230,22 +419,27 @@ pub fn run() -> i32 {
     }
 }
 
-/// PDF de uma página (200x300 pontos, com texto) para os testes e o
-/// autoteste.
+/// PDF de uma página (200x300 pontos, com texto, um item de sumário, um
+/// link externo e um interno) para os testes e o autoteste.
 #[cfg(any(test, feature = "selftest"))]
 pub fn sample_pdf() -> Vec<u8> {
     let content = "BT /F1 24 Tf 20 250 Td (Hello World) Tj ET\n";
     let objects = [
-        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 6 0 R >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 4 0 R \
-         /Resources << /Font << /F1 5 0 R >> >> >>"
+         /Resources << /Font << /F1 5 0 R >> >> /Annots [8 0 R 9 0 R] >>"
             .to_string(),
         format!(
             "<< /Length {} >>\nstream\n{content}endstream",
             content.len()
         ),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        "<< /Type /Outlines /First 7 0 R /Last 7 0 R /Count 1 >>".to_string(),
+        "<< /Title (Inicio) /Parent 6 0 R /Dest [3 0 R /Fit] >>".to_string(),
+        "<< /Type /Annot /Subtype /Link /Rect [20 240 150 270]          /A << /S /URI /URI (https://example.com/) >> >>"
+            .to_string(),
+        "<< /Type /Annot /Subtype /Link /Rect [20 20 60 40] /Dest [3 0 R /Fit] >>".to_string(),
     ];
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
@@ -414,6 +608,209 @@ mod tests {
                 Response::Error { code: code.into() }
             );
         }
+    }
+
+    /// PDF de `n` páginas 600x300 com o mesmo conteúdo.
+    fn many_pages_pdf(content: &str, n: usize) -> Vec<u8> {
+        let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 5 + i)).collect();
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            format!("<< /Type /Pages /Kids [{}] /Count {n} >>", kids.join(" ")),
+            format!(
+                "<< /Length {} >>
+stream
+{content}endstream",
+                content.len()
+            ),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        ];
+        for _ in 0..n {
+            objects.push(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 300] /Contents 3 0 R                  /Resources << /Font << /F1 4 0 R >> >> >>"
+                    .to_string(),
+            );
+        }
+        let mut out = b"%PDF-1.7
+"
+        .to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(
+                format!(
+                    "{} 0 obj
+{body}
+endobj
+",
+                    i + 1
+                )
+                .as_bytes(),
+            );
+        }
+        let xref = out.len();
+        out.extend_from_slice(
+            format!(
+                "xref
+0 {}
+0000000000 65535 f 
+",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        for off in offsets {
+            out.extend_from_slice(
+                format!(
+                    "{off:010} 00000 n 
+"
+                )
+                .as_bytes(),
+            );
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer
+<< /Size {} /Root 1 0 R >>
+startxref
+{xref}
+%%EOF
+",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    fn json_of<T: DeserializeOwned>(doc: &mut Option<Document>, req: Request) -> T {
+        let (resp, bytes) = handle(doc, req, vec![]);
+        assert_eq!(resp, Response::Json);
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[test]
+    fn handle_text_find_outline_links() {
+        let mut doc = None;
+        handle(&mut doc, Request::Open, sample_pdf());
+        let text: TextOut = json_of(&mut doc, Request::Text { page: 0 });
+        let words: Vec<&str> = text.words.iter().map(|w| w.t.as_str()).collect();
+        assert_eq!(words, ["Hello", "World"]);
+        assert_eq!(
+            text.lines,
+            [LineOut {
+                from: 0,
+                to: 2,
+                rtl: false
+            }]
+        );
+        // Origem no topo: a linha de base em y=250 fica perto de 50.
+        assert!(text.words[0].r[1] < 60.0 && text.words[0].r[3] > 40.0);
+
+        let found: FindOut = json_of(
+            &mut doc,
+            Request::Find {
+                query: "WORLD".into(),
+                from: 0,
+                to: 25,
+            },
+        );
+        assert_eq!(found.next, None);
+        assert_eq!(found.hits.len(), 1);
+        assert_eq!(found.hits[0].page, 0);
+        assert_eq!(found.hits[0].rects.len(), 1);
+        let past: FindOut = json_of(
+            &mut doc,
+            Request::Find {
+                query: "hello".into(),
+                from: 5,
+                to: 30,
+            },
+        );
+        assert_eq!(
+            past,
+            FindOut {
+                hits: vec![],
+                next: None
+            }
+        );
+
+        let outline: Vec<OutlineOut> = json_of(&mut doc, Request::Outline);
+        assert_eq!(
+            outline,
+            [OutlineOut {
+                title: "Inicio".into(),
+                page: Some(0),
+                children: vec![]
+            }]
+        );
+
+        let links: Vec<LinkOut> = json_of(&mut doc, Request::Links { page: 0 });
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0].uri.as_deref(), Some("https://example.com/"));
+        assert_eq!(links[0].page, None);
+        assert_eq!(links[1].page, Some(0));
+        // Retângulo com origem no topo: y de 300-270 a 300-240.
+        assert_eq!(links[0].r, [20.0, 30.0, 150.0, 60.0]);
+
+        assert_eq!(
+            handle(&mut doc, Request::Text { page: 3 }, vec![]).0,
+            Response::Error {
+                code: "pageOutOfRange".into()
+            }
+        );
+    }
+
+    #[test]
+    fn find_stops_the_batch_after_too_many_hits() {
+        let line = "x ".repeat(120);
+        let mut content = String::new();
+        for n in 0..30 {
+            content.push_str(&format!(
+                "BT /F1 4 Tf 5 {} Td ({line}) Tj ET
+",
+                290 - n * 9
+            ));
+        }
+        let mut doc = None;
+        let pdf = many_pages_pdf(&content, 3);
+        assert!(matches!(
+            handle(&mut doc, Request::Open, pdf).0,
+            Response::Meta { .. }
+        ));
+        let found: FindOut = json_of(
+            &mut doc,
+            Request::Find {
+                query: "x".into(),
+                from: 0,
+                to: 3,
+            },
+        );
+        // 3 600 por página: para na primeira e continua na segunda.
+        assert!(found.hits.len() > MAX_FIND_HITS);
+        assert!(found.hits.iter().all(|h| h.page == 0));
+        assert_eq!(found.next, Some(1));
+    }
+
+    #[test]
+    fn text_layer_is_capped_per_page() {
+        let line = "x ".repeat(150);
+        let mut content = String::new();
+        for n in 0..140 {
+            content.push_str(&format!(
+                "BT /F1 1.5 Tf 5 {:.1} Td ({line}) Tj ET
+",
+                295.0 - f64::from(n) * 2.0
+            ));
+        }
+        let mut doc = None;
+        handle(&mut doc, Request::Open, many_pages_pdf(&content, 1));
+        let text: TextOut = json_of(&mut doc, Request::Text { page: 0 });
+        assert_eq!(text.words.len(), MAX_TEXT_WORDS);
+        assert!(!text.lines.is_empty());
+        assert!(text
+            .lines
+            .iter()
+            .all(|l| l.from < l.to && l.to <= MAX_TEXT_WORDS));
     }
 
     #[test]

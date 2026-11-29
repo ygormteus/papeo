@@ -9,6 +9,11 @@
     "core:event:default",
     "core:window:allow-start-dragging",
     "allow-pdf-meta",
-    "allow-pdf-close"
+    "allow-pdf-close",
+    "allow-pdf-text",
+    "allow-pdf-find",
+    "allow-pdf-outline",
+    "allow-pdf-links",
+    "allow-pdf-open-link"
   ]
 }

@@ -2,14 +2,28 @@
   import { onMount, tick } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-  import { Minus, Plus, RotateCw, MoveHorizontal, Maximize } from "@lucide/svelte";
-  import { PDF_WORKER_FAILED, isMac, isWindows, pdfApi, type PdfMeta } from "./api";
+  import { Minus, Plus, RotateCw, MoveHorizontal, Maximize, PanelLeft, Search } from "@lucide/svelte";
+  import {
+    PDF_WORKER_FAILED,
+    isMac,
+    isWindows,
+    pdfApi,
+    type PdfLink,
+    type PdfMeta,
+    type PdfOutlineItem,
+    type PdfRect,
+  } from "./api";
   import { setLang, t } from "./i18n.svelte";
   import Page from "./pdf/Page.svelte";
-  import { PAD, buildLayout, clampZoom, pageAt, pageBox, scaleBand } from "./pdf/layout";
+  import SearchBar from "./pdf/SearchBar.svelte";
+  import Sidebar from "./pdf/Sidebar.svelte";
+  import { createPageData } from "./pdf/data";
+  import { PAD, boxPoint, buildLayout, clampZoom, pageAt, pageBox, scaleBand } from "./pdf/layout";
+  import { PdfSearch, type PdfHit } from "./pdf/search.svelte";
 
-  // Janela de um PDF (spec 36, tarefa 2): rolagem contínua virtual. Só as
-  // páginas a ±1 tela da área visível existem no DOM (e têm imagem).
+  // Janela de um PDF (spec 36, tarefas 2 e 3): rolagem contínua virtual. Só as
+  // páginas a ±1 tela da área visível existem no DOM (e têm imagem, texto
+  // selecionável, links e realces da busca), mais o painel lateral e a busca.
 
   let meta = $state<PdfMeta>({ title: "", path: null, pages: [], lang: "pt" });
   let zoom = $state(1);
@@ -23,6 +37,9 @@
   let editing = false;
   let theme = $state("light");
   let scroller: HTMLDivElement | undefined = $state();
+  let inner: HTMLDivElement | undefined = $state();
+  let side = $state(false);
+  let outline = $state.raw<PdfOutlineItem[]>([]);
 
   const label = (() => {
     try {
@@ -46,6 +63,44 @@
   });
   const current = $derived(meta.pages.length ? pageAt(layout.tops, scrollTop + viewH / 2) : 0);
 
+  const pageData = createPageData();
+  const search = new PdfSearch(() => current, reveal);
+  const NO_MARKS: { r: PdfRect; cur: boolean }[] = [];
+
+  /** Realces da busca na página `i` (o resultado atual marcado). */
+  function marksFor(i: number) {
+    const ids = search.byPage.get(i);
+    if (!ids) return NO_MARKS;
+    const out: { r: PdfRect; cur: boolean }[] = [];
+    for (const id of ids) for (const r of search.hits[id].rects) out.push({ r, cur: id === search.index });
+    return out;
+  }
+
+  /** Rola até centralizar o 1º retângulo do resultado. */
+  function reveal(hit: PdfHit) {
+    const el = scroller;
+    const p = meta.pages[hit.page];
+    const r = hit.rects[0];
+    if (!el || !p || !r) return;
+    const c = boxPoint(p, zoom, rot, (r[0] + r[2]) / 2, (r[1] + r[3]) / 2);
+    const b = pageBox(p, zoom, rot);
+    el.scrollTop = Math.max(0, layout.tops[hit.page] + c.y - el.clientHeight / 2);
+    el.scrollLeft = Math.max(0, (innerW - b.w) / 2 + c.x - el.clientWidth / 2);
+    scrollTop = el.scrollTop;
+  }
+
+  function openLink(page: number, l: PdfLink, n: number) {
+    if (l.page !== undefined && l.page !== null) goTo(l.page + 1);
+    else if (l.uri) pdfApi.openLink(page, n).catch(() => {});
+    // O foco não fica no botão do link (as teclas de rolagem voltam a valer).
+    scroller?.focus();
+  }
+
+  function closeSearch() {
+    search.close();
+    scroller?.focus();
+  }
+
   $effect(() => {
     document.documentElement.dataset.theme = theme;
   });
@@ -62,6 +117,13 @@
     const p = meta.pages[i];
     if (m) return m(i, p.w, p.h);
     return `${base}/${label}/${i}/${scaleBand(zoom, dpr, p)}.png`;
+  }
+  /** Miniatura: mesma URL, na escala 0.25. */
+  function thumbUrl(i: number): string {
+    const m = mock();
+    const p = meta.pages[i];
+    if (m) return m(i, p.w, p.h);
+    return `${base}/${label}/${i}/0.25.png`;
   }
 
   // ---- zoom e navegação ----
@@ -152,7 +214,24 @@
       setZoom(1);
       return;
     }
+    if (mod && key.toLowerCase() === "f") {
+      e.preventDefault();
+      search.show();
+      return;
+    }
+    if (key === "Escape" && search.open) {
+      e.preventDefault();
+      closeSearch();
+      return;
+    }
     const target = e.target instanceof Element ? e.target : null;
+    // Ctrl/⌘+A seleciona só o texto das páginas (nos campos, o nativo).
+    if (mod && key.toLowerCase() === "a" && !target?.closest("input, textarea") && inner) {
+      e.preventDefault();
+      getSelection()?.selectAllChildren(inner);
+      return;
+    }
+    // Rolagem pelo teclado: nunca com Ctrl/⌘/Alt (Ctrl+C e afins ficam nativos).
     if (target?.closest("input, button, select, textarea") || !scroller || mod || e.altKey) return;
     const el = scroller;
     const page = el.clientHeight * 0.9;
@@ -232,6 +311,11 @@
         if (m.pages.length) fitWidthInitial();
       })
       .catch(() => (failure = "crashed"));
+    // Sumário: pedido uma vez; a aba só existe se o PDF tiver marcadores.
+    pdfApi
+      .outline()
+      .then((o) => (outline = o))
+      .catch(() => {});
     el.focus();
     return () => {
       dark.removeEventListener("change", onScheme);
@@ -247,8 +331,27 @@
 
 <div class="pdf">
   <div class="bar" role="toolbar" aria-label={t("Ferramentas do leitor de PDF")}>
+    <button
+      aria-label={t("Painel lateral")}
+      title={t("Painel lateral")}
+      aria-pressed={side}
+      class:on={side}
+      onclick={() => (side = !side)}
+    >
+      <PanelLeft size={16} />
+    </button>
     <span class="name" title={meta.path ?? meta.title}>{meta.title}</span>
     <span class="grow"></span>
+    <button
+      aria-label={t("Buscar no documento")}
+      title={t("Buscar no documento")}
+      aria-pressed={search.open}
+      class:on={search.open}
+      onclick={() => (search.open ? closeSearch() : search.show())}
+    >
+      <Search size={16} />
+    </button>
+    <span class="sep"></span>
     <input
       class="pg"
       type="number"
@@ -281,6 +384,13 @@
     <div class="warn" role="alert">{failureText}</div>
   {/if}
 
+  <div class="body">
+  {#if side}
+    <Sidebar pages={meta.pages} {current} {outline} {thumbUrl} ongo={(i) => {
+      goTo(i + 1);
+      scroller?.focus();
+    }} />
+  {/if}
   <div
     class="scroller"
     bind:this={scroller}
@@ -289,7 +399,7 @@
     aria-label={t("Documento PDF")}
     onscroll={(e) => (scrollTop = e.currentTarget.scrollTop)}
   >
-    <div class="inner" style:width="{innerW}px" style:height="{layout.total}px">
+    <div class="inner" bind:this={inner} style:width="{innerW}px" style:height="{layout.total}px">
       {#each visible as i (i)}
         {@const p = meta.pages[i]}
         {@const b = pageBox(p, zoom, rot)}
@@ -302,10 +412,19 @@
             ih={p.h * zoom}
             {rot}
             label={t("Página {n}", { n: i + 1 })}
+            index={i}
+            {zoom}
+            load={pageData}
+            marks={marksFor(i)}
+            onlink={openLink}
           />
         </div>
       {/each}
     </div>
+  </div>
+  {#if search.open}
+    <SearchBar {search} onclose={closeSearch} />
+  {/if}
   </div>
 </div>
 
@@ -384,6 +503,10 @@
   button:hover {
     background: var(--bg-hover);
   }
+  button.on {
+    background: var(--bg-hover);
+    color: var(--accent);
+  }
   .warn {
     padding: 8px 14px;
     background: var(--warn-bg);
@@ -391,8 +514,15 @@
     border-bottom: 1px solid var(--warn-border);
     flex-shrink: 0;
   }
+  .body {
+    position: relative;
+    display: flex;
+    flex: 1;
+    min-height: 0;
+  }
   .scroller {
     flex: 1;
+    min-width: 0;
     min-height: 0;
     overflow: auto;
     outline: none;

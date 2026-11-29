@@ -55,6 +55,46 @@ export function buildLayout(pages: PageSize[], zoom: number, rot: number): Layou
   return { tops, total: y - GAP + PAD, maxW };
 }
 
+/** Ponto (x, y) em pontos da página → posição dentro da caixa da página na
+ *  tela (já com zoom e giro de `rot` graus no sentido horário, em torno do centro). */
+export function boxPoint(p: PageSize, zoom: number, rot: number, x: number, y: number): { x: number; y: number } {
+  const b = pageBox(p, zoom, rot);
+  const dx = x * zoom - (p.w * zoom) / 2;
+  const dy = y * zoom - (p.h * zoom) / 2;
+  const a = (rot * Math.PI) / 180;
+  const c = Math.round(Math.cos(a));
+  const s = Math.round(Math.sin(a));
+  return { x: b.w / 2 + dx * c - dy * s, y: b.h / 2 + dx * s + dy * c };
+}
+
+// ---- miniaturas ----
+
+export const THUMB_W = 120;
+export const THUMB_MAX_H = 200;
+/** Espaço abaixo da imagem (número da página) e entre itens. */
+const THUMB_LABEL = 22;
+const THUMB_GAP = 10;
+const THUMB_PAD = 10;
+
+/** Tamanho da miniatura: cabe em THUMB_W × THUMB_MAX_H, mantendo a proporção. */
+export function thumbSize(p: PageSize): { w: number; h: number } {
+  const s = Math.min(THUMB_W / Math.max(1, p.w), THUMB_MAX_H / Math.max(1, p.h));
+  return { w: Math.max(1, Math.round(p.w * s)), h: Math.max(1, Math.round(p.h * s)) };
+}
+
+/** Topo e altura de cada item da lista de miniaturas (imagem + número). */
+export function thumbLayout(pages: PageSize[]): { tops: number[]; heights: number[]; total: number } {
+  const tops = new Array<number>(pages.length);
+  const heights = new Array<number>(pages.length);
+  let y = THUMB_PAD;
+  for (let i = 0; i < pages.length; i++) {
+    heights[i] = thumbSize(pages[i]).h + THUMB_LABEL;
+    tops[i] = y;
+    y += heights[i] + THUMB_GAP;
+  }
+  return { tops, heights, total: y - THUMB_GAP + THUMB_PAD };
+}
+
 /** Índice da última página cujo topo é <= y (busca binária). */
 export function pageAt(tops: number[], y: number): number {
   let lo = 0;

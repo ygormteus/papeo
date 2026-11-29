@@ -230,11 +230,24 @@ impl Document {
         &self,
         query: &str,
         cancel: &AtomicBool,
+        on_page: impl FnMut(usize, Vec<Hit>),
+    ) -> bool {
+        self.find_range(query, 0..self.page_count(), cancel, on_page)
+    }
+
+    /// Como [`find_all`](Self::find_all), só nas páginas de `pages` (cortada
+    /// ao fim do documento): a busca em lotes de quem não pode esperar o
+    /// documento inteiro (o trabalhador do app, um pedido por vez).
+    pub fn find_range(
+        &self,
+        query: &str,
+        pages: std::ops::Range<usize>,
+        cancel: &AtomicBool,
         mut on_page: impl FnMut(usize, Vec<Hit>),
     ) -> bool {
-        let count = self.page_count();
+        let count = pages.end.min(self.page_count());
         let query = Query::new(query);
-        let mut start = 0;
+        let mut start = pages.start;
         while start < count {
             let end = (start + SEARCH_BATCH).min(count);
             // Sem consulta (ou sem conseguir reabrir) não há o que ler.

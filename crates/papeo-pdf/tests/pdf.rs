@@ -497,3 +497,21 @@ fn only_http_https_and_mailto_links_survive() {
         ]
     );
 }
+
+#[test]
+fn find_range_searches_only_the_given_pages() {
+    let d = open();
+    let run = |range: std::ops::Range<usize>| {
+        let mut seen = Vec::new();
+        let done = d.find_range("hello", range, &AtomicBool::new(false), |p, h| {
+            seen.push((p, h.len()))
+        });
+        assert!(done);
+        seen
+    };
+    assert_eq!(run(0..1), [(0, 2)]);
+    assert_eq!(run(1..3), [(1, 0), (2, 0)]);
+    // Faixa além do fim é cortada; faixa vazia não chama nada.
+    assert_eq!(run(2..99), [(2, 0)]);
+    assert_eq!(run(3..3), []);
+}
