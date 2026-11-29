@@ -446,6 +446,7 @@ pub fn apply_layout(app: &AppHandle) {
         }
     }
     crate::detach::sync_lock(app);
+    crate::sheets::sync_lock(app);
 }
 
 /// Mostra um serviço (criando a webview se estiver hibernado) ou o Início.

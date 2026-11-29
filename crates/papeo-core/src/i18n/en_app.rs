@@ -4,6 +4,17 @@
 pub(super) fn get(pt: &str) -> Option<&'static str> {
     Some(match pt {
             "Anexo" => "Attachment",
+            "Pasta1" => "Book1",
+            "Atualização instalada. Salve as planilhas e reinicie o Papeo para concluir." => "Update installed. Save the spreadsheets and restart Papeo to finish.",
+            "Salve ou feche as planilhas abertas antes de atualizar." => "Save or close the open spreadsheets before updating.",
+            "Planilha1" => "Sheet1",
+            "Planilha do Excel" => "Excel workbook",
+            "Tabela dinâmica nesta aba: a origem e o lugar dela não são ajustados." => "A pivot table on this sheet: its source and location aren't adjusted.",
+            "Recursos do Excel 2010 em diante (minigráficos, segmentações, formatação condicional e validação novas) não são ajustados." => "Excel 2010+ features (sparklines, slicers, newer conditional formatting and validation) aren't adjusted.",
+            "Comentários encadeados não acompanham as células." => "Threaded comments don't move with the cells.",
+            "Vínculos com outras pastas de trabalho não são ajustados." => "Links to other workbooks aren't adjusted.",
+            "{n} fórmulas que o Papeo não entende ficam como estão." => "{n} formulas Papeo can't read stay as they are.",
+            "Ordenação, quebras de página, intervalos protegidos, erros ignorados ou filtros por coluna não são ajustados." => "Sorting, page breaks, protected ranges, ignored errors or column filters aren't adjusted.",
             "Não foi possível abrir o anexo." => "Couldn't open the attachment.",
             "Não foi possível salvar: {erro}" => "Couldn't save: {erro}",
             "O Papeo está bloqueado." => "Papeo is locked.",

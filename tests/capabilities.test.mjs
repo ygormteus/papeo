@@ -8,15 +8,20 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const read = (p) => readFileSync(join(root, p), "utf8");
 
 // `api.nome` → comando, a partir de src/lib/api.ts.
-const api = read("src/lib/api.ts");
-const commandOf = new Map();
-// Cada entrada vai do seu nome até o próximo; o comando é o primeiro invoke.
-const entries = api.split(/\n {2}(?=\w+: )/);
-for (const entry of entries) {
-  const name = entry.match(/^(\w+): /)?.[1];
-  const cmd = entry.match(/invoke<[\s\S]*?>\(\s*"([a-z_:|]+)"/)?.[1];
-  if (name && cmd && !commandOf.has(name)) commandOf.set(name, cmd);
-}
+// `sheetApi` (planilhas) tem nomes próprios (`meta`, `save`…): entra como `sheet.nome`.
+const [api, sheetPart = ""] = read("src/lib/api.ts").split("export const sheetApi");
+const commandsOf = (text) => {
+  const map = new Map();
+  // Cada entrada vai do seu nome até o próximo; o comando é o primeiro invoke.
+  for (const entry of text.split(/\n {2}(?=\w+: )/)) {
+    const name = entry.match(/^(\w+): /)?.[1];
+    const cmd = entry.match(/invoke<[\s\S]*?>\(\s*"([a-z_:|]+)"/)?.[1];
+    if (name && cmd && !map.has(name)) map.set(name, cmd);
+  }
+  return map;
+};
+const commandOf = commandsOf(api);
+for (const [name, cmd] of commandsOf(sheetPart)) commandOf.set(`sheet.${name}`, cmd);
 
 const files = (dir) =>
   readdirSync(join(root, dir)).flatMap((f) => {
@@ -26,7 +31,11 @@ const files = (dir) =>
   });
 const used = (paths) => {
   const names = new Set();
-  for (const p of paths) for (const m of read(p).matchAll(/\b(?:api|syncApi)\.(\w+)\b/g)) names.add(m[1]);
+  for (const p of paths) {
+    const text = read(p);
+    for (const m of text.matchAll(/\b(?:api|syncApi)\.(\w+)\b/g)) names.add(m[1]);
+    for (const m of text.matchAll(/\bsheetApi\.(\w+)\b/g)) names.add(`sheet.${m[1]}`);
+  }
   return names;
 };
 const allowed = (cap) => new Set(JSON.parse(read(`src-tauri/capabilities/${cap}.json`)).permissions);
@@ -36,6 +45,7 @@ const own = {
   popover: ["src/lib/Popover.svelte"],
   preview: ["src/lib/PreviewBar.svelte"],
   attachment: ["src/lib/AttachmentBar.svelte"],
+  sheets: ["src/lib/Sheet.svelte", ...files("src/lib/sheet")],
 };
 const skip = new Set(["src/lib/api.ts", "src/lib/devMock.ts", ...Object.values(own).flat()]);
 const views = {
@@ -43,6 +53,7 @@ const views = {
   popover: [...own.popover, "src/lib/RecentChats.svelte"],
   preview: own.preview,
   attachment: own.attachment,
+  sheets: own.sheets,
 };
 
 const failures = [];

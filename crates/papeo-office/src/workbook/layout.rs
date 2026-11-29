@@ -261,7 +261,7 @@ impl Workbook {
             Axis::Rows => MAX_ROW,
             Axis::Cols => MAX_COL,
         };
-        if at == 0 || n == 0 || at > max || (delete && at - 1 + n > max) || n > max {
+        if at == 0 || n == 0 || n > max || at > max || (delete && at - 1 + n > max) {
             return Err(Error::OutOfRange);
         }
         let name = s.name.clone();
@@ -1018,5 +1018,30 @@ impl Workbook {
             self.ops.push(Step::Merges(part, m));
         }
         Ok(())
+    }
+}
+
+impl Workbook {
+    /// Texto da fórmula da célula na forma do arquivo; numa filha de
+    /// compartilhada, o da mestre deslocado (para o editor).
+    pub fn formula_text(&self, sheet: usize, row: u32, col: u32) -> Option<String> {
+        let grid = &self.sheets.get(sheet)?.grid;
+        let cell = grid.cell(row, col)?;
+        if cell.kind() != Kind::Formula {
+            return None;
+        }
+        let f = grid.formulas.get(cell.payload as usize)?;
+        match f.kind() {
+            FormulaKind::Shared { si, master: false } => {
+                let groups = shared_groups(grid);
+                let g = groups.get(&si)?;
+                let ast = parse(grid.formula_text.get(g.text), Locale::En).ok()?;
+                Some(to_file(&ast.offset(
+                    i64::from(row) - i64::from(g.master.0),
+                    i64::from(col) - i64::from(g.master.1),
+                )))
+            }
+            _ => Some(grid.formula_text.get(f.text).to_string()),
+        }
     }
 }

@@ -3,6 +3,7 @@
   import { locale, t } from "./i18n.svelte";
   import {
     X,
+    FileSpreadsheet,
     LayoutList,
     LogIn,
     Mail,
@@ -24,6 +25,7 @@
   import UsageList from "./UsageList.svelte";
   import HomeCustomize from "./HomeCustomize.svelte";
   import { shownCards } from "./homeCards";
+  import { sheetError } from "./sheet/errors";
   import Switch from "./Switch.svelte";
   import Modal from "./Modal.svelte";
   import {
@@ -33,6 +35,7 @@
     formatBytes,
     isEmail,
     isMuted,
+    sheetApi,
     type ServiceView,
     type Snapshot,
     type TaskFields,
@@ -251,6 +254,12 @@
   const cards = $derived(shownCards(snap.settings.homeOrder, snap.settings.homeHidden));
   let customizing = $state(false);
 
+  /** Erros das planilhas chegam como código: traduz para a mensagem. */
+  const sheetCall = (action: Promise<void>) =>
+    action.catch((e) => {
+      throw sheetError(e);
+    });
+
   onMount(watchMemory);
 </script>
 
@@ -260,7 +269,11 @@
       <h1>{greeting}!</h1>
       <p class="sub">{t("Seus mensageiros num só lugar, sem pesar no computador.")}</p>
     </div>
-    <button class="btn btn-primary" onclick={onadd}><Plus size={16} /> {t("Adicionar serviço")}</button>
+    <div class="head-btns">
+      <button class="btn" onclick={() => run(sheetCall(sheetApi.newSheet()))}><FileSpreadsheet size={16} /> {t("Nova planilha")}</button>
+      <button class="btn" onclick={() => run(sheetCall(sheetApi.openSheet()))}><FolderOpen size={16} /> {t("Abrir planilha…")}</button>
+      <button class="btn btn-primary" onclick={onadd}><Plus size={16} /> {t("Adicionar serviço")}</button>
+    </div>
   </div>
 
   {#if alerts.length}
@@ -754,6 +767,13 @@
   .head-actions {
     display: flex;
     gap: 6px;
+  }
+
+  .head-btns {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
   }
 
   h2 {

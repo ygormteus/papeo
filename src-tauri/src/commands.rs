@@ -877,6 +877,9 @@ pub async fn set_preferences(
         for window in crate::detach::windows(&app) {
             let _ = window.set_content_protected(v);
         }
+        for window in crate::sheets::windows(&app) {
+            let _ = window.set_content_protected(v);
+        }
     }
     if prefs.open_links == Some(papeo_core::LinkTarget::Browser) {
         crate::preview::close(&app);
@@ -1420,6 +1423,9 @@ pub async fn set_appearance(
         }
     }
     for window in crate::detach::windows(&app) {
+        let _ = window.set_theme(crate::window_theme(appearance));
+    }
+    for window in crate::sheets::windows(&app) {
         let _ = window.set_theme(crate::window_theme(appearance));
     }
     Ok(publish(&app))

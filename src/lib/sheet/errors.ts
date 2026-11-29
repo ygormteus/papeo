@@ -1,0 +1,46 @@
+// Códigos de erro do backend de planilhas → mensagem no idioma (spec 35, R22, R24).
+import { t } from "../i18n.svelte";
+
+/** `blocked.table`, `badFormula:5`, `io:texto`… → frase para a pessoa. */
+export function sheetError(err: unknown): string {
+  const raw = typeof err === "string" ? err : err instanceof Error ? err.message : "";
+  const cut = raw.indexOf(":");
+  const code = cut < 0 ? raw : raw.slice(0, cut);
+  const arg = cut < 0 ? "" : raw.slice(cut + 1);
+  switch (code) {
+    case "blocked.array":
+      return t("Esta alteração atingiria parte de uma fórmula de matriz. Mude a matriz inteira.");
+    case "blocked.table":
+      return t("Esta alteração atingiria uma tabela do arquivo, e o Papeo não sabe ajustá-la.");
+    case "blocked.edge":
+      return t("Não há mais espaço: a alteração passaria do limite de linhas ou colunas da planilha.");
+    case "blocked.merge":
+      return t("Há células mescladas no caminho. Desfaça a mescla ou escolha outra área.");
+    case "blocked.lastSheet":
+      return t("A pasta precisa ter pelo menos uma aba.");
+    case "badName":
+      return t("Nome de aba inválido. Use até 31 caracteres, sem barra invertida nem : / ? * [ ].");
+    case "nameTaken":
+      return t("Já existe uma aba com esse nome.");
+    case "badFormula":
+      return arg ? t("Fórmula inválida (posição {pos}).", { pos: arg }) : t("Fórmula inválida.");
+    case "tooLong":
+      return t("O texto é longo demais para uma célula.");
+    case "outOfRange":
+      return t("Fora dos limites da planilha.");
+    case "tooLarge":
+      return t("A área é grande demais para esta operação.");
+    case "corrupt":
+      return t("O arquivo está corrompido ou não pôde ser lido.");
+    case "encrypted":
+      return t("O arquivo é protegido por senha, e o Papeo ainda não abre arquivos assim.");
+    case "notXlsx":
+      return t("Este arquivo não é uma planilha .xlsx.");
+    case "locked":
+      return t("O Papeo está bloqueado. Desbloqueie para continuar.");
+    case "io":
+      return arg ? t("Erro ao acessar o arquivo: {erro}", { erro: arg }) : t("Erro ao acessar o arquivo.");
+    default:
+      return t("Não foi possível concluir a operação.");
+  }
+}

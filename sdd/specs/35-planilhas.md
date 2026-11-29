@@ -232,16 +232,64 @@ gravado e recalculou certo.
   conversão é uma tabela de 128 caracteres no próprio crate.
 - **Dados persistidos:** nenhum na primeira versão (nada em
   `services.json` nem em `settings`). Planilhas recentes ficam para depois.
-- **Comandos e permissões:** `sheet_new`, `sheet_open`,
-  `sheet_open_attachment`, `sheet_view`, `sheet_input`, `sheet_format`,
-  `sheet_structure` (linhas, colunas, abas), `sheet_undo`, `sheet_redo`,
-  `sheet_clipboard`, `sheet_save`, `sheet_close`, em `COMMANDS`
-  (`build.rs`), numa capability nova `sheets` só para as janelas
-  `sheet-*`, com `api.ts` e `devMock.ts`. Nunca na capability `services`
-  (sites remotos).
-- **Concorrência:** abrir e salvar em `spawn_blocking`, com progresso por
-  evento. Criar a janela sem segurar o lock dos documentos nem o
-  `AppState::lock()`. Um documento por vez sob o seu próprio `Mutex`.
+- **Comandos e permissões:** a janela principal (capability `default`)
+  ganha `sheet_new` e `sheet_open` (diálogo ou caminho). As janelas
+  `sheet-*` (capability nova `sheets`, só com os comandos `sheet_*` e
+  `core:event:default`) usam `sheet_meta`, `sheet_view`, `sheet_input`,
+  `sheet_set`, `sheet_clear`, `sheet_format`, `sheet_warnings`,
+  `sheet_structure`, `sheet_col_width`, `sheet_row_height`,
+  `sheet_freeze`, `sheet_merge`, `sheet_unmerge`, `sheet_add_tab`,
+  `sheet_rename_tab`, `sheet_move_tab`, `sheet_delete_tab`, `sheet_undo`,
+  `sheet_redo`, `sheet_copy`, `sheet_paste`, `sheet_save`,
+  `sheet_save_as`, `sheet_close` e `sheet_cancel_close`. Linhas, colunas
+  e abas contam a partir de 0 na interface; a conversão para a contagem
+  do Excel (a partir de 1) fica só em `sheets.rs`. O documento é sempre o da janela que
+  chama (rótulo da webview); nenhum comando recebe caminho vindo dela.
+  Erros voltam como código (`blocked.table`, `badFormula:5`, `locked`…)
+  que a interface traduz. Contrato em `src/lib/api.ts` (`sheetApi`).
+  Nunca na capability `services` (sites remotos).
+- **Documento aberto (etapa 5):** o `Workbook` usa `Rc` e não passa entre
+  threads; cada documento tem a própria thread (pilha de 8 MB) que o
+  possui e executa as tarefas dos comandos em ordem, por canal. O registro
+  `rótulo → canal` fica num `Mutex` próprio, nunca junto do
+  `AppState::lock()`. A thread termina quando a janela é destruída (R20).
+  Abrir lê e valida o arquivo na thread nova antes de criar a janela; erro
+  volta ao chamador e nada abre (R22). Enquanto abre, a janela principal
+  mostra o andamento (indeterminado; R16).
+- **Desfazer (R6):** histórico de ações da sessão com cursor. Digitar,
+  limpar e colar valores guardam o conteúdo anterior das células e
+  desfazem na hora; as demais ações (formatos, estrutura, abas, colar com
+  formatos) desfazem reabrindo a última versão gravada e refazendo as
+  ações até o ponto pedido. Uma base nova é montada na memória a cada 200
+  ações; acima de 1000 ações, as mais antigas saem. "Modificado" é o
+  cursor diferente do ponto da última gravação.
+- **Área de transferência (R7):** a interface usa os eventos
+  `copy`/`paste` do navegador (sem ler a área de transferência por
+  conta própria). Copiar devolve o texto mostrado separado por tabulação
+  (com aspas como o Excel quando há tabulação ou quebra) e um tipo
+  próprio com fórmulas na forma do arquivo, valores e formatos; colar do
+  Papeo desloca as referências relativas; colar texto interpreta cada
+  campo como se fosse digitado. Limitação: lógicos e erros escritos como
+  valor (não fórmula) colam como o texto mostrado.
+- **Salvar (R8):** grava num temporário ao lado e renomeia por cima; planilha
+  nova pede o local (diálogo nativo, pasta de downloads). Só `.xlsx`
+  nesta etapa.
+- **Fechar e sair (R15):** fechar a janela com mudanças cancela o
+  fechamento e pede à interface o diálogo Salvar/Descartar/Cancelar
+  (evento `sheet-ask-close`). Sair pela bandeja, fechar a janela
+  principal sem "manter na bandeja" ou ⌘Q fecha as planilhas sem mudanças
+  e pergunta nas demais, uma por vez; o app sai quando a última fecha.
+  Cancelar (ou salvar cancelado) interrompe a saída
+  (`sheet_cancel_close`). Fechar sempre passa pela interface, que conclui
+  a edição aberta na célula antes de decidir. Com o app bloqueado, sair
+  com planilhas modificadas só mostra a tela de desbloqueio. Instalar
+  atualização é recusado enquanto houver planilha modificada.
+- **Bloqueio (R23):** bloquear esconde as janelas de planilha (como as
+  contas separadas) e as mostra de novo ao desbloquear; abrir e criar são
+  recusados. A janela de planilha em uso conta como uso do Papeo para o
+  bloqueio automático.
+- **Concorrência:** abrir e salvar fora da thread principal. Criar a
+  janela sem segurar o registro dos documentos nem o `AppState::lock()`.
 - **Segurança e privacidade:** só caminhos escolhidos pela pessoa (diálogo,
   arrastar) ou o temporário do anexo (spec 21). Macros e links externos
   nunca executados nem seguidos (R21). Cópia salva de anexo marcada como
@@ -326,7 +374,7 @@ Cada etapa sai pronta e testável.
    — testes: tabela de casos de ajuste do Excel; arquivo com mescla,
    validação, condicional, nome, gráfico e comentário ajustados e relidos;
    abas não tocadas iguais byte a byte.
-6. [ ] **Etapa 5 — app:** `sheets.rs`, capability `sheets`, comandos,
+6. [x] **Etapa 5 — app:** `sheets.rs`, capability `sheets`, comandos,
    `Sheet.svelte` com grade em canvas, desfazer, área de transferência,
    salvar (R1, R2, R6, R7, R8, R15, R16, R18, R20, R23).
 7. [ ] "Editar no Papeo" nos anexos (R2), segurança (R21) e idioma (R24).
@@ -352,4 +400,5 @@ Cada etapa sai pronta e testável.
 | R4 | `numfmt::tests` (en e pt-BR, internos, datas 1900/1904), `styles::tests`, `format_changes_append_styles_and_keep_the_rest`, `format_limits_and_files_without_styles`, `unreadable_styles_still_open_and_save_untouched` (crate; falta a interface e abrir no Excel) | — | crate ok |
 | R5, R10, R11 | `deleting_a_row_adjusts_everything_that_points_to_it`, `inserting_columns_shifts_and_grows_ranges`, `structure_refusals`, `drawings_tables_and_note_shapes_follow_rows`, `sheets_add_rename_move_delete`, `widths_heights_freeze_and_merges_round_trip`, `review_regressions_stage4`, `renaming_or_deleting_a_sheet_keeps_array_formulas`; `formula::adjust` (18). Release, 200 mil fórmulas compartilhadas: inserir linha no meio 0,5 s (crate; falta a interface e abrir no Excel) | — | crate ok |
 | R17 | release, 100 mil linhas e 200 mil fórmulas: editar célula com 10 001 dependentes 8,9 ms (mediana; pior 11,0 ms), com 1 dependente 47 µs (2026-11-29) | — | crate ok |
+| R1, R2, R6, R7, R8, R15, R18, R20, R23 | `sheets::tests` (desfazer rápido e por reconstrução, ponto da gravação, colar que falha, histórico longo, texto com tabulação, formatos da tela), `ui::tests::inputs_round_trip_and_formulas_shift`, `tests/capabilities.test.mjs` (`sheetApi` na capability `sheets`); interface exercitada no navegador com o modelo de teste (`pnpm dev`, `#sheet`): digitar, fórmula, erro de fórmula, formatos, desfazer, inserir linha com avisos, abas, rolagem até a linha 100 000, copiar, pergunta ao fechar. Falta o app nativo: janelas, salvar, arrastar arquivo, bloqueio, saída pela bandeja e área de transferência no WebView2/WKWebView | — | parcial |
 | demais | não verificado | — | — |

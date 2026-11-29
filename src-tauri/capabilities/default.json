@@ -10,6 +10,8 @@
     "dialog:allow-open",
     "dialog:allow-save",
     "allow-get-state",
+    "allow-sheet-new",
+    "allow-sheet-open",
     "allow-add-service",
     "allow-remove-service",
     "allow-customize-service",

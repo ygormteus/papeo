@@ -17,6 +17,7 @@ import {
   type UsageView,
 } from "./api";
 import { addDays, dateKey, groupOf, startOfDay } from "./tasks";
+import { createSheetMock } from "./sheet/mock";
 
 const DEFAULT_URL: Record<string, string> = {
   whatsapp: "https://web.whatsapp.com/",
@@ -360,8 +361,12 @@ export function installDevMock() {
   const drafts = new Map<string, import("./api").MailDraft>();
   let unsentTaken = false;
 
+  // Planilhas (spec 35): modelo em memória em `sheet/mock.ts`.
+  const sheetMock = createSheetMock();
+
   mockIPC((cmd, payload) => {
     const args = (payload ?? {}) as Record<string, unknown>;
+    if (cmd.startsWith("sheet_")) return sheetMock(cmd, args);
     const find = () => {
       const s = services.find((x) => x.id === args.id);
       if (!s) throw "Serviço não encontrado.";

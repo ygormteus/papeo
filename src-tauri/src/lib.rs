@@ -28,6 +28,7 @@ mod secrets;
 #[cfg(feature = "selftest")]
 mod selftest;
 mod sessions;
+mod sheets;
 mod silence;
 mod state;
 mod sync;
@@ -680,6 +681,33 @@ pub fn run() {
             attachment::attachment_open_app,
             attachment::attachment_reveal,
             attachment::attachment_close,
+            sheets::sheet_new,
+            sheets::sheet_open,
+            sheets::sheet_meta,
+            sheets::sheet_view,
+            sheets::sheet_input,
+            sheets::sheet_set,
+            sheets::sheet_clear,
+            sheets::sheet_format,
+            sheets::sheet_warnings,
+            sheets::sheet_structure,
+            sheets::sheet_col_width,
+            sheets::sheet_row_height,
+            sheets::sheet_freeze,
+            sheets::sheet_merge,
+            sheets::sheet_unmerge,
+            sheets::sheet_add_tab,
+            sheets::sheet_rename_tab,
+            sheets::sheet_move_tab,
+            sheets::sheet_delete_tab,
+            sheets::sheet_undo,
+            sheets::sheet_redo,
+            sheets::sheet_copy,
+            sheets::sheet_paste,
+            sheets::sheet_save,
+            sheets::sheet_save_as,
+            sheets::sheet_close,
+            sheets::sheet_cancel_close,
             usage::get_usage,
             usage::clear_usage,
         ])
@@ -687,6 +715,16 @@ pub fn run() {
         .expect("erro ao iniciar o Papeo");
 
     app.run(|_app, _event| {
+        // ⌘Q (macOS) com planilhas modificadas: pergunta antes (spec 35
+        // R15). `app.exit` traz código e passa direto.
+        if let tauri::RunEvent::ExitRequested {
+            api, code: None, ..
+        } = &_event
+        {
+            if !sheets::request_quit(_app) {
+                api.prevent_exit();
+            }
+        }
         if let tauri::RunEvent::Exit = _event {
             usage::save(_app);
         }

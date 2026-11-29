@@ -16,12 +16,16 @@ mod read;
 mod sheet_layout;
 mod structure;
 mod styles;
+mod ui;
 mod workbook;
 mod write;
 mod xml;
 
 pub use error::{Blocked, Error};
+pub use formula::Locale;
 pub use grid::{CellValue, FormulaKind};
+pub use sheet_layout::Area;
+pub use ui::{blank_xlsx, offset_formula, parse_input, Shown, Typed};
 pub use workbook::{
     CellStyle, CellView, FormatChange, HAlign, Input, StructureWarning, VAlign, Workbook,
     MAX_CELLS, MAX_FORMAT_CELLS, MAX_FORMULA_CHARS, MAX_TEXT_CHARS, MAX_UNCOMPRESSED,

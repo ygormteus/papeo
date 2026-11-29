@@ -1,9 +1,9 @@
 <script lang="ts">
   import { t, tk } from "./i18n.svelte";
-  import { CirclePlus, House, ListTodo, MessageCircle, NotebookPen, Search, Settings, SquareCheck } from "@lucide/svelte";
+  import { CirclePlus, FileSpreadsheet, FolderOpen, House, ListTodo, MessageCircle, NotebookPen, Search, Settings, SquareCheck } from "@lucide/svelte";
   import Modal from "./Modal.svelte";
   import ServiceAvatar from "./ServiceAvatar.svelte";
-  import { searchable, type Contact, type Organizer, type RecentChat, type ServiceView } from "./api";
+  import { searchable, sheetApi, type Contact, type Organizer, type RecentChat, type ServiceView } from "./api";
   import { contactLabel, contactOf, whenLabel } from "./tasks";
   import { TAB_LABEL, searchSettings, type SettingsTarget } from "./settingsIndex";
 
@@ -34,7 +34,7 @@
     onchat: (serviceId: string, query: string, exact: boolean) => void;
   } = $props();
 
-  type Kind = "service" | "chat" | "search" | "home" | "add" | "task" | "note" | "tasks" | "setting";
+  type Kind = "service" | "chat" | "search" | "home" | "add" | "task" | "note" | "tasks" | "setting" | "sheet" | "open-sheet";
   type Entry = {
     key: string;
     kind: Kind;
@@ -152,6 +152,8 @@
       { key: "tasks", kind: "tasks", group: "Papeo", label: tk("Tarefas"), run: ontasks },
       { key: "add", kind: "add", group: "Papeo", label: tk("Adicionar serviço"), run: onadd },
       { key: "settings", kind: "setting", group: "Papeo", label: tk("Configurações"), run: () => onsetting() },
+      { key: "sheet-new", kind: "sheet", group: "Papeo", label: tk("Nova planilha"), run: () => launch(sheetApi.newSheet()) },
+      { key: "sheet-open", kind: "open-sheet", group: "Papeo", label: tk("Abrir planilha…"), run: () => launch(sheetApi.openSheet()) },
     ];
     return [
       ...accounts,
@@ -168,6 +170,12 @@
     query;
     index = 0;
   });
+
+  /** Abre a janela da planilha e fecha a paleta (ela não tem onde mostrar erro). */
+  function launch(action: Promise<void>) {
+    onclose();
+    action.catch(() => {});
+  }
 
   function keydown(e: KeyboardEvent) {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -228,6 +236,10 @@
           <span class="glyph"><NotebookPen size={17} /></span>
         {:else if entry.kind === "tasks"}
           <span class="glyph"><ListTodo size={17} /></span>
+        {:else if entry.kind === "sheet"}
+          <span class="glyph"><FileSpreadsheet size={17} /></span>
+        {:else if entry.kind === "open-sheet"}
+          <span class="glyph"><FolderOpen size={17} /></span>
         {:else if entry.kind === "setting"}
           <span class="glyph"><Settings size={17} /></span>
         {:else}

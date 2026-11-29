@@ -276,7 +276,12 @@ fn set_dnd(app: &AppHandle, until: Option<u64>) {
 fn on_menu(app: &AppHandle, id: &str) {
     match id {
         "tray:show" => show_main(app),
-        "tray:quit" => app.exit(0),
+        // Planilhas com mudanças perguntam antes (spec 35 R15).
+        "tray:quit" => {
+            if crate::sheets::request_quit(app) {
+                app.exit(0);
+            }
+        }
         "tray:dnd1h" => set_dnd(app, Some(now_secs() + 3600)),
         "tray:dnd8h" => set_dnd(app, Some(now_secs() + 8 * 3600)),
         "tray:dndon" => set_dnd(app, Some(DND_FOREVER)),
@@ -407,6 +412,11 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         WindowEvent::CloseRequested { api, .. } if window.label() == MAIN_WINDOW => {
             let app = window.app_handle();
             let keep = app.state::<AppState>().lock().config.settings.close_to_tray;
+            // Fechar de vez com planilhas modificadas: pergunta antes (R15).
+            if !keep && !crate::sheets::request_quit(app) {
+                api.prevent_close();
+                return;
+            }
             if keep {
                 api.prevent_close();
                 let _ = window.hide();
@@ -428,7 +438,9 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
                     // Fora do lock: `is_visible` espera a thread principal.
                     let detached_visible = crate::detach::windows(&app).into_iter().any(|w| {
                         w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false)
-                    });
+                    }) || crate::sheets::windows(&app).into_iter().any(
+                        |w| w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false),
+                    );
                     let due = {
                         let state = app.state::<AppState>();
                         let inner = state.lock();
@@ -449,7 +461,10 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         // Janela principal fechada de vez: as separadas não ficam órfãs.
         WindowEvent::Destroyed if window.label() == MAIN_WINDOW => {
             let app = window.app_handle().clone();
-            tauri::async_runtime::spawn(async move { crate::detach::close_windows(&app) });
+            tauri::async_runtime::spawn(async move {
+                crate::detach::close_windows(&app);
+                crate::sheets::close_all(&app);
+            });
         }
         // Alt+F4/Cmd+W na mini janela só esconde (ela fecha sozinha depois).
         WindowEvent::CloseRequested { api, .. } if window.label() == crate::popover::POPOVER => {

@@ -24,7 +24,7 @@ pub enum HAlign {
 }
 
 impl HAlign {
-    fn parse(s: &str) -> Option<HAlign> {
+    pub fn parse(s: &str) -> Option<HAlign> {
         Some(match s {
             "general" => HAlign::General,
             "left" => HAlign::Left,
@@ -38,7 +38,7 @@ impl HAlign {
         })
     }
 
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             HAlign::General => "general",
             HAlign::Left => "left",
@@ -63,7 +63,7 @@ pub enum VAlign {
 }
 
 impl VAlign {
-    fn parse(s: &str) -> Option<VAlign> {
+    pub fn parse(s: &str) -> Option<VAlign> {
         Some(match s {
             "top" => VAlign::Top,
             "center" => VAlign::Center,
@@ -74,7 +74,7 @@ impl VAlign {
         })
     }
 
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             VAlign::Top => "top",
             VAlign::Center => "center",

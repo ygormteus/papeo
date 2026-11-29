@@ -5,7 +5,8 @@
 import home from "./home";
 import mail from "./mail";
 import settings from "./settings";
+import sheet from "./sheet";
 import shell from "./shell";
 import tasks from "./tasks";
 
-export const en: Record<string, string> = Object.assign({}, home, mail, settings, shell, tasks);
+export const en: Record<string, string> = Object.assign({}, home, mail, settings, sheet, shell, tasks);

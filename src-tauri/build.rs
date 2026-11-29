@@ -1,8 +1,8 @@
 /// Comandos do app. Com o manifesto, cada um só fica disponível para quem a
 /// capability liberar: a interface recebe todos os outros; os sites dos
 /// serviços, só `service_notify` e `service_status`; a barra da prévia de
-/// links, só os `preview_*`; a do anexo, só os `attachment_*` (ver
-/// `capabilities/`).
+/// links, só os `preview_*`; a do anexo, só os `attachment_*`; as janelas
+/// de planilha, só os `sheet_*` (ver `capabilities/`).
 const COMMANDS: &[&str] = &[
     "get_state",
     "add_service",
@@ -125,6 +125,33 @@ const COMMANDS: &[&str] = &[
     "attachment_open_app",
     "attachment_reveal",
     "attachment_close",
+    "sheet_new",
+    "sheet_open",
+    "sheet_meta",
+    "sheet_view",
+    "sheet_input",
+    "sheet_set",
+    "sheet_clear",
+    "sheet_format",
+    "sheet_warnings",
+    "sheet_structure",
+    "sheet_col_width",
+    "sheet_row_height",
+    "sheet_freeze",
+    "sheet_merge",
+    "sheet_unmerge",
+    "sheet_add_tab",
+    "sheet_rename_tab",
+    "sheet_move_tab",
+    "sheet_delete_tab",
+    "sheet_undo",
+    "sheet_redo",
+    "sheet_copy",
+    "sheet_paste",
+    "sheet_save",
+    "sheet_save_as",
+    "sheet_close",
+    "sheet_cancel_close",
 ];
 
 fn main() {

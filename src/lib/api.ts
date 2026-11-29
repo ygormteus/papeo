@@ -1450,3 +1450,147 @@ export type MenuItem = {
   run: () => void;
   danger?: boolean;
 };
+
+// ---- Planilhas (spec 35 etapa 5) ----
+// A janela `sheet-<n>` só recebe os comandos `sheet_*` (capability `sheets`);
+// o documento é o da própria janela (o backend o identifica pelo rótulo).
+// Abas, linhas e colunas contam a partir de 0 (A1 = linha 0, coluna 0);
+// `freeze` recebe quantidades (linhas e colunas congeladas).
+
+/** Estilo resolvido de uma célula (só o que difere do padrão vem preenchido). */
+export interface SheetStyle {
+  b?: boolean;
+  i?: boolean;
+  u?: boolean;
+  s?: boolean;
+  /** `#rrggbb` */
+  color?: string;
+  fill?: string;
+  h?: "general" | "left" | "center" | "right" | "fill" | "justify" | "centerContinuous" | "distributed";
+  v?: "top" | "center" | "bottom" | "justify" | "distributed";
+  wrap?: boolean;
+  /** pontos */
+  size?: number;
+  font?: string;
+  /** Código do formato de número na forma do arquivo (`#,##0.00`). */
+  numFmt?: string;
+}
+
+export interface SheetCell {
+  r: number;
+  c: number;
+  /** Texto já formatado no idioma. */
+  text: string;
+  /** Índice em `SheetView.styles`. */
+  style: number;
+  /** Cor pedida pelo formato de número (`#rrggbb`). */
+  color?: string;
+  /** Número: à direita no alinhamento geral. */
+  num?: boolean;
+  /** Erro/lógico: centralizado no alinhamento geral. */
+  center?: boolean;
+  /** Fórmula que o Papeo não calcula: valor gravado (R14). */
+  uncalc?: boolean;
+  circular?: boolean;
+  formula?: boolean;
+}
+
+export interface SheetView {
+  cells: SheetCell[];
+  styles: Record<number, SheetStyle>;
+  /** Larguras em caracteres (Excel) das colunas com largura própria no trecho. */
+  cols: { c: number; w: number }[];
+  /** Alturas em pontos das linhas com altura própria no trecho. */
+  rows: { r: number; h: number }[];
+  /** Mesclas que tocam o trecho: [r1, c1, r2, c2]. */
+  merges: [number, number, number, number][];
+  /** Linhas e colunas congeladas. */
+  freeze: [number, number] | null;
+  /** Largura padrão em caracteres e altura padrão em pontos. */
+  defaultColWidth: number;
+  defaultRowHeight: number;
+  /** Última linha/coluna com conteúdo na aba (para a rolagem). */
+  lastRow: number;
+  lastCol: number;
+}
+
+export interface SheetMeta {
+  /** Nome do arquivo (ou "Pasta1" na nova). */
+  title: string;
+  path: string | null;
+  modified: boolean;
+  sheets: string[];
+  canUndo: boolean;
+  canRedo: boolean;
+  /** Fórmulas e números na forma deste idioma (R12). */
+  lang: "pt" | "en";
+}
+
+export type SheetFormatChange = {
+  b?: boolean;
+  i?: boolean;
+  u?: boolean;
+  s?: boolean;
+  /** `null`: automática / sem preenchimento / geral. */
+  color?: string | null;
+  fill?: string | null;
+  h?: SheetStyle["h"] | null;
+  v?: SheetStyle["v"] | null;
+  wrap?: boolean;
+  /** Forma do arquivo; `"General"` volta para Geral. */
+  numFmt?: string;
+};
+
+export type SheetRange = [number, number, number, number];
+export type SheetStructOp = "insertRows" | "deleteRows" | "insertCols" | "deleteCols";
+
+/** Erros vêm como código (`blocked.table`, `badFormula:5`…): `sheetError` traduz. */
+export const sheetApi = {
+  /** Janela principal: planilha nova (R1) ou abrir (diálogo; R2). */
+  newSheet: () => invoke<void>("sheet_new"),
+  openSheet: (path?: string) => invoke<void>("sheet_open", { path: path ?? null }),
+
+  meta: () => invoke<SheetMeta>("sheet_meta"),
+  view: (sheet: number, range: SheetRange) => invoke<SheetView>("sheet_view", { sheet, range }),
+  /** Texto do editor (fórmula na forma da tela). */
+  input: (sheet: number, r: number, c: number) => invoke<string>("sheet_input", { sheet, r, c }),
+  /** Grava o texto digitado (número, data, `=fórmula`, texto). */
+  set: (sheet: number, r: number, c: number, text: string) => invoke<void>("sheet_set", { sheet, r, c, text }),
+  clear: (sheet: number, range: SheetRange) => invoke<void>("sheet_clear", { sheet, range }),
+  format: (sheet: number, range: SheetRange, change: SheetFormatChange) =>
+    invoke<void>("sheet_format", { sheet, range, change }),
+  /** Avisos (R11) antes de inserir/excluir, renomear ou excluir aba; já traduzidos. */
+  warnings: (sheet: number) => invoke<string[]>("sheet_warnings", { sheet }),
+  structure: (sheet: number, op: SheetStructOp, at: number, n: number) =>
+    invoke<void>("sheet_structure", { sheet, op, at, n }),
+  colWidth: (sheet: number, c1: number, c2: number, width: number | null) =>
+    invoke<void>("sheet_col_width", { sheet, c1, c2, width }),
+  rowHeight: (sheet: number, r: number, height: number | null) =>
+    invoke<void>("sheet_row_height", { sheet, r, height }),
+  freeze: (sheet: number, rows: number, cols: number) => invoke<void>("sheet_freeze", { sheet, rows, cols }),
+  merge: (sheet: number, range: SheetRange) => invoke<void>("sheet_merge", { sheet, range }),
+  unmerge: (sheet: number, range: SheetRange) => invoke<void>("sheet_unmerge", { sheet, range }),
+  addTab: (name: string) => invoke<number>("sheet_add_tab", { name }),
+  renameTab: (sheet: number, name: string) => invoke<void>("sheet_rename_tab", { sheet, name }),
+  moveTab: (from: number, to: number) => invoke<void>("sheet_move_tab", { from, to }),
+  deleteTab: (sheet: number) => invoke<void>("sheet_delete_tab", { sheet }),
+  undo: () => invoke<boolean>("sheet_undo"),
+  redo: () => invoke<boolean>("sheet_redo"),
+  /** Copiar: texto separado por tabulação (R7) e os dados internos (fórmulas e formatos). */
+  copy: (sheet: number, range: SheetRange) => invoke<{ tsv: string; data: string }>("sheet_copy", { sheet, range }),
+  /** Colar em (r, c): `data` interno se veio do Papeo, senão o texto. */
+  paste: (sheet: number, r: number, c: number, tsv: string, data: string | null) =>
+    invoke<SheetRange>("sheet_paste", { sheet, r, c, tsv, data }),
+  /** Salvar (R8): `null` se a pessoa cancelou o diálogo. */
+  save: () => invoke<string | null>("sheet_save"),
+  saveAs: () => invoke<string | null>("sheet_save_as"),
+  /** Fecha a janela; `discard` descarta mudanças (depois da pergunta R15). */
+  close: (discard: boolean) => invoke<void>("sheet_close", { discard }),
+  /** "Cancelar" na pergunta de fechar (ou salvar cancelado): a saída do app para. */
+  cancelClose: () => invoke<void>("sheet_cancel_close"),
+};
+
+/** Evento do backend pedindo a pergunta Salvar/Descartar/Cancelar (R15). */
+export const SHEET_ASK_CLOSE = "sheet-ask-close";
+/** Erro fora de um comando (arquivo arrastado que não abriu): código para `sheetError`. */
+export const SHEET_ERROR = "sheet-error";

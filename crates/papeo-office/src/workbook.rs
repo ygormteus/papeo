@@ -226,6 +226,11 @@ impl Workbook {
         self.sheets.get(sheet).map_or(0, |s| s.grid.cell_count())
     }
 
+    /// Maior linha e maior coluna com célula na aba (0 sem células).
+    pub fn extent(&self, sheet: usize) -> (u32, u32) {
+        self.sheets.get(sheet).map_or((0, 0), |s| s.grid.extent())
+    }
+
     /// Memória ocupada pelas células e textos (spec 35 R19), sem o arquivo
     /// nem o motor de cálculo.
     pub fn heap_bytes(&self) -> usize {

@@ -150,6 +150,7 @@ voz do WhatsApp).
 | `sync.rs`, `organizer.rs` | Sincronização das tarefas pelo Drive; tarefas, lembretes e anotações |
 | `updater.rs` | Consulta e instalação de versões (`tauri-plugin-updater`) |
 | `webcrypto.rs` | Chave mestra do WebCrypto do WebKit em arquivo (macOS 15+), sem pedir senha a cada versão |
+| `sheets.rs` | Planilhas (spec 35): janela `sheet-<n>` por documento; o `Workbook` (`papeo-office`) vive numa thread própria por documento, que executa as tarefas dos comandos em ordem; registro com lock próprio; desfazer/refazer (conteúdo anterior ou reconstrução a partir da última gravação), copiar/colar, salvar por temporário e troca, pergunta ao fechar ou sair, janelas escondidas no bloqueio |
 | `selftest.rs` | Autoteste no app de verdade (só com `--features selftest`) |
 
 ### 4.1 Núcleo (`crates/papeo-core/src`)
@@ -321,7 +322,7 @@ aceito e documentado nas notas da versão.
 
 ### 7.1 Comandos e ACL
 
-Os 121 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
+Os 148 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
 `generate_handler!` (`lib.rs`). As duas listas são mantidas à mão. Cada
 janela só chama o que sua capability libera:
 
@@ -332,9 +333,11 @@ janela só chama o que sua capability libera:
 | `services` | `svc-*` (remoto `http(s)://*`) | **só** `service_notify` e `service_status` |
 | `preview` | `preview-bar` | `preview_state`, `preview_open_browser`, `preview_close` |
 | `attachment` | `attachment-bar` | `attachment_state`, `attachment_save`, `attachment_open_app`, `attachment_reveal`, `attachment_close` |
+| `sheets` | `sheet-*` (editor de planilhas, spec 35) | os `sheet_*` do próprio documento (o rótulo da webview identifica o documento; nenhum recebe caminho), menos `sheet_new` e `sheet_open`, que ficam na `default` |
 
 `tests/capabilities.test.mjs` confere que todo comando chamado em `api.ts`
-está liberado na capability da janela que o usa.
+(`api`, `syncApi` e `sheetApi`) está liberado na capability da janela que o
+usa.
 
 Comando novo: entra em `COMMANDS`, no `generate_handler!`, na capability
 certa, em `api.ts` e em `devMock.ts`.
@@ -355,6 +358,8 @@ certa, em `api.ts` e em `devMock.ts`.
 | `papeo://talk-reveal` | abrir uma conversa do Talk no leitor a partir de um aviso (`{id, token}`) |
 | `papeo://talk-rooms` | lista de conversas de cada consulta do vigia do Talk (`{id, rooms}`), só para a `ui` e o leitor separado da conta e só desbloqueado; a tela não consulta por conta própria |
 | `papeo://preview`, `papeo://attachment` | estado das janelas de prévia e anexo |
+| `sheet-ask-close` | pede à janela de planilha a pergunta Salvar/Descartar/Cancelar (fechar ou sair com mudanças; spec 35 R15) |
+| `sheet-error` | código de erro fora de um comando (arquivo arrastado que não abriu) |
 
 ### 7.3 Protocolo com os sites (`notification_shim.js`)
 
@@ -577,6 +582,11 @@ oculta).
   segura o lock do estado nunca chama `publish`.
 - IO bloqueante (IMAP, SMTP, arquivos grandes, PIN) vai para
   `spawn_blocking` ou para um thread do subsistema.
+- Planilhas: cada documento tem a própria thread (o `Workbook` não é
+  `Send`); comandos mandam tarefas por canal e esperam em
+  `spawn_blocking`. O registro dos documentos (`sheets.rs`) tem lock
+  próprio, nunca segurado junto do `AppState::lock()` nem durante chamadas
+  de janela.
 - A interface ignora estado atrasado: `Snapshot.rev` cresce a cada mudança
   publicada e `fresher()` só aceita `rev` igual ou maior.
 
@@ -627,7 +637,7 @@ qualquer domínio: a tela de visitante (`#body-login`) marca
 - Comandos e ACL: `src-tauri/build.rs`, `src-tauri/capabilities/`,
   `src/lib/api.ts`, `src/lib/devMock.ts`.
 - Estado e locks: `state.rs`, `webviews.rs`, `notify.rs`, `tray.rs`,
-  `downloads.rs`.
+  `downloads.rs`, `sheets.rs` (registro dos documentos e saída do app).
 - Formato persistido: `crates/papeo-core/src/store.rs`, `service.rs`,
   `settings.rs`, `organizer.rs`, `sync.rs`.
 - Idioma: frases marcadas com `t`/`tr` são chaves dos catálogos
