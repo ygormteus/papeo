@@ -29,10 +29,13 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Listener, Manager};
 
 /// Links que iriam para o navegador.
 static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Respostas dos scripts do autoteste nas janelas locais (evento
+/// `papeo-selftest`).
+static JS_REPLIES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Caminhos pedidos ao servidor local.
 static REQUESTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -353,16 +356,30 @@ fn editor_case(app: &AppHandle) -> Result<(), String> {
                 return Ok(());
             }
         }
-        Err(format!("tempo esgotado esperando: {what}"))
+        Err(format!(
+            "tempo esgotado esperando: {what} (respostas da página: {:?})",
+            lock(&JS_REPLIES)
+        ))
     };
     const INVOKE: &str = "window.__TAURI_INTERNALS__.invoke";
+    // O resultado de cada script volta como evento: uma falha mostra o
+    // erro do comando em vez de só esgotar o tempo.
+    let report = |js: String| {
+        format!(
+            r#"try {{ {js}.then((r) => {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "ok " + JSON.stringify(r) }}), (e) => {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "erro " + String(e) }})); }} catch (e) {{ {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "exceção " + String(e) }}); }}"#
+        )
+    };
+    lock(&JS_REPLIES).clear();
+    let listener = app.listen_any("papeo-selftest", |event| {
+        lock(&JS_REPLIES).push(event.payload().to_string());
+    });
 
     let label = open(&xlsx)?;
     until_written(
         &label,
-        &format!(
+        &report(format!(
             r#"{INVOKE}("sheet_set", {{ sheet: 0, r: 0, c: 0, text: "=2*21" }}).then(() => {INVOKE}("sheet_save", {{ sheet: 0, csvOk: false }}))"#
-        ),
+        )),
         &xlsx,
         "planilha salva pelo editor",
     )?;
@@ -407,9 +424,9 @@ fn editor_case(app: &AppHandle) -> Result<(), String> {
     eval(
         app,
         &label,
-        &format!(
+        &report(format!(
             r#"{INVOKE}("sheet_set", {{ sheet: 0, r: 1, c: 1, text: "7" }}).then(() => {INVOKE}("sheet_save", {{ sheet: 0, csvOk: false }}))"#
-        ),
+        )),
     )?;
     std::thread::sleep(Duration::from_secs(3));
     if read(&csv) != before {
@@ -417,9 +434,9 @@ fn editor_case(app: &AppHandle) -> Result<(), String> {
     }
     until_written(
         &label,
-        &format!(
+        &report(format!(
             r#"{INVOKE}("sheet_set", {{ sheet: 0, r: 1, c: 1, text: "7" }}).then(() => {INVOKE}("sheet_save", {{ sheet: 0, csvOk: true }}))"#
-        ),
+        )),
         &csv,
         "csv salvo depois da confirmação",
     )?;
@@ -430,6 +447,7 @@ fn editor_case(app: &AppHandle) -> Result<(), String> {
     }
     println!("SELFTEST ok   editor: csv só grava depois da confirmação");
 
+    app.unlisten(listener);
     for w in crate::sheets::windows(app) {
         let _ = w.destroy();
     }
