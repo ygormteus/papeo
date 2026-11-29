@@ -1,6 +1,6 @@
 # 36 — Leitor de PDF
 
-- **Estado:** aprovada (Ygor, 2026-11-29)
+- **Estado:** em andamento (aprovada pelo Ygor em 2026-11-29)
 - **Versão:** —
 - **Relacionadas:** 05 (bloqueio), 06 (arquivos e anexos), 20 (idioma),
   21 (anexos do e-mail na tela), 35 (planilhas: Documentos, recentes,
@@ -118,7 +118,14 @@ busca nem miniaturas iguais e não abre PDF do disco.
   texto por `stdin`/`stdout` com mensagens binárias. Fechar a janela
   encerra o processo e devolve toda a memória (R17); se o processo cair, a
   janela mostra o aviso (R8). O trabalhador não abre arquivos por conta
-  própria: recebe os bytes do PDF do app.
+  própria: recebe os bytes do PDF do app. Um PDF pequeno pode pedir trabalho
+  ou memória enormes (formulários aninhados, conteúdo repetido), então o
+  trabalhador roda com teto de memória do sistema (Windows: Job Object
+  com `JOB_OBJECT_LIMIT_PROCESS_MEMORY`; macOS: o app vigia a memória do
+  processo e o encerra) e cada pedido tem prazo: passou do prazo, o app
+  encerra o trabalhador e a janela avisa. O app confere o tamanho do
+  arquivo pelo metadado antes de lê-lo (R14). O crate também limita
+  glifos por página, itens e bytes do sumário e nós da árvore de nomes.
 - **Entrega à janela:** imagens das páginas pelo protocolo próprio
   `papeo-pdf://<rótulo>/<página>@<escala>` (PNG com compressão rápida; a
   webview decodifica fora da thread e guarda em cache); só responde à
@@ -173,8 +180,11 @@ busca nem miniaturas iguais e não abre PDF do disco.
 
 ## Tarefas
 
-1. [ ] Crate `papeo-pdf`: abrir, desenhar, extrair texto, buscar, sumário
+1. [x] Crate `papeo-pdf`: abrir, desenhar, extrair texto, buscar, sumário
    e links, com testes sobre PDFs gerados nos testes (R3–R5, R7, R14).
+   53 testes; revisão independente: 3 altos (sumário e árvore de nomes
+   sem teto, glifos sem teto), 3 médios (esquemas de link, memória do
+   hayro na busca, marca-d'água girada) e baixos corrigidos com teste.
 2. [ ] Trabalhador `--pdf-worker`, protocolo de imagens, `pdf.rs`,
    capability `pdf`, `Pdf.svelte` com rolagem, zoom e girar (R1, R2, R8,
    R16, R17) — teste: unidade do protocolo; autoteste abre um PDF.
