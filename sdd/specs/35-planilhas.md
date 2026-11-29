@@ -458,8 +458,11 @@ Cada etapa sai pronta e testável.
     Feito no Windows: autoteste com `editor_case` (editar e salvar `.xlsx`
     pela capability `sheets`, CSV só depois da confirmação, bloqueio
     esconde a janela) e `open_with_case`, passando localmente; conferência
-    manual do Ygor (2026-11-29). O autoteste roda também no macOS no
-    workflow de release. Falta: conferência manual no macOS.
+    manual do Ygor (2026-11-29). macOS: gates, clippy e autoteste
+    completo passando no MacBook (2026-11-29, HEAD 5e6e34a; a feature
+    `selftest` liga `tauri/custom-protocol` para usar o `dist`), e
+    `CFBundleDocumentTypes` conferido no `.app`. Falta: conferência manual
+    no macOS (Finder, abrir no Excel) com a versão nova instalada.
 
 ## Verificação
 
