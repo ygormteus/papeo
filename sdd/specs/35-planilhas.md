@@ -411,7 +411,20 @@ Cada etapa sai pronta e testável.
    salvar (R1, R2, R6, R7, R8, R15, R16, R18, R20, R23).
 7. [x] **Documentos e recentes** (R29–R31): item da barra lateral, tela
    Documentos, lista de recentes e cartão do Início.
-8. [ ] "Editar no Papeo" nos anexos (R2), segurança (R21) e idioma (R24).
+8. [x] **"Editar no Papeo" nos anexos (R2), segurança (R21) e idioma
+   (R24):** a janela de anexos ganha "Editar no Papeo" para `.xlsx`
+   (`attachment_edit`, capability `attachment`): o arquivo temporário é
+   lido e aberto como planilha sem caminho (a primeira gravação pede o
+   local, padrão Downloads) e a visualização fecha. A cópia gravada de um
+   anexo recebe a marca de arquivo vindo da internet (`mark_downloaded`,
+   spec 06 R2) e entra nos recentes. Do leitor de e-mail, o caminho é a
+   visualização do anexo. R21: a janela de planilha só carrega a
+   interface local, a grade não segue links, o crate não busca vínculos
+   externos nem executa macros (ficam no arquivo, intactos). R24: trocar o
+   idioma relê títulos e textos das janelas de planilha e a grade volta a
+   pedir os valores na forma do idioma novo. Limitação: a cópia salva,
+   reaberta pelos recentes, perde a marca de internet na próxima
+   gravação (a sessão nova não sabe a origem).
 9. [ ] CSV (R25, R26) — teste: separadores, codificações, números e datas
    em pt/en.
 10. [ ] "Abrir com" e instância única (R27, R28) — teste: autoteste abrindo

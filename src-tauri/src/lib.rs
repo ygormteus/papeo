@@ -682,6 +682,7 @@ pub fn run() {
             attachment::attachment_open_app,
             attachment::attachment_reveal,
             attachment::attachment_close,
+            attachment::attachment_edit,
             sheets::sheet_new,
             sheets::sheet_open,
             sheets::sheet_meta,

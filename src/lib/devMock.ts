@@ -792,8 +792,10 @@ export function installDevMock() {
           fileName: "Orçamento 2026.xlsx",
           view: new URLSearchParams(location.search).has("windows") ? "external" : "quickLook",
           saved: false,
+          editable: true,
         };
       case "attachment_save":
+      case "attachment_edit":
       case "attachment_open_app":
       case "attachment_reveal":
       case "attachment_close":

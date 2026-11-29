@@ -730,6 +730,8 @@
   }
 
   onMount(() => {
+    // Troca de idioma (R24): o backend relê a grade na forma nova.
+    (window as { __papeoSheetRefresh?: () => void }).__papeoSheetRefresh = () => void refresh(true);
     const onScheme = (e: MediaQueryListEvent) => (theme = e.matches ? "dark" : "light");
     theme = systemDark.matches ? "dark" : "light";
     systemDark.addEventListener("change", onScheme);

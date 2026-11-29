@@ -205,6 +205,9 @@ struct Doc {
 struct Session {
     app: AppHandle,
     label: String,
+    /// Veio de um anexo: a cópia gravada é marcada como vinda da internet
+    /// (spec 06 R2).
+    internet: bool,
     path: Option<PathBuf>,
     title: String,
     shown_title: String,
@@ -407,6 +410,9 @@ impl Session {
     fn save_to(&mut self, path: &Path) -> CmdResult<()> {
         let bytes = self.wb.save().map_err(|e| code(&e))?;
         papeo_core::write_atomic(path, &bytes).map_err(|e| format!("io:{e}"))?;
+        if self.internet {
+            crate::mailbox::mark_downloaded(path);
+        }
         crate::docs::touch(&self.app, &canonical(path));
         self.path = Some(path.to_path_buf());
         self.title = title_of(path);
@@ -460,7 +466,13 @@ fn worker(rx: mpsc::Receiver<Job>, mut session: Session) {
 
 /// Abre o documento numa thread nova e cria a janela (fora de qualquer
 /// lock). Bloqueante: chamar fora da thread principal.
-fn start(app: &AppHandle, bytes: Vec<u8>, path: Option<PathBuf>, title: String) -> CmdResult<()> {
+fn start(
+    app: &AppHandle,
+    bytes: Vec<u8>,
+    path: Option<PathBuf>,
+    title: String,
+    internet: bool,
+) -> CmdResult<()> {
     if locked(app) {
         return Err("locked".into());
     }
@@ -486,6 +498,7 @@ fn start(app: &AppHandle, bytes: Vec<u8>, path: Option<PathBuf>, title: String) 
             let session = Session {
                 app: session_app,
                 label: session_label,
+                internet,
                 path: session_path,
                 title: session_title.clone(),
                 shown_title: session_title,
@@ -619,6 +632,32 @@ pub(crate) fn open_dropped(app: &AppHandle, path: PathBuf) -> CmdResult<()> {
     open_path(app, path)
 }
 
+/// Anexo aberto para editar (R2): planilha sem caminho (a primeira
+/// gravação pede o local) e marcada como vinda da internet. Bloqueante.
+pub(crate) fn open_attachment(app: &AppHandle, bytes: Vec<u8>, file_name: &str) -> CmdResult<()> {
+    if bytes.len() as u64 > MAX_UNCOMPRESSED {
+        return Err("tooLarge".into());
+    }
+    let title = Path::new(file_name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| tr("Pasta1").to_string());
+    start(app, bytes, None, title, true)
+}
+
+/// Troca de idioma (R24): textos e título das janelas e a grade relida na
+/// forma do idioma novo (números, datas, fórmulas).
+pub fn relabel(app: &AppHandle) {
+    let script = format!(
+        "{} window.__papeoSheetRefresh?.();",
+        crate::lang::set_script()
+    );
+    for w in windows(app) {
+        let _ = w.eval(&script);
+    }
+}
+
 /// Caminho absoluto sem o prefixo `\\?\` que o `canonicalize` do Windows
 /// põe (ele aparece para a pessoa e confunde o diálogo de salvar).
 pub(crate) fn plain_path(path: PathBuf) -> PathBuf {
@@ -673,7 +712,7 @@ fn open_path(app: &AppHandle, path: PathBuf) -> CmdResult<()> {
     }
     let bytes = std::fs::read(&path).map_err(|e| format!("io:{e}"))?;
     let title = title_of(&path);
-    start(app, bytes, Some(canon.clone()), title)?;
+    start(app, bytes, Some(canon.clone()), title, false)?;
     crate::docs::touch(app, &canon);
     Ok(())
 }
@@ -1160,7 +1199,7 @@ fn cells_of(r1: u32, c1: u32, r2: u32, c2: u32) -> u64 {
 pub async fn sheet_new(app: AppHandle) -> CmdResult<()> {
     let bytes = blank_xlsx(tr("Planilha1"));
     let title = tr("Pasta1").to_string();
-    tauri::async_runtime::spawn_blocking(move || start(&app, bytes, None, title))
+    tauri::async_runtime::spawn_blocking(move || start(&app, bytes, None, title, false))
         .await
         .map_err(|e| format!("io:{e}"))?
 }

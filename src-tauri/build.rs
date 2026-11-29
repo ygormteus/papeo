@@ -125,6 +125,7 @@ const COMMANDS: &[&str] = &[
     "attachment_open_app",
     "attachment_reveal",
     "attachment_close",
+    "attachment_edit",
     "sheet_new",
     "sheet_open",
     "sheet_meta",

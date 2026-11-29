@@ -1,8 +1,9 @@
 <script lang="ts">
   import { t } from "./i18n.svelte";
   import { onMount } from "svelte";
-  import { AppWindow, Check, Download, FileText, FolderOpen, X } from "@lucide/svelte";
+  import { AppWindow, Check, Download, FilePen, FileText, FolderOpen, X } from "@lucide/svelte";
   import { api, errorMessage, isMac, onAttachment, type AttachmentInfo } from "./api";
+  import { sheetError } from "./sheet/errors";
 
   // Barra da visualização de anexos (`src-tauri/src/attachment.rs`). O
   // arquivo aparece abaixo (Quick Look no Mac, visualizador do Edge no
@@ -39,6 +40,19 @@
   const save = () => act(api.attachmentSave);
   const reveal = () => act(api.attachmentReveal);
   const openApp = () => act(api.attachmentOpenApp);
+  /** Planilha no editor do Papeo (spec 35 R2); o erro vem como código. */
+  async function edit() {
+    if (busy) return;
+    busy = true;
+    error = "";
+    try {
+      await api.attachmentEdit();
+    } catch (e) {
+      error = sheetError(e);
+    } finally {
+      busy = false;
+    }
+  }
   // Fechar não espera um salvamento em curso (a cópia termina sozinha).
   const close = () => api.attachmentClose().catch(() => {});
 
@@ -85,6 +99,11 @@
       <Download size={15} /> {t("Salvar")}
     </button>
   {/if}
+  {#if info.editable}
+    <button class="btn small" onclick={edit} disabled={busy} title={t("Abre a planilha no editor do Papeo; salvar pede o local")}>
+      <FilePen size={15} /> {t("Editar no Papeo")}
+    </button>
+  {/if}
   <button
     class="btn small"
     onclick={openApp}
@@ -105,11 +124,23 @@
     <p class="hint">
       {t("O Windows não mostra este tipo de arquivo sem o programa dele. Abra no app para ver e editar: o Papeo salva uma cópia em Downloads antes, então nada do que você editar se perde.")}
     </p>
-    <button class="btn btn-primary" onclick={openApp} disabled={busy}><AppWindow size={16} /> {t("Abrir no app")}</button>
+    <div class="external-actions">
+      {#if info.editable}
+        <button class="btn btn-primary" onclick={edit} disabled={busy}><FilePen size={16} /> {t("Editar no Papeo")}</button>
+      {/if}
+      <button class="btn" class:btn-primary={!info.editable} onclick={openApp} disabled={busy}><AppWindow size={16} /> {t("Abrir no app")}</button>
+    </div>
   </main>
 {/if}
 
 <style>
+  .external-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+  }
+
   .bar {
     display: flex;
     align-items: center;

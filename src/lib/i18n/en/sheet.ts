@@ -104,6 +104,8 @@ const en: Record<string, string> = {
   "Pasta em branco com uma aba": "Blank workbook with one sheet",
   "Arquivo .xlsx do computador": ".xlsx file from this computer",
   "Recentes": "Recent",
+  "Editar no Papeo": "Edit in Papeo",
+  "Abre a planilha no editor do Papeo; salvar pede o local": "Opens the spreadsheet in Papeo's editor; saving asks where",
   "Arraste um arquivo .xlsx para esta tela para abri-lo.": "Drag an .xlsx file onto this screen to open it.",
   "Solte para abrir": "Drop to open",
   "Os arquivos que você abrir ou salvar aparecem aqui.": "Files you open or save show up here.",
