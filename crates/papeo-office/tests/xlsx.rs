@@ -440,7 +440,7 @@ fn empty_sheet_data_receives_cells() {
 }
 
 #[test]
-fn shared_formula_master_is_protected() {
+fn shared_formula_master_can_be_edited() {
     let body = concat!(
         r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="shared" ref="B1:B3" si="0">A1*2</f><v>2</v></c></row>"#,
         r#"<row r="2"><c r="A2"><v>2</v></c><c r="B2"><f t="shared" si="0"/><v>4</v></c></row>"#,
@@ -470,15 +470,20 @@ fn shared_formula_master_is_protected() {
             CellValue::Number(4.0)
         )
     );
-    assert_eq!(
-        wb.set(0, 1, 2, Input::Number(0.0)),
-        Err(Error::SharedFormulaMaster { row: 1, col: 2 })
-    );
-    assert!(!wb.is_modified());
+    // Filha editada: só ela muda.
     wb.set(0, 3, 2, Input::Number(60.0)).unwrap();
     let s = text(&entries(&wb.save().unwrap()), "xl/worksheets/sheet1.xml");
     assert!(s.contains(r#"<c r="B2"><f t="shared" si="0"/><v>4</v></c>"#));
     assert!(s.contains(r#"<c r="B3"><v>60</v></c>"#));
+    // Mestre editada: as outras viram fórmulas comuns com o próprio texto.
+    wb.set(0, 1, 2, Input::Number(0.0)).unwrap();
+    wb.set(0, 2, 1, Input::Number(5.0)).unwrap();
+    assert_eq!(num(&wb, 0, 2, 2), 10.0);
+    assert_eq!(wb.cell(0, 2, 2).unwrap().formula, Some("A2*2"));
+    let s = text(&entries(&wb.save().unwrap()), "xl/worksheets/sheet1.xml");
+    assert!(s.contains(r#"<c r="B1"><v>0</v></c>"#), "{s}");
+    assert!(s.contains(r#"<c r="B2"><f>A2*2</f><v>10</v></c>"#), "{s}");
+    assert!(!s.contains("shared"), "{s}");
 }
 
 #[test]
@@ -1167,4 +1172,397 @@ fn second_save_keeps_style_counts_right() {
         );
         assert_eq!(styles.matches("<numFmt ").count(), n);
     }
+}
+
+fn structure_book() -> Vec<u8> {
+    let body = concat!(
+        r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>SUM(A1:A5)</f><v>15</v></c><c r="C1"><f t="shared" ref="C1:C3" si="0">A1*10</f><v>10</v></c></row>"#,
+        r#"<row r="2" ht="30" customHeight="1"><c r="A2"><v>2</v></c><c r="C2"><f t="shared" si="0"/><v>20</v></c></row>"#,
+        r#"<row r="3"><c r="A3"><v>3</v></c><c r="C3"><f t="shared" si="0"/><v>30</v></c></row>"#,
+        r#"<row r="4"><c r="A4"><v>4</v></c></row>"#,
+        r#"<row r="5"><c r="A5"><v>5</v></c><c r="D5"><f t="array" ref="D5:D6">A1:A2</f><v>1</v></c></row>"#,
+        r#"<row r="6"><c r="D6"><v>2</v></c></row>"#,
+    );
+    let after = concat!(
+        r#"<mergeCells count="1"><mergeCell ref="A7:B8"/></mergeCells>"#,
+        r#"<conditionalFormatting sqref="A1:A5"><cfRule type="expression" priority="1"><formula>A1&gt;A$4</formula></cfRule></conditionalFormatting>"#,
+        r#"<dataValidations count="1"><dataValidation type="whole" sqref="A1:A5 A9"><formula1>0</formula1><formula2>A$4</formula2></dataValidation></dataValidations>"#,
+        r#"<hyperlinks><hyperlink ref="A3" location="Dados!A1"/></hyperlinks>"#,
+    );
+    let mut p = Pkg::new(&sheet(body, after));
+    p.sheets.push((
+        "Outra".into(),
+        sheet(r#"<row r="1"><c r="A1"><f>Dados!A4*2</f><v>8</v></c><c r="B1"><f>A1+1</f><v>9</v></c></row>"#, ""),
+    ));
+    p.names = r#"<definedName name="Total">Dados!$A$1:$A$5</definedName>"#.into();
+    p.sheet1_rels = Some(format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL}/comments" Target="../comments1.xml"/></Relationships>"#
+    ));
+    p.extra.push((
+        "xl/comments1.xml".into(),
+        r#"<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors><author>x</author></authors><commentList><comment ref="A4" authorId="0"><text><t>nota</t></text></comment><comment ref="A2" authorId="0"><text><t>some</t></text></comment></commentList></comments>"#.into(),
+    ));
+    p.extra.push((
+        "xl/charts/chart1.xml".into(),
+        r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:val><c:numRef><c:f>Dados!$A$1:$A$5</c:f></c:numRef></c:val><c:cat><c:f>Outra!$A$1</c:f></c:cat></c:chartSpace>"#.into(),
+    ));
+    p.build()
+}
+
+#[test]
+fn deleting_a_row_adjusts_everything_that_points_to_it() {
+    let bytes = structure_book();
+    let mut wb = Workbook::open(bytes.clone()).unwrap();
+    assert!(wb.structure_warnings(0).unwrap().is_empty());
+    wb.delete_rows(0, 2, 1).unwrap();
+    assert_eq!(num(&wb, 0, 1, 2), 13.0, "SUM(A1:A4) sem o 2");
+    assert_eq!(wb.cell(0, 1, 2).unwrap().formula, Some("SUM(A1:A4)"));
+    assert_eq!(num(&wb, 0, 2, 1), 3.0);
+    assert_eq!(num(&wb, 1, 1, 1), 8.0, "Dados!A3 é o antigo A4");
+    assert_eq!(wb.cell(1, 1, 1).unwrap().formula, Some("Dados!A3*2"));
+    // Compartilhada cortada: vira fórmulas comuns certas.
+    assert_eq!(wb.cell(0, 2, 3).unwrap().formula, Some("A2*10"));
+    assert_eq!(num(&wb, 0, 2, 3), 30.0);
+    let out = wb.save().unwrap();
+    let (b, a) = (entries(&bytes), entries(&out));
+    assert_eq!(b["[Content_Types].xml"].1, a["[Content_Types].xml"].1);
+    let s1 = text(&a, "xl/worksheets/sheet1.xml");
+    for want in [
+        r#"<mergeCell ref="A6:B7"/>"#,
+        r#"<conditionalFormatting sqref="A1:A4">"#,
+        "<formula>A1&gt;A$3</formula>",
+        r#"sqref="A1:A4 A8""#,
+        "<formula2>A$3</formula2>",
+        r#"<hyperlink ref="A2" location="Dados!A1"/>"#,
+        r#"<f t="array" ref="D4:D5">A1:A1</f>"#,
+        r#"<row r="4">"#,
+    ] {
+        assert!(s1.contains(want), "falta {want}: {s1}");
+    }
+    assert!(!s1.contains(r#"ht="30""#), "linha 2 excluída: {s1}");
+    assert!(!s1.contains("shared"), "{s1}");
+    let s2 = text(&a, "xl/worksheets/sheet2.xml");
+    assert!(s2.contains("<f>Dados!A3*2</f><v>8</v>"), "{s2}");
+    assert!(s2.contains("<f>A1+1</f><v>9</v>"), "{s2}");
+    let wbx = text(&a, "xl/workbook.xml");
+    assert!(wbx.contains("Dados!$A$1:$A$4"), "{wbx}");
+    let com = text(&a, "xl/comments1.xml");
+    assert!(
+        com.contains(r#"<comment ref="A3""#) && !com.contains("some"),
+        "{com}"
+    );
+    let ch = text(&a, "xl/charts/chart1.xml");
+    assert!(
+        ch.contains("<c:f>Dados!$A$1:$A$4</c:f><") && ch.contains("Outra!$A$1"),
+        "{ch}"
+    );
+
+    let again = Workbook::open(out).unwrap();
+    assert_eq!(num(&again, 0, 1, 2), 13.0);
+    assert_eq!(num(&again, 1, 1, 1), 8.0);
+}
+
+#[test]
+fn inserting_columns_shifts_and_grows_ranges() {
+    let mut wb = Workbook::open(structure_book()).unwrap();
+    wb.insert_cols(0, 2, 2).unwrap();
+    assert_eq!(wb.cell(0, 1, 4).unwrap().formula, Some("SUM(A1:A5)"));
+    assert_eq!(
+        wb.cell(0, 1, 5).unwrap().formula_kind,
+        Some(FormulaKind::Shared {
+            si: 0,
+            master: true
+        })
+    );
+    assert_eq!(num(&wb, 0, 3, 5), 30.0, "compartilhada andou inteira");
+    let out = wb.save().unwrap();
+    let s1 = text(&entries(&out), "xl/worksheets/sheet1.xml");
+    assert!(
+        s1.contains(r#"<c r="E1"><f t="shared" ref="E1:E3" si="0">A1*10</f>"#),
+        "{s1}"
+    );
+    assert!(s1.contains(r#"<mergeCell ref="A7:D8"/>"#), "{s1}");
+    assert!(s1.contains(r#"<f t="array" ref="F5:F6">"#), "{s1}");
+    let again = Workbook::open(out).unwrap();
+    assert_eq!(num(&again, 0, 2, 5), 20.0);
+}
+
+#[test]
+fn structure_refusals() {
+    let mut wb = Workbook::open(structure_book()).unwrap();
+    assert_eq!(
+        wb.delete_rows(0, 6, 1),
+        Err(Error::Blocked(papeo_office::Blocked::ArrayFormula))
+    );
+    assert_eq!(
+        wb.insert_rows(0, 6, 1),
+        Err(Error::Blocked(papeo_office::Blocked::ArrayFormula))
+    );
+    assert_eq!(
+        wb.insert_rows(0, 1, 1_048_576),
+        Err(Error::Blocked(papeo_office::Blocked::DataAtEdge))
+    );
+    assert_eq!(wb.delete_rows(0, 0, 1), Err(Error::OutOfRange));
+    assert!(!wb.is_modified());
+    // Exclusão da linha inteira da matriz é permitida.
+    wb.delete_rows(0, 5, 2).unwrap();
+    assert!(wb.cell(0, 5, 4).is_none());
+}
+
+#[test]
+fn widths_heights_freeze_and_merges_round_trip() {
+    let bytes = structure_book();
+    let mut wb = Workbook::open(bytes).unwrap();
+    let l = wb.sheet_layout(0).unwrap();
+    assert_eq!(l.merges, vec![(7, 1, 8, 2)]);
+    assert_eq!(l.rows.get(&2).and_then(|r| r.height), Some(30.0));
+    wb.set_col_width(0, 2, 4, Some(20.5)).unwrap();
+    wb.set_col_width(0, 3, 3, None).unwrap();
+    wb.set_row_height(0, 4, Some(40.0)).unwrap();
+    wb.set_row_height(0, 10, Some(12.0)).unwrap();
+    wb.set_freeze(0, Some((1, 2))).unwrap();
+    assert_eq!(
+        wb.merge(0, (8, 2, 9, 3)),
+        Err(Error::Blocked(papeo_office::Blocked::Merge))
+    );
+    wb.merge(0, (1, 1, 2, 1)).unwrap();
+    assert_eq!(wb.cell(0, 2, 1).map(|c| c.value), None, "A2 limpa");
+    // Estrutura depois da forma: tudo acompanha.
+    wb.insert_rows(0, 1, 1).unwrap();
+    let l = wb.sheet_layout(0).unwrap().clone();
+    assert_eq!(l.merges, vec![(8, 1, 9, 2), (2, 1, 3, 1)]);
+    assert_eq!(l.rows.get(&5).and_then(|r| r.height), Some(40.0));
+    let out = wb.save().unwrap();
+    let s1 = text(&entries(&out), "xl/worksheets/sheet1.xml");
+    assert!(s1.contains(r#"<cols><col min="2" max="2" width="20.5" customWidth="1"/><col min="4" max="4" width="20.5" customWidth="1"/></cols><sheetData>"#), "{s1}");
+    assert!(s1.contains(r#"<pane xSplit="2" ySplit="1" topLeftCell="C3" activePane="bottomRight" state="frozen"/>"#), "{s1}");
+    assert!(
+        s1.contains(r#"<row r="11" ht="12" customHeight="1"/>"#),
+        "{s1}"
+    );
+    assert!(
+        s1.contains(r#"<mergeCell ref="A8:B9"/><mergeCell ref="A2:A3"/></mergeCells>"#),
+        "{s1}"
+    );
+    let again = Workbook::open(out).unwrap();
+    let l2 = again.sheet_layout(0).unwrap();
+    assert_eq!(l2.freeze, Some((1, 2)));
+    assert_eq!(l2.col_width(4), Some(20.5));
+    assert_eq!(l2.col_width(3), None);
+    assert_eq!(l2.rows.get(&5).and_then(|r| r.height), Some(40.0));
+    assert_eq!(l2.merges, l.merges);
+}
+
+#[test]
+fn sheets_add_rename_move_delete() {
+    let bytes = structure_book();
+    let mut wb = Workbook::open(bytes).unwrap();
+    assert_eq!(wb.add_sheet("dados"), Err(Error::SheetNameTaken));
+    assert_eq!(wb.add_sheet("a/b"), Err(Error::BadSheetName));
+    let n = wb.add_sheet("Nova aba").unwrap();
+    assert_eq!(n, 2);
+    wb.set(n, 1, 1, Input::Formula("Dados!A1+Outra!B1".into()))
+        .unwrap();
+    assert_eq!(num(&wb, n, 1, 1), 10.0);
+    wb.rename_sheet(0, "Base 2024").unwrap();
+    assert_eq!(wb.cell(1, 1, 1).unwrap().formula, Some("'Base 2024'!A4*2"));
+    assert_eq!(
+        wb.cell(n, 1, 1).unwrap().formula,
+        Some("'Base 2024'!A1+Outra!B1")
+    );
+    wb.move_sheet(2, 0).unwrap();
+    assert_eq!(wb.sheet_name(0), Some("Nova aba"));
+    assert_eq!(num(&wb, 0, 1, 1), 10.0);
+    wb.delete_sheet(2).unwrap(); // Outra
+    assert_eq!(
+        wb.cell(0, 1, 1).unwrap().formula,
+        Some("'Base 2024'!A1+#REF!")
+    );
+    let out = wb.save().unwrap();
+    let e = entries(&out);
+    let wbx = text(&e, "xl/workbook.xml");
+    assert!(wbx.contains(r#"<sheet name="Nova aba" sheetId="3" r:id="rIdPapeo1"/><sheet name="Base 2024" sheetId="1" r:id="rId1"/></sheets>"#), "{wbx}");
+    assert!(wbx.contains("&apos;Base 2024&apos;!$A$1:$A$5"), "{wbx}");
+    assert!(!e.contains_key("xl/worksheets/sheet2.xml"), "Outra saiu");
+    assert!(text(&e, "[Content_Types].xml").contains("/xl/worksheets/sheet3.xml"));
+    assert!(!text(&e, "[Content_Types].xml").contains("/xl/worksheets/sheet2.xml"));
+    let rels = text(&e, "xl/_rels/workbook.xml.rels");
+    assert!(
+        rels.contains(r#"Target="worksheets/sheet3.xml""#) && !rels.contains("sheet2.xml"),
+        "{rels}"
+    );
+    assert!(text(&e, "xl/charts/chart1.xml").contains("<c:f>&apos;Base 2024&apos;!$A$1:$A$5</c:f>"));
+    let again = Workbook::open(out).unwrap();
+    assert_eq!(again.sheet_count(), 2);
+    assert_eq!(again.sheet_name(0), Some("Nova aba"));
+    assert_eq!(
+        again.cell(0, 1, 1).unwrap().formula,
+        Some("'Base 2024'!A1+#REF!")
+    );
+    let mut last = Workbook::open(Pkg::new(&sheet("", "")).build()).unwrap();
+    assert_eq!(
+        last.delete_sheet(0),
+        Err(Error::Blocked(papeo_office::Blocked::LastSheet))
+    );
+}
+
+#[test]
+fn drawings_tables_and_note_shapes_follow_rows() {
+    let mut p = Pkg::new(&sheet(r#"<row r="1"><c r="A1"><v>1</v></c></row>"#, ""));
+    p.sheet1_rels = Some(format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL}/drawing" Target="../drawings/drawing1.xml"/><Relationship Id="rId2" Type="{REL}/table" Target="../tables/table1.xml"/><Relationship Id="rId3" Type="{REL}/vmlDrawing" Target="../drawings/vmlDrawing1.vml"/></Relationships>"#
+    ));
+    p.extra.push((
+        "xl/drawings/drawing1.xml".into(),
+        r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"><xdr:twoCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:row>4</xdr:row></xdr:from><xdr:to><xdr:col>3</xdr:col><xdr:row>9</xdr:row></xdr:to></xdr:twoCellAnchor></xdr:wsDr>"#.into(),
+    ));
+    p.extra.push((
+        "xl/tables/table1.xml".into(),
+        r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T" ref="C3:D8"><autoFilter ref="C3:D8"/><tableColumns count="2"><tableColumn id="1" name="a"/><tableColumn id="2" name="b"/></tableColumns></table>"#.into(),
+    ));
+    p.extra.push((
+        "xl/drawings/vmlDrawing1.vml".into(),
+        r#"<xml><v:shape id="a"><x:ClientData ObjectType="Note"><x:Row>5</x:Row><x:Column>0</x:Column></x:ClientData></v:shape><v:shape id="b"><x:ClientData ObjectType="Note"><x:Row>1</x:Row><x:Column>0</x:Column></x:ClientData></v:shape></xml>"#.into(),
+    ));
+    let mut wb = Workbook::open(p.build()).unwrap();
+    assert_eq!(
+        wb.insert_cols(0, 4, 1),
+        Err(Error::Blocked(papeo_office::Blocked::Table))
+    );
+    assert_eq!(
+        wb.delete_rows(0, 3, 1),
+        Err(Error::Blocked(papeo_office::Blocked::Table)),
+        "cabeçalho"
+    );
+    wb.insert_rows(0, 2, 2).unwrap(); // linha 2 → 4
+    wb.delete_rows(0, 4, 1).unwrap(); // a antiga linha 2 (nota "b")
+    let e = entries(&wb.save().unwrap());
+    let d = text(&e, "xl/drawings/drawing1.xml");
+    assert!(
+        d.contains("<xdr:row>5</xdr:row>") && d.contains("<xdr:row>10</xdr:row>"),
+        "{d}"
+    );
+    let t = text(&e, "xl/tables/table1.xml");
+    assert!(
+        t.contains(r#"ref="C4:D9"><autoFilter ref="C4:D9"/>"#),
+        "{t}"
+    );
+    let v = text(&e, "xl/drawings/vmlDrawing1.vml");
+    assert!(
+        v.contains("<x:Row>6</x:Row>") && !v.contains(r#"id="b""#),
+        "{v}"
+    );
+}
+
+#[test]
+fn review_regressions_stage4() {
+    // Duas abas criadas em gravações separadas: ids de relação distintos.
+    let mut wb = Workbook::open(structure_book()).unwrap();
+    wb.add_sheet("A").unwrap();
+    let mut wb = Workbook::open(wb.save().unwrap()).unwrap();
+    wb.add_sheet("B").unwrap();
+    let e = entries(&wb.save().unwrap());
+    let rels = text(&e, "xl/_rels/workbook.xml.rels");
+    assert_eq!(rels.matches(r#"Id="rIdPapeo1""#).count(), 1, "{rels}");
+    assert!(rels.contains(r#"Id="rIdPapeo2""#), "{rels}");
+
+    // Excluir a única mescla, o único link e a única validação: pais somem.
+    let mut wb = Workbook::open(structure_book()).unwrap();
+    wb.delete_rows(0, 3, 7).unwrap(); // 3..9
+                                      // Matriz D5:D6 virou D… e o texto em memória acompanha a gravação.
+    let out = wb.save().unwrap();
+    let s1 = text(&entries(&out), "xl/worksheets/sheet1.xml");
+    for gone in ["<mergeCells", "<hyperlinks"] {
+        assert!(!s1.contains(gone), "{gone} ficou: {s1}");
+    }
+
+    // Matriz: texto em memória igual ao gravado.
+    let mut wb = Workbook::open(structure_book()).unwrap();
+    wb.insert_rows(0, 1, 1).unwrap();
+    assert_eq!(wb.cell(0, 6, 4).unwrap().formula, Some("A2:A3"));
+    let s1 = text(&entries(&wb.save().unwrap()), "xl/worksheets/sheet1.xml");
+    assert!(s1.contains(r#"<f t="array" ref="D6:D7">A2:A3</f>"#), "{s1}");
+
+    // Mescla que vira uma célula sai.
+    let mut wb = Workbook::open(structure_book()).unwrap();
+    wb.delete_rows(0, 8, 1).unwrap();
+    wb.delete_cols(0, 2, 1).unwrap();
+    assert!(wb.sheet_layout(0).unwrap().merges.is_empty());
+    let s1 = text(&entries(&wb.save().unwrap()), "xl/worksheets/sheet1.xml");
+    assert!(!s1.contains("mergeCell"), "{s1}");
+}
+
+#[test]
+fn deleting_a_worksheet_keeps_the_chartsheet_with_the_same_file_name() {
+    let mut p = Pkg::new(&sheet(r#"<row r="1"><c r="A1"><v>1</v></c></row>"#, ""));
+    p.sheets.push(("Outra".into(), sheet("", "")));
+    p.extra.push((
+        "xl/chartsheets/sheet2.xml".into(),
+        r#"<chartsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>"#.into(),
+    ));
+    let bytes = p.build();
+    // Acrescenta a aba de gráfico à lista e às relações.
+    let mut parts: Vec<(String, String)> = Vec::new();
+    {
+        let mut z = ZipArchive::new(Cursor::new(&bytes[..])).unwrap();
+        for i in 0..z.len() {
+            let mut f = z.by_index(i).unwrap();
+            let mut s = String::new();
+            f.read_to_string(&mut s).unwrap();
+            let name = f.name().unwrap().to_string();
+            if name == "xl/workbook.xml" {
+                s = s.replace(
+                    "</sheets>",
+                    r#"<sheet name="Graf" sheetId="9" r:id="rIdG"/></sheets>"#,
+                );
+            }
+            if name == "xl/_rels/workbook.xml.rels" {
+                s = s.replace("</Relationships>", &format!(r#"<Relationship Id="rIdG" Type="{REL}/chartsheet" Target="chartsheets/sheet2.xml"/></Relationships>"#));
+            }
+            parts.push((name, s));
+        }
+    }
+    let mut wb = Workbook::open(zip_of(&parts)).unwrap();
+    wb.delete_sheet(1).unwrap();
+    let e = entries(&wb.save().unwrap());
+    let rels = text(&e, "xl/_rels/workbook.xml.rels");
+    assert!(
+        rels.contains("chartsheets/sheet2.xml") && !rels.contains("worksheets/sheet2.xml"),
+        "{rels}"
+    );
+    assert!(e.contains_key("xl/chartsheets/sheet2.xml"));
+}
+
+#[test]
+fn renaming_or_deleting_a_sheet_keeps_array_formulas() {
+    let mut p = Pkg::new(&sheet(
+        r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c></row>"#,
+        "",
+    ));
+    p.sheets.push((
+        "Outra".into(),
+        sheet(r#"<row r="1"><c r="C1"><f t="array" ref="C1">SUM(Dados!A1:A1*Dados!B1:B1)</f><v>2</v></c></row>"#, ""),
+    ));
+    p.sheets.push(("Terceira".into(), sheet("", "")));
+    let mut wb = Workbook::open(p.build()).unwrap();
+    wb.rename_sheet(0, "Base").unwrap();
+    assert_eq!(
+        wb.cell(1, 1, 3).unwrap().formula_kind,
+        Some(FormulaKind::Array)
+    );
+    let s2 = text(&entries(&wb.save().unwrap()), "xl/worksheets/sheet2.xml");
+    assert!(
+        s2.contains(r#"<f t="array" ref="C1">SUM(Base!A1:A1*Base!B1:B1)</f>"#),
+        "{s2}"
+    );
+    wb.delete_sheet(0).unwrap();
+    assert_eq!(
+        wb.cell(0, 1, 3).unwrap().formula_kind,
+        Some(FormulaKind::Array)
+    );
+    let s2 = text(&entries(&wb.save().unwrap()), "xl/worksheets/sheet2.xml");
+    assert!(
+        s2.contains(r#"<f t="array" ref="C1">SUM(#REF!*#REF!)</f>"#),
+        "{s2}"
+    );
 }

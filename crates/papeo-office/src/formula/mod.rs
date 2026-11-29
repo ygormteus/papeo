@@ -1,6 +1,7 @@
 //! Fórmulas (spec 35 etapa 2): análise em inglês e português (R12),
 //! impressão, avaliação e funções (R13, R14).
 
+pub mod adjust;
 pub(crate) mod ast;
 pub(crate) mod eval;
 pub(crate) mod functions;

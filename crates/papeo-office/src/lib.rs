@@ -13,15 +13,17 @@ mod grid;
 pub mod numfmt;
 mod package;
 mod read;
+mod sheet_layout;
+mod structure;
 mod styles;
 mod workbook;
 mod write;
 mod xml;
 
-pub use error::Error;
+pub use error::{Blocked, Error};
 pub use grid::{CellValue, FormulaKind};
 pub use workbook::{
-    CellStyle, CellView, FormatChange, HAlign, Input, VAlign, Workbook, MAX_CELLS,
-    MAX_FORMAT_CELLS, MAX_FORMULA_CHARS, MAX_TEXT_CHARS, MAX_UNCOMPRESSED,
+    CellStyle, CellView, FormatChange, HAlign, Input, StructureWarning, VAlign, Workbook,
+    MAX_CELLS, MAX_FORMAT_CELLS, MAX_FORMULA_CHARS, MAX_TEXT_CHARS, MAX_UNCOMPRESSED,
 };
 pub use xml::{col_name, parse_ref};

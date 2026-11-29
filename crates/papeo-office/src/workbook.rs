@@ -14,11 +14,16 @@ use crate::formula::{parse, to_file, Locale, Value};
 use crate::grid::{Arena, Cell, CellValue, Formula, FormulaKind, Grid, Kind};
 use crate::package::{dir_of, parse_rels, rels_name, Package};
 use crate::read::{shared_strings, sheet_grid, workbook_info, DefinedName};
+use crate::sheet_layout::SheetLayout;
 use crate::styles::{default_theme, theme_colors, Styles};
 pub use crate::styles::{CellStyle, FormatChange, HAlign, VAlign};
 pub use crate::write::Input;
 use crate::write::{full_calc_on_load, remove_elements, splice_sheet, Edit, OutValue};
 use crate::xml::{MAX_COL, MAX_ROW};
+
+mod layout;
+mod sheets;
+pub use layout::StructureWarning;
 
 /// Limite descompactado do pacote (spec 35 R22).
 pub const MAX_UNCOMPRESSED: u64 = 500 * 1024 * 1024;
@@ -47,6 +52,7 @@ struct Sheet {
     name: String,
     part: String,
     grid: Grid,
+    layout: SheetLayout,
     edits: BTreeMap<(u32, u32), Edit>,
 }
 
@@ -83,6 +89,10 @@ pub struct Workbook {
     calc: Option<Calc>,
     styles: Styles,
     styles_part: Option<String>,
+    /// Matrizes, tabelas e avisos de estrutura (carregados na 1ª operação).
+    extras: Option<layout::Extras>,
+    /// Mudanças de estrutura e de forma desde a última gravação, em ordem.
+    ops: Vec<layout::Step>,
 }
 
 impl Workbook {
@@ -154,7 +164,7 @@ impl Workbook {
             if sheets.iter().any(|s: &Sheet| s.part == target) {
                 return Err(corrupt(format!("sheet part {target} used twice")));
             }
-            let grid = sheet_grid(&pkg.read(target)?)?;
+            let (grid, layout) = sheet_grid(&pkg.read(target)?)?;
             cells = cells.saturating_add(grid.cell_count());
             if cells > MAX_CELLS {
                 return Err(Error::TooLarge);
@@ -164,6 +174,7 @@ impl Workbook {
                 name: entry.name,
                 part: target.to_string(),
                 grid,
+                layout,
                 edits: BTreeMap::new(),
             });
         }
@@ -197,6 +208,8 @@ impl Workbook {
             calc: None,
             styles,
             styles_part,
+            extras: None,
+            ops: Vec::new(),
         })
     }
 
@@ -225,7 +238,9 @@ impl Workbook {
     }
 
     pub fn is_modified(&self) -> bool {
-        self.sheets.iter().any(|s| !s.edits.is_empty()) || self.styles.is_modified()
+        self.sheets.iter().any(|s| !s.edits.is_empty())
+            || self.styles.is_modified()
+            || !self.ops.is_empty()
     }
 
     /// Formato resolvido de um índice de estilo ([`CellView::style`]).
@@ -480,17 +495,28 @@ impl Workbook {
             }
             other => other,
         };
-        let s = self.sheets.get_mut(sheet).ok_or(Error::NoSheet)?;
+        let s = self.sheets.get(sheet).ok_or(Error::NoSheet)?;
         let current = s.grid.cell(row, col).copied();
-        if let Some(c) = current.filter(|c| c.kind() == Kind::Formula) {
-            if let Some(FormulaKind::Shared { master: true, .. }) =
-                s.grid.formulas.get(c.payload as usize).map(Formula::kind)
-            {
-                return Err(Error::SharedFormulaMaster { row, col });
-            }
-        }
+        let fkind = current
+            .filter(|c| c.kind() == Kind::Formula)
+            .and_then(|c| s.grid.formulas.get(c.payload as usize).map(Formula::kind));
         // Motor antes da mudança: o índice se monta com o estado anterior.
         self.prepare_calc();
+        match fkind {
+            // Mestre de compartilhada: as outras células viram fórmulas
+            // comuns com o próprio texto, e a mestre pode mudar.
+            Some(FormulaKind::Shared { si, master: true }) => {
+                self.unshare(sheet, si)?;
+                self.calc = None;
+                self.prepare_calc();
+            }
+            Some(FormulaKind::Array) => {
+                if let Some(x) = self.extras.as_mut() {
+                    x.arrays[sheet].retain(|a| (a.0, a.1) != (row, col));
+                }
+            }
+            _ => {}
+        }
         let s = &mut self.sheets[sheet];
         let style = current.map_or(0, |c| c.style);
         let c16 = col as u16;
@@ -542,6 +568,7 @@ impl Workbook {
         Package::open(&out, self.limit.saturating_mul(2))?;
         self.bytes = out.clone();
         self.styles.saved();
+        self.ops.clear();
         for s in &mut self.sheets {
             s.edits.clear();
         }
@@ -588,13 +615,17 @@ impl Workbook {
 
     fn write(&self) -> Result<Vec<u8>, Error> {
         let mut pkg = Package::open(&self.bytes, self.limit)?;
-        let mut changed: HashMap<String, Vec<u8>> = HashMap::new();
+        let (mut changed, dropped) = self.apply_ops(&mut pkg)?;
         for (i, s) in self.sheets.iter().enumerate() {
             let edits = self.edits_to_write(i);
             if edits.is_empty() {
                 continue;
             }
-            changed.insert(s.part.clone(), splice_sheet(&pkg.read(&s.part)?, &edits)?);
+            let base = match changed.get(&s.part) {
+                Some(x) => x.clone(),
+                None => pkg.read(&s.part)?,
+            };
+            changed.insert(s.part.clone(), splice_sheet(&base, &edits)?);
         }
         if let Some(part) = self
             .styles_part
@@ -605,10 +636,11 @@ impl Workbook {
         }
         // Valores de fórmulas que o Papeo não calcula podem ter ficado velhos:
         // o Excel recalcula ao abrir. A cadeia de cálculo é refeita por ele.
-        changed.insert(
-            self.workbook_part.clone(),
-            full_calc_on_load(&pkg.read(&self.workbook_part)?)?,
-        );
+        let wb = match changed.get(&self.workbook_part) {
+            Some(x) => x.clone(),
+            None => pkg.read(&self.workbook_part)?,
+        };
+        changed.insert(self.workbook_part.clone(), full_calc_on_load(&wb)?);
         let mut drop_part = None;
         if let Some(cc) = self.calc_chain.as_deref().filter(|cc| pkg.has(cc)) {
             drop_part = Some(cc.to_string());
@@ -637,7 +669,7 @@ impl Workbook {
                 .name()
                 .map_err(corrupt)?
                 .to_string();
-            if drop_part.as_deref() == Some(name.as_str()) {
+            if drop_part.as_deref() == Some(name.as_str()) || dropped.contains(&name) {
                 continue;
             }
             match changed.get(&name) {
@@ -650,6 +682,16 @@ impl Workbook {
                     .raw_copy_file(zip.by_index_raw(i).map_err(corrupt)?)
                     .map_err(corrupt)?,
             }
+        }
+        // Partes novas (abas criadas), em ordem estável.
+        let mut new_parts: Vec<&String> = changed
+            .keys()
+            .filter(|k| zip.index_for_name(k).is_none())
+            .collect();
+        new_parts.sort();
+        for name in new_parts {
+            out.start_file(name.as_str(), opts).map_err(corrupt)?;
+            out.write_all(&changed[name]).map_err(corrupt)?;
         }
         Ok(out.finish().map_err(corrupt)?.into_inner())
     }

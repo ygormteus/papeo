@@ -269,6 +269,62 @@ impl Grid {
         self.texts.shrink();
     }
 
+    /// Maior linha e maior coluna com célula (0 sem células).
+    pub fn extent(&self) -> (u32, u32) {
+        let r = self.rows.last().map_or(0, |r| r.r);
+        let c = self
+            .rows
+            .iter()
+            .filter_map(|r| r.cells.last())
+            .map(|c| u32::from(c.col))
+            .max()
+            .unwrap_or(0);
+        (r, c)
+    }
+
+    /// Insere `n` linhas antes de `at`, ou exclui `n` a partir de `at`.
+    /// (Quem chama garante que nada passa do limite.)
+    pub fn shift_rows(&mut self, at: u32, n: u32, delete: bool) {
+        if delete {
+            let end = at.saturating_add(n);
+            self.rows.retain(|r| r.r < at || r.r >= end);
+            for r in &mut self.rows {
+                if r.r >= end {
+                    r.r -= n;
+                }
+            }
+        } else {
+            for r in &mut self.rows {
+                if r.r >= at {
+                    r.r += n;
+                }
+            }
+        }
+    }
+
+    /// Como [`Grid::shift_rows`], para colunas.
+    pub fn shift_cols(&mut self, at: u32, n: u32, delete: bool) {
+        let (at, n) = (at as u16, n.min(u32::from(u16::MAX)) as u16);
+        for r in &mut self.rows {
+            if delete {
+                let end = at.saturating_add(n);
+                r.cells.retain(|c| c.col < at || c.col >= end);
+                for c in &mut r.cells {
+                    if c.col >= end {
+                        c.col -= n;
+                    }
+                }
+            } else {
+                for c in &mut r.cells {
+                    if c.col >= at {
+                        c.col += n;
+                    }
+                }
+            }
+        }
+        self.rows.retain(|r| !r.cells.is_empty());
+    }
+
     pub fn heap_bytes(&self) -> usize {
         let rows = self.rows.capacity() * std::mem::size_of::<Row>();
         let cells: usize = self

@@ -5,6 +5,7 @@ use quick_xml::Reader;
 
 use crate::error::{corrupt, Error};
 use crate::grid::{Arena, Cell, Formula, FormulaKind, Grid, Kind};
+use crate::sheet_layout::SheetLayout;
 use crate::xml::{attr, parse_ref, push_ref, MAX_COL, MAX_ROW};
 
 /// Aba listada no `workbook.xml`, com a parte já resolvida.
@@ -219,8 +220,9 @@ fn store(grid: &mut Grid, c: Open) {
     }
 }
 
-pub(crate) fn sheet_grid(xml: &[u8]) -> Result<Grid, Error> {
+pub(crate) fn sheet_grid(xml: &[u8]) -> Result<(Grid, SheetLayout), Error> {
     let mut grid = Grid::default();
+    let mut layout = SheetLayout::default();
     let mut rd = Reader::from_reader(xml);
     let mut row = 0u32;
     let mut prev_col = 0u32;
@@ -240,6 +242,7 @@ pub(crate) fn sheet_grid(xml: &[u8]) -> Result<Grid, Error> {
                 if row == 0 || row > MAX_ROW {
                     return Err(corrupt(format!("row {row}")));
                 }
+                layout.row(row, &e);
                 prev_col = 0;
             }
             Event::Start(e) if e.local_name().as_ref() == "c" => {
@@ -306,6 +309,7 @@ pub(crate) fn sheet_grid(xml: &[u8]) -> Result<Grid, Error> {
                 }
                 _ => {}
             },
+            Event::Start(e) | Event::Empty(e) => layout.element(&e),
             Event::Text(t) if field != 0 => buf.push_str(&t.xml10_content()),
             Event::CData(t) if field != 0 => buf.push_str(&t.xml10_content()),
             Event::GeneralRef(r) if field != 0 => push_ref(&mut buf, &r),
@@ -344,5 +348,5 @@ pub(crate) fn sheet_grid(xml: &[u8]) -> Result<Grid, Error> {
         }
     }
     grid.finish();
-    Ok(grid)
+    Ok((grid, layout))
 }

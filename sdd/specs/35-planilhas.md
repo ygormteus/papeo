@@ -292,8 +292,40 @@ Cada etapa sai pronta e testável.
    não entende, ou negativo em formato com condições, fica não calculado
    (R14). Pendente: conferir num Excel pt-BR os nomes de cor e a letra do
    ano, e o sinal em formatos com condições.
-5. [ ] **Etapa 4 — estrutura:** inserir/excluir com ajuste de referências
-   e aviso (R5, R10, R11).
+5. [x] **Etapa 4 — estrutura:** inserir/excluir com ajuste de referências
+   e aviso (R5, R10, R11), no crate:
+   - `formula/adjust.rs`: ajuste de uma fórmula a inserir/excluir linhas ou
+     colunas numa aba (como o Excel: depois do ponto desloca, intervalo que
+     atravessa cresce ou encolhe, alvo todo excluído vira `#REF!`), a
+     renomear aba e a excluir aba (`#REF!`). Fórmula que não muda sai com o
+     texto original; fórmula que o motor não entende não é tocada e gera
+     aviso (R11).
+   - `Workbook::insert_rows`, `delete_rows`, `insert_cols`, `delete_cols`:
+     grade, edições e fórmulas de todas as abas em memória; recálculo total
+     depois. `structure_warnings` lista antes o que não será ajustado
+     (tabela dinâmica, segmentação, minigráficos e outras extensões
+     `x14`, comentários encadeados, ordenação/quebras/intervalos protegidos,
+     fórmulas não entendidas, links externos) para o app oferecer
+     Cancelar/Continuar — também antes de renomear ou excluir a aba. Excluir parte de uma fórmula de
+     matriz é recusado (como no Excel).
+   - Gravação: as operações estruturais são reaplicadas, em ordem, ao XML
+     original antes do recorte das edições: linhas e células (`r`),
+     `<f>` (compartilhadas que tocam a aba alterada viram fórmulas comuns),
+     `dimension`, `cols`, mesclas, formatação condicional e validação
+     (`sqref` e fórmulas), `autoFilter`, hyperlinks, nomes definidos,
+     comentários (`ref`), séries de gráfico (`c:f`), âncoras de desenho
+     (`xdr:from`/`xdr:to`) e `ref` de tabelas (só linhas; colunas que
+     atravessam tabela são recusadas). Abas não afetadas saem iguais.
+   - Abas: `add_sheet`, `rename_sheet` (fórmulas e nomes acompanham),
+     `move_sheet`, `delete_sheet` (referências viram `#REF!`; recusa a última
+     aba). Partes: `workbook.xml` (abas, `localSheetId`, `activeTab`),
+     relações e `[Content_Types].xml`; `docProps/app.xml` não é tocado (o
+     Excel não o confere).
+   - Também: largura de coluna, altura de linha, congelar painéis, mesclar e
+     desfazer mescla.
+   — testes: tabela de casos de ajuste do Excel; arquivo com mescla,
+   validação, condicional, nome, gráfico e comentário ajustados e relidos;
+   abas não tocadas iguais byte a byte.
 6. [ ] **Etapa 5 — app:** `sheets.rs`, capability `sheets`, comandos,
    `Sheet.svelte` com grade em canvas, desfazer, área de transferência,
    salvar (R1, R2, R6, R7, R8, R15, R16, R18, R20, R23).
@@ -318,5 +350,6 @@ Cada etapa sai pronta e testável.
 | R13 | testes por família em `formula/functions/*.rs` com valores de referência do Excel; falta o acervo de arquivos do Excel | — | parcial |
 | R14 | `unknown_function_keeps_the_stored_value`, `try_eval` → `None` (função desconhecida, nome, resultado matricial) | — | crate ok |
 | R4 | `numfmt::tests` (en e pt-BR, internos, datas 1900/1904), `styles::tests`, `format_changes_append_styles_and_keep_the_rest`, `format_limits_and_files_without_styles`, `unreadable_styles_still_open_and_save_untouched` (crate; falta a interface e abrir no Excel) | — | crate ok |
+| R5, R10, R11 | `deleting_a_row_adjusts_everything_that_points_to_it`, `inserting_columns_shifts_and_grows_ranges`, `structure_refusals`, `drawings_tables_and_note_shapes_follow_rows`, `sheets_add_rename_move_delete`, `widths_heights_freeze_and_merges_round_trip`, `review_regressions_stage4`, `renaming_or_deleting_a_sheet_keeps_array_formulas`; `formula::adjust` (18). Release, 200 mil fórmulas compartilhadas: inserir linha no meio 0,5 s (crate; falta a interface e abrir no Excel) | — | crate ok |
 | R17 | release, 100 mil linhas e 200 mil fórmulas: editar célula com 10 001 dependentes 8,9 ms (mediana; pior 11,0 ms), com 1 dependente 47 µs (2026-11-29) | — | crate ok |
 | demais | não verificado | — | — |

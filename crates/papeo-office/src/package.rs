@@ -39,6 +39,15 @@ impl<'a> Package<'a> {
         Ok(Package { zip, budget: limit })
     }
 
+    /// Nomes das partes, na ordem do zip.
+    pub fn names(&self) -> Vec<String> {
+        self.zip
+            .file_names()
+            .flatten()
+            .map(|n| n.to_string())
+            .collect()
+    }
+
     pub fn has(&self, name: &str) -> bool {
         self.zip.index_for_name(name).is_some()
     }
