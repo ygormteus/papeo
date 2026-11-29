@@ -207,6 +207,8 @@ busca nem miniaturas iguais e não abre PDF do disco.
    independente: 2 médios (lote de busca podia estourar o prazo e derrubar
    o trabalhador; texto sem teto) e 5 baixos corrigidos; fica o `mailto:`
    com parâmetros, como nas contas.
+   Depois: as miniaturas giram com o documento (`thumbSize(p, rot)`: caixa
+   girada, imagem girada dentro dela, como na página).
 4. [x] Imprimir, salvar cópia, posição por arquivo (R6, R9). Imprimir:
    visão com todas as páginas (escala 2, 1,5 acima de 300 páginas, dentro
    do teto de pixels), carregadas 3 de cada vez com progresso e Cancelar,

@@ -790,16 +790,22 @@ export function installDevMock() {
       case "clear_downloads":
         downloads.splice(0, downloads.length, ...downloads.filter((d) => d.state === "downloading"));
         return snap();
-      case "attachment_state":
-        // `#attachment?windows`: Excel sem visualização (como no Windows).
+      case "attachment_state": {
+        // `#attachment?windows`: Excel sem visualização (como no Windows);
+        // `?pdf`: PDF, com "Abrir no leitor do Papeo".
+        const q = new URLSearchParams(location.search);
+        const pdf = q.has("pdf");
         return {
-          fileName: "Orçamento 2026.xlsx",
-          view: new URLSearchParams(location.search).has("windows") ? "external" : "quickLook",
+          fileName: pdf ? "Contrato assinado.pdf" : "Orçamento 2026.xlsx",
+          view: q.has("windows") ? "external" : "quickLook",
           saved: false,
-          editable: true,
+          editable: !pdf,
+          pdf,
         };
+      }
       case "attachment_save":
       case "attachment_edit":
+      case "attachment_pdf":
       case "attachment_open_app":
       case "attachment_reveal":
       case "attachment_close":

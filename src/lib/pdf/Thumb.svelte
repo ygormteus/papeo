@@ -3,7 +3,9 @@
 
   // Miniatura de uma página: só pede a imagem (escala 0.25) depois de um
   // instante parada à vista, com as mesmas retentativas das páginas.
-  let { url, w, h }: { url: string; w: number; h: number } = $props();
+  // `w`/`h`: caixa já girada; `iw`/`ih`: a imagem antes do giro `rot`.
+  let { url, w, h, iw, ih, rot }: { url: string; w: number; h: number; iw: number; ih: number; rot: number } =
+    $props();
 
   let shown = $state("");
 
@@ -28,7 +30,16 @@
 </script>
 
 <span class="thumb" style:width="{w}px" style:height="{h}px">
-  {#if shown}<img src={shown} alt="" draggable="false" />{/if}
+  {#if shown}
+    <img
+      src={shown}
+      alt=""
+      draggable="false"
+      style:width="{iw}px"
+      style:height="{ih}px"
+      style:transform="translate(-50%, -50%) rotate({rot}deg)"
+    />
+  {/if}
 </span>
 
 <style>
@@ -41,8 +52,9 @@
   }
   img {
     display: block;
-    width: 100%;
-    height: 100%;
+    position: absolute;
+    left: 50%;
+    top: 50%;
     user-select: none;
     pointer-events: none;
   }

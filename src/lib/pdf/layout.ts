@@ -77,18 +77,25 @@ const THUMB_GAP = 10;
 const THUMB_PAD = 10;
 
 /** Tamanho da miniatura: cabe em THUMB_W × THUMB_MAX_H, mantendo a proporção. */
-export function thumbSize(p: PageSize): { w: number; h: number } {
-  const s = Math.min(THUMB_W / Math.max(1, p.w), THUMB_MAX_H / Math.max(1, p.h));
-  return { w: Math.max(1, Math.round(p.w * s)), h: Math.max(1, Math.round(p.h * s)) };
+export function thumbSize(p: PageSize, rot = 0): { w: number; h: number; iw: number; ih: number } {
+  // Caixa já girada; `iw`/`ih` é a imagem da página antes do giro.
+  const box = pageBox(p, 1, rot);
+  const s = Math.min(THUMB_W / Math.max(1, box.w), THUMB_MAX_H / Math.max(1, box.h));
+  return {
+    w: Math.max(1, Math.round(box.w * s)),
+    h: Math.max(1, Math.round(box.h * s)),
+    iw: Math.max(1, Math.round(p.w * s)),
+    ih: Math.max(1, Math.round(p.h * s)),
+  };
 }
 
 /** Topo e altura de cada item da lista de miniaturas (imagem + número). */
-export function thumbLayout(pages: PageSize[]): { tops: number[]; heights: number[]; total: number } {
+export function thumbLayout(pages: PageSize[], rot = 0): { tops: number[]; heights: number[]; total: number } {
   const tops = new Array<number>(pages.length);
   const heights = new Array<number>(pages.length);
   let y = THUMB_PAD;
   for (let i = 0; i < pages.length; i++) {
-    heights[i] = thumbSize(pages[i]).h + THUMB_LABEL;
+    heights[i] = thumbSize(pages[i], rot).h + THUMB_LABEL;
     tops[i] = y;
     y += heights[i] + THUMB_GAP;
   }

@@ -536,7 +536,7 @@
 
   <div class="body">
   {#if side}
-    <Sidebar pages={meta.pages} {current} {outline} {thumbUrl} ongo={(i) => {
+    <Sidebar pages={meta.pages} {rot} {current} {outline} {thumbUrl} ongo={(i) => {
       goTo(i + 1);
       scroller?.focus();
     }} />

@@ -7,8 +7,10 @@
 
   // Painel lateral (spec 36 R4): miniaturas virtualizadas (só as visíveis no
   // painel pedem imagem) e, se o PDF tiver, o sumário em árvore recolhível.
-  let { pages, current, outline, thumbUrl, ongo }: {
+  let { pages, rot, current, outline, thumbUrl, ongo }: {
     pages: { w: number; h: number }[];
+    /** Giro do documento (graus), seguido pelas miniaturas. */
+    rot: number;
     /** Página corrente (base 0), marcada e mantida à vista. */
     current: number;
     outline: PdfOutlineItem[];
@@ -23,7 +25,7 @@
   let list: HTMLDivElement | undefined = $state();
   let listTop = $state(0);
   let listH = $state(400);
-  const tl = $derived(thumbLayout(pages));
+  const tl = $derived(thumbLayout(pages, rot));
   const visible = $derived.by(() => {
     const out: number[] = [];
     if (!pages.length) return out;
@@ -101,7 +103,7 @@
     >
       <div class="space" style:height="{tl.total}px">
         {#each visible as i (i)}
-          {@const s = thumbSize(pages[i])}
+          {@const s = thumbSize(pages[i], rot)}
           <button
             type="button"
             class="item"
@@ -112,7 +114,7 @@
             style:height="{tl.heights[i]}px"
             onclick={() => ongo(i)}
           >
-            <Thumb url={thumbUrl(i)} w={s.w} h={s.h} />
+            <Thumb url={thumbUrl(i)} w={s.w} h={s.h} iw={s.iw} ih={s.ih} {rot} />
             <span class="num">{i + 1}</span>
           </button>
         {/each}
