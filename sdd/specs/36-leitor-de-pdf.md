@@ -207,7 +207,19 @@ busca nem miniaturas iguais e não abre PDF do disco.
    independente: 2 médios (lote de busca podia estourar o prazo e derrubar
    o trabalhador; texto sem teto) e 5 baixos corrigidos; fica o `mailto:`
    com parâmetros, como nas contas.
-4. [ ] Imprimir, salvar cópia, posição por arquivo (R6, R9).
+4. [x] Imprimir, salvar cópia, posição por arquivo (R6, R9). Imprimir:
+   visão com todas as páginas (escala 2, 1,5 acima de 300 páginas, dentro
+   do teto de pixels), carregadas 3 de cada vez com progresso e Cancelar,
+   e a impressão da webview; some no `afterprint` ou na próxima ação da
+   pessoa na janela (o macOS pode não mandar `afterprint`).
+   Salvar uma cópia: diálogo do sistema, cópia por temporário e troca;
+   `.pdf` acrescentado não troca arquivo que o diálogo não confirmou.
+   Posição: página do topo e zoom, gravados só depois de a pessoa sair do
+   ponto de abertura (voltar a ele também grava).
+   Revisão independente: 2 médios (posição que avançava a cada
+   reabertura; visão de impressão sem limpeza no macOS) e 4 baixos
+   corrigidos; "Esqueci o PIN" não fecha as janelas abertas (igual às
+   planilhas).
 5. [ ] Entradas: Documentos e recentes, "Abrir com" (NSIS, plist), pedido
    do sistema e bloqueio (R10, R11, R13).
 6. [ ] Anexos: "Abrir no leitor do Papeo" e marca de internet (R12).
@@ -220,6 +232,7 @@ busca nem miniaturas iguais e não abre PDF do disco.
 |---|---|---|---|
 | R1, R2 | `Pdf.svelte`: rolagem virtual, zoom, girar, ir para página (`pnpm check`/`build`); conferência visual pendente | — | parcial |
 | R3, R4, R5, R7 | autoteste: texto, busca (resultado com retângulo, consulta longa recusada), sumário, links e link externo pela janela; a principal não alcança os comandos. Interface por `pnpm check`/`build`; conferência visual pendente | — | parcial |
+| R6, R9 | autoteste: posição gravada volta no `pdf_meta`, zoom fora da faixa recusado, cópia salva igual ao original; testes de unidade de `pdf_positions` e `copy_file`. Impressão real (Windows e macOS) e restauração na tela: conferência manual pendente | — | parcial |
 | R8 | autoteste: queda do trabalhador → `pdf-worker-failed` na janela, app segue | — | ok (autoteste) |
 | R17 | autoteste: fechar a janela encerra o processo trabalhador | — | ok (autoteste) |
 | demais | não verificado | — | — |

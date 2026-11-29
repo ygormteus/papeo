@@ -822,22 +822,171 @@ pub struct MetaOut {
     path: Option<String>,
     pages: Vec<PageOut>,
     lang: &'static str,
+    /// Onde a pessoa parou da última vez (R9).
+    position: Option<crate::pdf_positions::Position>,
 }
 
 /// Título, caminho e tamanho das páginas do documento da janela.
 #[tauri::command]
 pub async fn pdf_meta(webview: Webview) -> CmdResult<MetaOut> {
     let label = webview.label();
-    let out = docs().as_ref().and_then(|m| m.get(label)).map(|e| MetaOut {
-        title: e.title.clone(),
-        path: e.path.as_ref().map(|p| p.display().to_string()),
-        pages: e.pages.iter().map(|&(w, h)| PageOut { w, h }).collect(),
-        lang: match lang() {
-            Lang::Pt => "pt",
-            Lang::En => "en",
-        },
-    });
-    out.ok_or_else(|| "io:closed".to_string())
+    let mut out = docs()
+        .as_ref()
+        .and_then(|m| m.get(label))
+        .map(|e| MetaOut {
+            title: e.title.clone(),
+            path: e.path.as_ref().map(|p| p.display().to_string()),
+            pages: e.pages.iter().map(|&(w, h)| PageOut { w, h }).collect(),
+            lang: match lang() {
+                Lang::Pt => "pt",
+                Lang::En => "en",
+            },
+            position: None,
+        })
+        .ok_or_else(|| "io:closed".to_string())?;
+    // Fora do registro: lê o arquivo de posições (lock próprio).
+    if let Some(path) = out.path.as_ref().map(PathBuf::from) {
+        out.position = crate::pdf_positions::get(webview.app_handle(), &path)
+            .filter(|p| p.page < out.pages.len());
+    }
+    Ok(out)
+}
+
+/// Caminho, número de páginas e título do documento da janela.
+fn source_of(webview: &Webview) -> CmdResult<(Option<PathBuf>, usize, String)> {
+    docs()
+        .as_ref()
+        .and_then(|m| m.get(webview.label()))
+        .map(|e| (e.path.clone(), e.pages.len(), e.title.clone()))
+        .ok_or_else(|| "io:closed".to_string())
+}
+
+/// Guarda onde a pessoa está (R9). PDF sem caminho (anexo) não guarda.
+#[tauri::command]
+pub async fn pdf_position(webview: Webview, page: usize, zoom: f64) -> CmdResult<()> {
+    let (path, count, _) = source_of(&webview)?;
+    let Some(path) = path else {
+        return Ok(());
+    };
+    if page >= count {
+        return Err("pageOutOfRange".into());
+    }
+    let app = webview.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::pdf_positions::set(&app, &path, crate::pdf_positions::Position { page, zoom })
+    })
+    .await
+    .map_err(|e| format!("io:{e}"))?
+}
+
+/// Imprime pela webview da janela (R6): a interface já montou as páginas.
+#[tauri::command]
+pub async fn pdf_print(webview: Webview) -> CmdResult<()> {
+    let app = webview.app_handle().clone();
+    if locked(&app) {
+        return Err("locked".into());
+    }
+    let window = app
+        .get_webview_window(webview.label())
+        .ok_or_else(|| "io:closed".to_string())?;
+    window.print().map_err(|e| format!("io:{e}"))
+}
+
+/// Destino do "Salvar uma cópia" no autoteste (no lugar do diálogo).
+#[cfg(feature = "selftest")]
+pub(crate) static SAVE_TARGET: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Os dois caminhos são o mesmo arquivo (o destino pode não existir).
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Copia `src` para `dst` sem deixar `dst` pela metade: copia para um
+/// temporário na pasta de destino e troca. Mesmo arquivo: nada a fazer
+/// (`false`).
+pub(crate) fn copy_file(src: &Path, dst: &Path) -> std::io::Result<bool> {
+    if same_file(src, dst) {
+        return Ok(false);
+    }
+    let name = dst
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "copia.pdf".into());
+    let tmp = dst.with_file_name(format!(".{name}.papeo-tmp"));
+    let done = std::fs::copy(src, &tmp).and_then(|_| std::fs::rename(&tmp, dst));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done.map(|()| true)
+}
+
+/// "Salvar uma cópia" (R6): o arquivo como ele é, onde a pessoa escolher.
+/// `None` se ela cancelar. Sem caminho de origem (anexo): `noSource`.
+#[tauri::command]
+pub async fn pdf_save_copy(webview: Webview) -> CmdResult<Option<String>> {
+    let app = webview.app_handle().clone();
+    if locked(&app) {
+        return Err("locked".into());
+    }
+    let (path, _, title) = source_of(&webview)?;
+    let src = path.ok_or_else(|| "noSource".to_string())?;
+    let label = webview.label().to_string();
+    let dir = src
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| crate::downloads::downloads_dir(&app));
+    #[cfg(feature = "selftest")]
+    let picked = {
+        let _ = (&label, &dir, &title);
+        lock(&SAVE_TARGET).take()
+    };
+    #[cfg(not(feature = "selftest"))]
+    let picked = {
+        use tauri_plugin_dialog::DialogExt;
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut dialog = app
+                .dialog()
+                .file()
+                .add_filter("PDF", &["pdf"])
+                .set_file_name(&title)
+                .set_directory(dir);
+            if let Some(w) = app.get_webview_window(&label) {
+                dialog = dialog.set_parent(&w);
+            }
+            dialog.blocking_save_file().and_then(|p| p.into_path().ok())
+        })
+        .await
+        .map_err(|e| format!("io:{e}"))?
+    };
+    let Some(mut dst) = picked else {
+        return Ok(None);
+    };
+    let is_pdf = dst
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+    if !is_pdf {
+        let mut s = dst.into_os_string();
+        s.push(".pdf");
+        dst = PathBuf::from(s);
+        // O diálogo confirmou a troca do nome digitado, não deste.
+        if dst.exists() {
+            return Err("exists".into());
+        }
+    }
+    // O app pode ter bloqueado com o diálogo aberto.
+    if locked(&app) {
+        return Err("locked".into());
+    }
+    let shown = crate::sheets::plain_path(dst.clone()).display().to_string();
+    tauri::async_runtime::spawn_blocking(move || copy_file(&src, &dst))
+        .await
+        .map_err(|e| format!("io:{e}"))?
+        .map_err(|e| format!("io:{e}"))?;
+    Ok(Some(shown))
 }
 
 /// Trabalhador e páginas do documento da janela que chamou.
@@ -977,6 +1126,28 @@ mod tests {
             parse_image_path("/pdf-3/lixo", "ui", 5),
             Err(Reject::Forbidden)
         );
+    }
+
+    #[test]
+    fn copy_file_copies_and_replaces_but_never_onto_itself() {
+        let dir = std::env::temp_dir().join(format!("papeo-pdf-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("a.pdf");
+        let dst = dir.join("b.pdf");
+        std::fs::write(&src, b"%PDF-original").unwrap();
+        std::fs::write(&dst, b"antigo").unwrap();
+        assert!(copy_file(&src, &dst).unwrap());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"%PDF-original");
+        // Sobre si mesmo: nada muda (sem truncar).
+        assert!(!copy_file(&src, &src).unwrap());
+        assert_eq!(std::fs::read(&src).unwrap(), b"%PDF-original");
+        // Origem que sumiu: erro, sem temporário largado e destino intacto.
+        assert!(copy_file(&dir.join("x.pdf"), &dst).is_err());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"%PDF-original");
+        let left = std::fs::read_dir(&dir).unwrap().flatten().count();
+        assert_eq!(left, 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

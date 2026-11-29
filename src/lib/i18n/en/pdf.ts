@@ -33,6 +33,18 @@ const en: Record<string, string> = {
   "Texto muito longo para buscar.": "Search text is too long.",
   "A busca falhou.": "Search failed.",
   "Ir para a página {n}": "Go to page {n}",
+  Imprimir: "Print",
+  "Salvar uma cópia": "Save a copy",
+  "Cancelar": "Cancel",
+  "Preparando a impressão… {done} de {n}": "Preparing to print… {done} of {n}",
+  "Este PDF tem {n} páginas. Imprimir pode demorar e usar muita memória.":
+    "This PDF has {n} pages. Printing may take a while and use a lot of memory.",
+  "Imprimir mesmo assim": "Print anyway",
+  "Não foi possível preparar a impressão.": "Could not prepare the printout.",
+  "Cópia salva em {path}": "Copy saved to {path}",
+  "Este PDF não tem arquivo de origem para copiar.": "This PDF has no source file to copy.",
+  "Não foi possível salvar a cópia.": "Could not save the copy.",
+  "Já existe um arquivo com esse nome. Escolha outro.": "A file with that name already exists. Choose another.",
 };
 
 export default en;

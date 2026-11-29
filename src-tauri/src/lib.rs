@@ -23,6 +23,7 @@ mod notify;
 mod organizer;
 mod outbox;
 mod pdf;
+mod pdf_positions;
 mod pdf_worker;
 mod popover;
 mod preview;
@@ -752,6 +753,9 @@ pub fn run() {
             pdf::pdf_outline,
             pdf::pdf_links,
             pdf::pdf_open_link,
+            pdf::pdf_position,
+            pdf::pdf_print,
+            pdf::pdf_save_copy,
             docs::docs_recent,
             docs::docs_forget,
             docs::docs_clear,

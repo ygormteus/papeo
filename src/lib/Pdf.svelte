@@ -2,7 +2,7 @@
   import { onMount, tick } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-  import { Minus, Plus, RotateCw, MoveHorizontal, Maximize, PanelLeft, Search } from "@lucide/svelte";
+  import { Minus, Plus, RotateCw, MoveHorizontal, Maximize, PanelLeft, Search, Printer, Download } from "@lucide/svelte";
   import {
     PDF_WORKER_FAILED,
     isMac,
@@ -16,6 +16,7 @@
   import { setLang, t } from "./i18n.svelte";
   import Page from "./pdf/Page.svelte";
   import SearchBar from "./pdf/SearchBar.svelte";
+  import PrintView from "./pdf/PrintView.svelte";
   import Sidebar from "./pdf/Sidebar.svelte";
   import { createPageData } from "./pdf/data";
   import { PAD, boxPoint, buildLayout, clampZoom, pageAt, pageBox, scaleBand } from "./pdf/layout";
@@ -25,7 +26,7 @@
   // páginas a ±1 tela da área visível existem no DOM (e têm imagem, texto
   // selecionável, links e realces da busca), mais o painel lateral e a busca.
 
-  let meta = $state<PdfMeta>({ title: "", path: null, pages: [], lang: "pt" });
+  let meta = $state<PdfMeta>({ title: "", path: null, pages: [], lang: "pt", position: null });
   let zoom = $state(1);
   let rot = $state(0);
   let scrollTop = $state(0);
@@ -40,6 +41,17 @@
   let inner: HTMLDivElement | undefined = $state();
   let side = $state(false);
   let outline = $state.raw<PdfOutlineItem[]>([]);
+  /** Aviso curto da barra (cópia salva, erro). */
+  let notice = $state("");
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Impressão (R6): pergunta acima de 300 páginas, depois a preparação. */
+  let printAsk = $state(false);
+  let printUrls = $state.raw<string[]>([]);
+  let printDone = $state(0);
+  let printing = $state(false);
+  let printGen = $state(0);
+  /** A posição já foi restaurada (antes disso não se grava nada, R9). */
+  let restored = $state(false);
 
   const label = (() => {
     try {
@@ -118,6 +130,106 @@
     if (m) return m(i, p.w, p.h);
     return `${base}/${label}/${i}/${scaleBand(zoom, dpr, p)}.png`;
   }
+  // ---- imprimir, salvar cópia, posição ----
+
+  const PRINT_WARN = 300;
+  /** Ações que mostram que o diálogo de impressão já fechou. */
+  const PRINT_DONE_EVENTS = ["pointerdown", "keydown", "wheel"] as const;
+  function say(text: string) {
+    notice = text;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => (notice = ""), 6000);
+  }
+  function printUrl(i: number, scale: number): string {
+    const m = mock();
+    const p = meta.pages[i];
+    if (m) return m(i, p.w, p.h);
+    return `${base}/${label}/${i}/${scale}.png`;
+  }
+  function askPrint() {
+    if (printing || !meta.pages.length || failure) return;
+    if (meta.pages.length > PRINT_WARN) printAsk = true;
+    else startPrint();
+  }
+  /** Monta as páginas (≈150 dpi; acima de 300 páginas, menos) e imprime. */
+  function startPrint() {
+    printAsk = false;
+    const scale = meta.pages.length > PRINT_WARN ? 1.5 : 2;
+    printGen++;
+    printDone = 0;
+    printing = true;
+    // Por página, a maior escala que caiba no teto de pixels (até `scale`).
+    printUrls = meta.pages.map((p, i) => printUrl(i, Math.min(scale, scaleBand(scale, 1, p))));
+  }
+  function cancelPrint() {
+    printGen++;
+    printing = false;
+    printUrls = [];
+    scroller?.focus();
+  }
+  async function printReady() {
+    const gen = printGen;
+    await tick();
+    if (gen !== printGen) return;
+    printing = false;
+    try {
+      await pdfApi.print();
+      // Reserva para quando `afterprint` não vem (impressão nativa do
+      // macOS): a visão some na próxima ação da pessoa na janela (com o
+      // diálogo de impressão aberto a janela não recebe nenhuma).
+      const done = () => {
+        for (const ev of PRINT_DONE_EVENTS) window.removeEventListener(ev, done, true);
+        if (gen === printGen && !printing) printUrls = [];
+      };
+      for (const ev of PRINT_DONE_EVENTS) window.addEventListener(ev, done, true);
+    } catch {
+      say(t("Não foi possível preparar a impressão."));
+      printUrls = [];
+    }
+  }
+  function printFailed() {
+    printing = false;
+    printUrls = [];
+    say(t("Não foi possível preparar a impressão."));
+  }
+  let saving = false;
+  async function saveCopy() {
+    if (saving) return;
+    saving = true;
+    try {
+      const path = await pdfApi.saveCopy();
+      if (path) say(t("Cópia salva em {path}", { path }));
+    } catch (e) {
+      say(
+        e === "noSource"
+          ? t("Este PDF não tem arquivo de origem para copiar.")
+          : e === "exists"
+            ? t("Já existe um arquivo com esse nome. Escolha outro.")
+            : t("Não foi possível salvar a cópia."),
+      );
+    } finally {
+      saving = false;
+    }
+  }
+  // Grava a posição um instante depois de a pessoa parar (R9): a página no
+  // topo da área visível (a que `goTo` põe no topo ao restaurar) e só se
+  // mudou desde a abertura (PDF só aberto não entra no arquivo).
+  const topPage = $derived(meta.pages.length ? pageAt(layout.tops, scrollTop + PAD) : 0);
+  let opened = "";
+  let moved = false;
+  $effect(() => {
+    const page = topPage;
+    const z = zoom;
+    if (!restored || !meta.path) return;
+    const at = `${page}@${z}`;
+    if (!opened) opened = at;
+    // Depois de a pessoa sair do ponto de abertura, voltar a ele também grava.
+    if (at !== opened) moved = true;
+    if (!moved) return;
+    const timer = setTimeout(() => pdfApi.position(page, z).catch(() => {}), 1000);
+    return () => clearTimeout(timer);
+  });
+
   /** Miniatura: mesma URL, na escala 0.25. */
   function thumbUrl(i: number): string {
     const m = mock();
@@ -214,6 +326,16 @@
       setZoom(1);
       return;
     }
+    if (mod && key.toLowerCase() === "p") {
+      e.preventDefault();
+      askPrint();
+      return;
+    }
+    if (mod && key.toLowerCase() === "s") {
+      e.preventDefault();
+      void saveCopy();
+      return;
+    }
     if (mod && key.toLowerCase() === "f") {
       e.preventDefault();
       search.show();
@@ -305,10 +427,17 @@
     listen<string>(PDF_WORKER_FAILED, (e) => (failure = e.payload || "crashed")).then((fn) => (unlisten = fn));
     pdfApi
       .meta()
-      .then((m) => {
+      .then(async (m) => {
         setLang(m.lang);
         meta = m;
-        if (m.pages.length) fitWidthInitial();
+        const pos = m.position;
+        if (pos && pos.page < m.pages.length) {
+          // Volta onde a pessoa parou (R9).
+          zoom = clampZoom(pos.zoom);
+          await tick();
+          goTo(pos.page + 1);
+        } else if (m.pages.length) fitWidthInitial();
+        restored = true;
       })
       .catch(() => (failure = "crashed"));
     // Sumário: pedido uma vez; a aba só existe se o PDF tiver marcadores.
@@ -327,7 +456,7 @@
   });
 </script>
 
-<svelte:window {onkeydown} oncontextmenu={(e) => e.preventDefault()} />
+<svelte:window {onkeydown} oncontextmenu={(e) => e.preventDefault()} onafterprint={() => (printUrls = [])} />
 
 <div class="pdf">
   <div class="bar" role="toolbar" aria-label={t("Ferramentas do leitor de PDF")}>
@@ -350,6 +479,12 @@
       onclick={() => (search.open ? closeSearch() : search.show())}
     >
       <Search size={16} />
+    </button>
+    <button aria-label={t("Imprimir")} title={t("Imprimir")} onclick={askPrint} disabled={printing}>
+      <Printer size={16} />
+    </button>
+    <button aria-label={t("Salvar uma cópia")} title={t("Salvar uma cópia")} onclick={() => void saveCopy()}>
+      <Download size={16} />
     </button>
     <span class="sep"></span>
     <input
@@ -382,6 +517,21 @@
 
   {#if failure}
     <div class="warn" role="alert">{failureText}</div>
+  {/if}
+  {#if printAsk}
+    <div class="warn" role="alert">
+      <span>{t("Este PDF tem {n} páginas. Imprimir pode demorar e usar muita memória.", { n: meta.pages.length })}</span>
+      <button class="text" onclick={startPrint}>{t("Imprimir mesmo assim")}</button>
+      <button class="text" onclick={() => ((printAsk = false), scroller?.focus())}>{t("Cancelar")}</button>
+    </div>
+  {/if}
+  {#if printing}
+    <div class="note" role="status">
+      <span>{t("Preparando a impressão… {done} de {n}", { done: printDone, n: printUrls.length })}</span>
+      <button class="text" onclick={cancelPrint}>{t("Cancelar")}</button>
+    </div>
+  {:else if notice}
+    <div class="note" role="status">{notice}</div>
   {/if}
 
   <div class="body">
@@ -427,6 +577,17 @@
   {/if}
   </div>
 </div>
+
+{#if printUrls.length}
+  {#key printGen}
+    <PrintView
+      urls={printUrls}
+      onprogress={(n) => (printDone = n)}
+      onready={() => void printReady()}
+      onfail={printFailed}
+    />
+  {/key}
+{/if}
 
 <style>
   .pdf {
@@ -507,7 +668,37 @@
     background: var(--bg-hover);
     color: var(--accent);
   }
+  .note {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 14px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+    overflow-wrap: anywhere;
+  }
+  button.text {
+    width: auto;
+    padding: 2px 8px;
+    color: var(--accent);
+  }
+  @media print {
+    .pdf {
+      display: none;
+    }
+    :global(html),
+    :global(body) {
+      height: auto !important;
+      overflow: visible !important;
+      background: #fff !important;
+    }
+  }
   .warn {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
     padding: 8px 14px;
     background: var(--warn-bg);
     color: var(--warn-text);

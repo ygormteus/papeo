@@ -1636,6 +1636,8 @@ export interface PdfMeta {
   /** Tamanho de cada página em pontos, já com /Rotate. */
   pages: { w: number; h: number }[];
   lang: "pt" | "en";
+  /** Onde a pessoa parou da última vez (spec 36 R9); `null` sem registro. */
+  position: { page: number; zoom: number } | null;
 }
 
 /** Retângulo `[x0, y0, x1, y1]` em pontos, origem no topo, no referencial das
@@ -1678,6 +1680,12 @@ export const pdfApi = {
   links: (page: number) => invoke<PdfLink[]>("pdf_links", { page }),
   /** Abre o link externo `index` de `links(page)` (o backend relê os links). */
   openLink: (page: number, index: number) => invoke<void>("pdf_open_link", { page, index }),
+  /** Guarda a página (base 0) e o zoom do arquivo (R9). */
+  position: (page: number, zoom: number) => invoke<void>("pdf_position", { page, zoom }),
+  /** Imprime a janela (a visão de impressão já montada, R6). */
+  print: () => invoke<void>("pdf_print"),
+  /** "Salvar uma cópia": caminho salvo, `null` se a pessoa cancelar. */
+  saveCopy: () => invoke<string | null>("pdf_save_copy"),
 };
 
 /** O trabalhador do PDF caiu: payload `crashed` | `timeout` | `memory`. */

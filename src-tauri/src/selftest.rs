@@ -608,6 +608,9 @@ try {{
   r.internal = await err(() => i("pdf_open_link", {{ page: 0, index: 1 }}));
   r.long = await err(() => i("pdf_find", {{ query: "x".repeat(201), from: 0 }}));
   r.range = await err(() => i("pdf_text", {{ page: 9 }}));
+  await i("pdf_position", {{ page: 0, zoom: 1.5 }}); const m = await i("pdf_meta"); r.pos = m.position ? m.position.page + "@" + m.position.zoom : "none";
+  r.badzoom = await err(() => i("pdf_position", {{ page: 0, zoom: 99 }}));
+  r.copy = String(await i("pdf_save_copy"));
 }} catch (e) {{ r.err = String(e); }}
 {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "pdf-cmd {tag} " + JSON.stringify(r) }}); }})()"#
         );
@@ -630,8 +633,15 @@ try {{
         Ok(())
     })?;
     lock(&OPENED).clear();
+    let copy = file.with_file_name("copia-salva.pdf");
+    let _ = std::fs::remove_file(&copy);
+    // Sem extensão: o app acrescenta `.pdf`.
+    *lock(&crate::pdf::SAVE_TARGET) = Some(file.with_file_name("copia-salva"));
     let reply = commands(&label, "dona")?;
     for expect in [
+        r#"\"pos\":\"0@1.5\""#,
+        r#"\"badzoom\":\"badZoom\""#,
+        "copia-salva.pdf",
         r#"\"text\":\"Hello World|1\""#,
         r#"\"find\":\"1:null:1\""#,
         r#"\"outline\":\"Inicio@0\""#,
@@ -645,6 +655,9 @@ try {{
             return Err(format!("pdf: comandos: faltou {expect} em {reply}"));
         }
     }
+    if std::fs::read(&copy).ok() != std::fs::read(&file).ok() {
+        return Err("pdf: a cópia salva não é igual ao original".into());
+    }
     if !lock(&OPENED).iter().any(|u| u == "https://example.com/") {
         return Err(format!("pdf: link externo não abriu: {:?}", lock(&OPENED)));
     }
@@ -655,6 +668,7 @@ try {{
         ));
     }
     println!("SELFTEST ok   pdf: texto, busca, sumário e links pela janela; link externo abre");
+    println!("SELFTEST ok   pdf: posição gravada volta no pdf_meta; cópia salva igual ao original");
 
     // Fechar a janela encerra o processo.
     let window = app.get_webview_window(&label).ok_or("pdf: janela sumiu")?;

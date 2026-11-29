@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pdf-save-copy"
+description = "Enables the pdf_save_copy command without any pre-configured scope."
+commands.allow = ["pdf_save_copy"]
+
+[[permission]]
+identifier = "deny-pdf-save-copy"
+description = "Denies the pdf_save_copy command without any pre-configured scope."
+commands.deny = ["pdf_save_copy"]

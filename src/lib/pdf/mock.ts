@@ -206,7 +206,7 @@ export function createPdfMock() {
   return (cmd: string, args: Record<string, unknown> = {}): unknown => {
     switch (cmd) {
       case "pdf_meta": {
-        const m: PdfMeta = { title: "Documento de teste.pdf", path: null, pages, lang: "pt" };
+        const m: PdfMeta = { title: "Documento de teste.pdf", path: null, pages, lang: "pt", position: null };
         return m;
       }
       case "pdf_close":
@@ -228,6 +228,13 @@ export function createPdfMock() {
         for (let i = from; i < end; i++) hits.push(...findInPage(page(i), i, q));
         return { hits, next: end >= PAGE_COUNT ? null : end } satisfies PdfFind;
       }
+      case "pdf_position":
+        return undefined;
+      case "pdf_print":
+        window.print();
+        return undefined;
+      case "pdf_save_copy":
+        return "/Users/voce/Documentos/Documento de teste.pdf";
       case "pdf_open_link": {
         const l = page(args.page).links[Number(args.index)];
         if (!l || !l.uri) throw "badLink";

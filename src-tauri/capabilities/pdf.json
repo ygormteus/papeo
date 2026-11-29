@@ -14,6 +14,9 @@
     "allow-pdf-find",
     "allow-pdf-outline",
     "allow-pdf-links",
-    "allow-pdf-open-link"
+    "allow-pdf-open-link",
+    "allow-pdf-position",
+    "allow-pdf-print",
+    "allow-pdf-save-copy"
   ]
 }
