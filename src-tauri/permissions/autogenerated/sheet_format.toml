@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sheet-format"
+description = "Enables the sheet_format command without any pre-configured scope."
+commands.allow = ["sheet_format"]
+
+[[permission]]
+identifier = "deny-sheet-format"
+description = "Denies the sheet_format command without any pre-configured scope."
+commands.deny = ["sheet_format"]

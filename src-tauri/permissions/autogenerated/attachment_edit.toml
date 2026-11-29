@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-attachment-edit"
+description = "Enables the attachment_edit command without any pre-configured scope."
+commands.allow = ["attachment_edit"]
+
+[[permission]]
+identifier = "deny-attachment-edit"
+description = "Denies the attachment_edit command without any pre-configured scope."
+commands.deny = ["attachment_edit"]

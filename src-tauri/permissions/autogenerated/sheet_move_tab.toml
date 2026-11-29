@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sheet-move-tab"
+description = "Enables the sheet_move_tab command without any pre-configured scope."
+commands.allow = ["sheet_move_tab"]
+
+[[permission]]
+identifier = "deny-sheet-move-tab"
+description = "Denies the sheet_move_tab command without any pre-configured scope."
+commands.deny = ["sheet_move_tab"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sheet-close"
+description = "Enables the sheet_close command without any pre-configured scope."
+commands.allow = ["sheet_close"]
+
+[[permission]]
+identifier = "deny-sheet-close"
+description = "Denies the sheet_close command without any pre-configured scope."
+commands.deny = ["sheet_close"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-docs-recent"
+description = "Enables the docs_recent command without any pre-configured scope."
+commands.allow = ["docs_recent"]
+
+[[permission]]
+identifier = "deny-docs-recent"
+description = "Denies the docs_recent command without any pre-configured scope."
+commands.deny = ["docs_recent"]

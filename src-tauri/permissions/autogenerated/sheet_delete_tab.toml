@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sheet-delete-tab"
+description = "Enables the sheet_delete_tab command without any pre-configured scope."
+commands.allow = ["sheet_delete_tab"]
+
+[[permission]]
+identifier = "deny-sheet-delete-tab"
+description = "Denies the sheet_delete_tab command without any pre-configured scope."
+commands.deny = ["sheet_delete_tab"]

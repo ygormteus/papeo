@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sheet-copy"
+description = "Enables the sheet_copy command without any pre-configured scope."
+commands.allow = ["sheet_copy"]
+
+[[permission]]
+identifier = "deny-sheet-copy"
+description = "Denies the sheet_copy command without any pre-configured scope."
+commands.deny = ["sheet_copy"]
