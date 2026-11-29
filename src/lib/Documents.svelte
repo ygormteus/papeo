@@ -1,9 +1,9 @@
 <script lang="ts">
-  // Tela Documentos (spec 35 R29, R30): criar e abrir planilhas e a lista de
-  // recentes. Depois, os outros documentos do Papeo entram aqui também.
+  // Tela Documentos (spec 35 R29, R30; spec 36 R11): criar e abrir planilhas,
+  // abrir PDFs e a lista de recentes.
   import { onMount } from "svelte";
   import { listen } from "@tauri-apps/api/event";
-  import { FilePlus2, FolderOpen, Upload } from "@lucide/svelte";
+  import { FilePlus2, FileText, FolderOpen, Upload } from "@lucide/svelte";
   import { api, SHEET_ERROR, sheetApi } from "./api";
   import { t } from "./i18n.svelte";
   import RecentDocs from "./RecentDocs.svelte";
@@ -54,10 +54,10 @@
   <div class="head">
     <div>
       <h1>{t("Documentos")}</h1>
-      <p class="sub">{t("Planilhas do Excel editadas no próprio Papeo, sem perder o resto do arquivo.")}</p>
+      <p class="sub">{t("Planilhas do Excel editadas no próprio Papeo, sem perder o resto do arquivo, e PDFs no leitor do Papeo.")}</p>
       <!-- Também na interface: as duas versões da tela ficam iguais (a camada
            aparece por cima depois de montar). -->
-      <p class="hint">{t("Arraste um arquivo .xlsx ou .csv para esta tela para abri-lo.")}</p>
+      <p class="hint">{t("Arraste um arquivo .xlsx, .csv ou .pdf para esta tela para abri-lo.")}</p>
     </div>
   </div>
 
@@ -74,6 +74,13 @@
       <span>
         <strong>{t("Abrir planilha…")}</strong>
         <small>{t("Arquivo .xlsx ou .csv do computador")}</small>
+      </span>
+    </button>
+    <button class="action card" onclick={() => call(sheetApi.openPdf())}>
+      <FileText size={22} />
+      <span>
+        <strong>{t("Abrir PDF…")}</strong>
+        <small>{t("Ler, buscar e imprimir no Papeo")}</small>
       </span>
     </button>
   </div>

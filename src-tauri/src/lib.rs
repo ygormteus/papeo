@@ -753,6 +753,7 @@ pub fn run() {
             pdf::pdf_outline,
             pdf::pdf_links,
             pdf::pdf_open_link,
+            pdf::pdf_open,
             pdf::pdf_position,
             pdf::pdf_print,
             pdf::pdf_save_copy,
@@ -795,7 +796,7 @@ pub fn run() {
             let files = urls
                 .iter()
                 .filter_map(|u| u.to_file_path().ok())
-                .filter(|p| sheets::is_sheet_file(p))
+                .filter(|p| sheets::is_document(p))
                 .collect();
             sheets::open_requested(_app, files);
         }

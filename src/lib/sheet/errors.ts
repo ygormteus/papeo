@@ -36,6 +36,10 @@ export function sheetError(err: unknown): string {
       return t("O arquivo é protegido por senha, e o Papeo ainda não abre arquivos assim.");
     case "notSheet":
       return t("Este arquivo não é uma planilha .xlsx ou .csv.");
+    case "notPdf":
+      return t("Este arquivo não é um PDF.");
+    case "notDocument":
+      return t("O Papeo abre planilhas .xlsx ou .csv e PDFs.");
     case "notXlsx":
       return t("Este arquivo não é uma planilha .xlsx.");
     case "locked":

@@ -533,6 +533,12 @@ pub fn sync_lock(app: &AppHandle) {
 
 // ---------------------------------------------------------- abrir e janela
 
+/// O que o leitor abre: `.pdf` (R10, R11).
+pub fn is_pdf_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+}
+
 fn canonical(path: &Path) -> PathBuf {
     crate::sheets::plain_path(std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
 }
@@ -558,9 +564,6 @@ fn open_error(code: &str) -> String {
 /// Abre o PDF numa janela nova (ou traz a que já o mostra). Bloqueante:
 /// chamar fora da thread principal. Erros: `locked`, `tooLarge`, `notPdf`,
 /// `encrypted`, `corrupt` e `io:…`.
-// As entradas do usuário chegam na tarefa 5 (spec 36); por ora só o autoteste
-// chama.
-#[allow(dead_code)]
 pub(crate) fn open_path(app: &AppHandle, path: PathBuf) -> CmdResult<()> {
     if locked(app) {
         return Err("locked".into());
@@ -591,6 +594,7 @@ fn open_new(app: &AppHandle, path: &Path, canon: PathBuf) -> CmdResult<()> {
             let _ = w.show();
             let _ = w.set_focus();
         }
+        crate::docs::touch(app, &canon);
         return Ok(());
     }
     let max = papeo_pdf::MAX_BYTES as u64;
@@ -620,7 +624,7 @@ fn open_new(app: &AppHandle, path: &Path, canon: PathBuf) -> CmdResult<()> {
     docs().get_or_insert_with(HashMap::new).insert(
         label.clone(),
         Entry {
-            path: Some(canon),
+            path: Some(canon.clone()),
             title: title.clone(),
             worker: worker.clone(),
             pages,
@@ -632,6 +636,8 @@ fn open_new(app: &AppHandle, path: &Path, canon: PathBuf) -> CmdResult<()> {
         worker.shutdown();
         return Err(format!("io:{e}"));
     }
+    // Recentes da tela Documentos (R11).
+    crate::docs::touch(app, &canon);
     Ok(())
 }
 
@@ -824,6 +830,40 @@ pub struct MetaOut {
     lang: &'static str,
     /// Onde a pessoa parou da última vez (R9).
     position: Option<crate::pdf_positions::Position>,
+}
+
+/// Janela principal e tela Documentos: abrir um PDF (R11). Sem caminho,
+/// pergunta num diálogo.
+#[tauri::command]
+pub async fn pdf_open(app: AppHandle, path: Option<String>) -> CmdResult<()> {
+    if locked(&app) {
+        return Err("locked".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = match path {
+            Some(p) => PathBuf::from(p),
+            None => {
+                use tauri_plugin_dialog::DialogExt;
+                let mut dialog = app
+                    .dialog()
+                    .file()
+                    .add_filter(papeo_core::i18n::tr("Documento PDF"), &["pdf"]);
+                if let Some(main) = app.get_webview_window(crate::state::MAIN_WINDOW) {
+                    dialog = dialog.set_parent(&main);
+                }
+                match dialog.blocking_pick_file().and_then(|p| p.into_path().ok()) {
+                    Some(p) => p,
+                    None => return Ok(()),
+                }
+            }
+        };
+        if !is_pdf_file(&path) {
+            return Err("notPdf".into());
+        }
+        open_path(&app, path)
+    })
+    .await
+    .map_err(|e| format!("io:{e}"))?
 }
 
 /// Título, caminho e tamanho das páginas do documento da janela.

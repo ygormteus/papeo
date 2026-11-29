@@ -161,6 +161,7 @@ const COMMANDS: &[&str] = &[
     "pdf_outline",
     "pdf_links",
     "pdf_open_link",
+    "pdf_open",
     "pdf_position",
     "pdf_print",
     "pdf_save_copy",

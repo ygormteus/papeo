@@ -220,8 +220,13 @@ busca nem miniaturas iguais e não abre PDF do disco.
    reabertura; visão de impressão sem limpeza no macOS) e 4 baixos
    corrigidos; "Esqueci o PIN" não fecha as janelas abertas (igual às
    planilhas).
-5. [ ] Entradas: Documentos e recentes, "Abrir com" (NSIS, plist), pedido
-   do sistema e bloqueio (R10, R11, R13).
+5. [x] Entradas: Documentos e recentes, "Abrir com" (NSIS, plist), pedido
+   do sistema e bloqueio (R10, R11, R13). `pdf_open` (diálogo ou caminho)
+   na janela principal e na camada Documentos; soltar `.pdf`; recentes com
+   o tipo (`kind`); "Abrir PDF…" também na paleta de comandos; o pedido
+   do sistema despacha pela extensão (`sheets::open_document`), com a fila
+   do bloqueio. NSIS `Papeo.pdf` e plist `com.adobe.pdf` (Viewer,
+   Alternate), sem tomar o lugar do leitor padrão.
 6. [ ] Anexos: "Abrir no leitor do Papeo" e marca de internet (R12).
 7. [ ] Desempenho com 500 páginas (R15, R17), idioma e temas (R16);
    autoteste e conferência manual no macOS e no Windows.
@@ -233,6 +238,7 @@ busca nem miniaturas iguais e não abre PDF do disco.
 | R1, R2 | `Pdf.svelte`: rolagem virtual, zoom, girar, ir para página (`pnpm check`/`build`); conferência visual pendente | — | parcial |
 | R3, R4, R5, R7 | autoteste: texto, busca (resultado com retângulo, consulta longa recusada), sumário, links e link externo pela janela; a principal não alcança os comandos. Interface por `pnpm check`/`build`; conferência visual pendente | — | parcial |
 | R6, R9 | autoteste: posição gravada volta no `pdf_meta`, zoom fora da faixa recusado, cópia salva igual ao original; testes de unidade de `pdf_positions` e `copy_file`. Impressão real (Windows e macOS) e restauração na tela: conferência manual pendente | — | parcial |
+| R10, R11, R13 | autoteste: PDF pedido pelo sistema com o app bloqueado espera e abre no desbloqueio, e entra nos recentes como `pdf`. "Abrir com" no Explorer/Finder e o botão/soltar na tela: conferência manual pendente | — | parcial |
 | R8 | autoteste: queda do trabalhador → `pdf-worker-failed` na janela, app segue | — | ok (autoteste) |
 | R17 | autoteste: fechar a janela encerra o processo trabalhador | — | ok (autoteste) |
 | demais | não verificado | — | — |

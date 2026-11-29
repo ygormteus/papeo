@@ -12,6 +12,7 @@
     "allow-get-state",
     "allow-sheet-new",
     "allow-sheet-open",
+    "allow-pdf-open",
     "allow-docs-recent",
     "allow-docs-forget",
     "allow-docs-clear",

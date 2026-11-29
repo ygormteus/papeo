@@ -767,6 +767,47 @@ fn open_with_case(app: &AppHandle) -> Result<(), String> {
     )?;
     println!("SELFTEST ok   abrir com: pedido no bloqueio abre depois");
 
+    // PDF pelo mesmo caminho (spec 36 R10, R13): o pedido despacha pela
+    // extensão, espera o desbloqueio e o arquivo entra nos recentes (R11).
+    let pdf = dir.join("relatorio.pdf");
+    std::fs::write(&pdf, crate::pdf_worker::sample_pdf()).map_err(|e| e.to_string())?;
+    let pdfs = || crate::pdf::windows(app).len();
+    let pdf_before = pdfs();
+    set_locked(true);
+    crate::sheets::open_requested(app, crate::sheets::files_in_args(&args(&pdf), &dir));
+    std::thread::sleep(Duration::from_secs(2));
+    if pdfs() != pdf_before {
+        set_locked(false);
+        return Err("abrir com: PDF abriu com o app bloqueado".into());
+    }
+    set_locked(false);
+    wait_for(
+        "PDF pedido abrir no desbloqueio",
+        Duration::from_secs(20),
+        || pdfs() == pdf_before + 1,
+    )?;
+    // Os recentes são gravados logo depois de a janela existir: espera.
+    let listed = || {
+        tauri::async_runtime::block_on(crate::docs::docs_recent(app.clone()))
+            .ok()
+            .and_then(|r| serde_json::to_value(&r).ok())
+            .and_then(|v| v.as_array().cloned())
+            .is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|d| d["kind"] == "pdf" && d["name"] == "relatorio.pdf")
+            })
+    };
+    wait_for("PDF nos recentes", Duration::from_secs(10), listed)
+        .map_err(|e| format!("abrir com: o PDF não entrou nos recentes ({e})"))?;
+    println!("SELFTEST ok   abrir com: PDF pedido abre no leitor e entra nos recentes");
+    for w in crate::pdf::windows(app) {
+        let _ = w.destroy();
+    }
+    wait_for("leitor fechar", Duration::from_secs(10), || {
+        pdfs() == pdf_before
+    })?;
+
     for w in crate::sheets::windows(app) {
         let _ = w.destroy();
     }

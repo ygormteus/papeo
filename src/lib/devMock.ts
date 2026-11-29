@@ -366,8 +366,9 @@ export function installDevMock() {
   const sheetMock = createSheetMock();
   const pdfMock = createPdfMock();
   let recentDocs: import("./api").RecentDoc[] = [
-    { path: "C:\Users\Ana\Documents\Orçamento 2026.xlsx", name: "Orçamento 2026.xlsx", dir: "C:\Users\Ana\Documents", at: Math.floor(Date.now() / 1000) - 600, exists: true },
-    { path: "C:\Users\Ana\Downloads\Relatório.xlsx", name: "Relatório.xlsx", dir: "C:\Users\Ana\Downloads", at: Math.floor(Date.now() / 1000) - 86400 * 3, exists: false },
+    { path: "C:\Users\Ana\Documents\Orçamento 2026.xlsx", name: "Orçamento 2026.xlsx", dir: "C:\Users\Ana\Documents", at: Math.floor(Date.now() / 1000) - 600, exists: true, kind: "sheet" },
+    { path: "C:\Users\Ana\Documents\Contrato.pdf", name: "Contrato.pdf", dir: "C:\Users\Ana\Documents", at: Math.floor(Date.now() / 1000) - 3600, exists: true, kind: "pdf" },
+    { path: "C:\Users\Ana\Downloads\Relatório.xlsx", name: "Relatório.xlsx", dir: "C:\Users\Ana\Downloads", at: Math.floor(Date.now() / 1000) - 86400 * 3, exists: false, kind: "sheet" },
   ];
 
   mockIPC((cmd, payload) => {

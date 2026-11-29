@@ -13,6 +13,7 @@
     "allow-docs-reveal",
     "allow-docs-ready",
     "allow-sheet-new",
-    "allow-sheet-open"
+    "allow-sheet-open",
+    "allow-pdf-open"
   ]
 }

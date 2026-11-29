@@ -133,6 +133,8 @@ pub struct RecentDoc {
     dir: String,
     at: u64,
     exists: bool,
+    /// `pdf` (abre no leitor) ou `sheet` (no editor).
+    kind: &'static str,
 }
 
 #[tauri::command]
@@ -155,6 +157,11 @@ pub async fn docs_recent(app: AppHandle) -> Result<Vec<RecentDoc>, String> {
                         .map(|d| d.display().to_string())
                         .unwrap_or_default(),
                     exists: p.is_file(),
+                    kind: if crate::pdf::is_pdf_file(p) {
+                        "pdf"
+                    } else {
+                        "sheet"
+                    },
                     at: r.at,
                     path: r.path,
                 }

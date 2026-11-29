@@ -1471,6 +1471,8 @@ export interface RecentDoc {
   dir: string;
   at: number;
   exists: boolean;
+  /** `pdf` abre no leitor; `sheet`, no editor. */
+  kind: "sheet" | "pdf";
 }
 
 /** A lista de documentos recentes mudou. */
@@ -1576,6 +1578,8 @@ export const sheetApi = {
   /** Janela principal: planilha nova (R1) ou abrir (diálogo; R2). */
   newSheet: () => invoke<void>("sheet_new"),
   openSheet: (path?: string) => invoke<void>("sheet_open", { path: path ?? null }),
+  /** Abre um PDF no leitor (spec 36 R11); sem caminho, pergunta. */
+  openPdf: (path?: string) => invoke<void>("pdf_open", { path: path ?? null }),
 
   meta: () => invoke<SheetMeta>("sheet_meta"),
   view: (sheet: number, range: SheetRange) => invoke<SheetView>("sheet_view", { sheet, range }),

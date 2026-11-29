@@ -656,13 +656,28 @@ pub fn is_sheet_file(path: &Path) -> bool {
     is_xlsx(path) || is_csv(path)
 }
 
-/// Arquivo solto numa janela (planilha ou tela Documentos): `.xlsx` ou
-/// `.csv`.
-pub(crate) fn open_dropped(app: &AppHandle, path: PathBuf) -> CmdResult<()> {
-    if !is_sheet_file(&path) {
-        return Err("notSheet".into());
+/// O que o Papeo abre como documento: planilha ou PDF (spec 36 R10, R11).
+pub fn is_document(path: &Path) -> bool {
+    is_sheet_file(path) || crate::pdf::is_pdf_file(path)
+}
+
+/// Abre um documento pela extensão: PDF no leitor, o resto no editor.
+/// Bloqueante: chamar fora da thread principal.
+pub(crate) fn open_document(app: &AppHandle, path: PathBuf) -> CmdResult<()> {
+    if crate::pdf::is_pdf_file(&path) {
+        crate::pdf::open_path(app, path)
+    } else {
+        open_path(app, path)
     }
-    open_path(app, path)
+}
+
+/// Arquivo solto numa janela (planilha ou tela Documentos): `.xlsx`,
+/// `.csv` ou `.pdf`.
+pub(crate) fn open_dropped(app: &AppHandle, path: PathBuf) -> CmdResult<()> {
+    if !is_document(&path) {
+        return Err("notDocument".into());
+    }
+    open_document(app, path)
 }
 
 /// Nome de aba que o Excel aceita, tirado do nome do arquivo (como ele faz
@@ -784,15 +799,15 @@ fn waiting() -> MutexGuard<'static, Vec<PathBuf>> {
     WAITING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Argumentos de uma execução (o primeiro é o programa) → planilhas a
-/// abrir. Opções (`-…`) ficam de fora; caminho relativo vale a partir de
+/// Argumentos de uma execução (o primeiro é o programa) → documentos
+/// (planilhas e PDFs) a abrir. Opções (`-…`) ficam de fora; caminho relativo vale a partir de
 /// `cwd` (a pasta de quem executou).
 pub fn files_in_args<A: AsRef<std::ffi::OsStr>>(args: &[A], cwd: &Path) -> Vec<PathBuf> {
     args.iter()
         .skip(1)
         .filter(|a| !a.as_ref().to_string_lossy().starts_with('-'))
         .map(|a| cwd.join(a.as_ref()))
-        .filter(|p| is_sheet_file(p))
+        .filter(|p| is_document(p))
         .collect()
 }
 
@@ -822,7 +837,7 @@ pub fn open_requested(app: &AppHandle, paths: Vec<PathBuf>) {
     }
     for path in paths {
         let app = app.clone();
-        tauri::async_runtime::spawn_blocking(move || match open_path(&app, path.clone()) {
+        tauri::async_runtime::spawn_blocking(move || match open_document(&app, path.clone()) {
             Ok(()) => {}
             // Bloqueou no meio: espera também.
             Err(e) if e == "locked" => open_requested(&app, vec![path]),
@@ -831,7 +846,7 @@ pub fn open_requested(app: &AppHandle, paths: Vec<PathBuf>) {
     }
 }
 
-/// Erro de um pedido do sistema: não há janela de planilha para mostrá-lo,
+/// Erro de um pedido do sistema: não há janela de documento para mostrá-lo,
 /// então vai num diálogo do sistema.
 fn open_failed(app: &AppHandle, path: &Path, code: &str) {
     let name = path
@@ -840,6 +855,8 @@ fn open_failed(app: &AppHandle, path: &Path, code: &str) {
         .unwrap_or_default();
     let why = match code.split(':').next().unwrap_or_default() {
         "notSheet" | "notXlsx" => tr("O arquivo não é uma planilha .xlsx ou .csv."),
+        "notPdf" => tr("O arquivo não é um PDF."),
+        "notDocument" => tr("O Papeo abre planilhas .xlsx ou .csv e PDFs."),
         "tooLarge" => tr("O arquivo é grande demais."),
         "corrupt" => tr("O arquivo está corrompido ou não pôde ser lido."),
         "encrypted" => tr("O arquivo é protegido por senha."),

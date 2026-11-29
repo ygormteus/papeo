@@ -2,7 +2,7 @@
   // Lista de documentos recentes (spec 35 R30): na tela Documentos e no
   // cartão do Início. Lê ao montar e a cada aviso `papeo://docs`.
   import { onMount } from "svelte";
-  import { FileSpreadsheet, FolderSearch, X } from "@lucide/svelte";
+  import { FileSpreadsheet, FileText, FolderSearch, X } from "@lucide/svelte";
   import { api, onDocs, sheetApi, type RecentDoc } from "./api";
   import { locale, t } from "./i18n.svelte";
   import { sheetError } from "./sheet/errors";
@@ -49,7 +49,7 @@
 
   function open(doc: RecentDoc) {
     if (!doc.exists) return;
-    sheetApi.openSheet(doc.path).catch(fail);
+    (doc.kind === "pdf" ? sheetApi.openPdf(doc.path) : sheetApi.openSheet(doc.path)).catch(fail);
   }
 </script>
 
@@ -58,7 +58,7 @@
     {#each docs.slice(0, limit) as doc (doc.path)}
       <li class:missing={!doc.exists}>
         <button class="open" onclick={() => open(doc)} disabled={!doc.exists} title={doc.path}>
-          <FileSpreadsheet size={18} />
+          {#if doc.kind === "pdf"}<FileText size={18} />{:else}<FileSpreadsheet size={18} />{/if}
           <span class="text">
             <span class="name">{doc.name}</span>
             <span class="dir">{doc.exists ? doc.dir : t("Não encontrado: {pasta}", { pasta: doc.dir })}</span>

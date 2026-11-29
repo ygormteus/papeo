@@ -1026,6 +1026,7 @@
     onselect={select}
     onadd={openAdd}
     onchat={openChat}
+    onerror={(text) => showToast({ text }, 6000)}
     {org}
     ontasks={openTasks}
     oncontact={taskActions.open}

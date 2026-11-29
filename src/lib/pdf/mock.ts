@@ -211,6 +211,10 @@ export function createPdfMock() {
       }
       case "pdf_close":
         return undefined;
+      // Tela Documentos no navegador: não há janela do leitor para abrir.
+      case "pdf_open":
+        console.info("[mock] pdf_open", args.path ?? "(diálogo)");
+        return undefined;
       case "pdf_text":
         return page(args.page).text;
       case "pdf_links":
