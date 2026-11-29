@@ -266,4 +266,6 @@ busca nem miniaturas iguais e não abre PDF do disco.
 | R16 | código: janela com o tema da aparência e `set_theme`/idioma aplicados às janelas `pdf-*` (`commands.rs`); catálogo en cobre os textos do leitor; papel branco fixo. Conferência visual nos temas pendente | parcial | parcial |
 | demais | não verificado | — | — |
 
+Matriz visual com o mock de desenvolvimento (Vite, `#pdf`, `?pdf#attachment`, `#attachment`; navegador da prévia, `907b9dd`): 1280x800 e 520x700, claro e escuro, português e inglês. Conferidos: barra completa (cabe em 520, título truncado), papel branco no escuro, painel com miniaturas e sumário, girar com miniaturas acompanhando (caixa girada, imagem centralizada), busca com contador, realce do atual e Esc, End/Home/PageDown, foco visível, "Ir para a página", preparo da impressão com progresso e Cancelar, textos todos em inglês, barra do anexo PDF com "Abrir no leitor do Papeo" (sem erro ao clicar) e barra da planilha sem regressão. Não coberto pela matriz: desenho real do hayro, seleção/cópia nativa, impressão do sistema (o mock chama `window.print()`), "Abrir com".
+
 macOS (HEAD `42114d9`, MacBook): gates 1–10 com saída 0, autoteste nativo com 27 casos ok (sem a marca de quarentena da cópia, que o autoteste só confere no Windows); 500 páginas em release: 1ª página em 14,5 ms, busca em 0,45 s; trabalhador 30 → 33 MB após 140 páginas.
