@@ -13,18 +13,60 @@ pub(crate) struct SheetEntry {
     pub rel_id: String,
 }
 
-pub(crate) fn workbook_sheets(xml: &[u8]) -> Result<Vec<SheetEntry>, Error> {
-    let mut v = Vec::new();
+/// Nome definido (`<definedName>`), com a fórmula como no arquivo.
+pub(crate) struct DefinedName {
+    pub name: String,
+    /// Índice da aba (na ordem de `<sheets>`) quando o nome é local.
+    pub local_sheet: Option<usize>,
+    pub text: String,
+}
+
+pub(crate) struct WorkbookInfo {
+    pub sheets: Vec<SheetEntry>,
+    pub names: Vec<DefinedName>,
+    /// Datas a partir de 1904 (`<workbookPr date1904="1">`).
+    pub date1904: bool,
+}
+
+pub(crate) fn workbook_info(xml: &[u8]) -> Result<WorkbookInfo, Error> {
+    let mut info = WorkbookInfo {
+        sheets: Vec::new(),
+        names: Vec::new(),
+        date1904: false,
+    };
     let mut rd = Reader::from_reader(xml);
+    let mut name: Option<(String, Option<usize>)> = None;
+    let mut text = String::new();
     loop {
         match rd.read_event().map_err(corrupt)? {
             Event::Empty(e) | Event::Start(e) if e.local_name().as_ref() == "sheet" => {
-                v.push(SheetEntry {
+                info.sheets.push(SheetEntry {
                     name: attr(&e, "name").unwrap_or_default(),
                     rel_id: attr(&e, "id").ok_or_else(|| corrupt("sheet without r:id"))?,
                 });
             }
-            Event::Eof => return Ok(v),
+            Event::Empty(e) | Event::Start(e) if e.local_name().as_ref() == "workbookPr" => {
+                info.date1904 = attr(&e, "date1904").is_some_and(|v| v == "1" || v == "true");
+            }
+            Event::Start(e) if e.local_name().as_ref() == "definedName" => {
+                let local = attr(&e, "localSheetId").and_then(|v| v.trim().parse().ok());
+                name = attr(&e, "name").map(|n| (n, local));
+                text.clear();
+            }
+            Event::Text(t) if name.is_some() => {
+                text.push_str(&t.xml10_content());
+            }
+            Event::GeneralRef(r) if name.is_some() => push_ref(&mut text, &r),
+            Event::End(e) if e.local_name().as_ref() == "definedName" => {
+                if let Some((n, local_sheet)) = name.take() {
+                    info.names.push(DefinedName {
+                        name: n,
+                        local_sheet,
+                        text: std::mem::take(&mut text),
+                    });
+                }
+            }
+            Event::Eof => return Ok(info),
             _ => {}
         }
     }

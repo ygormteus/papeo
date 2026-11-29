@@ -6,7 +6,9 @@
 //! (outras partes do pacote, células, gráficos, validação, filtros) sai byte a
 //! byte igual.
 
+mod calc;
 mod error;
+pub mod formula;
 mod grid;
 mod package;
 mod read;

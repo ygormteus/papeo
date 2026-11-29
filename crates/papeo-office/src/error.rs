@@ -20,6 +20,8 @@ pub enum Error {
     TooLong,
     /// Fórmula vazia (`=` sozinho).
     EmptyFormula,
+    /// Fórmula que o analisador não entende; `pos` em bytes no texto.
+    BadFormula { pos: usize },
     /// A célula é a mestre de uma fórmula compartilhada do Excel; editá-la
     /// apagaria a fórmula das outras células (etapa 2 resolve).
     SharedFormulaMaster { row: u32, col: u32 },
@@ -36,6 +38,7 @@ impl fmt::Display for Error {
             Error::OutOfRange => write!(f, "cell out of range"),
             Error::TooLong => write!(f, "cell content over the Excel limit"),
             Error::EmptyFormula => write!(f, "empty formula"),
+            Error::BadFormula { pos } => write!(f, "invalid formula at {pos}"),
             Error::SharedFormulaMaster { row, col } => {
                 write!(
                     f,

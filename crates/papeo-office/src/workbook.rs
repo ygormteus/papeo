@@ -1,18 +1,21 @@
-//! Pasta de trabalho aberta: leitura, edição e gravação sem perdas.
+//! Pasta de trabalho aberta: leitura, edição, recálculo e gravação sem perdas.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Cursor, Write};
 use std::ops::RangeInclusive;
+use std::rc::Rc;
 
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::calc::{Book, Calc, CellId, Name};
 use crate::error::{corrupt, Error};
+use crate::formula::{parse, to_file, Locale, Value};
 use crate::grid::{Arena, Cell, CellValue, Formula, FormulaKind, Grid, Kind};
 use crate::package::{dir_of, parse_rels, rels_name, Package};
-use crate::read::{shared_strings, sheet_grid, workbook_sheets};
+use crate::read::{shared_strings, sheet_grid, workbook_info, DefinedName};
 pub use crate::write::Input;
-use crate::write::{full_calc_on_load, remove_elements, splice_sheet, Edit};
+use crate::write::{full_calc_on_load, remove_elements, splice_sheet, Edit, OutValue};
 use crate::xml::{MAX_COL, MAX_ROW};
 
 /// Limite descompactado do pacote (spec 35 R22).
@@ -41,13 +44,17 @@ struct Sheet {
 /// Uma célula para leitura.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CellView<'a> {
-    /// Valor; numa fórmula, o último valor calculado (pelo arquivo ou pelo
-    /// Papeo). Vazio numa fórmula recém-editada (etapa 2 calcula).
+    /// Valor; numa fórmula, o calculado pelo Papeo ou, se ele não sabe
+    /// calcular, o último gravado no arquivo (R14).
     pub value: CellValue<'a>,
     /// Fórmula como no arquivo (inglês, sem `=`). Vazia na célula não mestre
     /// de uma fórmula compartilhada.
     pub formula: Option<&'a str>,
     pub formula_kind: Option<FormulaKind>,
+    /// Fórmula que o Papeo não sabe calcular: o valor é o gravado (R14).
+    pub uncalculated: bool,
+    /// Fórmula em referência circular (o valor mostrado é 0).
+    pub circular: bool,
     /// Índice do formato em `styles.xml` (`cellXfs`).
     pub style: u32,
 }
@@ -59,6 +66,12 @@ pub struct Workbook {
     calc_chain: Option<String>,
     shared: Arena,
     sheets: Vec<Sheet>,
+    names: Vec<DefinedName>,
+    date1904: bool,
+    locale: Locale,
+    utc_offset_minutes: i32,
+    /// Motor de cálculo, montado na primeira edição (ou em `recalc_all`).
+    calc: Option<Calc>,
 }
 
 impl Workbook {
@@ -94,9 +107,12 @@ impl Workbook {
             .iter()
             .find(|r| r.kind.ends_with(REL_CALC_CHAIN))
             .map(|r| r.target.clone());
+        let info = workbook_info(&pkg.read(&workbook_part)?)?;
         let mut sheets = Vec::new();
+        // Posição em `<sheets>` → índice nas abas de planilha.
+        let mut position = Vec::new();
         let mut cells = 0usize;
-        for entry in workbook_sheets(&pkg.read(&workbook_part)?)? {
+        for entry in info.sheets {
             let Some(&(kind, target)) = by_id.get(entry.rel_id.as_str()) else {
                 return Err(corrupt(format!(
                     "sheet {} without relationship",
@@ -105,6 +121,7 @@ impl Workbook {
             };
             // Abas de gráfico e de diálogo ficam preservadas, mas fora da grade.
             if !kind.ends_with(REL_WORKSHEET) {
+                position.push(None);
                 continue;
             }
             // Duas abas na mesma parte: a gravação de uma apagaria a da outra.
@@ -116,6 +133,7 @@ impl Workbook {
             if cells > MAX_CELLS {
                 return Err(Error::TooLarge);
             }
+            position.push(Some(sheets.len()));
             sheets.push(Sheet {
                 name: entry.name,
                 part: target.to_string(),
@@ -126,6 +144,18 @@ impl Workbook {
         if sheets.is_empty() {
             return Err(corrupt("no worksheet"));
         }
+        // Nome local de aba de gráfico não serve às fórmulas: fica de fora.
+        let names = info
+            .names
+            .into_iter()
+            .filter_map(|mut n| match n.local_sheet {
+                None => Some(n),
+                Some(p) => {
+                    n.local_sheet = Some((*position.get(p)?)?);
+                    Some(n)
+                }
+            })
+            .collect();
         drop(pkg);
         Ok(Workbook {
             bytes,
@@ -134,6 +164,11 @@ impl Workbook {
             calc_chain,
             shared,
             sheets,
+            names,
+            date1904: info.date1904,
+            locale: Locale::En,
+            utc_offset_minutes: 0,
+            calc: None,
         })
     }
 
@@ -150,7 +185,8 @@ impl Workbook {
         self.sheets.get(sheet).map_or(0, |s| s.grid.cell_count())
     }
 
-    /// Memória ocupada pelas células e textos (spec 35 R19), sem o arquivo.
+    /// Memória ocupada pelas células e textos (spec 35 R19), sem o arquivo
+    /// nem o motor de cálculo.
     pub fn heap_bytes(&self) -> usize {
         self.shared.heap_bytes()
             + self
@@ -164,7 +200,90 @@ impl Workbook {
         self.sheets.iter().any(|s| !s.edits.is_empty())
     }
 
-    fn view<'a>(&'a self, grid: &'a Grid, cell: &Cell) -> CellView<'a> {
+    /// Pasta com datas a partir de 1904.
+    pub fn date1904(&self) -> bool {
+        self.date1904
+    }
+
+    /// Idioma das conversões de texto e número no cálculo (como o Excel,
+    /// que usa o idioma do sistema). Padrão: inglês.
+    pub fn set_locale(&mut self, locale: Locale) {
+        self.locale = locale;
+        if let Some(c) = self.calc.as_mut() {
+            c.locale = locale;
+        }
+    }
+
+    /// Fuso horário local para AGORA e HOJE, em minutos a somar ao UTC.
+    pub fn set_utc_offset_minutes(&mut self, minutes: i32) {
+        self.utc_offset_minutes = minutes;
+        if let Some(c) = self.calc.as_mut() {
+            c.utc_offset_minutes = minutes;
+        }
+    }
+
+    fn book(&self) -> Book<'_> {
+        Book {
+            names: self.sheets.iter().map(|s| s.name.as_str()).collect(),
+            grids: self.sheets.iter().map(|s| &s.grid).collect(),
+            shared: &self.shared,
+        }
+    }
+
+    /// Monta o motor de cálculo (análise das fórmulas e índice de
+    /// dependências). Feito sozinho na primeira edição; o app pode chamar
+    /// antes, numa thread de trabalho, para a primeira edição ser imediata.
+    pub fn prepare_calc(&mut self) {
+        if self.calc.is_some() {
+            return;
+        }
+        let mut names: HashMap<String, Vec<Name>> = HashMap::new();
+        for n in &self.names {
+            if let Ok(e) = parse(&n.text, Locale::En) {
+                names.entry(n.name.to_uppercase()).or_default().push(Name {
+                    local_sheet: n.local_sheet,
+                    expr: Rc::new(e),
+                });
+            }
+        }
+        let mut calc = Calc::build(&self.book(), names, self.date1904);
+        calc.locale = self.locale;
+        calc.utc_offset_minutes = self.utc_offset_minutes;
+        // Fórmulas sem valor gravado (arquivo de outro programa, por exemplo).
+        let book = self.book();
+        let mut missing = Vec::new();
+        for (s, grid) in book.grids.iter().enumerate() {
+            for row in &grid.rows {
+                for cell in &row.cells {
+                    if cell.kind() == Kind::Formula
+                        && grid
+                            .formulas
+                            .get(cell.payload as usize)
+                            .is_some_and(|f| f.value_kind() == Kind::Empty)
+                    {
+                        missing.push((s, row.r, u32::from(cell.col)));
+                    }
+                }
+            }
+        }
+        if !missing.is_empty() {
+            calc.recalc(&book, &missing);
+        }
+        self.calc = Some(calc);
+    }
+
+    /// Recalcula todas as fórmulas.
+    pub fn recalc_all(&mut self) {
+        self.prepare_calc();
+        let Some(mut calc) = self.calc.take() else {
+            return;
+        };
+        calc.recalc_all(&self.book());
+        self.calc = Some(calc);
+    }
+
+    fn view<'a>(&'a self, sheet: usize, row: u32, cell: &Cell) -> CellView<'a> {
+        let grid = &self.sheets[sheet].grid;
         let value = |kind: Kind, payload: u64| -> CellValue<'a> {
             match kind {
                 Kind::Number => CellValue::Number(f64::from_bits(payload)),
@@ -177,11 +296,24 @@ impl Workbook {
         };
         match cell.kind() {
             Kind::Formula => {
+                let id = (sheet, row, u32::from(cell.col));
                 let f: Option<&Formula> = grid.formulas.get(cell.payload as usize);
+                let calc = self.calc.as_ref();
+                let computed = calc.and_then(|c| c.values.get(&id)).map(|v| match v {
+                    Value::Number(n) => CellValue::Number(*n),
+                    Value::Text(t) => CellValue::Text(t),
+                    Value::Bool(b) => CellValue::Bool(*b),
+                    Value::Error(k) => CellValue::Error(k.en()),
+                    Value::Empty | Value::Array(_) => CellValue::Empty,
+                });
                 CellView {
-                    value: f.map_or(CellValue::Empty, |f| value(f.value_kind(), f.value)),
+                    value: computed.unwrap_or_else(|| {
+                        f.map_or(CellValue::Empty, |f| value(f.value_kind(), f.value))
+                    }),
                     formula: f.map(|f| grid.formula_text.get(f.text)),
                     formula_kind: f.map(Formula::kind),
+                    uncalculated: calc.is_some_and(|c| c.uncalculated.contains(&id)),
+                    circular: calc.is_some_and(|c| c.circular.contains(&id)),
                     style: cell.style,
                 }
             }
@@ -189,6 +321,8 @@ impl Workbook {
                 value: value(k, cell.payload),
                 formula: None,
                 formula_kind: None,
+                uncalculated: false,
+                circular: false,
                 style: cell.style,
             },
         }
@@ -197,7 +331,7 @@ impl Workbook {
     pub fn cell(&self, sheet: usize, row: u32, col: u32) -> Option<CellView<'_>> {
         let s = self.sheets.get(sheet)?;
         let cell = s.grid.cell(row, col)?;
-        Some(self.view(&s.grid, cell))
+        Some(self.view(sheet, row, cell))
     }
 
     /// Células preenchidas numa faixa (a área visível da grade; spec 35 R18).
@@ -223,31 +357,40 @@ impl Workbook {
                 .iter()
                 .take_while(|c| u32::from(c.col) <= *cols.end())
             {
-                out.push((row.r, u32::from(cell.col), self.view(&s.grid, cell)));
+                out.push((row.r, u32::from(cell.col), self.view(sheet, row.r, cell)));
             }
         }
         out
     }
 
-    /// Edita uma célula. O formato da célula é mantido.
+    /// Edita uma célula e recalcula as que dependem dela. O formato da
+    /// célula é mantido. Fórmulas vêm na forma do arquivo (inglês, `,`), com
+    /// ou sem `=`; o app converte a forma da tela com
+    /// [`crate::formula::display_to_file`].
     pub fn set(&mut self, sheet: usize, row: u32, col: u32, input: Input) -> Result<(), Error> {
         if !(1..=MAX_ROW).contains(&row) || !(1..=MAX_COL).contains(&col) {
             return Err(Error::OutOfRange);
         }
-        match &input {
+        let input = match input {
             Input::Number(n) if !n.is_finite() => return Err(Error::OutOfRange),
             Input::Text(t) if t.chars().count() > MAX_TEXT_CHARS => return Err(Error::TooLong),
             Input::Formula(f) => {
-                let body = f.strip_prefix('=').unwrap_or(f);
+                let body = f.strip_prefix('=').unwrap_or(&f);
                 if body.trim().is_empty() {
                     return Err(Error::EmptyFormula);
                 }
                 if body.chars().count() > MAX_FORMULA_CHARS {
                     return Err(Error::TooLong);
                 }
+                let expr = parse(body, Locale::En).map_err(|e| Error::BadFormula { pos: e.pos })?;
+                let text = to_file(&expr);
+                if text.chars().count() > MAX_FORMULA_CHARS {
+                    return Err(Error::TooLong);
+                }
+                Input::Formula(text)
             }
-            _ => {}
-        }
+            other => other,
+        };
         let s = self.sheets.get_mut(sheet).ok_or(Error::NoSheet)?;
         let current = s.grid.cell(row, col).copied();
         if let Some(c) = current.filter(|c| c.kind() == Kind::Formula) {
@@ -257,6 +400,9 @@ impl Workbook {
                 return Err(Error::SharedFormulaMaster { row, col });
             }
         }
+        // Motor antes da mudança: o índice se monta com o estado anterior.
+        self.prepare_calc();
+        let s = &mut self.sheets[sheet];
         let style = current.map_or(0, |c| c.style);
         let c16 = col as u16;
         match &input {
@@ -269,8 +415,7 @@ impl Workbook {
                     .put(row, Cell::new(c16, style, Kind::Text, u64::from(i)));
             }
             Input::Formula(f) => {
-                let body = f.strip_prefix('=').unwrap_or(f);
-                let text = s.grid.formula_text.try_push(body).ok_or(Error::TooLarge)?;
+                let text = s.grid.formula_text.try_push(f).ok_or(Error::TooLarge)?;
                 s.grid
                     .formulas
                     .push(Formula::new(text, FormulaKind::Normal));
@@ -281,7 +426,19 @@ impl Workbook {
             Input::Clear if style == 0 => s.grid.remove(row, col),
             Input::Clear => s.grid.put(row, Cell::new(c16, style, Kind::Empty, 0)),
         }
-        s.edits.insert((row, col), Edit { input, style });
+        let is_formula = matches!(input, Input::Formula(_));
+        s.edits.insert((row, col), Edit::new(input, style));
+        let id: CellId = (sheet, row, col);
+        if let Some(mut calc) = self.calc.take() {
+            calc.unindex_cell(id);
+            calc.touch(id);
+            let book = self.book();
+            if is_formula {
+                calc.index_cell(&book, id);
+            }
+            calc.recalc(&book, &[id]);
+            self.calc = Some(calc);
+        }
         Ok(())
     }
 
@@ -301,13 +458,46 @@ impl Workbook {
         Ok(out)
     }
 
+    /// Edições da aba mais os valores recalculados pelo Papeo que mudaram.
+    fn edits_to_write(&self, sheet: usize) -> BTreeMap<(u32, u32), Edit> {
+        let s = &self.sheets[sheet];
+        let mut edits = s.edits.clone();
+        let Some(calc) = self.calc.as_ref() else {
+            return edits;
+        };
+        let book = self.book();
+        for (&(sh, row, col), v) in &calc.values {
+            if sh != sheet {
+                continue;
+            }
+            let Some(out) = out_value(v) else { continue };
+            match edits.get_mut(&(row, col)) {
+                Some(e) if matches!(e.input, Input::Formula(_)) => e.value = Some(out),
+                Some(_) => {}
+                None => {
+                    let Some(cell) = s.grid.cell(row, col) else {
+                        continue;
+                    };
+                    if !same(&book.stored(sheet, cell), v) {
+                        edits.insert((row, col), Edit::revalue(out));
+                    }
+                }
+            }
+        }
+        edits
+    }
+
     fn write(&self) -> Result<Vec<u8>, Error> {
         let mut pkg = Package::open(&self.bytes, self.limit)?;
         let mut changed: HashMap<String, Vec<u8>> = HashMap::new();
-        for s in self.sheets.iter().filter(|s| !s.edits.is_empty()) {
-            changed.insert(s.part.clone(), splice_sheet(&pkg.read(&s.part)?, &s.edits)?);
+        for (i, s) in self.sheets.iter().enumerate() {
+            let edits = self.edits_to_write(i);
+            if edits.is_empty() {
+                continue;
+            }
+            changed.insert(s.part.clone(), splice_sheet(&pkg.read(&s.part)?, &edits)?);
         }
-        // Os valores guardados de outras fórmulas podem ter ficado velhos:
+        // Valores de fórmulas que o Papeo não calcula podem ter ficado velhos:
         // o Excel recalcula ao abrir. A cadeia de cálculo é refeita por ele.
         changed.insert(
             self.workbook_part.clone(),
@@ -356,5 +546,23 @@ impl Workbook {
             }
         }
         Ok(out.finish().map_err(corrupt)?.into_inner())
+    }
+}
+
+fn out_value(v: &Value) -> Option<OutValue> {
+    Some(match v {
+        Value::Number(n) => OutValue::Number(*n),
+        Value::Text(t) => OutValue::Text(t.to_string()),
+        Value::Bool(b) => OutValue::Bool(*b),
+        Value::Error(k) => OutValue::Error(k.en()),
+        Value::Empty | Value::Array(_) => return None,
+    })
+}
+
+/// Mesmo valor guardado (número bit a bit, para não regravar à toa).
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => x.to_bits() == y.to_bits(),
+        _ => a == b,
     }
 }

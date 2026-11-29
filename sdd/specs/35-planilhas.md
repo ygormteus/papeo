@@ -265,9 +265,12 @@ Cada etapa sai pronta e testável.
    namespace, células sem `r`, arquivos inválidos e memória por célula;
    abas fora de ordem ou truncadas recusam gravar em vez de perder edição;
    limites de conteúdo do Excel.
-3. [ ] **Etapa 2 — fórmulas:** analisador pt/en, grafo e recálculo
-   incremental, funções do anexo A (R3, R12, R13, R14, R17) — teste:
-   acervo de arquivos do Excel comparado célula a célula; tempos.
+3. [x] **Etapa 2 — fórmulas:** analisador pt/en, grafo e recálculo
+   incremental, funções do anexo A e mais (cerca de 200) (R3, R12, R13,
+   R14, R17) — testes de unidade por família (casos de referência do
+   Excel), recálculo em `tests/xlsx.rs`, tempos em release. Pendente: o
+   acervo de arquivos gerados num Excel de verdade, comparado célula a
+   célula, e a conferência dos nomes em português num Excel pt-BR.
 4. [ ] **Etapa 3 — formatos de número e datas** (R4).
 5. [ ] **Etapa 4 — estrutura:** inserir/excluir com ajuste de referências
    e aviso (R5, R10, R11).
@@ -290,4 +293,9 @@ Cada etapa sai pronta e testável.
 | R19 | `memory_per_cell_stays_under_40_bytes`; release com 1 milhão de células: modelo 28,7 MB, processo +32 MB (2026-11-29) | — | crate ok |
 | R22 | `rejects_bad_files` (não-zip, cifrado, limite, XML quebrado), `lying_zip_header_does_not_pass_the_real_limit`, `two_sheets_on_the_same_part_are_rejected`; mensagem ao usuário só na etapa 5 | — | crate ok |
 | R16 | release: 100 mil linhas × 10 colunas abrem em 0,60 s (crate; falta a interface) | — | parcial |
+| R3 | `edits_recalculate_dependents_and_save_their_values`, `shared_formula_children_recalculate_and_keep_their_xml`, `names_other_sheets_and_whole_columns`, `circular_references_show_zero` (crate; falta a interface) | — | crate ok |
+| R12 | `formula::tests::portuguese_form`, `parses_and_prints_back`; nomes pt-BR ainda não conferidos num Excel pt-BR | — | parcial |
+| R13 | testes por família em `formula/functions/*.rs` com valores de referência do Excel; falta o acervo de arquivos do Excel | — | parcial |
+| R14 | `unknown_function_keeps_the_stored_value`, `try_eval` → `None` (função desconhecida, nome, resultado matricial) | — | crate ok |
+| R17 | release, 100 mil linhas e 200 mil fórmulas: editar célula com 10 001 dependentes 8,9 ms (mediana; pior 11,0 ms), com 1 dependente 47 µs (2026-11-29) | — | crate ok |
 | demais | não verificado | — | — |

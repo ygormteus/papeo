@@ -23,6 +23,53 @@ pub enum Input {
 pub(crate) struct Edit {
     pub input: Input,
     pub style: u32,
+    /// Valor calculado pelo Papeo para gravar junto da fórmula.
+    pub value: Option<OutValue>,
+    /// Célula não editada cuja fórmula o Papeo recalculou: só o valor
+    /// guardado (`<v>` e `t`) muda; a fórmula e o resto saem iguais.
+    pub revalue: bool,
+}
+
+impl Edit {
+    pub fn new(input: Input, style: u32) -> Edit {
+        Edit {
+            input,
+            style,
+            value: None,
+            revalue: false,
+        }
+    }
+
+    pub fn revalue(value: OutValue) -> Edit {
+        Edit {
+            input: Input::Clear,
+            style: 0,
+            value: Some(value),
+            revalue: true,
+        }
+    }
+}
+
+/// Valor de fórmula como o arquivo guarda.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum OutValue {
+    Number(f64),
+    Text(String),
+    Bool(bool),
+    /// `#DIV/0!`, `#N/A`…
+    Error(&'static str),
+}
+
+impl OutValue {
+    /// Atributo `t` e conteúdo de `<v>`.
+    fn parts(&self) -> (&'static str, String) {
+        match self {
+            OutValue::Number(n) => ("", number_xml(*n)),
+            OutValue::Text(t) => (" t=\"str\"", escape(&encode_office_text(t)).into_owned()),
+            OutValue::Bool(b) => (" t=\"b\"", if *b { "1" } else { "0" }.into()),
+            OutValue::Error(e) => (" t=\"e\"", escape(e).into_owned()),
+        }
+    }
 }
 
 /// Escape `_xHHHH_` do Office: controles viram código, e um `_xHHHH_`
@@ -67,10 +114,14 @@ pub(crate) fn number_xml(n: f64) -> String {
 
 /// A edição escreve algo no arquivo? (Limpar célula sem formato não escreve.)
 pub(crate) fn writes_cell(edit: &Edit) -> bool {
-    !matches!(edit.input, Input::Clear) || edit.style > 0
+    !edit.revalue && (!matches!(edit.input, Input::Clear) || edit.style > 0)
 }
 
 fn cell_xml(p: &str, row: u32, col: u32, edit: &Edit) -> String {
+    if edit.revalue {
+        // Só existe para células que estão no arquivo; ver `revalue_cell`.
+        return String::new();
+    }
     let r = format!("{}{row}", col_name(col));
     let s = if edit.style > 0 {
         format!(" s=\"{}\"", edit.style)
@@ -85,7 +136,16 @@ fn cell_xml(p: &str, row: u32, col: u32, edit: &Edit) -> String {
         ),
         Input::Formula(f) => {
             let f = f.strip_prefix('=').unwrap_or(f);
-            format!("<{p}c r=\"{r}\"{s}><{p}f>{}</{p}f></{p}c>", escape(f))
+            match &edit.value {
+                Some(v) => {
+                    let (t, v) = v.parts();
+                    format!(
+                        "<{p}c r=\"{r}\"{s}{t}><{p}f>{}</{p}f><{p}v>{v}</{p}v></{p}c>",
+                        escape(f)
+                    )
+                }
+                None => format!("<{p}c r=\"{r}\"{s}><{p}f>{}</{p}f></{p}c>", escape(f)),
+            }
         }
         Input::Clear if edit.style > 0 => format!("<{p}c r=\"{r}\"{s}/>"),
         Input::Clear => String::new(),
@@ -242,9 +302,20 @@ pub(crate) fn splice_sheet(
                 emit_row_cells(&mut text, &p, &mut pending, row, col);
                 if let Some((&(r, c), edit)) = pending.next_if(|((r, c), _)| *r == row && *c == col)
                 {
-                    text.push_str(&cell_xml(&p, r, c, edit));
-                    skipping = !empty;
-                    copied = end;
+                    if edit.revalue {
+                        let cell_end = if empty {
+                            end
+                        } else {
+                            skip_to_cell_end(&mut rd)?
+                        };
+                        let value = edit.value.as_ref().ok_or_else(|| corrupt("revalue"))?;
+                        text.push_str(&revalue_cell(&xml[start..cell_end], &p, value)?);
+                        copied = cell_end;
+                    } else {
+                        text.push_str(&cell_xml(&p, r, c, edit));
+                        skipping = !empty;
+                        copied = end;
+                    }
                 } else {
                     copied = start;
                 }
@@ -278,6 +349,105 @@ pub(crate) fn splice_sheet(
     }
     out.extend_from_slice(&xml[copied..]);
     Ok(out)
+}
+
+/// Avança até depois do `</c>` da célula aberta; devolve a posição.
+fn skip_to_cell_end(rd: &mut Reader<&[u8]>) -> Result<usize, Error> {
+    let mut depth = 0u32;
+    loop {
+        match rd.read_event().map_err(corrupt)? {
+            Event::Start(_) => depth += 1,
+            Event::End(e) if depth == 0 && e.local_name().as_ref() == "c" => {
+                return Ok(rd.buffer_position() as usize);
+            }
+            Event::End(_) => depth = depth.saturating_sub(1),
+            Event::Eof => return Err(corrupt("cell not closed")),
+            _ => {}
+        }
+    }
+}
+
+/// Troca o valor guardado de uma célula de fórmula, mantendo a abertura
+/// (menos `t`), o `<f>` e os demais filhos byte a byte.
+fn revalue_cell(cell: &[u8], p: &str, value: &OutValue) -> Result<String, Error> {
+    let mut rd = Reader::from_reader(cell);
+    let (t, v) = value.parts();
+    let new_v = format!("<{p}v>{v}</{p}v>");
+    let mut out = String::with_capacity(cell.len() + 16);
+    let text = |a: usize, b: usize| String::from_utf8_lossy(&cell[a..b]).into_owned();
+    let mut depth = 0u32;
+    let mut skipping = false;
+    let mut copied = 0usize;
+    let mut v_done = false;
+    loop {
+        let start = rd.buffer_position() as usize;
+        let ev = rd.read_event().map_err(corrupt)?;
+        let end = rd.buffer_position() as usize;
+        match ev {
+            Event::Start(e) if depth == 0 && e.local_name().as_ref() == "c" => {
+                // Valor com metadados (tipo de dado, imagem na célula): um `<v>`
+                // simples ficaria incoerente com o `vm`. Sai como estava.
+                if attr(&e, "vm").is_some() {
+                    return Ok(String::from_utf8_lossy(cell).into_owned());
+                }
+                let mut open = String::from_utf8_lossy(&open_tag_without(&e, "t")).into_owned();
+                open.truncate(open.len() - 1);
+                out.push_str(&open);
+                out.push_str(t);
+                out.push('>');
+                copied = end;
+                depth = 1;
+            }
+            Event::Empty(e) if depth == 0 && e.local_name().as_ref() == "c" => {
+                // Sem filhos: não há fórmula para manter.
+                return Err(corrupt("revalue of a cell without formula"));
+            }
+            Event::Start(e) if depth == 1 => {
+                let name = e.local_name();
+                let n = name.as_ref();
+                if n == "v" || n == "is" {
+                    out.push_str(&text(copied, start));
+                    skipping = true;
+                } else if n == "extLst" && !v_done {
+                    out.push_str(&text(copied, start));
+                    out.push_str(&new_v);
+                    v_done = true;
+                    copied = start;
+                }
+                depth += 1;
+            }
+            Event::Empty(e) if depth == 1 => {
+                let name = e.local_name();
+                let n = name.as_ref();
+                if n == "v" || n == "is" {
+                    out.push_str(&text(copied, start));
+                    copied = end;
+                } else if n == "extLst" && !v_done {
+                    out.push_str(&text(copied, start));
+                    out.push_str(&new_v);
+                    v_done = true;
+                    copied = start;
+                }
+            }
+            Event::End(_) if depth == 2 && skipping => {
+                skipping = false;
+                copied = end;
+                depth -= 1;
+            }
+            Event::End(e) if depth == 1 && e.local_name().as_ref() == "c" => {
+                out.push_str(&text(copied, start));
+                if !v_done {
+                    out.push_str(&new_v);
+                }
+                out.push_str(&text(start, end));
+                return Ok(out);
+            }
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth = depth.saturating_sub(1),
+            Event::Eof => return Err(corrupt("cell not closed")),
+            _ => {}
+        }
+    }
 }
 
 /// Elementos que o esquema do workbook põe depois de `calcPr`.

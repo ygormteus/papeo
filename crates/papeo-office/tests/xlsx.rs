@@ -29,6 +29,8 @@ struct Pkg {
     calc_chain: bool,
     extra: Vec<(String, String)>,
     sheet1_rels: Option<String>,
+    /// Conteúdo de `<definedNames>`.
+    names: String,
 }
 
 impl Pkg {
@@ -39,10 +41,16 @@ impl Pkg {
             calc_chain: false,
             extra: vec![],
             sheet1_rels: None,
+            names: String::new(),
         }
     }
 
     fn build(&self) -> Vec<u8> {
+        let names = if self.names.is_empty() {
+            String::new()
+        } else {
+            format!("<definedNames>{}</definedNames>", self.names)
+        };
         let mut overrides = String::new();
         let mut wb_rels = String::new();
         let mut sheets_xml = String::new();
@@ -103,7 +111,7 @@ impl Pkg {
             (
                 "xl/workbook.xml".to_string(),
                 format!(
-                    r#"<workbook {NS}><sheets>{sheets_xml}</sheets><calcPr calcId="191029"/></workbook>"#
+                    r#"<workbook {NS}><sheets>{sheets_xml}</sheets>{names}<calcPr calcId="191029"/></workbook>"#
                 ),
             ),
             (
@@ -325,8 +333,10 @@ fn edits_keep_everything_else_byte_for_byte() {
     assert!(sb.contains(r#"<dimension ref="A1:G9"/>"#));
     let expected_data = concat!(
         // Linhas que recebem edição perdem o `spans` (dica opcional do Excel).
-        r#"<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" s="3"><v>7</v></c><c r="C1"><f>B1*3</f></c></row>"#,
-        r#"<row r="2" ht="20" customHeight="1"><c r="A2" t="s"><v>1</v></c><c r="B2" s="3"><v>999</v></c><c r="C2"><f>B2*2</f><v>28</v></c>"#,
+        // C1 (editada) sai com o valor calculado; C2 depende de B2 e tem só o
+        // valor guardado trocado.
+        r#"<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" s="3"><v>7</v></c><c r="C1"><f>B1*3</f><v>21</v></c></row>"#,
+        r#"<row r="2" ht="20" customHeight="1"><c r="A2" t="s"><v>1</v></c><c r="B2" s="3"><v>999</v></c><c r="C2"><f>B2*2</f><v>1998</v></c>"#,
         r#"<c r="D2" t="inlineStr"><is><t xml:space="preserve">nova &amp; &lt;dentro&gt;</t></is></c></row>"#,
         r#"<row r="3"><c r="B3" t="inlineStr"><is><t xml:space="preserve">linha nova</t></is></c></row>"#,
         r#"<row r="5" spans="1:1"><c r="A5"><v>5</v></c></row>"#,
@@ -377,7 +387,7 @@ fn edit_model_reflects_changes_before_saving() {
     // Com formato fica a célula vazia; sem formato a célula some.
     assert!(s.contains(r#"<row r="1"><c r="A1" s="5"/></row>"#), "{s}");
     assert!(
-        s.contains(r#"<row r="4"><c r="D4"><f>A1+1</f></c></row>"#),
+        s.contains(r#"<row r="4"><c r="D4"><f>A1+1</f><v>1</v></c></row>"#),
         "{s}"
     );
 }
@@ -729,4 +739,249 @@ fn memory_with_only_formulas_stays_bounded() {
     let wb = Workbook::open(Pkg::new(&sheet(&body, "")).build()).unwrap();
     let per_cell = wb.heap_bytes() as f64 / 50_000.0;
     assert!(per_cell <= 64.0, "{per_cell:.1} bytes por célula");
+}
+
+// ---- Etapa 2: recálculo (R3, R14, R17) ----
+
+fn cv(wb: &Workbook, s: usize, r: u32, c: u32) -> CellValue<'_> {
+    wb.cell(s, r, c).map_or(CellValue::Empty, |v| v.value)
+}
+
+#[test]
+fn edits_recalculate_dependents_and_save_their_values() {
+    let body = concat!(
+        r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>A1*2</f><v>2</v></c>"#,
+        r#"<c r="C1"><f>B1+1</f><v>3</v></c><c r="D1"><f>99</f><v>99</v></c></row>"#,
+    );
+    let mut wb = Workbook::open(Pkg::new(&sheet(body, "")).build()).unwrap();
+    wb.set(0, 1, 1, Input::Number(5.0)).unwrap();
+    assert_eq!(num(&wb, 0, 1, 2), 10.0);
+    assert_eq!(num(&wb, 0, 1, 3), 11.0);
+    let saved = wb.save().unwrap();
+    let s = text(&entries(&saved), "xl/worksheets/sheet1.xml");
+    assert!(
+        s.contains(r#"<c r="B1"><f>A1*2</f><v>10</v></c><c r="C1"><f>B1+1</f><v>11</v></c>"#),
+        "{s}"
+    );
+    // Fórmula que não depende da edição sai igual.
+    assert!(s.contains(r#"<c r="D1"><f>99</f><v>99</v></c>"#), "{s}");
+}
+
+#[test]
+fn shared_formula_children_recalculate_and_keep_their_xml() {
+    let body = concat!(
+        r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="shared" ref="B1:B3" si="0">A1*2</f><v>2</v></c></row>"#,
+        r#"<row r="2"><c r="A2"><v>2</v></c><c r="B2"><f t="shared" si="0"/><v>4</v></c></row>"#,
+        r#"<row r="3"><c r="A3"><v>3</v></c><c r="B3"><f t="shared" si="0"/><v>6</v></c></row>"#,
+    );
+    let mut wb = Workbook::open(Pkg::new(&sheet(body, "")).build()).unwrap();
+    wb.set(0, 2, 1, Input::Number(10.0)).unwrap();
+    assert_eq!(num(&wb, 0, 2, 2), 20.0);
+    assert_eq!(num(&wb, 0, 3, 2), 6.0);
+    let s = text(&entries(&wb.save().unwrap()), "xl/worksheets/sheet1.xml");
+    assert!(
+        s.contains(r#"<c r="B2"><f t="shared" si="0"/><v>20</v></c>"#),
+        "{s}"
+    );
+    assert!(s.contains(r#"<c r="B3"><f t="shared" si="0"/><v>6</v></c>"#));
+}
+
+#[test]
+fn unknown_function_keeps_the_stored_value() {
+    let body = concat!(
+        r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>_xlfn.FUTUREFN(A1)</f><v>7</v></c>"#,
+        r#"<c r="C1"><f>B1+1</f><v>8</v></c></row>"#,
+    );
+    let mut wb = Workbook::open(Pkg::new(&sheet(body, "")).build()).unwrap();
+    wb.set(0, 1, 1, Input::Number(2.0)).unwrap();
+    let b1 = wb.cell(0, 1, 2).unwrap();
+    assert_eq!((b1.value, b1.uncalculated), (CellValue::Number(7.0), true));
+    // A dependente leria um valor possivelmente velho: também fica não
+    // calculada, com o valor guardado (R14).
+    let c1 = wb.cell(0, 1, 3).unwrap();
+    assert_eq!((c1.value, c1.uncalculated), (CellValue::Number(8.0), true));
+    let s = text(&entries(&wb.save().unwrap()), "xl/worksheets/sheet1.xml");
+    assert!(s.contains(r#"<c r="B1"><f>_xlfn.FUTUREFN(A1)</f><v>7</v></c>"#));
+}
+
+#[test]
+fn formulas_are_validated_normalized_and_typed() {
+    let mut wb = Workbook::open(Pkg::new(&sheet("", "")).build()).unwrap();
+    assert!(matches!(
+        wb.set(0, 1, 1, Input::Formula("=SUM(1".into())),
+        Err(Error::BadFormula { .. })
+    ));
+    wb.set(0, 1, 1, Input::Formula("=sum( 1 , 2 )".into()))
+        .unwrap();
+    assert_eq!(wb.cell(0, 1, 1).unwrap().formula, Some("SUM(1,2)"));
+    wb.set(0, 1, 2, Input::Formula(r#"="a"&"b""#.into()))
+        .unwrap();
+    wb.set(0, 1, 3, Input::Formula("=1/0".into())).unwrap();
+    wb.set(0, 1, 4, Input::Formula("=1>0".into())).unwrap();
+    wb.set(0, 1, 5, Input::Formula("=Z99".into())).unwrap();
+    assert_eq!(cv(&wb, 0, 1, 2), CellValue::Text("ab"));
+    assert_eq!(cv(&wb, 0, 1, 3), CellValue::Error("#DIV/0!"));
+    assert_eq!(cv(&wb, 0, 1, 4), CellValue::Bool(true));
+    assert_eq!(cv(&wb, 0, 1, 5), CellValue::Number(0.0));
+    let s = text(&entries(&wb.save().unwrap()), "xl/worksheets/sheet1.xml");
+    for part in [
+        r#"<c r="A1"><f>SUM(1,2)</f><v>3</v></c>"#,
+        r#"<c r="B1" t="str"><f>&quot;a&quot;&amp;&quot;b&quot;</f><v>ab</v></c>"#,
+        r#"<c r="C1" t="e"><f>1/0</f><v>#DIV/0!</v></c>"#,
+        r#"<c r="D1" t="b"><f>1&gt;0</f><v>1</v></c>"#,
+    ] {
+        assert!(s.contains(part), "{part}\n{s}");
+    }
+}
+
+#[test]
+fn circular_references_show_zero() {
+    let mut wb = Workbook::open(Pkg::new(&sheet("", "")).build()).unwrap();
+    wb.set(0, 1, 1, Input::Formula("B1+1".into())).unwrap();
+    wb.set(0, 1, 2, Input::Formula("A1+1".into())).unwrap();
+    let a1 = wb.cell(0, 1, 1).unwrap();
+    assert_eq!((a1.value, a1.circular), (CellValue::Number(0.0), true));
+    // Quebrar o ciclo volta a calcular.
+    wb.set(0, 1, 2, Input::Number(4.0)).unwrap();
+    let a1 = wb.cell(0, 1, 1).unwrap();
+    assert_eq!((a1.value, a1.circular), (CellValue::Number(5.0), false));
+}
+
+#[test]
+fn names_other_sheets_and_whole_columns() {
+    let mut p = Pkg::new(&sheet(r#"<row r="1"><c r="A1"><v>0.1</v></c></row>"#, ""));
+    p.sheets.push((
+        "Vendas Mês".into(),
+        sheet(
+            r#"<row r="1"><c r="A1"><v>100</v></c></row><row r="2"><c r="A2"><v>50</v></c></row>"#,
+            "",
+        ),
+    ));
+    p.names = r#"<definedName name="Taxa">Dados!$A$1</definedName><definedName name="Total" localSheetId="1">SUM('Vendas Mês'!$A:$A)</definedName>"#.into();
+    let mut wb = Workbook::open(p.build()).unwrap();
+    wb.set(0, 2, 1, Input::Formula("SUM('Vendas Mês'!A:A)*Taxa".into()))
+        .unwrap();
+    assert!((num(&wb, 0, 2, 1) - 15.0).abs() < 1e-9);
+    // Nome local da outra aba não vale aqui.
+    wb.set(0, 3, 1, Input::Formula("Total".into())).unwrap();
+    assert!(wb.cell(0, 3, 1).unwrap().uncalculated);
+    wb.set(1, 5, 2, Input::Formula("Total".into())).unwrap();
+    assert_eq!(num(&wb, 1, 5, 2), 150.0);
+    // Mudar a coluna inteira recalcula.
+    wb.set(1, 900, 1, Input::Number(850.0)).unwrap();
+    assert!((num(&wb, 0, 2, 1) - 100.0).abs() < 1e-9);
+    wb.set(0, 1, 1, Input::Number(1.0)).unwrap();
+    assert!((num(&wb, 0, 2, 1) - 1000.0).abs() < 1e-9);
+}
+
+#[test]
+fn recalc_fills_formulas_without_stored_values() {
+    let body = r#"<row r="1"><c r="A1"><v>3</v></c><c r="B1"><f>A1^2</f></c></row>"#;
+    let mut wb = Workbook::open(Pkg::new(&sheet(body, "")).build()).unwrap();
+    assert_eq!(cv(&wb, 0, 1, 2), CellValue::Empty);
+    wb.prepare_calc();
+    assert_eq!(num(&wb, 0, 1, 2), 9.0);
+}
+
+#[test]
+fn indirect_and_offset_run_after_their_targets() {
+    let body = concat!(
+        r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>A1*2</f><v>2</v></c>"#,
+        r#"<c r="C1"><f>INDIRECT("B1")</f><v>2</v></c><c r="D1"><f>OFFSET(A1,1,0)</f><v>2</v></c></row>"#,
+        r#"<row r="2"><c r="A2"><f>A1+1</f><v>2</v></c></row>"#,
+    );
+    let mut wb = Workbook::open(Pkg::new(&sheet(body, "")).build()).unwrap();
+    wb.set(0, 1, 1, Input::Number(5.0)).unwrap();
+    assert_eq!(num(&wb, 0, 1, 3), 10.0);
+    assert_eq!(num(&wb, 0, 1, 4), 6.0);
+}
+
+#[test]
+fn only_cycle_members_show_zero() {
+    let mut wb = Workbook::open(Pkg::new(&sheet("", "")).build()).unwrap();
+    wb.set(0, 1, 3, Input::Formula("A1+100".into())).unwrap();
+    wb.set(0, 1, 1, Input::Formula("B1+1".into())).unwrap();
+    wb.set(0, 1, 2, Input::Formula("A1+1".into())).unwrap();
+    assert!(wb.cell(0, 1, 1).unwrap().circular);
+    let c1 = wb.cell(0, 1, 3).unwrap();
+    assert_eq!((c1.value, c1.circular), (CellValue::Number(100.0), false));
+}
+
+#[test]
+fn hostile_formulas_do_not_crash() {
+    let long = vec!["1"; 200_000].join("+");
+    let body = format!(
+        r#"<row r="1"><c r="A1"><f>{long}</f><v>7</v></c><c r="B1"><f>SUM(ROW(C1:C1048576)*COLUMN(C5:XFD5))</f></c></row>"#
+    );
+    let mut wb = Workbook::open(Pkg::new(&sheet(&body, "")).build()).unwrap();
+    wb.set(0, 2, 1, Input::Number(1.0)).unwrap();
+    let a1 = wb.cell(0, 1, 1).unwrap();
+    assert_eq!((a1.value, a1.uncalculated), (CellValue::Number(7.0), true));
+    let b1 = wb.cell(0, 1, 2).unwrap();
+    assert!(b1.uncalculated, "{b1:?}");
+    let typed = format!("={}", vec!["A1"; 2_000].join("+"));
+    assert!(matches!(
+        wb.set(0, 3, 1, Input::Formula(typed)),
+        Err(Error::BadFormula { .. }) | Err(Error::TooLong)
+    ));
+}
+
+#[test]
+fn revalue_respects_child_order_and_value_metadata() {
+    let body = concat!(
+        r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>A1*2</f><v>2</v><extLst/></c>"#,
+        r#"<c r="C1" vm="1"><f>A1*3</f><v>3</v></c></row>"#,
+    );
+    let mut wb = Workbook::open(Pkg::new(&sheet(body, "")).build()).unwrap();
+    wb.set(0, 1, 1, Input::Number(5.0)).unwrap();
+    let s = text(&entries(&wb.save().unwrap()), "xl/worksheets/sheet1.xml");
+    assert!(
+        s.contains(r#"<c r="B1"><f>A1*2</f><v>10</v><extLst/></c>"#),
+        "{s}"
+    );
+    // Com metadados de valor, a célula sai como estava.
+    assert!(
+        s.contains(r#"<c r="C1" vm="1"><f>A1*3</f><v>3</v></c>"#),
+        "{s}"
+    );
+}
+
+#[test]
+fn dynamic_cells_wait_for_each_other() {
+    let body = concat!(
+        r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>A1*2</f><v>2</v></c>"#,
+        r#"<c r="D1"><f>INDIRECT("X1")</f><v>3</v></c><c r="X1"><f>D2+1</f><v>3</v></c></row>"#,
+        r#"<row r="2"><c r="D2"><f>INDIRECT("B1")</f><v>2</v></c></row>"#,
+    );
+    for _ in 0..8 {
+        let mut wb = Workbook::open(Pkg::new(&sheet(body, "")).build()).unwrap();
+        wb.set(0, 1, 1, Input::Number(5.0)).unwrap();
+        assert_eq!(num(&wb, 0, 2, 4), 10.0);
+        assert_eq!(num(&wb, 0, 1, 24), 11.0);
+        assert_eq!(num(&wb, 0, 1, 4), 11.0);
+    }
+}
+
+#[test]
+fn chained_names_do_not_overflow_the_stack() {
+    let mut p = Pkg::new(&sheet("", ""));
+    let ones = ["1"; 200].join("+");
+    p.names = (1..=32)
+        .map(|i| {
+            let next = if i < 32 {
+                format!("Cadeia_{}", i + 1)
+            } else {
+                "1".into()
+            };
+            // O nome seguinte no fundo da árvore (à esquerda da cadeia).
+            format!(r#"<definedName name="Cadeia_{i}">{next}+{ones}</definedName>"#)
+        })
+        .collect();
+    let mut wb = Workbook::open(p.build()).unwrap();
+    wb.set(0, 1, 1, Input::Formula("Cadeia_1".into())).unwrap();
+    let a1 = wb.cell(0, 1, 1).unwrap();
+    assert!(a1.uncalculated, "{a1:?}");
+    // Um nome só calcula.
+    wb.set(0, 2, 1, Input::Formula("Cadeia_32".into())).unwrap();
+    assert_eq!(num(&wb, 0, 2, 1), 201.0);
 }
