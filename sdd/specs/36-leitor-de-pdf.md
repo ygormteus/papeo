@@ -45,7 +45,9 @@ busca nem miniaturas iguais e não abre PDF do disco.
   links das contas (spec 06), se for externo; outros esquemas são
   ignorados.
 - **R8.** O leitor não deve executar JavaScript do PDF nem acessar a rede;
-  fontes e mapas de caracteres vêm do próprio app.
+  fontes e mapas de caracteres vêm do próprio app. O PDF é lido e
+  desenhado fora do processo do app: um arquivo malformado que derrube o
+  leitor fecha só aquela janela, com aviso, e o resto do Papeo segue.
 - **R9.** Quando o PDF reabrir, o leitor deve voltar à página e ao zoom em
   que a pessoa estava (por arquivo do disco, só no computador).
 - **R10.** Quando a pessoa usar "Abrir com" ou der duplo clique num `.pdf`
@@ -69,6 +71,9 @@ busca nem miniaturas iguais e não abre PDF do disco.
 - **R16.** Menus, botões e mensagens do leitor devem seguir o idioma do
   Papeo (spec 20), e o leitor deve seguir o tema do app (o papel das
   páginas fica branco).
+- **R17.** Enquanto um PDF estiver aberto, o leitor deve ocupar memória
+  proporcional às páginas visíveis, não ao tamanho do documento; ao
+  fechar a janela, toda a memória do PDF deve ser devolvida ao sistema.
 
 ## Perguntas
 
@@ -76,77 +81,113 @@ busca nem miniaturas iguais e não abre PDF do disco.
   imprimir, salvar cópia), sem anotações (Ygor, 2026-11-29).
 - [x] **Entradas:** "Abrir com"/duplo clique, tela Documentos e anexos
   (Ygor, 2026-11-29).
+- [x] **Motor:** Rust, o mais leve possível; desenho pelo `hayro`, e a
+  camada de texto, a busca e o resto do leitor nossos (Ygor, 2026-11-29).
+- [ ] **Árabe e hebraico (bidi):** a ordem de leitura entra na primeira
+  versão (crate `unicode-bidi`) ou fica como limitação (busca de frase em
+  árabe falha; palavras soltas funcionam)?
 
 ## Design
 
-- **Motor:** `pdfjs-dist` (Mozilla pdf.js, Apache-2.0), empacotado no app
-  (sem CDN): `PDFViewer`, `PDFLinkService`, `PDFFindController` e
-  `EventBus` de `pdfjs-dist/web/pdf_viewer.mjs` dão rolagem, camada de
-  texto (R5), busca (R3) e links (R7). `isEvalSupported: false`,
-  `enableScripting` desligado, sem `annotationEditor`, `standardFontDataUrl`
-  e `cMapUrl` apontando para cópias em `public/pdfjs/` (R8). Miniaturas
-  desenhadas pela própria interface com `page.render` em escala pequena,
-  só as visíveis (R4, R15). Mesmo comportamento no Mac e no Windows, por
-  isso não se usa o visualizador do sistema.
-- **Módulos:**
+- **Motor (spike de 2026-11-29, fora do repositório):** `hayro` 0.9 (Rust
+  puro, MIT/Apache, o renderizador que o Typst adotou) lê e desenha as
+  páginas. Medido no Windows, release: abrir 0,2–3 ms; página de texto
+  5–9 ms (1x/2x), formulário com imagens 23–75 ms; extrair o texto de 391
+  páginas 0,4–0,5 s; pico 15–53 MB; nenhuma falha em 14 arquivos (latim,
+  cirílico, chinês, japonês, árabe). Custo no binário: cerca de 4,3 MB com
+  as fontes e mapas CJK embutidos (necessários para PDFs sem fonte
+  embutida).
+- **Nosso (crate `crates/papeo-pdf`, sem Tauri, testável):**
+  - extração de texto: um `hayro_interpret::Device` que recolhe cada glifo
+    (Unicode, retângulo pelo avanço real da fonte, em pontos com origem no
+    topo), agrupa em linhas e palavras e infere espaços; no spike, 25 000
+    de 25 000 linhas idênticas ao original. Texto invisível (OCR de
+    escaneados) entra; texto fora do recorte da página sai;
+  - busca: normalização sem acento e sem caixa (`unicode-normalization`),
+    resultados com os retângulos, página a página em segundo plano, com
+    cancelamento ao mudar a busca (R3);
+  - sumário (marcadores) e links das páginas, lidos com `hayro-syntax`
+    (R4, R7);
+  - páginas desenhadas sob demanda, em faixas de escala (1x, 1,5x, 2x,
+    3x) conforme o zoom, com cache pequeno das últimas (R15, R17).
+- **Processo separado:** o perfil de release usa `panic = "abort"`, então
+  uma falha do desenho num PDF malformado derrubaria o app inteiro. Cada
+  janela do leitor tem um processo trabalhador próprio, o mesmo executável
+  com `--pdf-worker` (sem webview), que recebe pedidos e devolve páginas e
+  texto por `stdin`/`stdout` com mensagens binárias. Fechar a janela
+  encerra o processo e devolve toda a memória (R17); se o processo cair, a
+  janela mostra o aviso (R8). O trabalhador não abre arquivos por conta
+  própria: recebe os bytes do PDF do app.
+- **Entrega à janela:** imagens das páginas pelo protocolo próprio
+  `papeo-pdf://<rótulo>/<página>@<escala>` (PNG com compressão rápida; a
+  webview decodifica fora da thread e guarda em cache); só responde à
+  própria janela do leitor. Texto da página em JSON (palavras e
+  retângulos) por comando. A interface põe as páginas em `<img>` com a
+  camada de texto transparente por cima (seleção e cópia nativas, R5) e
+  os realces da busca.
+- **Módulos do app:**
   - `src-tauri/src/pdf.rs`: janelas `pdf-<n>`, registro com lock próprio
-    (rótulo → caminho ou bytes do anexo, marca de internet), abrir
-    (diálogo, caminho, anexo), entregar os bytes à janela, salvar cópia,
-    imprimir (`Webview::print`), esconder no bloqueio, pedidos durante o
-    bloqueio. Segue o modelo de `sheets.rs`.
-  - Pedidos do sistema: `sheets::open_requested` passa a despachar pela
-    extensão (`.xlsx`/`.csv` → planilha, `.pdf` → leitor) e a fila do
-    bloqueio vale para os dois; `files_in_args` aceita `.pdf`.
-  - Documentos: `docs.rs` (recentes com qualquer arquivo aberto pelo
-    Papeo) e `Documents.svelte` (botão "Abrir PDF", soltar `.pdf`, recente
-    abre pelo tipo).
+    (rótulo → caminho ou anexo, marca de internet, processo), abrir
+    (diálogo, caminho, anexo), protocolo de imagens, salvar cópia,
+    imprimir, esconder no bloqueio. Segue o modelo de `sheets.rs`.
+  - Pedidos do sistema: `sheets::open_requested` despacha pela extensão
+    (`.xlsx`/`.csv` → planilha, `.pdf` → leitor), com a mesma fila do
+    bloqueio; `files_in_args` aceita `.pdf`.
+  - Documentos: `docs.rs` (recentes com o tipo) e `Documents.svelte`
+    ("Abrir PDF", soltar `.pdf`, recente abre pelo tipo).
   - Anexos: `attachment.rs` e a barra de anexo ganham "Abrir no leitor do
     Papeo" para `.pdf` (`attachment_pdf`).
   - Interface: raiz `Pdf.svelte` (`__PAPEO_VIEW = 'pdf'`) e
-    `src/lib/pdf/*` (barra, painel lateral, busca).
+    `src/lib/pdf/*` (barra, painel lateral, busca, camada de texto).
+- **Imprimir (R6):** a janela monta uma visão de impressão com as páginas
+  em 150 dpi e chama a impressão da webview; acima de 300 páginas, avisa
+  que pode demorar.
 - **Dados persistidos:** `pdf-positions.json` na pasta de configuração:
   mapa caminho → `{page, zoom, at}`, no máximo 200 (os mais antigos saem),
   gravado por troca atômica; ilegível vira vazio; fora do backup e da
   sincronização; apagado por "Esqueci o PIN" junto com os recentes (R9).
 - **Comandos e permissões:** capability nova `pdf` (janelas `pdf-*`):
-  `pdf_meta`, `pdf_data` (bytes por `tauri::ipc::Response`, sem base64),
+  `pdf_meta`, `pdf_text`, `pdf_find`, `pdf_outline`, `pdf_links`,
   `pdf_save_copy`, `pdf_print`, `pdf_position`, `pdf_open_link` (só
   `http`/`https`/`mailto`), `pdf_close`. Na `default`: `pdf_open(path?)`.
   Na `attachment`: `attachment_pdf`. Nenhum comando recebe caminho da
   janela do leitor; o backend identifica o arquivo pelo rótulo. `api.ts`,
   `devMock.ts` e um mock do leitor para `pnpm dev`.
-- **Concorrência:** leitura do arquivo e criação da janela fora da thread
-  principal (`spawn_blocking`), registro com lock próprio, nunca junto do
-  `AppState::lock()`.
+- **Concorrência:** leitura do arquivo, criação da janela e conversa com o
+  trabalhador fora da thread principal; registro com lock próprio, nunca
+  junto do `AppState::lock()`.
 - **Segurança e privacidade:** a janela do leitor só carrega a interface
-  local; o pdf.js roda com o worker do próprio app; sem scripts do PDF,
-  sem rede, links externos só pelo caminho das contas. CSP: `worker-src
-  'self'` e `script-src 'self' 'wasm-unsafe-eval'` (decodificadores de
-  imagem em WebAssembly do pdf.js) — conferir que só a janela do leitor
-  precisa disso, senão vale para todas as janelas locais.
+  local; nenhum script do PDF roda (o `hayro` não executa JavaScript); sem
+  rede; links externos só pelo caminho das contas; o trabalhador não tem
+  webview nem acesso a comandos. A CSP só ganha o esquema `papeo-pdf:` em
+  `img-src`.
 - **Plataformas:** "Abrir com": `.pdf` entra nos ganchos NSIS
   (`Papeo.pdf`) e no `CFBundleDocumentTypes` (`com.adobe.pdf`, Alternate).
   Imprimir: diálogo do sistema pela webview nos dois.
-- **Dependência nova:** `pdfjs-dist` (versão fixa, cópia de `cmaps` e
-  `standard_fonts` para `public/pdfjs/` no build). Cerca de 2–3 MB no
-  pacote.
+- **Dependências novas:** `hayro` 0.9 (com `hayro-interpret` e
+  `hayro-syntax`) e `unicode-normalization`; nenhuma de JavaScript.
+- **Limitações conhecidas da primeira versão:** colunas lado a lado podem
+  sair na mesma linha ao copiar; texto vertical (japonês) e girado com
+  seleção aproximada; PDF sem mapa de Unicode não é pesquisável.
 
 ## Tarefas
 
-1. [ ] Motor e janela: `pdf.rs`, capability `pdf`, `pdf_open`/`pdf_data`,
-   `Pdf.svelte` com rolagem, zoom e girar (R1, R2, R8, R14, R16) — teste:
-   unidade do registro e do tipo de arquivo; mock no navegador; autoteste
-   abre um PDF.
-2. [ ] Busca, miniaturas, sumário, seleção de texto, links (R3–R5, R7).
-3. [ ] Imprimir, salvar cópia, posição por arquivo (R6, R9).
-4. [ ] Entradas: Documentos e recentes, "Abrir com" (NSIS, plist), pedido
+1. [ ] Crate `papeo-pdf`: abrir, desenhar, extrair texto, buscar, sumário
+   e links, com testes sobre PDFs gerados nos testes (R3–R5, R7, R14).
+2. [ ] Trabalhador `--pdf-worker`, protocolo de imagens, `pdf.rs`,
+   capability `pdf`, `Pdf.svelte` com rolagem, zoom e girar (R1, R2, R8,
+   R16, R17) — teste: unidade do protocolo; autoteste abre um PDF.
+3. [ ] Interface de busca, miniaturas, sumário, seleção, links (R3–R5,
+   R7).
+4. [ ] Imprimir, salvar cópia, posição por arquivo (R6, R9).
+5. [ ] Entradas: Documentos e recentes, "Abrir com" (NSIS, plist), pedido
    do sistema e bloqueio (R10, R11, R13).
-5. [ ] Anexos: "Abrir no leitor do Papeo" e marca de internet (R12).
-6. [ ] Desempenho com 500 páginas (R15), idioma e temas (R16); autoteste e
-   conferência manual no macOS e no Windows.
+6. [ ] Anexos: "Abrir no leitor do Papeo" e marca de internet (R12).
+7. [ ] Desempenho com 500 páginas (R15, R17), idioma e temas (R16);
+   autoteste e conferência manual no macOS e no Windows.
 
 ## Verificação
 
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
-| R1–R16 | não verificado | — | — |
+| R1–R17 | não verificado | — | — |
