@@ -20,8 +20,9 @@
 //!   comandos da capability `sheets`, o `.csv` só grava depois da
 //!   confirmação e o bloqueio esconde a janela.
 //!
-//! Uso: `pnpm build && cargo run -p papeo --features selftest`. Sai com
-//! código 0 se tudo passou. Os links "abertos no navegador" só são anotados.
+//! Uso: `pnpm build && cargo run -p papeo --features selftest` (a feature
+//! liga `tauri/custom-protocol`: as janelas locais usam o `dist`, nunca o
+//! `pnpm dev`). Sai com código 0 se tudo passou. Os links "abertos no navegador" só são anotados.
 
 use crate::state::AppState;
 use std::io::{BufRead, BufReader, Write};

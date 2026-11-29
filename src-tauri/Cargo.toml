@@ -13,7 +13,10 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
 # Autoteste no app de verdade (CI e conferência local); fora do app publicado.
-selftest = []
+# Carrega a interface de `dist` (pnpm build), como o app publicado, e não o
+# servidor de desenvolvimento: sem isso o `cargo run` abre o devUrl e as
+# janelas locais ficam vazias quando o `pnpm dev` não está rodando.
+selftest = ["tauri/custom-protocol"]
 
 [build-dependencies]
 tauri-build = { version = "2.7", features = [] }
