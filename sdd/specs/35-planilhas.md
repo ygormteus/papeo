@@ -455,6 +455,11 @@ Cada etapa sai pronta e testável.
    execução real ficam para a conferência manual.
 11. [ ] Autoteste e conferência manual em macOS e Windows, incluindo abrir
     no Excel o arquivo salvo pelo Papeo.
+    Feito no Windows: autoteste com `editor_case` (editar e salvar `.xlsx`
+    pela capability `sheets`, CSV só depois da confirmação, bloqueio
+    esconde a janela) e `open_with_case`, passando localmente; conferência
+    manual do Ygor (2026-11-29). O autoteste roda também no macOS no
+    workflow de release. Falta: conferência manual no macOS.
 
 ## Verificação
 

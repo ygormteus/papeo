@@ -16,6 +16,9 @@
 //! - "Abrir com" (spec 35 R28): arquivo pedido pelo sistema abre numa
 //!   janela de planilha, uma vez só, e com o app bloqueado espera o
 //!   desbloqueio.
+//! - editor de planilhas (spec 35): a janela edita e salva o `.xlsx` pelos
+//!   comandos da capability `sheets`, o `.csv` só grava depois da
+//!   confirmação e o bloqueio esconde a janela.
 //!
 //! Uso: `pnpm build && cargo run -p papeo --features selftest`. Sai com
 //! código 0 se tudo passou. Os links "abertos no navegador" só são anotados.
@@ -305,7 +308,132 @@ fn run(app: &AppHandle) -> Result<(), String> {
     println!("SELFTEST ok   prévia fechou pelo atalho");
 
     open_with_case(app)?;
+    editor_case(app)?;
     attachment_case(app, &id)
+}
+
+/// Editor de planilhas na webview real (spec 35): a janela chama os
+/// comandos pela capability `sheets`, a edição recalcula e "Salvar" grava
+/// o `.xlsx`; num `.csv`, salvar sem confirmar não grava (`csvConfirm`) e
+/// confirmado grava os valores; o bloqueio esconde a janela.
+fn editor_case(app: &AppHandle) -> Result<(), String> {
+    let dir = base_dir().join("editor");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let xlsx = dir.join("conta.xlsx");
+    let csv = dir.join("lista.csv");
+    std::fs::write(&xlsx, papeo_office::blank_xlsx("Plan1")).map_err(|e| e.to_string())?;
+    std::fs::write(&csv, "nome;qtd\nCaneta;3\n").map_err(|e| e.to_string())?;
+    let read = |p: &std::path::Path| std::fs::read(p).unwrap_or_default();
+
+    // Abre e devolve o rótulo da janela nova.
+    let open = |path: &std::path::Path| -> Result<String, String> {
+        let before: Vec<String> = crate::sheets::windows(app)
+            .iter()
+            .map(|w| w.label().to_string())
+            .collect();
+        crate::sheets::open_requested(app, vec![path.to_path_buf()]);
+        let mut label = None;
+        wait_for("janela da planilha", Duration::from_secs(20), || {
+            label = crate::sheets::windows(app)
+                .iter()
+                .map(|w| w.label().to_string())
+                .find(|l| !before.contains(l));
+            label.is_some()
+        })?;
+        label.ok_or_else(|| "janela da planilha".to_string())
+    };
+    // Repete o script até o arquivo mudar (a página pode ainda estar
+    // carregando na primeira vez).
+    let until_written = |label: &str, js: &str, path: &std::path::Path, what: &str| {
+        let old = read(path);
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(30) {
+            eval(app, label, js)?;
+            if wait_for(what, Duration::from_secs(2), || read(path) != old).is_ok() {
+                return Ok(());
+            }
+        }
+        Err(format!("tempo esgotado esperando: {what}"))
+    };
+    const INVOKE: &str = "window.__TAURI_INTERNALS__.invoke";
+
+    let label = open(&xlsx)?;
+    until_written(
+        &label,
+        &format!(
+            r#"{INVOKE}("sheet_set", {{ sheet: 0, r: 0, c: 0, text: "=2*21" }}).then(() => {INVOKE}("sheet_save", {{ sheet: 0, csvOk: false }}))"#
+        ),
+        &xlsx,
+        "planilha salva pelo editor",
+    )?;
+    let wb = papeo_office::Workbook::open(read(&xlsx)).map_err(|e| e.to_string())?;
+    let a1 = wb.cell(0, 1, 1).ok_or("A1 vazia no arquivo salvo")?;
+    if a1.formula != Some("2*21") || a1.value != papeo_office::CellValue::Number(42.0) {
+        return Err(format!(
+            "A1 salva errada: {:?} = {:?}",
+            a1.formula, a1.value
+        ));
+    }
+    println!("SELFTEST ok   editor: edição recalculada e salva no .xlsx");
+
+    // Bloqueio (R23): a janela some e volta.
+    let window = app
+        .get_webview_window(&label)
+        .ok_or("janela da planilha sumiu")?;
+    let set_locked = |locked: bool| {
+        app.state::<AppState>().lock().locked = locked;
+        crate::webviews::apply_layout(app);
+    };
+    set_locked(true);
+    let hidden = wait_for(
+        "planilha esconder no bloqueio",
+        Duration::from_secs(5),
+        || !window.is_visible().unwrap_or(true),
+    );
+    set_locked(false);
+    hidden?;
+    wait_for(
+        "planilha voltar no desbloqueio",
+        Duration::from_secs(5),
+        || window.is_visible().unwrap_or(false),
+    )?;
+    println!("SELFTEST ok   editor: bloqueio esconde e devolve a janela");
+
+    // CSV (R26): sem confirmar não grava; confirmado grava os valores.
+    let label = open(&csv)?;
+    // A página precisa ter carregado para a tentativa sem confirmação valer.
+    std::thread::sleep(Duration::from_secs(3));
+    let before = read(&csv);
+    eval(
+        app,
+        &label,
+        &format!(
+            r#"{INVOKE}("sheet_set", {{ sheet: 0, r: 1, c: 1, text: "7" }}).then(() => {INVOKE}("sheet_save", {{ sheet: 0, csvOk: false }}))"#
+        ),
+    )?;
+    std::thread::sleep(Duration::from_secs(3));
+    if read(&csv) != before {
+        return Err("csv: gravou sem a confirmação".into());
+    }
+    until_written(
+        &label,
+        &format!(
+            r#"{INVOKE}("sheet_set", {{ sheet: 0, r: 1, c: 1, text: "7" }}).then(() => {INVOKE}("sheet_save", {{ sheet: 0, csvOk: true }}))"#
+        ),
+        &csv,
+        "csv salvo depois da confirmação",
+    )?;
+    let text = String::from_utf8(read(&csv)).map_err(|e| e.to_string())?;
+    let sep = if text.contains(';') { ';' } else { ',' };
+    if text != format!("\u{FEFF}nome{sep}qtd\r\nCaneta{sep}7\r\n") {
+        return Err(format!("csv salvo errado: {text:?}"));
+    }
+    println!("SELFTEST ok   editor: csv só grava depois da confirmação");
+
+    for w in crate::sheets::windows(app) {
+        let _ = w.destroy();
+    }
+    Ok(())
 }
 
 /// "Abrir com" (spec 35 R28) pelo mesmo caminho da segunda execução e do
