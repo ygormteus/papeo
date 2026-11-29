@@ -57,7 +57,7 @@
       <p class="sub">{t("Planilhas do Excel editadas no próprio Papeo, sem perder o resto do arquivo.")}</p>
       <!-- Também na interface: as duas versões da tela ficam iguais (a camada
            aparece por cima depois de montar). -->
-      <p class="hint">{t("Arraste um arquivo .xlsx para esta tela para abri-lo.")}</p>
+      <p class="hint">{t("Arraste um arquivo .xlsx ou .csv para esta tela para abri-lo.")}</p>
     </div>
   </div>
 
@@ -73,7 +73,7 @@
       <FolderOpen size={22} />
       <span>
         <strong>{t("Abrir planilha…")}</strong>
-        <small>{t("Arquivo .xlsx do computador")}</small>
+        <small>{t("Arquivo .xlsx ou .csv do computador")}</small>
       </span>
     </button>
   </div>

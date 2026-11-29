@@ -34,6 +34,8 @@ export function sheetError(err: unknown): string {
       return t("O arquivo está corrompido ou não pôde ser lido.");
     case "encrypted":
       return t("O arquivo é protegido por senha, e o Papeo ainda não abre arquivos assim.");
+    case "notSheet":
+      return t("Este arquivo não é uma planilha .xlsx ou .csv.");
     case "notXlsx":
       return t("Este arquivo não é uma planilha .xlsx.");
     case "locked":

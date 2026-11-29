@@ -60,7 +60,14 @@
   let theme = $state("light");
   let renaming = $state<number | null>(null);
   let menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
-  let confirm = $state<{ title: string; message: string; label: string; warnings: string[]; run: () => void } | null>(null);
+  let confirm = $state<{
+    title: string;
+    message: string;
+    label: string;
+    warnings: string[];
+    run: () => void;
+    cancel?: () => void;
+  } | null>(null);
   let prompt = $state<{ title: string; label: string; unit: string; value: string; run: (n: number | null) => void } | null>(null);
   let askClose = $state(false);
   let grid = $state<Grid>();
@@ -278,11 +285,41 @@
     grid?.focus();
   }
 
+  /** Num `.csv`, avisa antes que só os valores da aba ativa vão para o
+   *  arquivo (R26). `false`: a pessoa desistiu. */
+  function askCsv(): Promise<boolean> {
+    return new Promise((resolve) => {
+      confirm = {
+        title: t("Salvar como CSV?"),
+        message: t(
+          "O arquivo .csv guarda só os valores da aba “{aba}”. Fórmulas, formatos e as outras abas não vão para o arquivo; nesta janela, tudo continua até você fechá-la.",
+          { aba: meta.sheets[active] ?? "" },
+        ),
+        label: t("Salvar como CSV"),
+        warnings: [],
+        run: () => resolve(true),
+        cancel: () => resolve(false),
+      };
+    });
+  }
+
+  /** Salvar (ou Salvar como) com o aviso do CSV. `null`: cancelado. */
+  async function store(as: boolean): Promise<string | null> {
+    const sheet = active;
+    try {
+      return await (as ? sheetApi.saveAs(sheet) : sheetApi.save(sheet));
+    } catch (e) {
+      if (e !== "csvConfirm") throw e;
+      if (!(await askCsv())) return null;
+      return await sheetApi.save(sheet, true);
+    }
+  }
+
   async function save(as: boolean) {
     if (busy || !(await finishEdit())) return;
     busy = true;
     try {
-      const path = await (as ? sheetApi.saveAs() : sheetApi.save());
+      const path = await store(as);
       if (path !== null) notice = "";
       await refresh();
     } catch (e) {
@@ -687,7 +724,7 @@
   async function saveAndClose() {
     askClose = false;
     try {
-      const path = await sheetApi.save();
+      const path = await store(false);
       if (path !== null) await sheetApi.close(false);
       else {
         void sheetApi.cancelClose();
@@ -711,7 +748,8 @@
     const key = e.key.toLowerCase();
     if (key === "s") {
       e.preventDefault();
-      void save(e.shiftKey);
+      // Com um diálogo aberto (o aviso do CSV, inclusive no fechar), espera a resposta.
+      if (!confirm && !prompt && !askClose) void save(e.shiftKey);
     } else if (key === "w") {
       e.preventDefault();
       void requestClose();
@@ -842,7 +880,10 @@
     message={c.message}
     confirmLabel={c.label}
     danger={false}
-    onclose={() => (confirm = null)}
+    onclose={() => {
+      confirm = null;
+      c.cancel?.();
+    }}
     onconfirm={() => {
       confirm = null;
       c.run();

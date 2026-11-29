@@ -21,7 +21,18 @@ pub fn offset_formula(file: &str, drow: i64, dcol: i64) -> Option<String> {
 /// Pacote mínimo de uma pasta nova com uma aba (R1), com estilos (para
 /// formatar) e sem nada mais.
 pub fn blank_xlsx(sheet: &str) -> Vec<u8> {
+    xlsx_with(sheet, "A1", "", BASE_XF)
+}
+
+/// Formato "Geral" (índice 0 de `cellXfs`).
+pub(crate) const BASE_XF: &str =
+    r#"<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>"#;
+
+/// Pacote de uma aba com `sheet_data` (as linhas de `<sheetData>`),
+/// `dimension` e os formatos de célula `xfs` (o primeiro é o "Geral").
+pub(crate) fn xlsx_with(sheet: &str, dimension: &str, sheet_data: &str, xfs: &str) -> Vec<u8> {
     use std::io::Write;
+    let xf_count = xfs.matches("<xf ").count();
     let ns = r#"xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
     let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     let decl = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#;
@@ -54,13 +65,13 @@ pub fn blank_xlsx(sheet: &str) -> Vec<u8> {
         (
             "xl/worksheets/sheet1.xml",
             format!(
-                r#"{decl}<worksheet {ns}><dimension ref="A1"/><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData/><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>"#
+                r#"{decl}<worksheet {ns}><dimension ref="{dimension}"/><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData>{sheet_data}</sheetData><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>"#
             ),
         ),
         (
             "xl/styles.xml",
             format!(
-                r#"{decl}<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><color theme="1"/><name val="Calibri"/><family val="2"/><scheme val="minor"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles><dxfs count="0"/><tableStyles count="0" defaultTableStyle="TableStyleMedium2" defaultPivotStyle="PivotStyleLight16"/></styleSheet>"#
+                r#"{decl}<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><color theme="1"/><name val="Calibri"/><family val="2"/><scheme val="minor"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="{xf_count}">{xfs}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles><dxfs count="0"/><tableStyles count="0" defaultTableStyle="TableStyleMedium2" defaultPivotStyle="PivotStyleLight16"/></styleSheet>"#
             ),
         ),
     ];

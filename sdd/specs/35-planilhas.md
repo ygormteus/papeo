@@ -104,13 +104,22 @@ estragar o que o arquivo já tem.
 - **R24.** Menus, avisos e diálogos do editor devem seguir o idioma do
   Papeo (spec 20).
 - **R25.** Quando a pessoa abrir um `.csv`, o Papeo deve mostrá-lo no
-  editor, detectando o separador (`;`, `,` ou tabulação) e a codificação
-  (UTF-8, com ou sem BOM, ou Windows-1252), e convertendo números e datas
-  conforme o idioma do Papeo.
+  editor, detectando o separador (`;`, `,` ou tabulação, ou a linha
+  `sep=` do Excel) e a codificação (UTF-8, com ou sem BOM, UTF-16 com BOM
+  ou Windows-1252), e convertendo números, porcentagens e datas conforme o
+  idioma do Papeo. Texto que começa com `=`, números com zero à esquerda e
+  números de mais de 15 dígitos continuam texto (nada de fórmula vinda de
+  fora, R21; CEP, CPF e chaves não perdem dígitos). Arquivos acima de
+  100 MB são recusados.
 - **R26.** Quando a pessoa salvar como `.csv`, o Papeo deve gravar os
   valores da aba ativa em UTF-8 com BOM, com `;` em português e `,` em
   inglês, e avisar antes que fórmulas, formatos e as outras abas não vão
-  para o arquivo.
+  para o arquivo. Os valores vão como aparecem na grade. O aviso aparece
+  uma vez por janela, arquivo e aba (gravar outra aba no mesmo `.csv`
+  pergunta de novo); o documento continua inteiro na janela até ela
+  fechar. Depois da gravação a janela conta como salva, como no Excel:
+  fechar não pergunta de novo (decisão aceita: o aviso já disse o que fica
+  de fora).
 - **R27.** Na instalação, o Papeo deve se registrar no sistema como app
   capaz de abrir `.xlsx` e `.csv` ("Abrir com"), sem tomar o lugar do
   programa padrão escolhido pela pessoa.
@@ -425,8 +434,12 @@ Cada etapa sai pronta e testável.
    pedir os valores na forma do idioma novo. Limitação: a cópia salva,
    reaberta pelos recentes, perde a marca de internet na próxima
    gravação (a sessão nova não sabe a origem).
-9. [ ] CSV (R25, R26) — teste: separadores, codificações, números e datas
-   em pt/en.
+9. [x] **CSV (R25, R26):** `papeo-office::csv` (`csv_to_xlsx`,
+   `Workbook::to_csv`); abrir `.csv` pelo diálogo, soltar e recentes;
+   "Salvar" num `.csv` e "Salvar como" com filtro CSV gravam a aba ativa
+   depois do aviso (`csvConfirm`). Anexo `.csv` ainda não tem "Editar no
+   Papeo" (fica para depois). Hora junto da data (`29/11/2026 10:30`) e
+   lógicos (`VERDADEIRO`) ficam texto.
 10. [ ] "Abrir com" e instância única (R27, R28) — teste: autoteste abrindo
    arquivo com o app aberto, fechado e bloqueado.
 11. [ ] Autoteste e conferência manual em macOS e Windows, incluindo abrir
@@ -448,4 +461,5 @@ Cada etapa sai pronta e testável.
 | R5, R10, R11 | `deleting_a_row_adjusts_everything_that_points_to_it`, `inserting_columns_shifts_and_grows_ranges`, `structure_refusals`, `drawings_tables_and_note_shapes_follow_rows`, `sheets_add_rename_move_delete`, `widths_heights_freeze_and_merges_round_trip`, `review_regressions_stage4`, `renaming_or_deleting_a_sheet_keeps_array_formulas`; `formula::adjust` (18). Release, 200 mil fórmulas compartilhadas: inserir linha no meio 0,5 s (crate; falta a interface e abrir no Excel) | — | crate ok |
 | R17 | release, 100 mil linhas e 200 mil fórmulas: editar célula com 10 001 dependentes 8,9 ms (mediana; pior 11,0 ms), com 1 dependente 47 µs (2026-11-29) | — | crate ok |
 | R1, R2, R6, R7, R8, R15, R18, R20, R23 | `sheets::tests` (desfazer rápido e por reconstrução, ponto da gravação, colar que falha, histórico longo, texto com tabulação, formatos da tela), `ui::tests::inputs_round_trip_and_formulas_shift`, `tests/capabilities.test.mjs` (`sheetApi` na capability `sheets`); interface exercitada no navegador com o modelo de teste (`pnpm dev`, `#sheet`): digitar, fórmula, erro de fórmula, formatos, desfazer, inserir linha com avisos, abas, rolagem até a linha 100 000, copiar, pergunta ao fechar. Falta o app nativo: janelas, salvar, arrastar arquivo, bloqueio, saída pela bandeja e área de transferência no WebView2/WKWebView | — | parcial |
+| R25, R26 | `csv::tests` (separadores, `sep=`, empate `;`/`,`, UTF-8/BOM, UTF-16, Windows-1252, aspas e quebras, números/%/datas em pt e en, textos preservados, controles, gravação pt/en e reabrir), `path_tests::csv_files_and_sheet_names`; release, 100 mil linhas × 10 colunas (4 MB): converter 1,1 s, abrir 0,75 s, gravar 1,3 s. Falta o app nativo (diálogos, aviso, soltar) | — | parcial |
 | demais | não verificado | — | — |

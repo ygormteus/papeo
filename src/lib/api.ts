@@ -1609,8 +1609,12 @@ export const sheetApi = {
   paste: (sheet: number, r: number, c: number, tsv: string, data: string | null) =>
     invoke<SheetRange>("sheet_paste", { sheet, r, c, tsv, data }),
   /** Salvar (R8): `null` se a pessoa cancelou o diálogo. */
-  save: () => invoke<string | null>("sheet_save"),
-  saveAs: () => invoke<string | null>("sheet_save_as"),
+  /** Grava a pasta; num `.csv`, só os valores da aba `sheet` (R26). Sem
+   *  `csvOk`, um `.csv` ainda não confirmado nesta janela falha com
+   *  `csvConfirm`: a interface avisa da perda e chama de novo com `true`
+   *  (o caminho escolhido fica guardado no backend). `null`: cancelado. */
+  save: (sheet: number, csvOk = false) => invoke<string | null>("sheet_save", { sheet, csvOk }),
+  saveAs: (sheet: number) => invoke<string | null>("sheet_save_as", { sheet }),
   /** Fecha a janela; `discard` descarta mudanças (depois da pergunta R15). */
   close: (discard: boolean) => invoke<void>("sheet_close", { discard }),
   /** "Cancelar" na pergunta de fechar (ou salvar cancelado): a saída do app para. */

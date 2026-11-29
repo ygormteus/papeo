@@ -7,6 +7,7 @@
 //! byte igual.
 
 mod calc;
+mod csv;
 mod error;
 pub mod formula;
 mod grid;
@@ -21,6 +22,7 @@ mod workbook;
 mod write;
 mod xml;
 
+pub use csv::{csv_separator, csv_to_xlsx, MAX_CSV_BYTES};
 pub use error::{Blocked, Error};
 pub use formula::Locale;
 pub use grid::{CellValue, FormulaKind};

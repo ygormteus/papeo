@@ -650,6 +650,9 @@ export function createSheetMock() {
       }
       case "sheet_save":
       case "sheet_save_as":
+        // `?csv#sheet`: documento .csv, para ver o aviso do R26.
+        if (!path && new URLSearchParams(location.search).has("csv")) path = `C:\\Users\\voce\\Downloads\\${title}.csv`;
+        if (path?.endsWith(".csv") && !a.csvOk) throw "csvConfirm";
         if (!path) {
           path = `C:\\Users\\voce\\Downloads\\${title}.xlsx`;
         }

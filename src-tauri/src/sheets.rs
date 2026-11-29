@@ -9,8 +9,8 @@
 use crate::state::{AppState, MAIN_WINDOW};
 use papeo_core::i18n::{tr, trf};
 use papeo_office::{
-    blank_xlsx, offset_formula, parse_input, Blocked, CellValue, Error, FormatChange, HAlign,
-    Input, Locale, StructureWarning, VAlign, Workbook, MAX_UNCOMPRESSED,
+    blank_xlsx, csv_to_xlsx, offset_formula, parse_input, Blocked, CellValue, Error, FormatChange,
+    HAlign, Input, Locale, StructureWarning, VAlign, Workbook, MAX_CSV_BYTES, MAX_UNCOMPRESSED,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -211,6 +211,12 @@ struct Session {
     path: Option<PathBuf>,
     title: String,
     shown_title: String,
+    /// `.csv` que espera a pessoa confirmar a perda (R26): o próximo salvar
+    /// com `csv_ok` grava nele.
+    csv_pending: Option<PathBuf>,
+    /// `.csv` já confirmado nesta janela: gravar nele de novo não pergunta.
+    /// (e a aba gravada: outra aba pergunta de novo).
+    csv_confirmed: Option<(PathBuf, usize)>,
     doc: Doc,
 }
 
@@ -407,9 +413,22 @@ impl Doc {
 }
 
 impl Session {
-    fn save_to(&mut self, path: &Path) -> CmdResult<()> {
+    /// Grava no caminho; num `.csv`, só os valores da aba `sheet` (R26) e o
+    /// documento continua inteiro na memória.
+    fn save_to(&mut self, path: &Path, sheet: usize) -> CmdResult<()> {
+        let sheet = self.sheet(sheet)?;
+        let csv = is_csv(path);
+        let file = if csv {
+            Some(self.wb.to_csv(sheet, self.loc).map_err(|e| code(&e))?)
+        } else {
+            None
+        };
         let bytes = self.wb.save().map_err(|e| code(&e))?;
-        papeo_core::write_atomic(path, &bytes).map_err(|e| format!("io:{e}"))?;
+        papeo_core::write_atomic(path, file.as_deref().unwrap_or(&bytes))
+            .map_err(|e| format!("io:{e}"))?;
+        if csv {
+            self.csv_confirmed = Some((path.to_path_buf(), sheet));
+        }
         if self.internet {
             crate::mailbox::mark_downloaded(path);
         }
@@ -502,6 +521,8 @@ fn start(
                 path: session_path,
                 title: session_title.clone(),
                 shown_title: session_title,
+                csv_pending: None,
+                csv_confirmed: None,
                 doc: Doc::new(wb, loc, bytes),
             };
             let _ = ready_tx.send(Ok(()));
@@ -603,9 +624,10 @@ fn on_event(app: &AppHandle, label: &str, event: &WindowEvent) {
                 inner.unfocused_since = Some(std::time::Instant::now());
             }
         }
-        // Arrastar um .xlsx para o editor abre numa janela nova (R2).
+        // Arrastar um .xlsx ou .csv para o editor abre numa janela nova
+        // (R2, R25).
         WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
-            for path in paths.iter().filter(|p| is_xlsx(p)).cloned() {
+            for path in paths.iter().filter(|p| is_sheet_file(p)).cloned() {
                 let app = app.clone();
                 let label = label.to_string();
                 tauri::async_runtime::spawn_blocking(move || {
@@ -624,12 +646,39 @@ fn is_xlsx(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("xlsx"))
 }
 
-/// Arquivo solto numa janela (planilha ou tela Documentos): só `.xlsx`.
+fn is_csv(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("csv"))
+}
+
+/// O que o editor abre: `.xlsx` e `.csv` (R25).
+fn is_sheet_file(path: &Path) -> bool {
+    is_xlsx(path) || is_csv(path)
+}
+
+/// Arquivo solto numa janela (planilha ou tela Documentos): `.xlsx` ou
+/// `.csv`.
 pub(crate) fn open_dropped(app: &AppHandle, path: PathBuf) -> CmdResult<()> {
-    if !is_xlsx(&path) {
-        return Err("notXlsx".into());
+    if !is_sheet_file(&path) {
+        return Err("notSheet".into());
     }
     open_path(app, path)
+}
+
+/// Nome de aba que o Excel aceita, tirado do nome do arquivo (como ele faz
+/// ao abrir um `.csv`).
+fn sheet_name_of(title: &str) -> String {
+    let name: String = title
+        .chars()
+        .map(|c| if "[]:*?/\\".contains(c) { '_' } else { c })
+        .take(31)
+        .collect();
+    let name = name.trim().trim_matches('\'').to_string();
+    if name.is_empty() || name.eq_ignore_ascii_case("history") {
+        tr("Planilha1").to_string()
+    } else {
+        name
+    }
 }
 
 /// Anexo aberto para editar (R2): planilha sem caminho (a primeira
@@ -707,11 +756,19 @@ fn open_path(app: &AppHandle, path: PathBuf) -> CmdResult<()> {
     let len = std::fs::metadata(&path)
         .map_err(|e| format!("io:{e}"))?
         .len();
-    if len > MAX_UNCOMPRESSED {
+    let csv = is_csv(&path);
+    if len > if csv { MAX_CSV_BYTES } else { MAX_UNCOMPRESSED } {
         return Err("tooLarge".into());
     }
     let bytes = std::fs::read(&path).map_err(|e| format!("io:{e}"))?;
     let title = title_of(&path);
+    // CSV (R25): vira uma pasta de uma aba; gravar de novo no mesmo caminho
+    // escreve CSV.
+    let bytes = if csv {
+        csv_to_xlsx(&bytes, locale(), &sheet_name_of(&title)).map_err(|e| code(&e))?
+    } else {
+        bytes
+    };
     start(app, bytes, Some(canon.clone()), title, false)?;
     crate::docs::touch(app, &canon);
     Ok(())
@@ -1217,7 +1274,12 @@ pub async fn sheet_open(app: AppHandle, path: Option<String>) -> CmdResult<()> {
                 let mut dialog = app
                     .dialog()
                     .file()
-                    .add_filter(tr("Planilha do Excel"), &["xlsx"]);
+                    .add_filter(tr("Planilhas"), &["xlsx", "csv"])
+                    .add_filter(tr("Planilha do Excel"), &["xlsx"])
+                    .add_filter(
+                        tr("CSV (separado por vírgula ou ponto e vírgula)"),
+                        &["csv"],
+                    );
                 if let Some(main) = app.get_webview_window(MAIN_WINDOW) {
                     dialog = dialog.set_parent(&main);
                 }
@@ -1227,8 +1289,8 @@ pub async fn sheet_open(app: AppHandle, path: Option<String>) -> CmdResult<()> {
                 }
             }
         };
-        if !is_xlsx(&path) {
-            return Err("notXlsx".into());
+        if !is_sheet_file(&path) {
+            return Err("notSheet".into());
         }
         open_path(&app, path)
     })
@@ -1751,24 +1813,46 @@ pub async fn sheet_paste(
 }
 
 /// Caminho para gravar: o do documento ou o escolhido no diálogo (padrão:
-/// Downloads; R8). `None`: a pessoa cancelou.
-async fn save_impl(webview: Webview, ask: bool) -> CmdResult<Option<String>> {
-    let (path, title) = run(&webview, |s| Ok((s.path.clone(), s.title.clone()))).await?;
+/// Downloads; R8). `None`: a pessoa cancelou. Num `.csv` ainda não
+/// confirmado nesta janela, devolve o erro `csvConfirm` e guarda o caminho:
+/// a interface avisa da perda e chama de novo com `csv_ok` (R26).
+async fn save_impl(
+    webview: Webview,
+    ask: bool,
+    sheet: usize,
+    csv_ok: bool,
+) -> CmdResult<Option<String>> {
+    let (path, title, pending) = run(&webview, move |s| {
+        // Um salvar sem confirmação esquece o aviso deixado sem resposta.
+        let pending = s.csv_pending.take().filter(|_| csv_ok);
+        Ok((s.path.clone(), s.title.clone(), pending))
+    })
+    .await?;
     let app = webview.app_handle().clone();
     if locked(&app) {
         return Err("locked".into());
     }
-    let target = match path.filter(|_| !ask) {
+    let current_csv = path.as_deref().is_some_and(is_csv);
+    let target = match pending.or(path.filter(|_| !ask)) {
         Some(p) => p,
         None => {
             let label = webview.label().to_string();
             let dir = path_dir(&app, &webview, ask).await;
             let picked = tauri::async_runtime::spawn_blocking(move || {
+                let xlsx = (tr("Planilha do Excel"), "xlsx");
+                let csv = (tr("CSV UTF-8 (só os valores da aba atual)"), "csv");
+                // O formato atual vem primeiro (é o filtro escolhido).
+                let (first, second) = if current_csv {
+                    (csv, xlsx)
+                } else {
+                    (xlsx, csv)
+                };
                 let mut dialog = app
                     .dialog()
                     .file()
-                    .add_filter(tr("Planilha do Excel"), &["xlsx"])
-                    .set_file_name(format!("{title}.xlsx"))
+                    .add_filter(first.0, &[first.1])
+                    .add_filter(second.0, &[second.1])
+                    .set_file_name(format!("{title}.{}", first.1))
                     .set_directory(dir);
                 if let Some(w) = app.get_webview_window(&label) {
                     dialog = dialog.set_parent(&w);
@@ -1780,16 +1864,23 @@ async fn save_impl(webview: Webview, ask: bool) -> CmdResult<Option<String>> {
             let Some(mut p) = picked else {
                 return Ok(None);
             };
-            if !is_xlsx(&p) {
+            if !is_sheet_file(&p) {
                 let mut s = p.into_os_string();
-                s.push(".xlsx");
+                s.push(if current_csv { ".csv" } else { ".xlsx" });
                 p = PathBuf::from(s);
             }
             p
         }
     };
     let shown = target.display().to_string();
-    run(&webview, move |s| s.save_to(&target)).await?;
+    run(&webview, move |s| {
+        if is_csv(&target) && !csv_ok && s.csv_confirmed != Some((target.clone(), sheet)) {
+            s.csv_pending = Some(target);
+            return Err("csvConfirm".into());
+        }
+        s.save_to(&target, sheet)
+    })
+    .await?;
     Ok(Some(shown))
 }
 
@@ -1806,13 +1897,13 @@ async fn path_dir(app: &AppHandle, webview: &Webview, ask: bool) -> PathBuf {
 }
 
 #[tauri::command]
-pub async fn sheet_save(webview: Webview) -> CmdResult<Option<String>> {
-    save_impl(webview, false).await
+pub async fn sheet_save(webview: Webview, sheet: usize, csv_ok: bool) -> CmdResult<Option<String>> {
+    save_impl(webview, false, sheet, csv_ok).await
 }
 
 #[tauri::command]
-pub async fn sheet_save_as(webview: Webview) -> CmdResult<Option<String>> {
-    save_impl(webview, true).await
+pub async fn sheet_save_as(webview: Webview, sheet: usize) -> CmdResult<Option<String>> {
+    save_impl(webview, true, sheet, false).await
 }
 
 /// A pessoa respondeu "Cancelar" à pergunta (ou o salvar não foi até o
@@ -1979,8 +2070,20 @@ mod tests {
 
 #[cfg(test)]
 mod path_tests {
-    use super::plain_path;
-    use std::path::PathBuf;
+    use super::{is_csv, is_sheet_file, plain_path, sheet_name_of};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn csv_files_and_sheet_names() {
+        assert!(is_csv(Path::new("a.CSV")) && is_sheet_file(Path::new("a.csv")));
+        assert!(is_sheet_file(Path::new("a.xlsx")) && !is_sheet_file(Path::new("a.xls")));
+        assert!(!is_sheet_file(Path::new("csv")));
+        assert_eq!(sheet_name_of("vendas: 2026/11"), "vendas_ 2026_11");
+        assert_eq!(sheet_name_of(&"x".repeat(40)).len(), 31);
+        assert_eq!(sheet_name_of("'a'"), "a");
+        assert_eq!(sheet_name_of("History"), "Planilha1");
+        assert_eq!(sheet_name_of("  "), "Planilha1");
+    }
 
     #[test]
     fn verbatim_prefix_is_removed() {
