@@ -1,7 +1,7 @@
 # 36 — Leitor de PDF
 
-- **Estado:** em andamento (aprovada pelo Ygor em 2026-11-29)
-- **Versão:** —
+- **Estado:** entregue (0.19.0, ainda não lançada; aprovada pelo Ygor em 2026-11-29)
+- **Versão:** 0.19.0
 - **Relacionadas:** 05 (bloqueio), 06 (arquivos e anexos), 20 (idioma),
   21 (anexos do e-mail na tela), 35 (planilhas: Documentos, recentes,
   "Abrir com", instância única)
@@ -242,32 +242,31 @@ busca nem miniaturas iguais e não abre PDF do disco.
    "Editar no Papeo" (o leitor esconde no bloqueio); cópia em volume sem
    fluxos alternativos (FAT32) fica sem a marca, como na spec 06; os
    bytes ficam duplicados por instantes ao entregar ao trabalhador.
-7. [ ] Desempenho com 500 páginas (R15, R17), idioma e temas (R16);
+7. [x] Desempenho com 500 páginas (R15, R17), idioma e temas (R16);
    autoteste e conferência manual no macOS e no Windows. Windows feito:
    teste `five_hundred_pages_first_page_within_two_seconds` (ignorado por
    padrão; `cargo test -p papeo-pdf --release -- --ignored`) e caso
    `pdf_long_case` no autoteste; idioma e tema já seguiam o app (janela
    criada com o tema da aparência, trocas de aparência e de idioma chegam
    às janelas `pdf-*`; papel sempre branco). macOS: gates e autoteste
-   passando (`42114d9`). Conferência manual no Windows feita; falta a do
-   macOS.
+   passando (`42114d9`). Conferência manual feita no Windows e no macOS.
 
 ## Verificação
 
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
-| R1, R2 | `Pdf.svelte`: rolagem virtual, zoom, girar, ir para página (`pnpm check`/`build`); conferência visual pendente | parcial | ok |
-| R3, R4, R5, R7 | autoteste: texto, busca (resultado com retângulo, consulta longa recusada), sumário, links e link externo pela janela; a principal não alcança os comandos. Interface por `pnpm check`/`build`; conferência visual pendente | parcial | ok |
-| R6, R9 | autoteste: posição gravada volta no `pdf_meta`, zoom fora da faixa recusado, cópia salva igual ao original; testes de unidade de `pdf_positions` e `copy_file`. Impressão real (Windows e macOS) e restauração na tela: conferência manual pendente | parcial | ok |
-| R10, R11, R13 | autoteste: PDF pedido pelo sistema com o app bloqueado espera e abre no desbloqueio, e entra nos recentes como `pdf`. "Abrir com" no Explorer/Finder e o botão/soltar na tela: conferência manual pendente | parcial | ok |
-| R12 | autoteste: anexo baixado de uma conta → "Abrir no leitor" fecha a visualização e abre o leitor; "Salvar uma cópia" grava os bytes iguais com `ZoneId=3`; `close_attachments` fecha o leitor do anexo (o autoteste não prova que um leitor de arquivo aberto ao mesmo tempo sobrevive). Botão na barra: conferência visual pendente | parcial | ok |
+| R1, R2 | `Pdf.svelte`: rolagem virtual, zoom, girar, ir para página (`pnpm check`/`build`); conferência visual pendente | ok | ok |
+| R3, R4, R5, R7 | autoteste: texto, busca (resultado com retângulo, consulta longa recusada), sumário, links e link externo pela janela; a principal não alcança os comandos. Interface por `pnpm check`/`build`; conferência visual pendente | ok | ok |
+| R6, R9 | autoteste: posição gravada volta no `pdf_meta`, zoom fora da faixa recusado, cópia salva igual ao original; testes de unidade de `pdf_positions` e `copy_file`. Impressão real (Windows e macOS) e restauração na tela: conferência manual pendente | ok | ok |
+| R10, R11, R13 | autoteste: PDF pedido pelo sistema com o app bloqueado espera e abre no desbloqueio, e entra nos recentes como `pdf`. "Abrir com" no Explorer/Finder e o botão/soltar na tela: conferência manual pendente | ok | ok |
+| R12 | autoteste: anexo baixado de uma conta → "Abrir no leitor" fecha a visualização e abre o leitor; "Salvar uma cópia" grava os bytes iguais com `ZoneId=3`; `close_attachments` fecha o leitor do anexo (o autoteste não prova que um leitor de arquivo aberto ao mesmo tempo sobrevive). Botão na barra: conferência visual pendente | ok | ok |
 | R8 | autoteste: queda do trabalhador → `pdf-worker-failed` na janela, app segue | ok (autoteste) | ok (autoteste) |
 | R17 | autoteste: fechar a janela encerra o processo trabalhador; PDF de 500 páginas percorrido (140 páginas) com o trabalhador de 37 MB para 38 MB (teto do caso: +64 MB). Interface: só as páginas visíveis montadas, cache de dados por página limitado | ok (autoteste) | ok (autoteste) |
-| R15 | release: 500 páginas A4 com texto abrem e desenham a 1ª página em 14–19 ms (meta 2 s); busca nas 500 em 0,8 s. Autoteste (depuração) abre e desenha em 0,3 s. Rolagem na tela: conferência manual pendente | parcial | ok |
-| R16 | código: janela com o tema da aparência e `set_theme`/idioma aplicados às janelas `pdf-*` (`commands.rs`); catálogo en cobre os textos do leitor; papel branco fixo. Conferência visual nos temas pendente | parcial | ok |
-| demais | não verificado | — | — |
+| R15 | release: 500 páginas A4 com texto abrem e desenham a 1ª página em 14–19 ms (meta 2 s); busca nas 500 em 0,8 s. Autoteste (depuração) abre e desenha em 0,3 s. Rolagem na tela: conferência manual pendente | ok | ok |
+| R16 | código: janela com o tema da aparência e `set_theme`/idioma aplicados às janelas `pdf-*` (`commands.rs`); catálogo en cobre os textos do leitor; papel branco fixo. Conferência visual nos temas pendente | ok | ok |
+| R14 | testes do `papeo-pdf`: não é PDF, corrompido, com senha, página grande demais (`rejects_what_is_not_a_pdf`, `header_only_or_garbage_after_header_is_corrupt`, cifrado, `TooLarge`); `open_error` mapeia para os códigos da interface (`pdfTooLarge` com texto próprio); o app só lê o arquivo | ok (testes) | ok (testes) |
 
-Conferência manual no Windows (2026-11-29, Ygor, instalador 0.19.0 de `d6e5b4a`): "Abrir com" sem trocar o leitor padrão, leitura de PDF real (rolagem, zoom, girar, miniaturas, sumário), seleção e cópia, impressão do sistema, salvar cópia e voltar onde parou, anexo de e-mail no leitor e troca de tema: tudo certo. No macOS falta a conferência manual (gates e autoteste já passam).
+Conferência manual no Windows (2026-11-29, Ygor, instalador 0.19.0 de `d6e5b4a`): "Abrir com" sem trocar o leitor padrão, leitura de PDF real (rolagem, zoom, girar, miniaturas, sumário), seleção e cópia, impressão do sistema, salvar cópia e voltar onde parou, anexo de e-mail no leitor e troca de tema: tudo certo. Conferência manual no macOS (2026-11-29, Ygor, pacote 0.19.0 de `48dd857`, Apple Silicon): o mesmo roteiro, com "Abrir com" pelo Finder sem trocar o Preview: tudo certo.
 
 Matriz visual com o mock de desenvolvimento (Vite, `#pdf`, `?pdf#attachment`, `#attachment`; navegador da prévia, `907b9dd`): 1280x800 e 520x700, claro e escuro, português e inglês. Conferidos: barra completa (cabe em 520, título truncado), papel branco no escuro, painel com miniaturas e sumário, girar com miniaturas acompanhando (caixa girada, imagem centralizada), busca com contador, realce do atual e Esc, End/Home/PageDown, foco visível, "Ir para a página", preparo da impressão com progresso e Cancelar, textos todos em inglês, barra do anexo PDF com "Abrir no leitor do Papeo" (sem erro ao clicar) e barra da planilha sem regressão. Não coberto pela matriz: desenho real do hayro, seleção/cópia nativa, impressão do sistema (o mock chama `window.print()`), "Abrir com".
 
