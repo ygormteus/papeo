@@ -363,10 +363,26 @@ export function installDevMock() {
 
   // Planilhas (spec 35): modelo em memória em `sheet/mock.ts`.
   const sheetMock = createSheetMock();
+  let recentDocs: import("./api").RecentDoc[] = [
+    { path: "C:\Users\Ana\Documents\Orçamento 2026.xlsx", name: "Orçamento 2026.xlsx", dir: "C:\Users\Ana\Documents", at: Math.floor(Date.now() / 1000) - 600, exists: true },
+    { path: "C:\Users\Ana\Downloads\Relatório.xlsx", name: "Relatório.xlsx", dir: "C:\Users\Ana\Downloads", at: Math.floor(Date.now() / 1000) - 86400 * 3, exists: false },
+  ];
 
   mockIPC((cmd, payload) => {
     const args = (payload ?? {}) as Record<string, unknown>;
     if (cmd.startsWith("sheet_")) return sheetMock(cmd, args);
+    if (cmd === "docs_recent") return recentDocs;
+    if (cmd === "docs_forget") {
+      recentDocs = recentDocs.filter((d) => d.path !== args.path);
+      emit("papeo://docs");
+      return undefined;
+    }
+    if (cmd === "docs_clear") {
+      recentDocs = [];
+      emit("papeo://docs");
+      return undefined;
+    }
+    if (cmd === "docs_reveal") return undefined;
     const find = () => {
       const s = services.find((x) => x.id === args.id);
       if (!s) throw "Serviço não encontrado.";

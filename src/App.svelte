@@ -23,6 +23,7 @@
   import ContactPanel from "./lib/ContactPanel.svelte";
   import TaskList, { type TaskActions } from "./lib/TaskList.svelte";
   import Tasks from "./lib/Tasks.svelte";
+  import Documents from "./lib/Documents.svelte";
   import { groupOf } from "./lib/tasks";
   import { minuteTick } from "./lib/when";
   import ConfirmDialog from "./lib/ConfirmDialog.svelte";
@@ -101,7 +102,7 @@
   let snap = $state<Snapshot>(EMPTY_SNAPSHOT);
   $effect(() => setLang(snap.lang));
   let ready = $state(false);
-  let page = $state<"home" | "settings" | "tasks">("home");
+  let page = $state<"home" | "settings" | "tasks" | "documents">("home");
   let org = $state<Organizer>(EMPTY_ORGANIZER);
   let panelOpen = $state(store.get("papeo.panel") === "open");
   // Relógio das tarefas ("Hoje", "Atrasada"): avança a cada 30 s.
@@ -394,6 +395,19 @@
   function openTasks() {
     paletteOpen = false;
     page = "tasks";
+    if (snap.active !== null) run(api.activate(null));
+  }
+
+  // Tela Documentos sem conta aberta: o backend põe por cima a camada que
+  // aceita soltar arquivos (a interface não tem o soltar nativo).
+  const docsOpen = $derived(page === "documents" && !active);
+  $effect(() => {
+    if (ready) api.docsView(docsOpen, resolvedTheme).catch(() => {});
+  });
+
+  function openDocuments() {
+    paletteOpen = false;
+    page = "documents";
     if (snap.active !== null) run(api.activate(null));
   }
 
@@ -787,6 +801,7 @@
     onupdate={() => run(api.installUpdate())}
     onnotes={() => showNotes("available")}
     ontasks={openTasks}
+    ondocuments={openDocuments}
     onmode={changeMode}
     onautomode={() => run(api.setModeSchedule(snap.settings.mode, snap.settings.workHours))}
   />
@@ -930,6 +945,8 @@
         />
       {:else if page === "tasks"}
         <Tasks {org} services={snap.services} actions={taskActions} {now} oncreate={createTask} />
+      {:else if page === "documents"}
+        <Documents />
       {:else}
         <Home
           {snap}

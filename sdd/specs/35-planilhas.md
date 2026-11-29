@@ -119,6 +119,19 @@ estragar o que o arquivo já tem.
   janela de planilha, usando a instância que já está rodando; se o app
   estiver bloqueado (spec 05), o arquivo deve abrir só depois do
   desbloqueio.
+- **R29.** A barra lateral deve ter o item "Documentos", abaixo de
+  Tarefas, com uma tela que cria e abre planilhas (e, no futuro, outros
+  documentos do Papeo). Os botões de planilha não ficam no Início.
+- **R30.** Quando a pessoa abrir ou salvar um arquivo do disco no editor, o
+  Papeo deve pô-lo no topo da lista de recentes (até 20, sem repetir),
+  mostrada na tela Documentos com nome, pasta, quando foi aberto e se
+  ainda existe; clicar abre, e há "Mostrar na pasta", "Remover da lista"
+  e "Limpar lista". O Início pode mostrar a mesma lista num cartão
+  (spec 34), que some enquanto a lista está vazia.
+- **R31.** A lista de recentes deve ficar só neste computador (fora da
+  sincronização e dos backups de configuração) e não deve aparecer nem
+  abrir nada enquanto o app estiver bloqueado. Anexos abertos do e-mail
+  não entram na lista.
 
 ### Anexo A — funções da primeira versão (proposta)
 
@@ -230,8 +243,27 @@ gravado e recalculou certo.
   puro). Nenhum motor de planilha de terceiros. Nova:
   `tauri-plugin-single-instance` (R28). Para CSV em Windows-1252, a
   conversão é uma tabela de 128 caracteres no próprio crate.
-- **Dados persistidos:** nenhum na primeira versão (nada em
-  `services.json` nem em `settings`). Planilhas recentes ficam para depois.
+- **Dados persistidos:** `recent-docs.json` na pasta de configuração
+  (R30, R31): lista `{path, at}` (caminho absoluto, segundos Unix), no
+  máximo 20, gravada inteira por troca atômica (`write_atomic`). Arquivo
+  ilegível vira lista vazia (aceito: a lista é só conveniência);
+  "Esqueci o PIN" a apaga. Nada em `services.json`; `settings` só ganha
+  o id de cartão `docs` em `HOME_CARDS` (spec 34).
+- **Documentos (R29–R31):** `src-tauri/src/docs.rs` guarda a lista com
+  lock próprio e avisa a interface pelo evento `papeo://docs`; comandos
+  `docs_recent`, `docs_forget`, `docs_clear` e `docs_reveal` (este só para
+  caminhos que estão na lista) na capability `default`. Abrir um recente
+  usa `sheet_open(path)`. Interface: `Documents.svelte` (página
+  `documents`) e o cartão `docs` do Início.
+- **Soltar arquivo na tela Documentos:** a interface (`ui`) não tem o
+  soltar nativo (no Windows ele desligaria o arrastar do HTML). Enquanto a
+  tela está aberta sem conta, o backend põe por cima da área de conteúdo
+  uma webview local `docs-<n>` (capability `docs`: só `docs_*`,
+  `sheet_new`, `sheet_open`) com a mesma página e o soltar nativo; soltar
+  `.xlsx` abre a planilha ligada ao arquivo. A camada segue o tema da
+  interface (`docs_view(open, theme)`), aparece só depois de montar
+  (`docs_ready`), some com diálogo, conta aberta ou bloqueio
+  (`apply_layout`) e é fechada ao sair da tela.
 - **Comandos e permissões:** a janela principal (capability `default`)
   ganha `sheet_new` e `sheet_open` (diálogo ou caminho). As janelas
   `sheet-*` (capability nova `sheets`, só com os comandos `sheet_*` e
@@ -377,12 +409,14 @@ Cada etapa sai pronta e testável.
 6. [x] **Etapa 5 — app:** `sheets.rs`, capability `sheets`, comandos,
    `Sheet.svelte` com grade em canvas, desfazer, área de transferência,
    salvar (R1, R2, R6, R7, R8, R15, R16, R18, R20, R23).
-7. [ ] "Editar no Papeo" nos anexos (R2), segurança (R21) e idioma (R24).
-8. [ ] CSV (R25, R26) — teste: separadores, codificações, números e datas
+7. [x] **Documentos e recentes** (R29–R31): item da barra lateral, tela
+   Documentos, lista de recentes e cartão do Início.
+8. [ ] "Editar no Papeo" nos anexos (R2), segurança (R21) e idioma (R24).
+9. [ ] CSV (R25, R26) — teste: separadores, codificações, números e datas
    em pt/en.
-9. [ ] "Abrir com" e instância única (R27, R28) — teste: autoteste abrindo
+10. [ ] "Abrir com" e instância única (R27, R28) — teste: autoteste abrindo
    arquivo com o app aberto, fechado e bloqueado.
-10. [ ] Autoteste e conferência manual em macOS e Windows, incluindo abrir
+11. [ ] Autoteste e conferência manual em macOS e Windows, incluindo abrir
     no Excel o arquivo salvo pelo Papeo.
 
 ## Verificação

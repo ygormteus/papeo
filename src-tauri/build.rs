@@ -152,6 +152,12 @@ const COMMANDS: &[&str] = &[
     "sheet_save_as",
     "sheet_close",
     "sheet_cancel_close",
+    "docs_recent",
+    "docs_forget",
+    "docs_clear",
+    "docs_reveal",
+    "docs_view",
+    "docs_ready",
 ];
 
 fn main() {

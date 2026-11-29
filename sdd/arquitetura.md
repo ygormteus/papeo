@@ -150,6 +150,7 @@ voz do WhatsApp).
 | `sync.rs`, `organizer.rs` | Sincronização das tarefas pelo Drive; tarefas, lembretes e anotações |
 | `updater.rs` | Consulta e instalação de versões (`tauri-plugin-updater`) |
 | `webcrypto.rs` | Chave mestra do WebCrypto do WebKit em arquivo (macOS 15+), sem pedir senha a cada versão |
+| `docs.rs` | Documentos recentes (spec 35 R30, R31): `recent-docs.json`, comandos `docs_*`, evento `papeo://docs`; camada `docs-<n>` sobre a área de conteúdo na tela Documentos, com o soltar de arquivos nativo (posicionada por `apply_layout`) |
 | `sheets.rs` | Planilhas (spec 35): janela `sheet-<n>` por documento; o `Workbook` (`papeo-office`) vive numa thread própria por documento, que executa as tarefas dos comandos em ordem; registro com lock próprio; desfazer/refazer (conteúdo anterior ou reconstrução a partir da última gravação), copiar/colar, salvar por temporário e troca, pergunta ao fechar ou sair, janelas escondidas no bloqueio |
 | `selftest.rs` | Autoteste no app de verdade (só com `--features selftest`) |
 
@@ -310,6 +311,7 @@ Todos ficam na pasta de dados do app (`app_config_dir`/`app_data_dir`).
 | `mail-contacts.json` | `address_book.rs` | Em `app_local_data_dir`. Endereços que cada conta do leitor usou (nome, endereço, contagens, última vez), por `id` do serviço. Ilegível: começa vazio. Sai junto com o IMAP da conta (`mail::forget`). Fora do backup e da sincronização |
 | `usage.json` | `usage.rs` | Em `app_local_data_dir`, modo 0600 (spec 33). `version` 1 e segundos por dia local (`num_days_from_ce`) e `id` do serviço, só dos últimos 7 dias. Grava a cada 5 min se mudou e ao sair. Ilegível, maior que 256 KB ou de versão mais nova: começa vazio. Lock próprio, nunca junto do `AppState`. Poda os dias vencidos ao gravar, mesmo com a opção desligada. Sai a conta removida, com dados apagados ou que não volta no backup restaurado; "Apagar histórico" e "Esqueci o PIN" apagam o arquivo e a sobra `usage.tmp-papeo`. Fora do backup e da sincronização |
 | `mail-cache/<id>.json` | `mail_cache.rs` | Em `app_local_data_dir`, modo 0600 (spec 27). `version` 1 e `account` (`usuário@servidor:porta`): de outra versão, de outra conta ou ilegível é ignorado e regravado. Pastas e as 50 mais novas (sem busca) de até 8 pastas usadas há pouco, para o leitor abrir na hora; cada lista guarda a UIDVALIDITY (`validity`, opcional): a tela manda a geração da lista em cada ação por UID e, se a pasta mudou (ou a lista é de antes do campo), a lista daquela pasta sai do arquivo (`drop_list`) e a tela recarrega (spec 09, R15). Sai com `mail::forget`. Fora do backup e da sincronização |
+| `recent-docs.json` | `docs.rs` | Documentos recentes do editor (spec 35 R30, R31): lista `{path, at}` (caminho absoluto, segundos Unix), até 20, o mais novo primeiro, gravada inteira com `write_atomic` sob o lock próprio da lista (nunca junto do `AppState`). Ilegível: começa vazia. Entra ao abrir ou salvar arquivo do disco no editor; anexos não entram. "Esqueci o PIN" apaga. Fora do backup e da sincronização |
 | `outbox/<id>.json` | `outbox.rs` | Em `app_local_data_dir`. E-mail em espera para desfazer (texto e anexos), modo 0600. Apagado quando o envio dá certo ou quando o e-mail volta ao editor (`mail_unsent_taken`); desfeito ou com falha fica até lá. Ao abrir, só sobra com mais de 30 dias ou de conteúdo inválido é apagada (nunca por conta nem por falha de leitura: a configuração pode ter vindo dos padrões). A de uma conta sai em `mail::forget` (conta removida, sem o IMAP, dados apagados); "Esqueci o PIN" apaga a pasta inteira (`outbox::forget_all`, inclusive órfãos e ilegíveis). Gravações da fila conferem, sob o lock da fila, que a entrada ainda está nela (`write_live`): nada volta depois de um `forget` (spec 16, R13). Nunca é enviado sozinho depois de reabrir. A espera (agendados) fica na memória do backend: `mail_send_waiting` e o evento `papeo://mail-outbox`. Fora do backup |
 
 **Regra de compatibilidade:** todo campo novo precisa de `serde(default)` e
@@ -322,7 +324,7 @@ aceito e documentado nas notas da versão.
 
 ### 7.1 Comandos e ACL
 
-Os 148 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
+Os 154 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
 `generate_handler!` (`lib.rs`). As duas listas são mantidas à mão. Cada
 janela só chama o que sua capability libera:
 
@@ -333,6 +335,7 @@ janela só chama o que sua capability libera:
 | `services` | `svc-*` (remoto `http(s)://*`) | **só** `service_notify` e `service_status` |
 | `preview` | `preview-bar` | `preview_state`, `preview_open_browser`, `preview_close` |
 | `attachment` | `attachment-bar` | `attachment_state`, `attachment_save`, `attachment_open_app`, `attachment_reveal`, `attachment_close` |
+| `docs` | `docs-*` (camada da tela Documentos, spec 35 R29) | `docs_recent`, `docs_forget`, `docs_clear`, `docs_reveal`, `docs_ready`, `sheet_new`, `sheet_open` |
 | `sheets` | `sheet-*` (editor de planilhas, spec 35) | os `sheet_*` do próprio documento (o rótulo da webview identifica o documento; nenhum recebe caminho), menos `sheet_new` e `sheet_open`, que ficam na `default` |
 
 `tests/capabilities.test.mjs` confere que todo comando chamado em `api.ts`
@@ -359,6 +362,8 @@ certa, em `api.ts` e em `devMock.ts`.
 | `papeo://talk-rooms` | lista de conversas de cada consulta do vigia do Talk (`{id, rooms}`), só para a `ui` e o leitor separado da conta e só desbloqueado; a tela não consulta por conta própria |
 | `papeo://preview`, `papeo://attachment` | estado das janelas de prévia e anexo |
 | `sheet-ask-close` | pede à janela de planilha a pergunta Salvar/Descartar/Cancelar (fechar ou sair com mudanças; spec 35 R15) |
+| `papeo://docs` | a lista de documentos recentes mudou (`ui` e camada `docs-*`): a tela Documentos e o cartão do Início releem `docs_recent` |
+| `papeo://docs-drag` | arquivo arrastado por cima da camada `docs-*` (`true`/`false`), para realçar |
 | `sheet-error` | código de erro fora de um comando (arquivo arrastado que não abriu) |
 
 ### 7.3 Protocolo com os sites (`notification_shim.js`)

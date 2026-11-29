@@ -28,7 +28,7 @@ pub const PREFIX: &str = "sheet-";
 /// Pede à interface a pergunta Salvar/Descartar/Cancelar (R15).
 const ASK_CLOSE: &str = "sheet-ask-close";
 /// Erro fora de um comando (abrir por arrastar): código para `sheetError`.
-const SHEET_ERROR: &str = "sheet-error";
+pub(crate) const SHEET_ERROR: &str = "sheet-error";
 const MAX_ROW: u32 = 1_048_576;
 const MAX_COL: u32 = 16_384;
 /// Copiar/colar e limpar: no máximo 1 milhão de células por vez.
@@ -406,7 +406,8 @@ impl Doc {
 impl Session {
     fn save_to(&mut self, path: &Path) -> CmdResult<()> {
         let bytes = self.wb.save().map_err(|e| code(&e))?;
-        write_atomic(path, &bytes).map_err(|e| format!("io:{e}"))?;
+        papeo_core::write_atomic(path, &bytes).map_err(|e| format!("io:{e}"))?;
+        crate::docs::touch(&self.app, &canonical(path));
         self.path = Some(path.to_path_buf());
         self.title = title_of(path);
         self.saved(bytes);
@@ -444,17 +445,6 @@ fn title_of(path: &Path) -> String {
     path.file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| tr("Pasta1").to_string())
-}
-
-/// Grava num temporário ao lado e troca pelo arquivo (sem meio arquivo).
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp-papeo");
-    let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
 }
 
 // ------------------------------------------------------- abrir e janelas
@@ -621,27 +611,58 @@ fn is_xlsx(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("xlsx"))
 }
 
+/// Arquivo solto numa janela (planilha ou tela Documentos): só `.xlsx`.
+pub(crate) fn open_dropped(app: &AppHandle, path: PathBuf) -> CmdResult<()> {
+    if !is_xlsx(&path) {
+        return Err("notXlsx".into());
+    }
+    open_path(app, path)
+}
+
+/// Caminho absoluto sem o prefixo `\\?\` que o `canonicalize` do Windows
+/// põe (ele aparece para a pessoa e confunde o diálogo de salvar).
+pub(crate) fn plain_path(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path
+    }
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    plain_path(std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
+}
+
 /// Abre o arquivo; se ele já está aberto, traz a janela dele.
 fn open_path(app: &AppHandle, path: PathBuf) -> CmdResult<()> {
     if locked(app) {
         return Err("locked".into());
     }
-    let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-    let open = docs().as_ref().and_then(|m| {
-        m.iter()
-            .find(|(_, e)| {
-                e.path.as_ref().is_some_and(|p| {
-                    std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()) == canon
-                })
-            })
-            .map(|(l, _)| l.clone())
-    });
+    let canon = canonical(&path);
+    // Os caminhos saem do registro e são comparados fora do lock (disco de
+    // rede lento não trava os outros comandos).
+    let paths: Vec<(String, PathBuf)> = docs()
+        .as_ref()
+        .map(|m| {
+            m.iter()
+                .filter_map(|(l, e)| e.path.clone().map(|p| (l.clone(), p)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let open = paths
+        .into_iter()
+        .find(|(_, p)| canonical(p) == canon)
+        .map(|(l, _)| l);
     if let Some(label) = open {
         if let Some(w) = app.get_webview_window(&label) {
             let _ = w.unminimize();
             let _ = w.show();
             let _ = w.set_focus();
         }
+        crate::docs::touch(app, &canon);
         return Ok(());
     }
     let len = std::fs::metadata(&path)
@@ -652,7 +673,9 @@ fn open_path(app: &AppHandle, path: PathBuf) -> CmdResult<()> {
     }
     let bytes = std::fs::read(&path).map_err(|e| format!("io:{e}"))?;
     let title = title_of(&path);
-    start(app, bytes, Some(canon), title)
+    start(app, bytes, Some(canon.clone()), title)?;
+    crate::docs::touch(app, &canon);
+    Ok(())
 }
 
 /// Bloqueio (R23): esconde as janelas de planilha e as mostra de volta.
@@ -1912,5 +1935,19 @@ mod tests {
         assert!(!d.modified());
         assert_eq!(d.wb.sheet_count(), 2);
         assert_eq!(d.wb.input_of(0, 1, 1), Some(Input::Clear));
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::plain_path;
+    use std::path::PathBuf;
+
+    #[test]
+    fn verbatim_prefix_is_removed() {
+        let p = |s: &str| plain_path(PathBuf::from(s)).display().to_string();
+        assert_eq!(p(r"\\?\C:\Users\Ana\a.xlsx"), r"C:\Users\Ana\a.xlsx");
+        assert_eq!(p(r"\\?\UNC\srv\share\a.xlsx"), r"\\srv\share\a.xlsx");
+        assert_eq!(p(r"C:\a.xlsx"), r"C:\a.xlsx");
     }
 }

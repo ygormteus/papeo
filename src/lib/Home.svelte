@@ -3,7 +3,6 @@
   import { locale, t } from "./i18n.svelte";
   import {
     X,
-    FileSpreadsheet,
     LayoutList,
     LogIn,
     Mail,
@@ -25,7 +24,7 @@
   import UsageList from "./UsageList.svelte";
   import HomeCustomize from "./HomeCustomize.svelte";
   import { shownCards } from "./homeCards";
-  import { sheetError } from "./sheet/errors";
+  import RecentDocs from "./RecentDocs.svelte";
   import Switch from "./Switch.svelte";
   import Modal from "./Modal.svelte";
   import {
@@ -35,7 +34,6 @@
     formatBytes,
     isEmail,
     isMuted,
-    sheetApi,
     type ServiceView,
     type Snapshot,
     type TaskFields,
@@ -254,11 +252,9 @@
   const cards = $derived(shownCards(snap.settings.homeOrder, snap.settings.homeHidden));
   let customizing = $state(false);
 
-  /** Erros das planilhas chegam como código: traduz para a mensagem. */
-  const sheetCall = (action: Promise<void>) =>
-    action.catch((e) => {
-      throw sheetError(e);
-    });
+  /** Cartão "Documentos recentes": some com a lista vazia. */
+  let docsCount = $state(0);
+  let docsError = $state("");
 
   onMount(watchMemory);
 </script>
@@ -269,11 +265,7 @@
       <h1>{greeting}!</h1>
       <p class="sub">{t("Seus mensageiros num só lugar, sem pesar no computador.")}</p>
     </div>
-    <div class="head-btns">
-      <button class="btn" onclick={() => run(sheetCall(sheetApi.newSheet()))}><FileSpreadsheet size={16} /> {t("Nova planilha")}</button>
-      <button class="btn" onclick={() => run(sheetCall(sheetApi.openSheet()))}><FolderOpen size={16} /> {t("Abrir planilha…")}</button>
-      <button class="btn btn-primary" onclick={onadd}><Plus size={16} /> {t("Adicionar serviço")}</button>
-    </div>
+    <button class="btn btn-primary" onclick={onadd}><Plus size={16} /> {t("Adicionar serviço")}</button>
   </div>
 
   {#if alerts.length}
@@ -320,6 +312,8 @@
       {@render recentCard()}
     {:else if id === "downloads"}
       {@render downloadsCard()}
+    {:else if id === "docs"}
+      {@render docsCard()}
     {/if}
   {/each}
 
@@ -427,6 +421,16 @@
       />
     </section>
   {/if}
+{/snippet}
+
+{#snippet docsCard()}
+  <section class="card block" class:hidden={!docsCount} aria-labelledby="docs-title">
+    <div class="block-head">
+      <h2 id="docs-title">{t("Documentos recentes")}</h2>
+    </div>
+    {#if docsError}<p class="docs-error" role="alert">{docsError}</p>{/if}
+    <RecentDocs limit={5} onfail={(m) => (docsError = m)} onchange={(n) => (docsCount = n)} />
+  </section>
 {/snippet}
 
 {#snippet downloadsCard()}
@@ -769,11 +773,13 @@
     gap: 6px;
   }
 
-  .head-btns {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 8px;
+  .hidden {
+    display: none;
+  }
+
+  .docs-error {
+    margin: 0 0 8px;
+    color: var(--danger);
   }
 
   h2 {

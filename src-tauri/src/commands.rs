@@ -893,6 +893,7 @@ pub async fn set_preferences(
             crate::notifications::relabel();
             crate::preview::relabel(&app);
             crate::attachment::relabel(&app);
+            crate::docs::relabel(&app);
             // Menu do macOS na thread principal, fora do lock do estado; a
             // bandeja refaz o menu no `publish`.
             #[cfg(target_os = "macos")]

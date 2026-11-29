@@ -417,7 +417,7 @@ pub fn restart(app: &AppHandle, id: &str) -> Result<bool, String> {
 /// os demais carregados ficam ocultos.
 pub fn apply_layout(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let (ids, overlay) = {
+    let (ids, overlay, docs_area) = {
         let inner = state.lock();
         // Contas no leitor de e-mail: o site (se carregado para os avisos)
         // fica escondido; a tela é do Papeo.
@@ -431,7 +431,10 @@ pub fn apply_layout(app: &AppHandle) {
             .map(|s| (s.id.clone(), inner.reader(&s.id), inner.pane_area(&s.id)))
             .collect();
         // Bloqueado: nenhuma conversa aparece.
-        (ids, inner.overlay || inner.locked)
+        let overlay = inner.overlay || inner.locked;
+        // Tela Documentos (camada própria): só sem conta aberta.
+        let docs_area = (!overlay && inner.active.is_none()).then_some(inner.area);
+        (ids, overlay, docs_area)
     };
     for (id, reader, pane) in ids {
         let Some(webview) = app.get_webview(&id) else {
@@ -447,6 +450,7 @@ pub fn apply_layout(app: &AppHandle) {
     }
     crate::detach::sync_lock(app);
     crate::sheets::sync_lock(app);
+    crate::docs::sync_view(app, docs_area);
 }
 
 /// Mostra um serviço (criando a webview se estiver hibernado) ou o Início.

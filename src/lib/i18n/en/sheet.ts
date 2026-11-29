@@ -97,6 +97,20 @@ const en: Record<string, string> = {
   "Erro ao acessar o arquivo: {erro}": "Error accessing the file: {erro}",
   "Erro ao acessar o arquivo.": "Error accessing the file.",
   "Não foi possível concluir a operação.": "Couldn't complete the operation.",
+  "Documentos": "Documents",
+  "Documentos: planilhas e arquivos recentes": "Documents: spreadsheets and recent files",
+  "Documentos recentes": "Recent documents",
+  "Planilhas do Excel editadas no próprio Papeo, sem perder o resto do arquivo.": "Excel spreadsheets edited right in Papeo, without losing the rest of the file.",
+  "Pasta em branco com uma aba": "Blank workbook with one sheet",
+  "Arquivo .xlsx do computador": ".xlsx file from this computer",
+  "Recentes": "Recent",
+  "Arraste um arquivo .xlsx para esta tela para abri-lo.": "Drag an .xlsx file onto this screen to open it.",
+  "Solte para abrir": "Drop to open",
+  "Os arquivos que você abrir ou salvar aparecem aqui.": "Files you open or save show up here.",
+  "Não encontrado: {pasta}": "Not found: {pasta}",
+  "Mostrar {nome} na pasta": "Show {nome} in folder",
+  "Remover da lista": "Remove from list",
+  "Remover {nome} da lista": "Remove {nome} from list",
 };
 
 export default en;

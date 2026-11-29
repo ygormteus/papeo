@@ -5,6 +5,7 @@ mod address_book;
 mod attachment;
 mod commands;
 mod detach;
+mod docs;
 mod downloads;
 mod drive;
 mod idle;
@@ -708,6 +709,12 @@ pub fn run() {
             sheets::sheet_save_as,
             sheets::sheet_close,
             sheets::sheet_cancel_close,
+            docs::docs_recent,
+            docs::docs_forget,
+            docs::docs_clear,
+            docs::docs_reveal,
+            docs::docs_view,
+            docs::docs_ready,
             usage::get_usage,
             usage::clear_usage,
         ])

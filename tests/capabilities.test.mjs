@@ -54,6 +54,8 @@ const views = {
   preview: own.preview,
   attachment: own.attachment,
   sheets: own.sheets,
+  // Camada da tela Documentos (a mesma página também roda na interface).
+  docs: ["src/lib/Documents.svelte", "src/lib/RecentDocs.svelte"],
 };
 
 const failures = [];

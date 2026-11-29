@@ -756,6 +756,15 @@ export const api = {
   revealDownload: (id: number) => invoke<void>("reveal_download", { id }),
   openDownloadsDir: () => invoke<void>("open_downloads_dir"),
   clearDownloads: () => invoke<Snapshot>("clear_downloads"),
+  /** Documentos recentes (spec 35 R30): só neste computador. */
+  recentDocs: () => invoke<RecentDoc[]>("docs_recent"),
+  forgetDoc: (path: string) => invoke<void>("docs_forget", { path }),
+  clearDocs: () => invoke<void>("docs_clear"),
+  revealDoc: (path: string) => invoke<void>("docs_reveal", { path }),
+  /** A tela Documentos abriu ou fechou: o backend põe por cima a camada que aceita soltar arquivos. */
+  docsView: (open: boolean, theme: string) => invoke<void>("docs_view", { open, theme }),
+  /** Camada da tela Documentos montada (só a camada `docs-*` chama). */
+  docsReady: () => invoke<void>("docs_ready"),
   getMemory: () => invoke<MemoryReport>("get_memory"),
   getUsage: () => invoke<UsageView>("get_usage"),
   clearUsage: () => invoke<void>("clear_usage"),
@@ -1450,6 +1459,20 @@ export type MenuItem = {
   run: () => void;
   danger?: boolean;
 };
+
+/** Arquivo aberto ou salvo no editor (spec 35 R30). `at` em segundos Unix. */
+export interface RecentDoc {
+  path: string;
+  name: string;
+  dir: string;
+  at: number;
+  exists: boolean;
+}
+
+/** A lista de documentos recentes mudou. */
+export function onDocs(cb: () => void): Promise<UnlistenFn> {
+  return listen("papeo://docs", () => cb());
+}
 
 // ---- Planilhas (spec 35 etapa 5) ----
 // A janela `sheet-<n>` só recebe os comandos `sheet_*` (capability `sheets`);
