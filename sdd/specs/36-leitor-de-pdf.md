@@ -1,6 +1,6 @@
 # 36 — Leitor de PDF
 
-- **Estado:** proposta
+- **Estado:** aprovada (Ygor, 2026-11-29)
 - **Versão:** —
 - **Relacionadas:** 05 (bloqueio), 06 (arquivos e anexos), 20 (idioma),
   21 (anexos do e-mail na tela), 35 (planilhas: Documentos, recentes,
@@ -83,9 +83,8 @@ busca nem miniaturas iguais e não abre PDF do disco.
   (Ygor, 2026-11-29).
 - [x] **Motor:** Rust, o mais leve possível; desenho pelo `hayro`, e a
   camada de texto, a busca e o resto do leitor nossos (Ygor, 2026-11-29).
-- [ ] **Árabe e hebraico (bidi):** a ordem de leitura entra na primeira
-  versão (crate `unicode-bidi`) ou fica como limitação (busca de frase em
-  árabe falha; palavras soltas funcionam)?
+- [x] **Árabe e hebraico (bidi):** a ordem lógica entra já na primeira
+  versão, com `unicode-bidi` (Ygor, 2026-11-29).
 
 ## Design
 
@@ -103,6 +102,8 @@ busca nem miniaturas iguais e não abre PDF do disco.
     topo), agrupa em linhas e palavras e infere espaços; no spike, 25 000
     de 25 000 linhas idênticas ao original. Texto invisível (OCR de
     escaneados) entra; texto fora do recorte da página sai;
+  - ordem lógica: cada linha passa pelo algoritmo bidi (`unicode-bidi`),
+    então busca e cópia em árabe e hebraico seguem a ordem de leitura;
   - busca: normalização sem acento e sem caixa (`unicode-normalization`),
     resultados com os retângulos, página a página em segundo plano, com
     cancelamento ao mudar a busca (R3);
@@ -165,7 +166,7 @@ busca nem miniaturas iguais e não abre PDF do disco.
   (`Papeo.pdf`) e no `CFBundleDocumentTypes` (`com.adobe.pdf`, Alternate).
   Imprimir: diálogo do sistema pela webview nos dois.
 - **Dependências novas:** `hayro` 0.9 (com `hayro-interpret` e
-  `hayro-syntax`) e `unicode-normalization`; nenhuma de JavaScript.
+  `hayro-syntax`), `unicode-normalization` e `unicode-bidi`; nenhuma de JavaScript.
 - **Limitações conhecidas da primeira versão:** colunas lado a lado podem
   sair na mesma linha ao copiar; texto vertical (japonês) e girado com
   seleção aproximada; PDF sem mapa de Unicode não é pesquisável.
