@@ -132,3 +132,43 @@ pub fn sample() -> Vec<u8> {
         "",
     )
 }
+
+/// Documento de `n` páginas A4, cada uma com 40 linhas de texto (R15):
+/// "Pagina {i} linha {j}" e, na última linha, a marca `fimdapagina{i}`.
+pub fn many_pages(n: usize) -> Vec<u8> {
+    let mut objects = vec![
+        obj(1, "<< /Type /Catalog /Pages 2 0 R >>"),
+        obj(
+            3,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        ),
+    ];
+    let mut kids = String::new();
+    for i in 0..n {
+        let page = 10 + 2 * i as u32;
+        kids.push_str(&format!("{page} 0 R "));
+        let mut content = String::new();
+        for j in 0..40 {
+            let y = 800 - j * 19;
+            content.push_str(&format!(
+                "BT /F1 11 Tf 50 {y} Td (Pagina {i} linha {j}: texto de exemplo do leitor do Papeo) Tj ET\n"
+            ));
+        }
+        content.push_str(&format!("BT /F1 11 Tf 50 30 Td (fimdapagina{i}) Tj ET\n"));
+        objects.push(obj(
+            page,
+            &format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents {} 0 R \
+                 /Resources << /Font << /F1 3 0 R >> >> >>",
+                page + 1
+            ),
+        ));
+        objects.push(stream(page + 1, &content));
+    }
+    objects.push(obj(
+        2,
+        &format!("<< /Type /Pages /Kids [{kids}] /Count {n} >>"),
+    ));
+    objects.sort_by_key(|o| o.0);
+    build(&objects, "")
+}

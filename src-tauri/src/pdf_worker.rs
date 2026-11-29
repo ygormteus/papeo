@@ -464,6 +464,64 @@ pub fn sample_pdf() -> Vec<u8> {
     out
 }
 
+/// PDF de `n` páginas A4 com 40 linhas de texto cada (R15, R17), para o
+/// autoteste.
+#[cfg(feature = "selftest")]
+pub fn long_pdf(n: usize) -> Vec<u8> {
+    let mut objects: Vec<(usize, String)> = vec![
+        (1, "<< /Type /Catalog /Pages 2 0 R >>".into()),
+        (
+            3,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+                .into(),
+        ),
+    ];
+    let mut kids = String::new();
+    for i in 0..n {
+        let page = 4 + 2 * i;
+        kids.push_str(&format!("{page} 0 R "));
+        let content: String = (0..40)
+            .map(|j| {
+                let y = 800 - j * 19;
+                format!("BT /F1 11 Tf 50 {y} Td (Pagina {i} linha {j}: texto de exemplo) Tj ET\n")
+            })
+            .collect();
+        objects.push((
+            page,
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents {} 0 R \
+                 /Resources << /Font << /F1 3 0 R >> >> >>",
+                page + 1
+            ),
+        ));
+        objects.push((
+            page + 1,
+            format!(
+                "<< /Length {} >>\nstream\n{content}endstream",
+                content.len()
+            ),
+        ));
+    }
+    objects.push((2, format!("<< /Type /Pages /Kids [{kids}] /Count {n} >>")));
+    objects.sort_by_key(|o| o.0);
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (n, body) in &objects {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{n} 0 obj\n{body}\nendobj\n").as_bytes());
+    }
+    let xref = out.len();
+    let size = objects.len() + 1;
+    out.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
+    for off in offsets {
+        out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+    );
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

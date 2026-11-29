@@ -241,7 +241,13 @@ busca nem miniaturas iguais e não abre PDF do disco.
    fluxos alternativos (FAT32) fica sem a marca, como na spec 06; os
    bytes ficam duplicados por instantes ao entregar ao trabalhador.
 7. [ ] Desempenho com 500 páginas (R15, R17), idioma e temas (R16);
-   autoteste e conferência manual no macOS e no Windows.
+   autoteste e conferência manual no macOS e no Windows. Windows feito:
+   teste `five_hundred_pages_first_page_within_two_seconds` (ignorado por
+   padrão; `cargo test -p papeo-pdf --release -- --ignored`) e caso
+   `pdf_long_case` no autoteste; idioma e tema já seguiam o app (janela
+   criada com o tema da aparência, trocas de aparência e de idioma chegam
+   às janelas `pdf-*`; papel sempre branco). Falta: gates e autoteste no
+   macOS e a conferência manual nos dois sistemas.
 
 ## Verificação
 
@@ -253,5 +259,7 @@ busca nem miniaturas iguais e não abre PDF do disco.
 | R10, R11, R13 | autoteste: PDF pedido pelo sistema com o app bloqueado espera e abre no desbloqueio, e entra nos recentes como `pdf`. "Abrir com" no Explorer/Finder e o botão/soltar na tela: conferência manual pendente | — | parcial |
 | R12 | autoteste: anexo baixado de uma conta → "Abrir no leitor" fecha a visualização e abre o leitor; "Salvar uma cópia" grava os bytes iguais com `ZoneId=3`; `close_attachments` fecha o leitor do anexo (o autoteste não prova que um leitor de arquivo aberto ao mesmo tempo sobrevive). Botão na barra: conferência visual pendente | — | parcial |
 | R8 | autoteste: queda do trabalhador → `pdf-worker-failed` na janela, app segue | — | ok (autoteste) |
-| R17 | autoteste: fechar a janela encerra o processo trabalhador | — | ok (autoteste) |
+| R17 | autoteste: fechar a janela encerra o processo trabalhador; PDF de 500 páginas percorrido (140 páginas) com o trabalhador de 37 MB para 38 MB (teto do caso: +64 MB). Interface: só as páginas visíveis montadas, cache de dados por página limitado | — | ok (autoteste) |
+| R15 | release: 500 páginas A4 com texto abrem e desenham a 1ª página em 14–19 ms (meta 2 s); busca nas 500 em 0,8 s. Autoteste (depuração) abre e desenha em 0,3 s. Rolagem na tela: conferência manual pendente | — | parcial |
+| R16 | código: janela com o tema da aparência e `set_theme`/idioma aplicados às janelas `pdf-*` (`commands.rs`); catálogo en cobre os textos do leitor; papel branco fixo. Conferência visual nos temas pendente | — | parcial |
 | demais | não verificado | — | — |

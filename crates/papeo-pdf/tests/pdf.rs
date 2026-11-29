@@ -515,3 +515,40 @@ fn find_range_searches_only_the_given_pages() {
     assert_eq!(run(2..99), [(2, 0)]);
     assert_eq!(run(3..3), []);
 }
+
+// ---------- R15: documento longo ----------
+
+#[test]
+fn five_hundred_pages_open_and_reach_the_last_page() {
+    let doc = Document::open(common::many_pages(500)).expect("abre");
+    assert_eq!(doc.page_count(), 500);
+    assert!(doc.render_png(499, 0.5).is_ok());
+    let text = doc.text(499).expect("texto");
+    assert!(text.words.iter().any(|w| w.text == "fimdapagina499"));
+}
+
+/// R15 em build otimizado: `cargo test -p papeo-pdf --release -- --ignored`.
+/// Abrir e desenhar a primeira página (escala 1,5, a da tela comum) em até
+/// 2 s; a busca percorre as 500 páginas.
+#[test]
+#[ignore = "medição de desempenho: rodar com --release"]
+fn five_hundred_pages_first_page_within_two_seconds() {
+    let bytes = common::many_pages(500);
+    let start = Instant::now();
+    let doc = Document::open(bytes).expect("abre");
+    let png = doc.render_png(0, 1.5).expect("primeira página");
+    let first = start.elapsed();
+    assert!(png.starts_with(b"\x89PNG"));
+    let start = Instant::now();
+    let mut pages = 0;
+    let done = doc.find_all("fimdapagina", &AtomicBool::new(false), |_, hits| {
+        pages += usize::from(!hits.is_empty());
+    });
+    let find = start.elapsed();
+    println!("500 páginas: primeira página em {first:?}; busca em {find:?}");
+    assert!(done && pages == 500, "busca: {pages} páginas");
+    assert!(
+        first < Duration::from_secs(2),
+        "primeira página em {first:?}"
+    );
+}

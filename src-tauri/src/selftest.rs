@@ -314,6 +314,7 @@ fn run(app: &AppHandle) -> Result<(), String> {
     open_with_case(app)?;
     editor_case(app)?;
     pdf_case(app)?;
+    pdf_long_case(app)?;
     attachment_case(app, &id)
 }
 
@@ -462,6 +463,88 @@ fn editor_case(app: &AppHandle) -> Result<(), String> {
 /// deixa o `fetch` chegar ao protocolo (só `img-src` o libera), então a
 /// webview pede por `<img>` e o status e o tipo da resposta saem de `serve`,
 /// a mesma função que o protocolo usa.
+/// R15, R17: PDF de 500 páginas. Abre, desenha páginas espalhadas pelo
+/// documento e confere que a memória do trabalhador não cresce com o que
+/// já foi visto; fechar encerra o processo. O tempo de 2 s é medido em
+/// release no teste ignorado do `papeo-pdf` (aqui o build é de depuração).
+fn pdf_long_case(app: &AppHandle) -> Result<(), String> {
+    let dir = base_dir().join("pdf");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join("longo.pdf");
+    std::fs::write(&file, crate::pdf_worker::long_pdf(500)).map_err(|e| e.to_string())?;
+    let before: Vec<String> = crate::pdf::windows(app)
+        .iter()
+        .map(|w| w.label().to_string())
+        .collect();
+    let start = Instant::now();
+    crate::pdf::open_path(app, file)?;
+    let mut found = None;
+    wait_for("pdf longo: janela abrir", Duration::from_secs(20), || {
+        found = crate::pdf::windows(app)
+            .iter()
+            .map(|w| w.label().to_string())
+            .find(|l| !before.contains(l));
+        found.is_some()
+    })?;
+    let label = found.ok_or("pdf longo: janela não abriu")?;
+    let page = |i: usize| -> Result<(), String> {
+        let r = crate::pdf::serve(&label, &format!("/{label}/{i}/1.png"));
+        if r.status() == 200 && r.body().starts_with(b"\x89PNG") {
+            Ok(())
+        } else {
+            Err(format!("pdf longo: página {i} → {}", r.status()))
+        }
+    };
+    page(0)?;
+    let first = start.elapsed();
+    let pid = crate::pdf::worker_pid(&label).ok_or("pdf longo: sem trabalhador")?;
+    let memory = || -> u64 {
+        let Ok(mut system) = sysinfo::System::new() else {
+            return 0;
+        };
+        let pid = sysinfo::Pid::from_u32(pid);
+        system.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::Some(&[pid]),
+            true,
+            sysinfo::ProcessRefreshKind::nothing().with_memory(),
+        );
+        system.process(pid).map_or(0, |p| p.memory())
+    };
+    // Aquece (fontes, tabelas) e mede; depois percorre o documento.
+    for i in 1..20 {
+        page(i)?;
+    }
+    let warm = memory();
+    for i in (20..500).step_by(4) {
+        page(i)?;
+    }
+    page(499)?;
+    let after = memory();
+    const MB: u64 = 1024 * 1024;
+    println!(
+        "SELFTEST info pdf longo: 1ª página em {first:?} (depuração); trabalhador {} MB → {} MB após 140 páginas",
+        warm / MB,
+        after / MB
+    );
+    if warm == 0 || after > warm + 64 * MB {
+        return Err(format!(
+            "pdf longo: memória do trabalhador cresceu de {} MB para {} MB",
+            warm / MB,
+            after / MB
+        ));
+    }
+    if let Some(w) = app.get_webview_window(&label) {
+        let _ = w.destroy();
+    }
+    wait_for(
+        "pdf longo: trabalhador encerrar",
+        Duration::from_secs(10),
+        || crate::pdf::worker_pid(&label).is_none(),
+    )?;
+    println!("SELFTEST ok   pdf: 500 páginas abrem; memória do trabalhador estável ao percorrer");
+    Ok(())
+}
+
 fn pdf_case(app: &AppHandle) -> Result<(), String> {
     let dir = base_dir().join("pdf");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
