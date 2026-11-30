@@ -14,6 +14,7 @@
 //! texto.
 
 mod annot;
+mod field;
 mod font;
 mod geom;
 
@@ -130,6 +131,18 @@ pub struct Annotation {
     pub author: Option<String>,
 }
 
+/// Valor de um campo de formulário (R15).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum FieldValue {
+    /// Campo de texto (`\n` quebra a linha no campo de várias linhas).
+    Text { text: String },
+    /// Caixa ou botão de opção: o nome do estado ligado; `None` desliga.
+    State { state: Option<String> },
+    /// Suspensa ou lista: valores de exportação (vazio limpa).
+    Choice { values: Vec<String> },
+}
+
 /// Uma alteração. `page` é o índice base 0; `index` é a posição na lista de
 /// anotações da página como ela está quando a operação se aplica.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -164,16 +177,24 @@ pub enum Op {
         rect: Rect,
         color: Rgb,
     },
+    /// Valor de todos os campos com o nome completo `name` (R15); a
+    /// aparência é refeita.
+    SetField {
+        name: String,
+        value: FieldValue,
+    },
 }
 
 impl Op {
-    fn page(&self) -> usize {
+    /// Página da operação; `None` nas que valem para o documento.
+    fn page(&self) -> Option<usize> {
         match self {
             Op::AddAnnotation { page, .. }
             | Op::ReplaceAnnotation { page, .. }
             | Op::DeleteAnnotation { page, .. }
             | Op::AddText { page, .. }
-            | Op::Cover { page, .. } => *page,
+            | Op::Cover { page, .. } => Some(*page),
+            Op::SetField { .. } => None,
         }
     }
 }
@@ -198,6 +219,10 @@ pub enum EditError {
         page: usize,
         index: usize,
     },
+    /// Nenhum campo de formulário com esse nome.
+    FieldNotFound,
+    /// Campo somente leitura.
+    ReadOnly,
     /// Operação com valores fora dos limites (o texto diz qual).
     Invalid(&'static str),
     /// O arquivo montado não reabriu igual (o texto diz o motivo).
@@ -217,6 +242,8 @@ impl fmt::Display for EditError {
             EditError::FormField { page, index } => {
                 write!(f, "annotation {index} on page {page} is a form field")
             }
+            EditError::FieldNotFound => write!(f, "form field not found"),
+            EditError::ReadOnly => write!(f, "read-only form field"),
             EditError::Invalid(what) => write!(f, "invalid edit: {what}"),
             EditError::Verify(why) => write!(f, "edited file did not reopen: {why}"),
         }
@@ -400,8 +427,14 @@ fn validate_sizes(ops: &[Op], sizes: &[(f32, f32)]) -> Result<(), EditError> {
     }
     let mut budget = Budget::default();
     for op in ops {
-        let Some(&(w, h)) = sizes.get(op.page()) else {
-            return Err(EditError::PageOutOfRange(op.page()));
+        let Some(page) = op.page() else {
+            if let Op::SetField { name, value } = op {
+                check_field(name, value, &mut budget)?;
+            }
+            continue;
+        };
+        let Some(&(w, h)) = sizes.get(page) else {
+            return Err(EditError::PageOutOfRange(page));
         };
         let b = Bounds { w, h };
         match op {
@@ -426,9 +459,29 @@ fn validate_sizes(ops: &[Op], sizes: &[(f32, f32)]) -> Result<(), EditError> {
                 b.rect(*rect)?;
                 check_color(*color)?;
             }
+            Op::SetField { .. } => {}
         }
     }
     Ok(())
+}
+
+/// Tetos de uma operação de campo (o resto depende do campo e é conferido
+/// na montagem).
+fn check_field(name: &str, value: &FieldValue, budget: &mut Budget) -> Result<(), EditError> {
+    if name.is_empty() {
+        return Err(EditError::Invalid("field name"));
+    }
+    budget.text(name)?;
+    match value {
+        FieldValue::Text { text } => budget.text(text),
+        FieldValue::State { state } => state.as_deref().map_or(Ok(()), |s| budget.text(s)),
+        FieldValue::Choice { values } => {
+            if values.len() > field::MAX_OPTIONS {
+                return Err(EditError::Invalid("too many choices"));
+            }
+            values.iter().try_for_each(|v| budget.text(v))
+        }
+    }
 }
 
 /// O que muda numa página.
@@ -438,10 +491,13 @@ struct PageEdit {
     annots: Option<Vec<Object>>,
     /// Tamanho da lista bruta do original, lida junto com `annots`.
     raw_before: usize,
-    /// Conteúdo acrescentado (texto e coberturas).
+    /// Conteúdo acrescentado (texto, coberturas, campos achatados).
     content: String,
-    /// Recursos da página com a Helvetica do Papeo, e o nome dela neles.
-    font: Option<(Dictionary, String)>,
+    /// Recursos da página, se mudaram (Helvetica do Papeo, aparências
+    /// achatadas).
+    resources: Option<Dictionary>,
+    /// Nome da Helvetica do Papeo nos recursos.
+    font: Option<String>,
 }
 
 /// Monta o arquivo editado: original + atualização incremental com as
@@ -457,43 +513,33 @@ pub fn build(doc: &Document, ops: &[Op]) -> Result<Vec<u8>, EditError> {
     let geometry = doc.page_geometry();
     let sizes: Vec<(f32, f32)> = geometry.iter().map(|g| g.size).collect();
     validate_sizes(ops, &sizes)?;
-    let original = doc.bytes();
     if ops.is_empty() {
-        return Ok(original.to_vec());
+        return Ok(doc.bytes().to_vec());
     }
-    let prev = lopdf::Document::load_mem(original).map_err(|_| EditError::Unsupported)?;
-    if prev.trailer.has(b"Encrypt") || prev.encryption_state.is_some() {
-        return Err(EditError::Encrypted);
-    }
-    // Tabela de referência refeita pelo `lopdf`: a atualização sairia sem
-    // `/Prev` e sem os objetos antigos. Fica para a reescrita completa.
-    if prev.xref_recovery.is_some() || prev.xref_start == 0 {
-        return Err(EditError::Unsupported);
-    }
-    // Números de objeto para tudo o que a lista pode criar.
-    let needed = (ops.len() as u32 + geometry.len() as u32).saturating_mul(4) + 16;
-    if prev.max_id.checked_add(needed).is_none() {
-        return Err(EditError::Unsupported);
-    }
-    let pages: Vec<ObjectId> = prev.get_pages().into_values().collect();
-    if pages.len() != geometry.len() {
-        return Err(EditError::Unsupported);
-    }
-    let mut seen = std::collections::HashSet::with_capacity(pages.len());
-    let mut spaces = Vec::with_capacity(pages.len());
-    for (id, g) in pages.iter().zip(&geometry) {
-        // As duas bibliotecas precisam ver a mesma página no mesmo lugar, e
-        // cada página uma vez só.
-        if g.id != Some((id.0, i32::from(id.1))) || !seen.insert(*id) {
-            return Err(EditError::Unsupported);
-        }
-        spaces.push(PageSpace::new(g.to_display).ok_or(EditError::Unsupported)?);
-    }
-
-    let mut inc = IncrementalDocument::create_from(original.to_vec(), prev);
+    let Start {
+        mut inc,
+        pages,
+        spaces,
+    } = start(doc, ops.len())?;
     let mut edits: BTreeMap<usize, PageEdit> = BTreeMap::new();
-    for op in ops {
-        let page = op.page();
+    let mut forms = field::Forms::default();
+    // Só o último valor de cada campo é montado: os anteriores criariam
+    // aparências que ninguém usa (cada um foi conferido ao entrar na lista).
+    let mut last: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (i, op) in ops.iter().enumerate() {
+        if let Op::SetField { name, .. } = op {
+            last.insert(name.as_str(), i);
+        }
+    }
+    for (i, op) in ops.iter().enumerate() {
+        let Some(page) = op.page() else {
+            if let Op::SetField { name, value } = op {
+                if last.get(name.as_str()) == Some(&i) {
+                    field::set(&mut inc, &mut forms, name, value)?;
+                }
+            }
+            continue;
+        };
         let (page_id, space) = (pages[page], &spaces[page]);
         let edit = edits.entry(page).or_default();
         match op {
@@ -531,8 +577,129 @@ pub fn build(doc: &Document, ops: &[Op]) -> Result<Vec<u8>, EditError> {
                 add_text(&mut edit.content, &key, space, *at, text, *size, *color);
             }
             Op::Cover { rect, color, .. } => add_cover(&mut edit.content, space, *rect, *color),
+            Op::SetField { .. } => {}
         }
     }
+    finish(doc, inc, &pages, edits)
+}
+
+/// Achatar o formulário (R16): a aparência visível de cada widget vira
+/// conteúdo da página, os widgets saem da `/Annots` e o `/AcroForm` sai do
+/// catálogo. Parte do documento mostrado (já com as edições).
+pub fn flatten(doc: &Document) -> Result<Vec<u8>, EditError> {
+    let Start { mut inc, pages, .. } = start(doc, 0)?;
+    let mut edits: BTreeMap<usize, PageEdit> = BTreeMap::new();
+    // Campos sem aparência (ou com `/NeedAppearances`) ganham a do valor.
+    let mut forms = field::Forms::default();
+    field::refresh(&mut inc, &mut forms)?;
+    for (i, &page_id) in pages.iter().enumerate() {
+        let list = object(&inc, page_id)
+            .and_then(|p| p.as_dict().ok())
+            .and_then(|d| d.get(b"Annots").ok())
+            .and_then(|a| resolve(&inc, a))
+            .and_then(|a| a.as_array().ok())
+            .cloned()
+            .unwrap_or_default();
+        let widgets: Vec<usize> = list
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| {
+                resolve(&inc, o)
+                    .and_then(|o| o.as_dict().ok())
+                    .and_then(|d| d.get(b"Subtype").ok())
+                    .and_then(|s| s.as_name().ok())
+                    == Some(b"Widget".as_slice())
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if widgets.is_empty() {
+            continue;
+        }
+        let edit = edits.entry(i).or_default();
+        annots(&inc, page_id, edit);
+        for &w in &widgets {
+            if let Some((ap, cm)) = field::placement(&inc, &list[w]) {
+                field::as_form(&mut inc, &mut forms, ap)?;
+                let key = xobject_key(&mut inc, page_id, edit, ap)?;
+                use std::fmt::Write as _;
+                let _ = writeln!(
+                    edit.content,
+                    "q {} {} {} {} {} {} cm /{key} Do Q",
+                    annot::num(cm[0]),
+                    annot::num(cm[1]),
+                    annot::num(cm[2]),
+                    annot::num(cm[3]),
+                    annot::num(cm[4]),
+                    annot::num(cm[5])
+                );
+            }
+        }
+        let list = annots(&inc, page_id, edit);
+        let mut i = 0;
+        list.retain(|_| {
+            let keep = !widgets.contains(&i);
+            i += 1;
+            keep
+        });
+    }
+    field::drop_acroform(&mut inc)?;
+    finish(doc, inc, &pages, edits)
+}
+
+/// O `lopdf` pronto para a atualização incremental, com as páginas na
+/// mesma ordem do `hayro` e a conversão de coordenadas de cada uma.
+struct Start {
+    inc: IncrementalDocument,
+    pages: Vec<ObjectId>,
+    spaces: Vec<PageSpace>,
+}
+
+fn start(doc: &Document, ops: usize) -> Result<Start, EditError> {
+    let geometry = doc.page_geometry();
+    let original = doc.bytes();
+    let prev = lopdf::Document::load_mem(original).map_err(|_| EditError::Unsupported)?;
+    if prev.trailer.has(b"Encrypt") || prev.encryption_state.is_some() {
+        return Err(EditError::Encrypted);
+    }
+    // Tabela de referência refeita pelo `lopdf`: a atualização sairia sem
+    // `/Prev` e sem os objetos antigos. Fica para a reescrita completa.
+    if prev.xref_recovery.is_some() || prev.xref_start == 0 {
+        return Err(EditError::Unsupported);
+    }
+    // Números de objeto para tudo o que a lista pode criar.
+    let needed = (ops as u32 + geometry.len() as u32).saturating_mul(4) + 16;
+    if prev.max_id.checked_add(needed).is_none() {
+        return Err(EditError::Unsupported);
+    }
+    let pages: Vec<ObjectId> = prev.get_pages().into_values().collect();
+    if pages.len() != geometry.len() {
+        return Err(EditError::Unsupported);
+    }
+    let mut seen = std::collections::HashSet::with_capacity(pages.len());
+    let mut spaces = Vec::with_capacity(pages.len());
+    for (id, g) in pages.iter().zip(&geometry) {
+        // As duas bibliotecas precisam ver a mesma página no mesmo lugar, e
+        // cada página uma vez só.
+        if g.id != Some((id.0, i32::from(id.1))) || !seen.insert(*id) {
+            return Err(EditError::Unsupported);
+        }
+        spaces.push(PageSpace::new(g.to_display).ok_or(EditError::Unsupported)?);
+    }
+    Ok(Start {
+        inc: IncrementalDocument::create_from(original.to_vec(), prev),
+        pages,
+        spaces,
+    })
+}
+
+/// Grava as páginas editadas, salva e confere.
+fn finish(
+    doc: &Document,
+    mut inc: IncrementalDocument,
+    pages: &[ObjectId],
+    edits: BTreeMap<usize, PageEdit>,
+) -> Result<Vec<u8>, EditError> {
+    let original = doc.bytes();
     let mut expected = Vec::new();
     for (page, edit) in edits {
         let before = doc.annotation_count(page).unwrap_or(0);
@@ -551,7 +718,7 @@ pub fn build(doc: &Document, ops: &[Op]) -> Result<Vec<u8>, EditError> {
     let mut out = Vec::with_capacity(original.len() + 4096);
     inc.save_to(&mut out)
         .map_err(|e| EditError::Verify(e.to_string()))?;
-    verify(&out, geometry.len(), &expected)?;
+    verify(&out, pages.len(), &expected)?;
     Ok(out)
 }
 
@@ -795,6 +962,37 @@ fn page_resources(inc: &IncrementalDocument, page: ObjectId) -> Dictionary {
     Dictionary::new()
 }
 
+/// Põe `id` na categoria `kind` (`Font`, `XObject`) dos recursos da
+/// página com um nome que ela ainda não usa (`prefix`, `prefix2`…).
+fn resource_key(
+    inc: &IncrementalDocument,
+    page: ObjectId,
+    edit: &mut PageEdit,
+    kind: &str,
+    prefix: &str,
+    id: ObjectId,
+) -> String {
+    let res = edit
+        .resources
+        .get_or_insert_with(|| page_resources(inc, page));
+    let mut group = res
+        .get(kind.as_bytes())
+        .ok()
+        .and_then(|f| resolve(inc, f))
+        .and_then(|f| f.as_dict().ok())
+        .cloned()
+        .unwrap_or_default();
+    let mut key = prefix.to_string();
+    let mut n = 1;
+    while group.has(key.as_bytes()) {
+        n += 1;
+        key = format!("{prefix}{n}");
+    }
+    group.set(key.as_bytes(), id);
+    res.set(kind, group);
+    key
+}
+
 /// Nome da Helvetica do Papeo nos recursos da página (criada na primeira
 /// vez, com um nome que a página ainda não usa).
 fn font_key(
@@ -802,28 +1000,23 @@ fn font_key(
     page: ObjectId,
     edit: &mut PageEdit,
 ) -> Result<String, EditError> {
-    if let Some((_, key)) = &edit.font {
+    if let Some(key) = &edit.font {
         return Ok(key.clone());
     }
-    let mut res = page_resources(inc, page);
-    let mut fonts = res
-        .get(b"Font")
-        .ok()
-        .and_then(|f| resolve(inc, f))
-        .and_then(|f| f.as_dict().ok())
-        .cloned()
-        .unwrap_or_default();
-    let mut key = FONT_KEY.to_string();
-    let mut n = 1;
-    while fonts.has(key.as_bytes()) {
-        n += 1;
-        key = format!("{FONT_KEY}{n}");
-    }
     let font_id = add(inc, annot::helvetica())?;
-    fonts.set(key.as_bytes(), font_id);
-    res.set("Font", fonts);
-    edit.font = Some((res, key.clone()));
+    let key = resource_key(inc, page, edit, "Font", FONT_KEY, font_id);
+    edit.font = Some(key.clone());
     Ok(key)
+}
+
+/// Nome da aparência `ap` nos recursos da página (campo achatado).
+fn xobject_key(
+    inc: &mut IncrementalDocument,
+    page: ObjectId,
+    edit: &mut PageEdit,
+    ap: ObjectId,
+) -> Result<String, EditError> {
+    Ok(resource_key(inc, page, edit, "XObject", "PapeoFm", ap))
 }
 
 /// Grava a página editada; devolve o tamanho final da lista de anotações,
@@ -880,7 +1073,7 @@ fn finish_page(
             dict.set("Annots", list);
         }
     }
-    if let Some((res, _)) = edit.font {
+    if let Some(res) = edit.resources {
         dict.set("Resources", res);
     }
     if let Some(list) = contents {

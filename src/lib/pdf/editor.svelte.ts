@@ -2,7 +2,16 @@
 // espessura, seleção, anotações por página (pedidas ao trabalhador e
 // descartadas a cada versão nova) e as ações que viram operações.
 
-import { pdfApi, type PdfAnnotKind, type PdfEdit, type PdfOp, type PdfPageAnnotation, type PdfRgb } from "../api";
+import {
+  pdfApi,
+  type PdfAnnotKind,
+  type PdfEdit,
+  type PdfFieldValue,
+  type PdfFormField,
+  type PdfOp,
+  type PdfPageAnnotation,
+  type PdfRgb,
+} from "../api";
 
 export type Tool =
   | "select"
@@ -67,8 +76,14 @@ export class PdfEditor {
   busy = $state(false);
   /** Anotações por página, da versão `rev` (pedidas sob demanda). */
   annots = $state.raw<Map<number, PdfPageAnnotation[]>>(new Map());
+  /** Campos por página e a versão em que foram lidos: a lista anterior fica
+   *  à vista até a nova chegar (os controles não piscam a cada valor). */
+  fields = $state.raw<Map<number, { rev: number; list: PdfFormField[] }>>(new Map());
   private rev = -1;
   private pending = new Map<number, Promise<void>>();
+  private fieldsPending = new Map<string, Promise<void>>();
+  /** Quem espera a alteração em andamento acabar (campos na fila). */
+  private waiters: (() => void)[] = [];
   /** `undefined` ainda não lido; `null` nunca perguntado. */
   private author: string | null | undefined;
   private signedOk = false;
@@ -91,6 +106,26 @@ export class PdfEditor {
     this.rev = rev;
     this.pending.clear();
     this.annots = new Map();
+  }
+
+  /** Pede os campos da página (uma vez por versão). */
+  loadFields(page: number): Promise<void> {
+    if (this.fields.get(page)?.rev === this.rev) return Promise.resolve();
+    const rev = this.rev;
+    const key = `${page}:${rev}`;
+    const running = this.fieldsPending.get(key);
+    if (running) return running;
+    const p = pdfApi
+      .fields(page)
+      .then((list) => {
+        if (rev !== this.rev) return;
+        const next = new Map(this.fields);
+        next.set(page, { rev, list });
+        this.fields = next;
+      })
+      .finally(() => this.fieldsPending.delete(key));
+    this.fieldsPending.set(key, p);
+    return p;
   }
 
   /** Pede as anotações da página (uma vez por versão). */
@@ -137,23 +172,50 @@ export class PdfEditor {
     return this.author;
   }
 
+  /** Fim da alteração em andamento: acorda quem esperava. */
+  private release() {
+    this.busy = false;
+    const waiting = this.waiters;
+    this.waiters = [];
+    for (const wake of waiting) wake();
+  }
+
+  /** Estado novo do backend: a lista lida passa a valer para ele já. */
+  private changed(e: PdfEdit) {
+    this.hooks.changed(e);
+    this.sync(e.rev);
+  }
+
   /** Uma alteração por vez: `busy` vale desde antes das perguntas (assinatura,
-   *  autor), para dois gestos seguidos não abrirem duas perguntas. */
-  private async run(prepare: () => Promise<PdfOp | null>): Promise<boolean> {
-    if (this.busy) return false;
+   *  autor), para dois gestos seguidos não abrirem duas perguntas. Com
+   *  `wait`, espera a vez em vez de desistir (valor de campo digitado não
+   *  se perde). */
+  private async run(prepare: () => Promise<PdfOp | null>, wait = false): Promise<boolean> {
+    if (this.busy && !wait) return false;
+    while (this.busy) await new Promise<void>((wake) => this.waiters.push(wake));
     this.busy = true;
     try {
       if (!(await this.allowed())) return false;
       const op = await prepare();
       if (!op) return false;
-      this.hooks.changed(await pdfApi.edit(op));
+      this.changed(await pdfApi.edit(op));
       return true;
     } catch (e) {
       this.hooks.failed(String(e));
       return false;
     } finally {
-      this.busy = false;
+      this.release();
     }
+  }
+
+  /** Espera a alteração em andamento (e as da fila) acabar. */
+  async settle(): Promise<void> {
+    while (this.busy) await new Promise<void>((wake) => this.waiters.push(wake));
+  }
+
+  /** Valor de um campo de formulário (R15); espera a vez. */
+  setField(name: string, value: PdfFieldValue): Promise<boolean> {
+    return this.run(async () => ({ op: "setField", name, value }), true);
   }
 
   /** Aplica uma operação; `false` se foi recusada ou cancelada. */
@@ -189,12 +251,12 @@ export class PdfEditor {
     if (this.busy) return;
     this.busy = true;
     try {
-      this.hooks.changed(await pdfApi.undo());
+      this.changed(await pdfApi.undo());
       this.selected = null;
     } catch (e) {
       this.hooks.failed(String(e));
     } finally {
-      this.busy = false;
+      this.release();
     }
   }
 
@@ -202,12 +264,12 @@ export class PdfEditor {
     if (this.busy) return;
     this.busy = true;
     try {
-      this.hooks.changed(await pdfApi.redo());
+      this.changed(await pdfApi.redo());
       this.selected = null;
     } catch (e) {
       this.hooks.failed(String(e));
     } finally {
-      this.busy = false;
+      this.release();
     }
   }
 }

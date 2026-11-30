@@ -1653,6 +1653,8 @@ export interface PdfMeta {
   position: { page: number; zoom: number } | null;
   /** Documento com assinatura digital: editar a invalida (spec 37 R8). */
   signed: boolean;
+  /** Documento com formulário: oferece "Salvar como achatado…" (spec 37 R16). */
+  form: boolean;
   /** Anexo sem arquivo no disco: salvar pede "Salvar como" (spec 37 R7). */
   attachment: boolean;
   /** Estado da edição (spec 37). */
@@ -1682,6 +1684,14 @@ export interface PdfAnnotation {
   author?: string | null;
 }
 
+/** Valor de um campo de formulário (spec 37 R15). */
+export type PdfFieldValue =
+  | { type: "text"; text: string }
+  /** Caixa ou opção: nome do estado ligado; `null` desliga. */
+  | { type: "state"; state: string | null }
+  /** Suspensa ou lista: valores de exportação. */
+  | { type: "choice"; values: string[] };
+
 /** Uma alteração. `index` é a posição na lista de anotações da página como
  *  ela está quando a operação se aplica (só excluir desloca as seguintes). */
 export type PdfOp =
@@ -1689,7 +1699,49 @@ export type PdfOp =
   | { op: "replaceAnnotation"; page: number; index: number; annotation: PdfAnnotation }
   | { op: "deleteAnnotation"; page: number; index: number }
   | { op: "addText"; page: number; at: PdfPoint; text: string; size: number; color: PdfRgb }
-  | { op: "cover"; page: number; rect: PdfBox; color: PdfRgb };
+  | { op: "cover"; page: number; rect: PdfBox; color: PdfRgb }
+  /** Todos os campos com o nome completo `name` (R15). */
+  | { op: "setField"; name: string; value: PdfFieldValue };
+
+/** Widget de um campo na página: `index` na lista da página, `rect` na tela,
+ *  `on` o estado ligado (caixa e opção). */
+export interface PdfFieldWidget {
+  index: number;
+  rect: PdfRect;
+  on: string | null;
+  rotation: number;
+}
+
+/** Campo de formulário com widgets na página (spec 37 R14). */
+export interface PdfFormField {
+  /** Nome completo (os `/T` unidos por ponto): identifica o campo. */
+  name: string;
+  kind: "text" | "check" | "radio" | "combo" | "list";
+  readOnly: boolean;
+  required: boolean;
+  multiline: boolean;
+  password: boolean;
+  comb: boolean;
+  /** Suspensa que aceita texto livre. */
+  editable: boolean;
+  multiSelect: boolean;
+  /** Opção que não desliga clicando de novo. */
+  noToggleOff: boolean;
+  maxLen: number | null;
+  /** Texto (campo de texto e suspensa). */
+  text: string;
+  /** Valores escolhidos (lista). */
+  values: string[];
+  /** Estado ligado (caixa e opção); `null` desligado. */
+  state: string | null;
+  options: { value: string; label: string }[];
+  /** Corpo do texto em pontos; 0 ajusta ao campo. */
+  size: number;
+  color: PdfRgb | null;
+  /** 0 esquerda, 1 centro, 2 direita. */
+  align: number;
+  widgets: PdfFieldWidget[];
+}
 
 /** Estado da edição. `rev` muda a cada versão mostrada: as imagens das
  *  páginas devem ser pedidas de novo. */
@@ -1772,7 +1824,8 @@ export const pdfApi = {
   saveCopy: () => invoke<string | null>("pdf_save_copy"),
   /** Aplica uma alteração (spec 37). Erros: `editEncrypted`,
    *  `editUnsupported`, `charset`, `pageOutOfRange`, `annotOutOfRange`,
-   *  `formField`, `badEdit`, `editVerify`, `locked`; a lista não muda. */
+   *  `formField`, `fieldNotFound`, `fieldReadOnly`, `badEdit`, `editVerify`,
+   *  `locked`; a lista não muda. */
   edit: (op: PdfOp) => invoke<PdfEdit>("pdf_edit", { op }),
   undo: () => invoke<PdfEdit>("pdf_undo"),
   redo: () => invoke<PdfEdit>("pdf_redo"),
@@ -1780,12 +1833,15 @@ export const pdfApi = {
    *  `force` para sobrescrever, R6), `needsSaveAs` (anexo, R7), `locked`. */
   save: (force?: boolean) => invoke<PdfSaved>("pdf_save", { force: force ?? null }),
   /** "Salvar como": `null` se a pessoa cancelar. Erros: `exists`,
-   *  `openElsewhere`, `locked`. */
-  saveAs: () => invoke<PdfSaved | null>("pdf_save_as"),
+   *  `openElsewhere`, `locked`. Com `flatten` (R16), grava uma cópia com o
+   *  formulário achatado e a janela continua no documento dela. */
+  saveAs: (flatten?: boolean) => invoke<PdfSaved | null>("pdf_save_as", { flatten: flatten ?? null }),
   /** A pessoa cancelou a pergunta de fechar: a saída do app para. */
   cancelClose: () => invoke<void>("pdf_cancel_close"),
   /** Anotações da página como ela está agora (com as alterações). */
   annots: (page: number) => invoke<PdfPageAnnotation[]>("pdf_annots", { page }),
+  /** Campos de formulário da página como ela está agora (R14). */
+  fields: (page: number) => invoke<PdfFormField[]>("pdf_fields", { page }),
   /** Autor padrão das anotações: `null` se ainda não foi perguntado (R12). */
   author: () => invoke<string | null>("pdf_author"),
   /** Guarda o autor padrão; devolve o nome como ficou (limpo). */

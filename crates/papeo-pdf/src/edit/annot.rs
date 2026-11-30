@@ -36,7 +36,7 @@ pub(crate) fn rgb_fill(c: Rgb) -> String {
     )
 }
 
-fn rgb_stroke(c: Rgb) -> String {
+pub(super) fn rgb_stroke(c: Rgb) -> String {
     format!(
         "{} {} {} RG",
         num(c.r.into()),
@@ -98,7 +98,7 @@ fn corners(space: &PageSpace, r: Rect) -> [(f64, f64); 4] {
     ]
 }
 
-fn form(
+pub(super) fn form(
     bbox: [f64; 4],
     matrix: Option<[f64; 6]>,
     resources: Dictionary,

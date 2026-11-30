@@ -85,7 +85,6 @@ pub(crate) fn encode(text: &str) -> Result<Vec<u8>, char> {
 }
 
 /// Largura de bytes WinAnsi no corpo `size`, em pontos.
-#[cfg(test)]
 pub(crate) fn width(bytes: &[u8], size: f32) -> f32 {
     bytes
         .iter()

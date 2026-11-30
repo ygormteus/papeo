@@ -113,6 +113,17 @@ impl Document {
             .is_some_and(|flags| flags & 1 != 0)
     }
 
+    /// O documento tem formulário (`/AcroForm /Fields` com algum campo):
+    /// a interface oferece achatar (spec 37 R16).
+    pub fn has_form(&self) -> bool {
+        use hayro::hayro_syntax::object::{Array, Dict};
+        let xref = self.pdf.xref();
+        xref.get::<Dict<'_>>(xref.root_id())
+            .and_then(|root| root.get::<Dict<'_>>("AcroForm"))
+            .and_then(|form| form.get::<Array<'_>>("Fields"))
+            .is_some_and(|fields| fields.raw_iter().next().is_some())
+    }
+
     /// Bytes do arquivo como foi aberto (a gravação da spec 37 parte deles).
     pub fn bytes(&self) -> &[u8] {
         self.pdf.data().as_ref()
@@ -134,6 +145,11 @@ impl Document {
     /// Anotações da página para o painel e a seleção (spec 37 R11, R13).
     pub fn annotations(&self, i: usize) -> Result<Vec<crate::PageAnnotation>, Error> {
         Ok(crate::annots::page_annotations(&self.pdf, self.page(i)?))
+    }
+
+    /// Campos de formulário com widget na página (spec 37 R14).
+    pub fn fields(&self, i: usize) -> Result<Vec<crate::FormField>, Error> {
+        Ok(crate::forms::page_fields(&self.pdf, self.page(i)?))
     }
 
     /// Quantos `q` o conteúdo da página deixa sem o `Q` correspondente (até

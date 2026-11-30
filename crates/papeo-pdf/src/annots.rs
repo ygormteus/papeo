@@ -140,7 +140,7 @@ fn read(d: &Dict<'_>, index: usize, t: Affine, budget: &mut Budget) -> Option<Pa
 
 /// Retângulo da tela que cobre os pontos (do PDF) transformados; `None`
 /// com coordenadas não finitas.
-fn bounds(points: &[KPoint], t: Affine) -> Option<[f32; 4]> {
+pub(crate) fn bounds(points: &[KPoint], t: Affine) -> Option<[f32; 4]> {
     let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
     for p in points {
         let q = t * *p;

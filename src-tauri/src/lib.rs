@@ -765,6 +765,7 @@ pub fn run() {
             pdf::pdf_save_as,
             pdf::pdf_cancel_close,
             pdf::pdf_annots,
+            pdf::pdf_fields,
             pdf::pdf_author,
             pdf::pdf_set_author,
             docs::docs_recent,

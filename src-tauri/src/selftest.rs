@@ -999,6 +999,82 @@ try {{ {body} }} catch (e) {{ r.err = String(e); }}
     }
     println!("SELFTEST ok   pdf: fechar a janela encerra o trabalhador");
 
+    // Formulário (spec 37, tarefa 5) na webview real: o campo de texto e a
+    // caixa viram controles; digitar e clicar gravam pela interface; "Salvar
+    // como achatado…" grava a cópia e a janela continua no documento dela.
+    let form = dir.join("formulario.pdf");
+    let flat = dir.join("achatado.pdf");
+    let _ = std::fs::remove_file(&flat);
+    std::fs::write(&form, crate::pdf_worker::form_pdf()).map_err(|e| e.to_string())?;
+    let label = open(&form)?;
+    *lock(&crate::pdf::SAVE_AS_TARGET) = Some(flat.clone());
+    let reply = script(
+        &label,
+        "h",
+        r#"const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+  const until = async (f) => { for (let k = 0; k < 100; k++) { const v = await f(); if (v) return v; await sleep(100); } return null; };
+  r.form = String((await i("pdf_meta")).form);
+  const inp = await until(() => document.querySelector('.form input[aria-label="nome"]'));
+  r.order = [...document.querySelectorAll(".form .ctl")].map((e) => e.getAttribute("aria-label")).join(",");
+  r.shown = inp ? inp.value : "sem campo";
+  inp.focus(); inp.value = "Bruno";
+  inp.dispatchEvent(new Event("input", { bubbles: true }));
+  inp.dispatchEvent(new Event("change", { bubbles: true }));
+  const field = async (n) => (await i("pdf_fields", { page: 0 })).find((f) => f.name === n);
+  r.text = (await until(async () => (await field("nome")).text === "Bruno" && "Bruno")) || (await field("nome")).text;
+  document.querySelector('.form [role="checkbox"]').click();
+  r.state = (await until(async () => (await field("aceito")).state)) || "off";
+  r.checked = String(await until(() => document.querySelector('.form [role="checkbox"]').getAttribute("aria-checked") === "true"));
+  r.modified = String((await i("pdf_meta")).edit.modified);
+  const s = await i("pdf_save_as", { flatten: true });
+  r.flat = s.path.endsWith("achatado.pdf") + ":" + (await i("pdf_meta")).title;"#,
+    )?;
+    expect_all(
+        &reply,
+        "formulário",
+        &[
+            r#"\"form\":\"true\""#,
+            r#"\"order\":\"nome,aceito\""#,
+            r#"\"shown\":\"Ana\""#,
+            r#"\"text\":\"Bruno\""#,
+            r#"\"state\":\"Sim\""#,
+            r#"\"checked\":\"true\""#,
+            r#"\"modified\":\"true\""#,
+            r#"\"flat\":\"true:formulario.pdf\""#,
+        ],
+    )?;
+    let flat_doc = papeo_pdf::Document::open(std::fs::read(&flat).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("pdf: cópia achatada não abre: {e}"))?;
+    if flat_doc.has_form() || !flat_doc.fields(0).map_err(|e| e.to_string())?.is_empty() {
+        return Err("pdf: a cópia achatada ainda tem formulário".into());
+    }
+    if std::fs::read(&form).ok() != Some(crate::pdf_worker::form_pdf()) {
+        return Err("pdf: a cópia achatada mexeu no arquivo da janela".into());
+    }
+    // A cópia achatada não vai para o próprio arquivo da janela.
+    *lock(&crate::pdf::SAVE_AS_TARGET) = Some(form.clone());
+    let reply = script(
+        &label,
+        "i",
+        r#"r.own = await err(() => i("pdf_save_as", { flatten: true }));"#,
+    )?;
+    expect_all(
+        &reply,
+        "achatar no próprio arquivo",
+        &[r#"\"own\":\"flattenOwnFile\""#],
+    )?;
+    if std::fs::read(&form).ok() != Some(crate::pdf_worker::form_pdf()) {
+        return Err("pdf: a cópia achatada gravou por cima do arquivo da janela".into());
+    }
+    println!("SELFTEST ok   pdf: formulário preenchido pela interface; cópia achatada sem campos");
+    let window = app.get_webview_window(&label).ok_or("pdf: janela sumiu")?;
+    window.destroy().map_err(|e| e.to_string())?;
+    wait_for(
+        "janela do formulário fechar",
+        Duration::from_secs(10),
+        || labels().is_empty(),
+    )?;
+
     // Queda do trabalhador: a janela é avisada e o pedido seguinte falha.
     let label = open(&crash)?;
     let pid = crate::pdf::worker_pid(&label).ok_or("pdf: janela sem trabalhador")?;

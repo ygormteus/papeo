@@ -173,6 +173,7 @@ const COMMANDS: &[&str] = &[
     "pdf_save_as",
     "pdf_cancel_close",
     "pdf_annots",
+    "pdf_fields",
     "pdf_author",
     "pdf_set_author",
     "docs_recent",

@@ -26,10 +26,13 @@
   // Ferramentas do modo de edição (spec 37 R1, R9–R11, R33): todas com rótulo
   // e alcançáveis por Tab; a cor vale para a ferramenta escolhida ou, com uma
   // anotação selecionada, troca a cor dela.
-  let { editor, edit, onsave, onremove, onrecolor }: {
+  let { editor, edit, form, onsave, onflatten, onremove, onrecolor }: {
     editor: PdfEditor;
     edit: PdfEdit;
+    /** Documento com formulário: oferece "Salvar como achatado…" (R16). */
+    form: boolean;
     onsave: () => void;
+    onflatten: () => void;
     onremove: () => void;
     onrecolor: (c: PdfRgb) => void;
   } = $props();
@@ -135,7 +138,14 @@
   <button type="button" aria-label={t("Refazer")} title={t("Refazer")} disabled={!edit.canRedo || editor.busy} onclick={() => void editor.redo()}>
     <Redo2 size={16} />
   </button>
-  <button type="button" class="save" disabled={!edit.modified || editor.busy} onclick={onsave}>
+  {#if form}
+    <button type="button" class="text" data-action="flatten" title={t("Grava uma cópia em que os campos viram parte da página")} disabled={editor.busy} onclick={onflatten}>
+      <span>{t("Salvar como achatado…")}</span>
+    </button>
+  {/if}
+  <!-- Sem `editor.busy`: o clique que tira o foco de um campo dispara a
+       gravação dele, e o salvar espera a fila. -->
+  <button type="button" class="save" disabled={!edit.modified} onclick={onsave}>
     <Save size={16} />
     <span>{t("Salvar")}</span>
   </button>
@@ -186,6 +196,9 @@
     background: var(--bg-hover);
     color: var(--accent);
     box-shadow: inset 0 0 0 1px var(--accent);
+  }
+  button.text {
+    padding: 0 10px;
   }
   button.save {
     padding: 0 10px;

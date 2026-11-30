@@ -73,6 +73,12 @@ pub enum Request {
     /// Bytes do documento mostrado (o editado, se houver). Resposta:
     /// [`Response::Bytes`] com o arquivo no payload.
     Bytes,
+    /// Campos de formulário da página do documento mostrado (spec 37 R14).
+    /// Resposta: [`Response::Json`] com `Vec<papeo_pdf::FormField>`.
+    Fields { page: usize },
+    /// O documento mostrado com o formulário achatado (R16), sem mudar o
+    /// mostrado. Resposta: [`Response::Bytes`].
+    Flatten,
 }
 
 /// Resultados de uma busca em lote acima disto: o lote para na página e
@@ -149,6 +155,9 @@ pub enum Response {
         /// Documento com assinatura digital (spec 37 R8).
         #[serde(default)]
         signed: bool,
+        /// Documento com formulário (spec 37 R16).
+        #[serde(default)]
+        form: bool,
     },
     Png,
     /// O payload é o arquivo do documento mostrado.
@@ -283,6 +292,7 @@ fn meta(doc: &Document) -> (Response, Vec<u8>) {
             Response::Meta {
                 pages,
                 signed: doc.is_signed(),
+                form: doc.has_form(),
             },
             Vec::new(),
         ),
@@ -404,6 +414,8 @@ fn edit_code(e: &EditError) -> &'static str {
         EditError::PageOutOfRange(_) => "pageOutOfRange",
         EditError::AnnotationOutOfRange { .. } => "annotOutOfRange",
         EditError::FormField { .. } => "formField",
+        EditError::FieldNotFound => "fieldNotFound",
+        EditError::ReadOnly => "fieldReadOnly",
         EditError::Invalid(_) => "badEdit",
         EditError::Verify(_) => "editVerify",
     }
@@ -473,6 +485,14 @@ pub fn handle(state: &mut State, request: Request, payload: Vec<u8>) -> (Respons
             Err(e) => error(error_code(&e)),
         },
         Request::Bytes => (Response::Bytes, doc.bytes().to_vec()),
+        Request::Fields { page } => match doc.fields(page) {
+            Ok(list) => json(&list),
+            Err(e) => error(error_code(&e)),
+        },
+        Request::Flatten => match papeo_pdf::edit::flatten(doc) {
+            Ok(bytes) => (Response::Bytes, bytes),
+            Err(e) => error(edit_code(&e)),
+        },
     }
 }
 
@@ -519,6 +539,38 @@ pub fn sample_pdf() -> Vec<u8> {
             .to_string(),
         "<< /Type /Annot /Subtype /Link /Rect [20 20 60 40] /Dest [3 0 R /Fit] >>".to_string(),
     ];
+    pdf_of(&objects)
+}
+
+/// PDF de uma página com formulário (spec 37 R14): um campo de texto
+/// `nome` e uma caixa `aceito`, para o autoteste.
+#[cfg(any(test, feature = "selftest"))]
+pub fn form_pdf() -> Vec<u8> {
+    let on = "0 0 0 rg 2 2 12 12 re f";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] /DA (/Helv 0 Tf 0 g) >> >>"
+            .to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Annots [4 0 R 5 0 R] >>"
+            .to_string(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (nome) /Rect [20 250 180 270] /V (Ana) >>"
+            .to_string(),
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /T (aceito) /Rect [20 220 36 236] /V /Off \
+         /AS /Off /AP << /N << /Sim 6 0 R /Off 7 0 R >> >> >>"
+            .to_string(),
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 16 16] /Length {} >>\nstream\n{on}\nendstream",
+            on.len() + 1
+        ),
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 16 16] /Length 0 >>\nstream\n\nendstream"
+            .to_string(),
+    ];
+    pdf_of(&objects)
+}
+
+/// Arquivo com os objetos `1..` na ordem e a tabela de referência.
+#[cfg(any(test, feature = "selftest"))]
+fn pdf_of(objects: &[String]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, body) in objects.iter().enumerate() {
@@ -711,6 +763,7 @@ mod tests {
             Response::Meta {
                 pages: vec![(200.0, 300.0)],
                 signed: false,
+                form: false,
             }
         );
         assert_eq!(handle(&mut doc, Request::Meta, vec![]).0, resp);
@@ -1016,6 +1069,10 @@ startxref
                 r#"[{"op":"cover","page":9,"rect":{"x":1,"y":1,"w":2,"h":2},"color":{"r":1,"g":1,"b":1}}]"#,
                 "pageOutOfRange",
             ),
+            (
+                r#"[{"op":"setField","name":"nada","value":{"type":"text","text":"x"}}]"#,
+                "fieldNotFound",
+            ),
         ] {
             assert_eq!(
                 edit(&mut doc, ops),
@@ -1024,5 +1081,28 @@ startxref
             );
         }
         assert_eq!(handle(&mut doc, Request::Bytes, vec![]).1, sample_pdf());
+    }
+
+    #[test]
+    fn fields_and_flatten_answer_on_the_shown_document() {
+        let mut doc = State::default();
+        handle(&mut doc, Request::Open, sample_pdf());
+        let fields: Vec<serde_json::Value> = json_of(&mut doc, Request::Fields { page: 0 });
+        assert!(fields.is_empty());
+        let (resp, _) = handle(&mut doc, Request::Fields { page: 9 }, vec![]);
+        assert!(matches!(resp, Response::Error { .. }));
+        let (resp, bytes) = handle(&mut doc, Request::Flatten, vec![]);
+        assert_eq!(resp, Response::Bytes);
+        assert!(bytes.starts_with(&sample_pdf()));
+        // O mostrado não muda.
+        assert_eq!(handle(&mut doc, Request::Bytes, vec![]).1, sample_pdf());
+
+        // Com formulário: os campos vêm e a cópia achatada não tem nenhum.
+        handle(&mut doc, Request::Open, form_pdf());
+        let fields: Vec<serde_json::Value> = json_of(&mut doc, Request::Fields { page: 0 });
+        assert_eq!(fields.len(), 2);
+        let (_, flat) = handle(&mut doc, Request::Flatten, vec![]);
+        let flat = Document::open(flat).unwrap();
+        assert!(!flat.has_form() && flat.fields(0).unwrap().is_empty());
     }
 }

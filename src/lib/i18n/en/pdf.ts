@@ -103,6 +103,13 @@ const en: Record<string, string> = {
   "Alterar mesmo assim": "Change anyway",
   "Seu nome nas anotações (fica gravado no PDF; muda depois nas Configurações):": "Your name on annotations (saved in the PDF; change it later in Settings):",
   "Preto": "Black",
+  "Grava uma cópia em que os campos viram parte da página": "Saves a copy where the fields become part of the page",
+  "Salvar como achatado…": "Save as flattened…",
+  "Campo somente leitura": "Read-only field",
+  "Esse campo não existe mais no documento.": "That field no longer exists in the document.",
+  "Esse campo é somente leitura.": "That field is read-only.",
+  "Cópia com o formulário achatado salva.": "Copy with the flattened form saved.",
+  "A cópia achatada precisa de outro nome: este é o arquivo aberto.": "The flattened copy needs another name: this is the open file.",
 };
 
 export default en;

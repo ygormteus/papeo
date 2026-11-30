@@ -9,6 +9,7 @@ import type {
   PdfAnnotKind,
   PdfEdit,
   PdfFind,
+  PdfFormField,
   PdfLink,
   PdfMeta,
   PdfOp,
@@ -210,7 +211,7 @@ export function createPdfMock() {
         ? [{ index: 0, subtype: "Stamp", rect: [380, 60, 540, 110], color: { r: 0.8, g: 0, b: 0 }, text: "", author: "Bia", kind: null }]
         : [];
     for (const op of ops.slice(0, cursor)) {
-      if (op.page !== page) continue;
+      if (op.op === "setField" || op.page !== page) continue;
       if (op.op === "addAnnotation" || op.op === "replaceAnnotation") {
         const k = op.annotation.kind;
         const a: PdfPageAnnotation = {
@@ -229,6 +230,48 @@ export function createPdfMock() {
     return list.map((a, i) => ({ ...a, index: i }));
   };
   let author: string | null = null;
+  // Formulário na página 0 (spec 37 R14): um campo de cada tipo, com os
+  // valores que as operações `setField` aplicadas deixam.
+  const fieldsOf = (page: number): PdfFormField[] => {
+    if (page !== 0) return [];
+    const base = {
+      readOnly: false, required: false, multiline: false, password: false, comb: false, editable: false,
+      multiSelect: false, noToggleOff: false, maxLen: null, text: "", values: [], state: null, options: [],
+      size: 0, color: null, align: 0,
+    } satisfies Omit<PdfFormField, "name" | "kind" | "widgets">;
+    const w = (index: number, rect: PdfRect, on: string | null = null) => ({ index, rect, on, rotation: 0 });
+    const list: PdfFormField[] = [
+      { ...base, name: "nome", kind: "text", maxLen: 40, widgets: [w(100, [60, 560, 300, 582])] },
+      { ...base, name: "obs", kind: "text", multiline: true, widgets: [w(101, [60, 592, 300, 650])] },
+      { ...base, name: "aceito", kind: "check", widgets: [w(102, [60, 662, 76, 678], "Sim")] },
+      {
+        ...base, name: "cor", kind: "radio", noToggleOff: true, state: "azul",
+        widgets: [w(103, [120, 662, 136, 678], "azul"), w(104, [150, 662, 166, 678], "verde")],
+      },
+      {
+        ...base, name: "uf", kind: "combo", text: "SP",
+        options: [{ value: "SP", label: "São Paulo" }, { value: "RJ", label: "Rio de Janeiro" }],
+        widgets: [w(105, [60, 690, 200, 710])],
+      },
+      {
+        ...base, name: "frutas", kind: "list", multiSelect: true,
+        options: ["maçã", "pera", "uva", "manga"].map((v) => ({ value: v, label: v })),
+        widgets: [w(106, [220, 690, 340, 760])],
+      },
+      { ...base, name: "protocolo", kind: "text", readOnly: true, text: "2026-0042", widgets: [w(107, [360, 560, 520, 582])] },
+    ];
+    for (const op of ops.slice(0, cursor)) {
+      if (op.op !== "setField") continue;
+      const f = list.find((x) => x.name === op.name);
+      if (!f) continue;
+      const v = op.value;
+      if (v.type === "text") f.text = v.text;
+      else if (v.type === "state") f.state = v.state;
+      else if (f.kind === "combo") f.text = v.values[0] ?? "";
+      else f.values = v.values;
+    }
+    return list;
+  };
   const editState = (): PdfEdit => ({
     rev,
     pages,
@@ -286,6 +329,7 @@ export function createPdfMock() {
           lang: "pt",
           position: null,
           signed: false,
+          form: true,
           attachment: false,
           edit: editState(),
         };
@@ -294,13 +338,20 @@ export function createPdfMock() {
       case "pdf_close":
         return undefined;
       // Edição (spec 37): guarda só a lista; as imagens não mudam no mock.
-      case "pdf_edit":
+      case "pdf_edit": {
+        const op = args.op as PdfOp;
+        if (op.op === "setField") {
+          const f = fieldsOf(0).find((x) => x.name === op.name);
+          if (!f) throw "fieldNotFound";
+          if (f.readOnly) throw "fieldReadOnly";
+        }
         ops.splice(cursor);
-        ops.push(args.op as PdfOp);
+        ops.push(op);
         cursor = ops.length;
         if (saved !== null && saved > cursor) saved = null;
         rev++;
         return editState();
+      }
       case "pdf_undo":
         if (cursor > 0) { cursor--; rev++; }
         return editState();
@@ -309,6 +360,8 @@ export function createPdfMock() {
         return editState();
       case "pdf_save":
       case "pdf_save_as":
+        // Cópia achatada: a janela continua no documento dela.
+        if (args.flatten) return { path: "/Users/voce/Documentos/Achatado.pdf", title: "Documento de teste.pdf", edit: editState() } satisfies PdfSaved;
         saved = cursor;
         return { path: "/Users/voce/Documentos/Documento de teste.pdf", title: "Documento de teste.pdf", edit: editState() } satisfies PdfSaved;
       case "pdf_cancel_close":
@@ -316,6 +369,9 @@ export function createPdfMock() {
       case "pdf_annots":
         page(args.page);
         return annotsOf(args.page as number);
+      case "pdf_fields":
+        page(args.page);
+        return fieldsOf(args.page as number);
       case "pdf_author":
         return author;
       case "pdf_set_author":

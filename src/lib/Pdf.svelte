@@ -12,6 +12,7 @@
     type PdfLink,
     type PdfMeta,
     type PdfOutlineItem,
+    type PdfFormField,
     type PdfPageAnnotation,
     type PdfRect,
     type PdfRgb,
@@ -26,6 +27,7 @@
   import { PAD, boxPoint, buildLayout, clampZoom, pageAt, pageBox, scaleBand } from "./pdf/layout";
   import { PdfSearch, type PdfHit } from "./pdf/search.svelte";
   import EditBar from "./pdf/EditBar.svelte";
+  import FormLayer from "./pdf/FormLayer.svelte";
   import EditLayer from "./pdf/EditLayer.svelte";
   import { PdfEditor, isMarkup } from "./pdf/editor.svelte";
   import { mergeLineRects, rectBox, translate, unboxPoint } from "./pdf/annot";
@@ -41,6 +43,7 @@
     lang: "pt",
     position: null,
     signed: false,
+    form: false,
     attachment: false,
     edit: { rev: 0, pages: [], canUndo: false, canRedo: false, modified: false },
   });
@@ -81,6 +84,7 @@
   let ask = $state<Ask | null>(null);
   let authorField: HTMLInputElement | undefined = $state();
   const NO_ANNOTS: PdfPageAnnotation[] = [];
+  const NO_FIELDS: PdfFormField[] = [];
 
   const EDIT_ERRORS: Record<string, string> = {
     editEncrypted: tk("Este PDF é protegido por senha de permissões e ainda não pode ser alterado."),
@@ -88,6 +92,8 @@
     charset: tk("O texto tem caracteres que o Papeo ainda não grava em PDF."),
     annotOutOfRange: tk("A anotação mudou enquanto você editava. Tente de novo."),
     formField: tk("Campos de formulário ainda não podem ser alterados aqui."),
+    fieldNotFound: tk("Esse campo não existe mais no documento."),
+    fieldReadOnly: tk("Esse campo é somente leitura."),
     editVerify: tk("A alteração não pôde ser conferida e não foi aplicada."),
     crashed: tk("O leitor parou durante a alteração. Tente de novo."),
     timeout: tk("A alteração demorou demais. Tente de novo."),
@@ -121,6 +127,27 @@
       for (const i of pages) editor.load(i).catch(() => {});
     });
   });
+
+  // Formulário (R14): campos das páginas à vista, em leitura e em edição.
+  $effect(() => {
+    void meta.edit.rev;
+    if (!meta.form) return;
+    const pages = visible;
+    untrack(() => {
+      for (const i of pages) editor.loadFields(i).catch(() => {});
+    });
+  });
+
+  /** Campo com texto digitado e ainda não gravado: grava antes de salvar
+   *  (o valor vira operação ao sair do campo) e espera a fila. */
+  async function settleFields() {
+    const el = document.activeElement;
+    if (el instanceof HTMLElement && el.closest(".form")) {
+      el.blur();
+      await tick();
+    }
+    await editor.settle();
+  }
 
   function toggleEdit() {
     editor.on = !editor.on;
@@ -202,6 +229,8 @@
         ? t("Já existe um arquivo com esse nome. Escolha outro.")
         : e === "openElsewhere"
           ? t("Esse arquivo está aberto em outra janela do Papeo. Feche-a ou escolha outro nome.")
+          : e === "flattenOwnFile"
+            ? t("A cópia achatada precisa de outro nome: este é o arquivo aberto.")
           : e === "locked"
             ? t("Desbloqueie o Papeo para salvar.")
             : t("Não foi possível salvar o PDF."),
@@ -211,6 +240,7 @@
   async function saveEdits(force = false): Promise<boolean> {
     if (savingEdit) return false;
     savingEdit = true;
+    await settleFields();
     try {
       afterSave(await pdfApi.save(force));
       return true;
@@ -229,6 +259,7 @@
   async function saveEditsAs(): Promise<boolean> {
     if (savingEdit) return false;
     savingEdit = true;
+    await settleFields();
     try {
       const r = await pdfApi.saveAs();
       if (!r) return false;
@@ -237,6 +268,21 @@
     } catch (e) {
       saveError(e);
       return false;
+    } finally {
+      savingEdit = false;
+    }
+  }
+  /** "Salvar como achatado…" (R16): cópia com o formulário achatado; a
+   *  janela continua no documento dela. */
+  async function saveFlat() {
+    if (savingEdit) return;
+    savingEdit = true;
+    await settleFields();
+    try {
+      const r = await pdfApi.saveAs(true);
+      if (r) say(t("Cópia com o formulário achatado salva."));
+    } catch (e) {
+      saveError(e);
     } finally {
       savingEdit = false;
     }
@@ -515,7 +561,8 @@
     const key = e.key;
     if (mod && key.toLowerCase() === "w") {
       e.preventDefault();
-      void pdfApi.close();
+      // O campo em digitação grava antes (fechar com alteração pergunta).
+      void settleFields().then(() => pdfApi.close());
       return;
     }
     if (mod && (key === "=" || key === "+")) {
@@ -542,10 +589,14 @@
     const inField = !!target0?.closest("input, textarea, select");
     if (mod && key.toLowerCase() === "s") {
       e.preventDefault();
-      // Com alterações, salva no arquivo (R2); sem, "Salvar uma cópia".
-      if (e.shiftKey) void saveEditsAs();
-      else if (meta.edit.modified) void saveEdits();
-      else void saveCopy();
+      // Com alterações, salva no arquivo (R2); sem, "Salvar uma cópia". O
+      // campo em digitação grava antes de decidir.
+      const shift = e.shiftKey;
+      void settleFields().then(() => {
+        if (shift) void saveEditsAs();
+        else if (meta.edit.modified) void saveEdits();
+        else void saveCopy();
+      });
       return;
     }
     if (mod && key.toLowerCase() === "e") {
@@ -790,7 +841,15 @@
   </div>
 
   {#if editor.on}
-    <EditBar {editor} edit={meta.edit} onsave={() => void saveEdits()} onremove={removeSelected} onrecolor={recolor} />
+    <EditBar
+      {editor}
+      edit={meta.edit}
+      form={meta.form}
+      onsave={() => void saveEdits()}
+      onflatten={() => void saveFlat()}
+      onremove={removeSelected}
+      onrecolor={recolor}
+    />
   {/if}
   {#if ask?.kind === "close"}
     <div class="warn" role="alertdialog" aria-label={t("Alterações não salvas")}>
@@ -908,6 +967,15 @@
             onlink={openLink}
           >
             {#snippet overlay()}
+              {#if meta.form}
+                <FormLayer
+                  index={i}
+                  {zoom}
+                  {editor}
+                  fields={editor.fields.get(i)?.list ?? NO_FIELDS}
+                  inert={editor.on && editor.tool !== "select"}
+                />
+              {/if}
               {#if editor.on}
                 <EditLayer index={i} page={p} {zoom} {rot} {editor} list={editor.annots.get(i) ?? NO_ANNOTS} />
               {/if}

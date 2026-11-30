@@ -482,6 +482,8 @@ struct Entry {
     pages: Pages,
     /// Documento com assinatura digital (spec 37 R8).
     signed: bool,
+    /// Documento com formulário (spec 37 R16).
+    form: bool,
     /// Veio da internet (anexo): toda gravação leva a marca (spec 37 R7).
     from_internet: bool,
     /// Alterações não salvas: cópia do estado da edição, lida sem o lock
@@ -797,8 +799,15 @@ fn start(
     let label = format!("{PREFIX}{}", SEQ.fetch_add(1, Ordering::SeqCst) + 1);
     let worker = Worker::spawn(app, &label)?;
     let from_internet = attachment.is_some();
-    let (pages, signed) = match worker.call(Request::Open, bytes, REQUEST_TIMEOUT) {
-        Ok((Response::Meta { pages, signed }, _)) => (Arc::new(pages), signed),
+    let (pages, signed, form) = match worker.call(Request::Open, bytes, REQUEST_TIMEOUT) {
+        Ok((
+            Response::Meta {
+                pages,
+                signed,
+                form,
+            },
+            _,
+        )) => (Arc::new(pages), signed, form),
         Ok((Response::Error { code }, _)) => return Err(open_error(&code)),
         Ok(_) => return Err(open_error("protocol")),
         Err(code) => return Err(open_error(code)),
@@ -819,6 +828,7 @@ fn start(
             from_internet,
             pages,
             signed,
+            form,
             modified: false,
             edit: Arc::new(Mutex::new(EditState::new(stamp, &title))),
         },
@@ -1032,6 +1042,8 @@ pub struct MetaOut {
     position: Option<crate::pdf_positions::Position>,
     /// Documento com assinatura digital (spec 37 R8).
     signed: bool,
+    /// Documento com formulário: a interface oferece achatar (spec 37 R16).
+    form: bool,
     /// Sem arquivo no disco (anexo): salvar pede "Salvar como" (spec 37 R7).
     attachment: bool,
     /// Estado da edição (spec 37).
@@ -1101,6 +1113,7 @@ pub async fn pdf_meta(webview: Webview) -> CmdResult<MetaOut> {
             },
             position: None,
             signed: e.signed,
+            form: e.form,
             attachment: e.path.is_none(),
             edit: edit.clone(),
         })
@@ -1383,6 +1396,14 @@ pub async fn pdf_annots(webview: Webview, page: usize) -> CmdResult<serde_json::
     ask(worker, Request::Annots { page }, RENDER_TIMEOUT).await
 }
 
+/// Campos de formulário da página, do documento mostrado (spec 37 R14).
+#[tauri::command]
+pub async fn pdf_fields(webview: Webview, page: usize) -> CmdResult<serde_json::Value> {
+    let (worker, pages) = worker_of(&webview)?;
+    check_page(&pages, page)?;
+    ask(worker, Request::Fields { page }, RENDER_TIMEOUT).await
+}
+
 /// Autor padrão das anotações (spec 37 R12): `None` se ainda não foi
 /// perguntado; vazio, sem autor.
 #[tauri::command]
@@ -1622,6 +1643,16 @@ fn worker_bytes(worker: &Worker) -> CmdResult<Vec<u8>> {
     }
 }
 
+/// O documento mostrado com o formulário achatado (R16).
+fn worker_flatten(worker: &Worker) -> CmdResult<Vec<u8>> {
+    match worker.call(Request::Flatten, Vec::new(), EDIT_TIMEOUT) {
+        Ok((Response::Bytes, bytes)) => Ok(bytes),
+        Ok((Response::Error { code }, _)) => Err(code),
+        Ok(_) => Err("protocol".into()),
+        Err(code) => Err(code.into()),
+    }
+}
+
 /// O que um comando de edição faz com a lista.
 enum Change {
     Push(Op),
@@ -1796,6 +1827,36 @@ fn save_to(
     })
 }
 
+/// Grava em `dst` uma cópia do documento mostrado com o formulário achatado
+/// (R16). A janela continua no documento dela: a cópia não é o arquivo
+/// editado. Bloqueante.
+fn save_flat(app: &AppHandle, label: &str, dst: &Path) -> CmdResult<SavedOut> {
+    let edit = edit_of(label)?;
+    let state = lock(&edit);
+    let worker = live_worker(app, label, &state)?;
+    let bytes = with_retry(app, label, &state, worker, worker_flatten)?;
+    if locked(app) {
+        return Err("locked".into());
+    }
+    let (from_internet, title) = docs()
+        .as_ref()
+        .and_then(|m| m.get(label))
+        .map(|e| (e.from_internet, e.title.clone()))
+        .ok_or_else(|| "io:closed".to_string())?;
+    let mark = from_internet || crate::mailbox::is_marked_downloaded(dst);
+    write_file(&bytes, dst).map_err(|e| format!("io:{e}"))?;
+    if mark {
+        crate::mailbox::mark_downloaded(dst);
+    }
+    let canon = canonical(dst);
+    crate::docs::touch(app, &canon);
+    Ok(SavedOut {
+        path: canon.display().to_string(),
+        title,
+        edit: edit_out(&state, &current_pages(label)),
+    })
+}
+
 /// Salvar (Ctrl/⌘+S, R2): grava no próprio arquivo. Se o arquivo mudou no
 /// disco desde que foi aberto ou salvo, recusa com `changedOnDisk`, a menos
 /// que `force` (R6). Sem arquivo (anexo): erro `needsSaveAs` (R7).
@@ -1814,9 +1875,11 @@ pub async fn pdf_save(webview: Webview, force: Option<bool>) -> CmdResult<SavedO
 
 /// "Salvar como" (Ctrl/⌘+Shift+S, R2): diálogo do sistema; grava e passa a
 /// editar o arquivo novo. De anexo (R7): pasta de downloads por padrão e
-/// marca de arquivo vindo da internet. `None` se a pessoa cancelar.
+/// marca de arquivo vindo da internet. `None` se a pessoa cancelar. Com
+/// `flatten` (R16), grava uma cópia com o formulário achatado e a janela
+/// continua no documento dela.
 #[tauri::command]
-pub async fn pdf_save_as(webview: Webview) -> CmdResult<Option<SavedOut>> {
+pub async fn pdf_save_as(webview: Webview, flatten: Option<bool>) -> CmdResult<Option<SavedOut>> {
     let app = webview.app_handle().clone();
     if locked(&app) {
         return Err("locked".into());
@@ -1827,6 +1890,17 @@ pub async fn pdf_save_as(webview: Webview) -> CmdResult<Option<SavedOut>> {
         .and_then(|m| m.get(&label))
         .map(|e| (e.path.clone(), e.title.clone()))
         .ok_or_else(|| "io:closed".to_string())?;
+    let flatten = flatten.unwrap_or(false);
+    // Cópia achatada: nome próprio sugerido (não o do arquivo da janela).
+    let title = if flatten {
+        let stem = Path::new(&title)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| title.clone());
+        format!("{stem} (achatado).pdf")
+    } else {
+        title
+    };
     let dir = path
         .as_ref()
         .and_then(|p| p.parent().map(Path::to_path_buf))
@@ -1881,10 +1955,21 @@ pub async fn pdf_save_as(webview: Webview) -> CmdResult<Option<SavedOut>> {
     if open_elsewhere {
         return Err("openElsewhere".into());
     }
-    tauri::async_runtime::spawn_blocking(move || save_to(&app, &label, Some(&dst), false))
-        .await
-        .map_err(|e| format!("io:{e}"))?
-        .map(Some)
+    // A cópia achatada não pode ir para o arquivo da própria janela: a
+    // janela continuaria no documento dela e o original se perderia.
+    if flatten && path.as_ref().is_some_and(|p| canonical(p) == canon) {
+        return Err("flattenOwnFile".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        if flatten {
+            save_flat(&app, &label, &dst)
+        } else {
+            save_to(&app, &label, Some(&dst), false)
+        }
+    })
+    .await
+    .map_err(|e| format!("io:{e}"))?
+    .map(Some)
 }
 
 /// A pessoa respondeu "Cancelar" à pergunta (ou o salvar não foi até o

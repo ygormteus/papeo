@@ -261,7 +261,7 @@ ou on-line, que leva o documento para fora do computador.
   quando o Papeo sabe refazê-la, o tipo no formato das operações),
   `pdf_author` e `pdf_set_author` (autor padrão, R12; o campo
   `annotation_author` das configurações também muda pelas Configurações).
-  Nas próximas tarefas: `pdf_fields`, `pdf_insert_from` (diálogo do sistema),
+  Na tarefa 5: `pdf_fields` (campos da página com nome, tipo, valor, opções e widgets na tela) e `pdf_save_as` com `flatten` (cópia achatada, R16). Nas próximas tarefas: `pdf_insert_from` (diálogo do sistema),
   `pdf_extract` e `pdf_signatures`; `default` e `docs`
   ganham `pdf_merge` (R26). Nenhum recebe caminho da janela; o backend
   identifica o documento pelo rótulo. `api.ts`, `devMock.ts` e o mock do
@@ -389,8 +389,57 @@ ou on-line, que leva o documento para fora do computador.
    registrados; baixos corrigidos (corrida antes das perguntas, pergunta
    de autor com o app bloqueado, prévia de mover, lista do painel
    recomeçando, traço longo).
-5. [ ] Formulários: leitura dos campos, controles, aparências, achatar
+5. [x] Formulários: leitura dos campos, controles, aparências, achatar
    (R14–R16).
+   Desenho: o campo é identificado pelo nome completo (os `/T` da
+   hierarquia unidos por ponto); `setField { name, value }` vale para todos
+   os campos com esse nome no `/AcroForm` (R15) e não tem página. Valores:
+   texto (`text`), estado de caixa ou botão de opção (`state`, o nome do
+   estado ligado do widget; `null` desliga) e escolha (`choice`, os valores
+   de exportação). Recusas: campo inexistente, somente leitura, tipo
+   trocado, texto maior que `/MaxLen`, opção ou estado que o campo não tem,
+   caractere fora do WinAnsi (fonte embutida na tarefa 6). A aparência de
+   texto, suspensa e lista é refeita em Helvetica (corpo e cor do `/DA`;
+   corpo 0 ajusta ao campo; fundo e borda do `/MK`; giro do `/MK /R`);
+   caixa e opção trocam só o `/AS`. Preencher tira o `/XFA` (formulário
+   híbrido mostraria o valor antigo). Os campos aparecem em modo de leitura
+   e de edição (com uma ferramenta de desenho ativa, ficam inertes);
+   preencher é uma operação como as outras (desfazer, marca de
+   modificado, aviso de documento assinado). "Achatar formulário" (R16):
+   "Salvar como achatado…" grava uma cópia com as aparências visíveis no
+   conteúdo das páginas, sem widgets e sem `/AcroForm`; a janela continua
+   no documento atual (a cópia não é o arquivo editado).
+   Feito: `papeo-pdf::forms` lê os campos com widget na página (texto,
+   várias linhas, senha, pente, caixa, opção, suspensa com ou sem texto
+   livre, lista simples ou múltipla; botões de ação, assinatura, seleção de
+   arquivo e widgets escondidos ficam fora), na ordem da `/Annots` (a do
+   Tab). `edit::field` grava `setField` (só o último valor de cada nome é
+   montado) e `edit::flatten` achata. Somente leitura, `/MaxLen`, quebra de
+   linha e opções valem de todos os campos com o nome. Achatar refaz antes a
+   aparência de texto e listas sem `/AP` (ou todas, com
+   `/NeedAppearances`) e põe o `/DR` do formulário nas aparências sem
+   recursos próprios. Comandos `pdf_fields` e `pdf_save_as(flatten)`;
+   `pdf_meta` com `form`. "Salvar como achatado…" na barra de edição sugere
+   "<nome> (achatado).pdf" e recusa o arquivo da própria janela
+   (`flattenOwnFile`). Interface: controles HTML por cima dos widgets
+   (`FormLayer`), valor gravado ao sair do campo ou Enter, Escape desfaz o
+   digitado; salvar, Ctrl/⌘+S e Ctrl/⌘+W gravam antes o campo em
+   digitação; a página que sai da tela grava o rascunho. Limites conhecidos:
+   o giro do widget (`/MK /R`) vale na aparência gravada, mas o controle na
+   tela fica na horizontal; achatar documento assinado não avisa (é uma
+   cópia); fechar pelo botão da janela com um campo em digitação não grava
+   o rascunho; caracteres fora do WinAnsi viram `?` na aparência das opções
+   do arquivo e são recusados no texto digitado (fonte embutida na tarefa
+   6). Revisão independente: 2 altos (achatar por cima do próprio arquivo;
+   campo sem aparência saía vazio no achatado) e 5 médios (recursos do
+   `/DR`, Escape gravando, atributos só do primeiro campo homônimo, custo
+   de `/T` e `/Kids` enormes, rascunho perdido) corrigidos com teste ou
+   autoteste; baixos corrigidos (retângulo não finito, `/I` com a posição
+   bruta, aparências repetidas, estado só de `/N`, botão Salvar), menos os
+   limites acima. Reconferência: com `/NeedAppearances`, uma aparência
+   existente só é refeita se o valor couber na Helvetica (senão a do
+   arquivo fica); o `/DR` vira um objeto só, referenciado pelas aparências;
+   o rascunho em gravação não é gravado de novo ao desmontar.
 6. [ ] Assinatura visual e texto adicionado (R17–R20).
 7. [ ] Troca de texto limitada, cobrir e apagar área (R21–R23).
 8. [ ] Páginas: reescrita completa, miniaturas editáveis, inserir de
@@ -411,4 +460,5 @@ ou on-line, que leva o documento para fora do computador.
 | R32 | comandos de edição e gravação recusam com o app bloqueado (código; autoteste do bloqueio das janelas da spec 36) | — | parcial |
 | R1, R9–R11, R13, R33 | testes `tests/annots.rs` (cada tipo gravado volta igual, em página girada; posição bruta; tipos desconhecidos só excluir), `tests/pdf-annot.test.mjs` (mover, redimensionar, seleção, tela↔página); autoteste: modo de edição desenha um retângulo pela interface e `pdf_annots` o devolve; conferência visual e por teclado pendente | — | parcial |
 | R12 | autor pelo comando e pelas Configurações (`clean_author`, teste de `settings.rs`); pergunta da primeira anotação sem conferência na tela | — | parcial |
-| R14–R19, R21, R22, R24–R27, R29–R31 | não verificado | — | — |
+| R14–R16 | testes `tests/forms.rs` (cada tipo lido com herança e ordem do Tab, página girada, texto/caixa/opção/lista gravados e desenhados, mesmo nome, recusas, achatar igual e com campo sem aparência, `/DR`), `tests/pdf-form.test.mjs`; autoteste: campo preenchido e caixa marcada pela interface, cópia achatada sem campos, recusa no próprio arquivo; conferência visual e por teclado pendente | — | parcial |
+| R17–R19, R21, R22, R24–R27, R29–R31 | não verificado | — | — |
