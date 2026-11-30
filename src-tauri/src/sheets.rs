@@ -904,9 +904,35 @@ pub fn sync_lock(app: &AppHandle) {
     }
 }
 
-/// Alguma planilha com mudanças não salvas (atualizar o app as perderia).
+/// Alguma planilha ou PDF com mudanças não salvas (atualizar o app as
+/// perderia; spec 37 R5).
 pub fn any_modified() -> bool {
-    docs_snapshot().iter().any(|(_, m)| *m)
+    docs_snapshot().iter().any(|(_, m)| *m) || !crate::pdf::modified_labels().is_empty()
+}
+
+/// Documentos abertos (planilhas e PDFs) e se têm mudanças não salvas.
+fn all_documents() -> Vec<(String, bool)> {
+    let pdfs = crate::pdf::modified_labels();
+    let mut all = docs_snapshot();
+    all.extend(crate::pdf::labels_snapshot().into_iter().map(|l| {
+        let modified = pdfs.contains(&l);
+        (l, modified)
+    }));
+    all
+}
+
+/// A pessoa fechou um documento pela própria janela ou cancelou a pergunta:
+/// a saída do app em andamento para.
+pub(crate) fn stop_quit() {
+    QUITTING.store(false, Ordering::SeqCst);
+}
+
+/// Uma janela de documento (planilha ou PDF) foi destruída: com a saída em
+/// andamento, pergunta no próximo documento ou sai.
+pub(crate) fn continue_quit_if_quitting(app: &AppHandle) {
+    if QUITTING.load(Ordering::SeqCst) {
+        continue_quit(app);
+    }
 }
 
 /// "Esqueci o PIN": fecha, sem perguntar, as planilhas abertas de anexos
@@ -939,7 +965,7 @@ pub fn close_all(app: &AppHandle) {
 /// Sair do app (bandeja, fechar a principal, ⌘Q): `true` se pode sair já;
 /// senão fecha as planilhas sem mudanças e pergunta nas outras (R15).
 pub fn request_quit(app: &AppHandle) -> bool {
-    let all = docs_snapshot();
+    let all = all_documents();
     if all.iter().all(|(_, m)| !m) {
         return true;
     }
@@ -960,7 +986,7 @@ pub fn request_quit(app: &AppHandle) -> bool {
 }
 
 fn continue_quit(app: &AppHandle) {
-    let next = docs_snapshot().into_iter().find(|(_, m)| *m);
+    let next = all_documents().into_iter().find(|(_, m)| *m);
     match next {
         None => app.exit(0),
         Some((label, _)) => {
@@ -969,7 +995,12 @@ fn continue_quit(app: &AppHandle) {
                 let _ = w.show();
                 let _ = w.set_focus();
             }
-            let _ = app.emit_to(&label, ASK_CLOSE, ());
+            let event = if label.starts_with(crate::pdf::PREFIX) {
+                crate::pdf::ASK_CLOSE
+            } else {
+                ASK_CLOSE
+            };
+            let _ = app.emit_to(&label, event, ());
         }
     }
 }

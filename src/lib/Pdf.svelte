@@ -26,7 +26,16 @@
   // páginas a ±1 tela da área visível existem no DOM (e têm imagem, texto
   // selecionável, links e realces da busca), mais o painel lateral e a busca.
 
-  let meta = $state<PdfMeta>({ title: "", path: null, pages: [], lang: "pt", position: null });
+  let meta = $state<PdfMeta>({
+    title: "",
+    path: null,
+    pages: [],
+    lang: "pt",
+    position: null,
+    signed: false,
+    attachment: false,
+    edit: { rev: 0, pages: [], canUndo: false, canRedo: false, modified: false },
+  });
   let zoom = $state(1);
   let rot = $state(0);
   let scrollTop = $state(0);

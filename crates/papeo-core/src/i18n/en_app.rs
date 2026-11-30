@@ -5,8 +5,8 @@ pub(super) fn get(pt: &str) -> Option<&'static str> {
     Some(match pt {
             "Anexo" => "Attachment",
             "Pasta1" => "Book1",
-            "Atualização instalada. Salve as planilhas e reinicie o Papeo para concluir." => "Update installed. Save the spreadsheets and restart Papeo to finish.",
-            "Salve ou feche as planilhas abertas antes de atualizar." => "Save or close the open spreadsheets before updating.",
+            "Atualização instalada. Salve os documentos e reinicie o Papeo para concluir." => "Update installed. Save the documents and restart Papeo to finish.",
+            "Salve ou feche os documentos abertos antes de atualizar." => "Save or close the open documents before updating.",
             "Planilha1" => "Sheet1",
             "Planilha do Excel" => "Excel workbook",
             "Planilhas" => "Spreadsheets",

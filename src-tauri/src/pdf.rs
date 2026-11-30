@@ -15,10 +15,19 @@
 //!
 //! Imagens das páginas: protocolo `papeo-pdf`, caminho
 //! `/<rótulo>/<página>/<escala>.png` (ver [`parse_image_path`]).
+//!
+//! Edição (spec 37, tarefa 3): o app guarda a lista de operações de cada
+//! janela (desfazer e refazer andam nela) e manda a lista inteira ao
+//! trabalhador, que a aplica sobre o PDF como foi aberto. Salvar pede os
+//! bytes ao trabalhador e grava por temporário e troca. O estado da edição
+//! tem lock próprio por janela, segurado durante a conversa com o
+//! trabalhador (edições da mesma janela em série) e nunca pego com o
+//! registro na mão.
 
 use crate::pdf_worker::{self, FrameError, Request, Response};
 use crate::state::AppState;
 use papeo_core::i18n::{lang, Lang};
+use papeo_pdf::edit::Op;
 use serde::Serialize;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -41,6 +50,8 @@ pub const PREFIX: &str = "pdf-";
 pub const SCHEME: &str = "papeo-pdf";
 /// Evento para a janela: o trabalhador caiu (`crashed`, `timeout`, `memory`).
 pub const WORKER_FAILED: &str = "pdf-worker-failed";
+/// Pede à interface a pergunta Salvar/Descartar/Cancelar (spec 37 R5).
+pub const ASK_CLOSE: &str = "pdf-ask-close";
 /// Base das URLs de imagem vistas pela webview (o Windows serve esquemas
 /// próprios como `http://<esquema>.localhost`); a interface a monta sozinha.
 #[cfg(feature = "selftest")]
@@ -52,6 +63,8 @@ pub const IMAGE_BASE: &str = if cfg!(windows) {
 
 /// Prazo de `Open` e `Meta`.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+/// Prazo de uma edição ou da montagem do arquivo para salvar (spec 37 R30).
+const EDIT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Prazo de uma página desenhada.
 const RENDER_TIMEOUT: Duration = Duration::from_secs(30);
 /// Teto de memória do trabalhador (1,5 GiB).
@@ -362,6 +375,13 @@ impl Worker {
         let _ = self.fail("closed");
     }
 
+    /// O processo já terminou (caiu sem que um pedido percebesse ainda).
+    fn exited(&self) -> bool {
+        lock(&self.child)
+            .as_mut()
+            .is_none_or(|c| !matches!(c.try_wait(), Ok(None)))
+    }
+
     fn kill(&self) {
         let child = lock(&self.child).take();
         if let Some(mut child) = child {
@@ -460,6 +480,107 @@ struct Entry {
     title: String,
     worker: Arc<Worker>,
     pages: Pages,
+    /// Documento com assinatura digital (spec 37 R8).
+    signed: bool,
+    /// Veio da internet (anexo): toda gravação leva a marca (spec 37 R7).
+    from_internet: bool,
+    /// Alterações não salvas: cópia do estado da edição, lida sem o lock
+    /// dela (o fechar da janela roda na thread principal).
+    modified: bool,
+    /// Edição da janela (lock próprio).
+    edit: Arc<Mutex<EditState>>,
+}
+
+/// Tamanho e data do arquivo quando foi aberto ou salvo (spec 37 R6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl Stamp {
+    fn of(path: &Path) -> Option<Stamp> {
+        let m = std::fs::metadata(path).ok()?;
+        Some(Stamp {
+            len: m.len(),
+            modified: m.modified().ok(),
+        })
+    }
+}
+
+/// Lista de operações da janela e o que foi salvo (spec 37 R4, R5).
+#[derive(Default)]
+pub(crate) struct EditState {
+    /// Operações; as de `cursor` em diante foram desfeitas (refazer).
+    ops: Vec<Op>,
+    cursor: usize,
+    /// `cursor` da última gravação; `None` quando aquele ponto deixou de
+    /// existir (desfez abaixo dele e fez outra coisa).
+    saved: Option<usize>,
+    /// Muda a cada edição: a interface pede as imagens de novo.
+    rev: u64,
+    /// O PDF como foi aberto, guardado na primeira edição para refazer o
+    /// trabalhador se ele cair (R28).
+    base: Option<Arc<Vec<u8>>>,
+    /// Arquivo no disco quando foi aberto ou salvo (R6).
+    stamp: Option<Stamp>,
+    /// Título mostrado (com a marca de modificado).
+    shown_title: String,
+}
+
+impl EditState {
+    fn new(stamp: Option<Stamp>, title: &str) -> EditState {
+        EditState {
+            saved: Some(0),
+            stamp,
+            shown_title: title.to_string(),
+            ..EditState::default()
+        }
+    }
+
+    pub(crate) fn modified(&self) -> bool {
+        self.saved != Some(self.cursor)
+    }
+
+    /// Acrescenta uma operação depois do cursor (o que estava desfeito sai).
+    fn push(&mut self, op: Op) {
+        if self.saved.is_some_and(|s| s > self.cursor) {
+            self.saved = None;
+        }
+        self.ops.truncate(self.cursor);
+        self.ops.push(op);
+        self.cursor += 1;
+        self.rev += 1;
+    }
+
+    /// Volta uma operação; `false` se não havia o que desfazer.
+    fn undo(&mut self) -> bool {
+        if self.cursor == 0 {
+            return false;
+        }
+        self.cursor -= 1;
+        self.rev += 1;
+        true
+    }
+
+    /// Reaplica a operação desfeita; `false` se não havia.
+    fn redo(&mut self) -> bool {
+        if self.cursor >= self.ops.len() {
+            return false;
+        }
+        self.cursor += 1;
+        self.rev += 1;
+        true
+    }
+
+    /// O ponto atual passou a ser o do arquivo gravado.
+    fn mark_saved(&mut self) {
+        self.saved = Some(self.cursor);
+    }
+
+    fn applied(&self) -> &[Op] {
+        &self.ops[..self.cursor]
+    }
 }
 
 static DOCS: Mutex<Option<HashMap<String, Entry>>> = Mutex::new(None);
@@ -489,6 +610,11 @@ fn lookup(label: &str) -> Option<(Arc<Worker>, Pages)> {
         .as_ref()
         .and_then(|m| m.get(label))
         .map(|e| (e.worker.clone(), e.pages.clone()))
+}
+
+/// Rótulos das janelas do leitor (saída do app, spec 37 R5).
+pub(crate) fn labels_snapshot() -> Vec<String> {
+    labels()
 }
 
 /// Janelas do leitor abertas (tema, proteção de tela, bloqueio).
@@ -626,11 +752,14 @@ fn open_new(app: &AppHandle, path: &Path, canon: PathBuf) -> CmdResult<()> {
     if len > max {
         return Err("pdfTooLarge".into());
     }
+    // Antes de ler: uma mudança no disco durante a leitura também conta
+    // como mudança (R6).
+    let stamp = Stamp::of(path);
     let bytes = std::fs::read(path).map_err(|e| format!("io:{e}"))?;
     if bytes.len() as u64 > max {
         return Err("pdfTooLarge".into());
     }
-    start(app, bytes, Some(canon.clone()), None, title_of(path))?;
+    start(app, bytes, Some(canon.clone()), stamp, None, title_of(path))?;
     // Recentes da tela Documentos (R11).
     crate::docs::touch(app, &canon);
     Ok(())
@@ -648,7 +777,7 @@ pub(crate) fn open_attachment(app: &AppHandle, bytes: Vec<u8>, file_name: &str) 
     }
     let title = title_of(Path::new(file_name));
     let copy = Arc::new(bytes);
-    start(app, copy.to_vec(), None, Some(copy), title)
+    start(app, copy.to_vec(), None, None, Some(copy), title)
 }
 
 /// Confere o cabeçalho, inicia o trabalhador, abre o PDF nele e cria a
@@ -657,6 +786,7 @@ fn start(
     app: &AppHandle,
     bytes: Vec<u8>,
     path: Option<PathBuf>,
+    stamp: Option<Stamp>,
     attachment: Option<Arc<Vec<u8>>>,
     title: String,
 ) -> CmdResult<()> {
@@ -666,8 +796,9 @@ fn start(
     }
     let label = format!("{PREFIX}{}", SEQ.fetch_add(1, Ordering::SeqCst) + 1);
     let worker = Worker::spawn(app, &label)?;
-    let pages = match worker.call(Request::Open, bytes, REQUEST_TIMEOUT) {
-        Ok((Response::Meta { pages }, _)) => Arc::new(pages),
+    let from_internet = attachment.is_some();
+    let (pages, signed) = match worker.call(Request::Open, bytes, REQUEST_TIMEOUT) {
+        Ok((Response::Meta { pages, signed }, _)) => (Arc::new(pages), signed),
         Ok((Response::Error { code }, _)) => return Err(open_error(&code)),
         Ok(_) => return Err(open_error("protocol")),
         Err(code) => return Err(open_error(code)),
@@ -685,7 +816,11 @@ fn start(
             attachment,
             title: title.clone(),
             worker: worker.clone(),
+            from_internet,
             pages,
+            signed,
+            modified: false,
+            edit: Arc::new(Mutex::new(EditState::new(stamp, &title))),
         },
     );
     if let Err(e) = build_window(app, &label, &title) {
@@ -729,12 +864,21 @@ fn build_window(app: &AppHandle, label: &str, title: &str) -> tauri::Result<()> 
 
 fn on_event(app: &AppHandle, label: &str, event: &WindowEvent) {
     match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            // Fechar pela própria janela interrompe uma saída em andamento.
+            crate::sheets::stop_quit();
+            if is_modified(label) {
+                api.prevent_close();
+                let _ = app.emit_to(label, ASK_CLOSE, ());
+            }
+        }
         WindowEvent::Destroyed => {
             // Fora do lock: encerrar o processo espera por ele.
             let entry = docs().as_mut().and_then(|m| m.remove(label));
             if let Some(entry) = entry {
                 entry.worker.shutdown();
             }
+            crate::sheets::continue_quit_if_quitting(app);
         }
         // Ler um PDF é usar o Papeo: o bloqueio automático não conta.
         WindowEvent::Focused(focused) => {
@@ -871,7 +1015,7 @@ pub(crate) fn worker_pid(label: &str) -> Option<u32> {
 
 // --------------------------------------------------------------- comandos
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct PageOut {
     w: f32,
     h: f32,
@@ -886,6 +1030,12 @@ pub struct MetaOut {
     lang: &'static str,
     /// Onde a pessoa parou da última vez (R9).
     position: Option<crate::pdf_positions::Position>,
+    /// Documento com assinatura digital (spec 37 R8).
+    signed: bool,
+    /// Sem arquivo no disco (anexo): salvar pede "Salvar como" (spec 37 R7).
+    attachment: bool,
+    /// Estado da edição (spec 37).
+    edit: EditOut,
 }
 
 /// Janela principal e tela Documentos: abrir um PDF (R11). Sem caminho,
@@ -926,6 +1076,18 @@ pub async fn pdf_open(app: AppHandle, path: Option<String>) -> CmdResult<()> {
 #[tauri::command]
 pub async fn pdf_meta(webview: Webview) -> CmdResult<MetaOut> {
     let label = webview.label();
+    let edit = edit_of(label)?;
+    // O lock da edição pode estar com uma gravação: espera fora do runtime.
+    let edit = {
+        let label = label.to_string();
+        // Páginas lidas depois do lock: as da mesma versão que `rev`.
+        tauri::async_runtime::spawn_blocking(move || {
+            let state = lock(&edit);
+            edit_out(&state, &current_pages(&label))
+        })
+        .await
+        .map_err(|e| format!("io:{e}"))?
+    };
     let mut out = docs()
         .as_ref()
         .and_then(|m| m.get(label))
@@ -938,6 +1100,9 @@ pub async fn pdf_meta(webview: Webview) -> CmdResult<MetaOut> {
                 Lang::En => "en",
             },
             position: None,
+            signed: e.signed,
+            attachment: e.path.is_none(),
+            edit: edit.clone(),
         })
         .ok_or_else(|| "io:closed".to_string())?;
     // Fora do registro: lê o arquivo de posições (lock próprio).
@@ -986,7 +1151,23 @@ pub(crate) fn write_file(bytes: &[u8], dst: &Path) -> std::io::Result<()> {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "copia.pdf".into());
     let tmp = dst.with_file_name(format!(".{name}.papeo-tmp"));
-    let done = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, dst));
+    let write = || -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        // No disco antes da troca: uma queda de energia não deixa o
+        // arquivo trocado vazio.
+        file.sync_all()?;
+        drop(file);
+        // O arquivo substituído mantém as permissões (um PDF só do dono
+        // não passa a ser legível por outros).
+        #[cfg(unix)]
+        if let Ok(old) = std::fs::metadata(dst) {
+            std::fs::set_permissions(&tmp, old.permissions())?;
+        }
+        std::fs::rename(&tmp, dst)
+    };
+    let done = write();
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -1226,19 +1407,545 @@ pub async fn pdf_open_link(webview: Webview, page: usize, index: usize) -> CmdRe
     Ok(())
 }
 
-/// Fecha a janela (e, com ela, o trabalhador).
+/// Fecha a janela (e, com ela, o trabalhador). Com alterações não salvas e
+/// sem `discard`, pergunta de novo em vez de fechar (spec 37 R5).
 #[tauri::command]
-pub async fn pdf_close(webview: Webview) -> CmdResult<()> {
+pub async fn pdf_close(webview: Webview, discard: Option<bool>) -> CmdResult<()> {
     let app = webview.app_handle().clone();
+    if !discard.unwrap_or(false) && is_modified(webview.label()) {
+        let _ = app.emit_to(webview.label(), ASK_CLOSE, ());
+        return Ok(());
+    }
     if let Some(w) = app.get_webview_window(webview.label()) {
         w.destroy().map_err(|e| format!("io:{e}"))?;
     }
     Ok(())
 }
 
+// ---------------------------------------------------------------- edição
+
+/// Estado da edição para a interface.
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct EditOut {
+    rev: u64,
+    pages: Vec<PageOut>,
+    can_undo: bool,
+    can_redo: bool,
+    modified: bool,
+}
+
+fn edit_out(state: &EditState, pages: &Pages) -> EditOut {
+    EditOut {
+        rev: state.rev,
+        pages: pages.iter().map(|&(w, h)| PageOut { w, h }).collect(),
+        can_undo: state.cursor > 0,
+        can_redo: state.cursor < state.ops.len(),
+        modified: state.modified(),
+    }
+}
+
+fn edit_of(label: &str) -> CmdResult<Arc<Mutex<EditState>>> {
+    docs()
+        .as_ref()
+        .and_then(|m| m.get(label))
+        .map(|e| e.edit.clone())
+        .ok_or_else(|| "io:closed".to_string())
+}
+
+fn current_pages(label: &str) -> Pages {
+    lookup(label).map(|(_, p)| p).unwrap_or_default()
+}
+
+/// A janela tem alterações não salvas (pelo registro: não espera uma
+/// gravação em andamento).
+fn is_modified(label: &str) -> bool {
+    docs()
+        .as_ref()
+        .and_then(|m| m.get(label))
+        .is_some_and(|e| e.modified)
+}
+
+/// Janelas do leitor com alterações não salvas (sair e atualizar, R5).
+pub(crate) fn modified_labels() -> Vec<String> {
+    let mut out: Vec<String> = docs()
+        .as_ref()
+        .map(|m| {
+            m.iter()
+                .filter(|(_, e)| e.modified)
+                .map(|(l, _)| l.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out
+}
+
+/// "Modificado" no registro e título da janela com a marca (R5).
+fn publish_title(app: &AppHandle, label: &str, state: &mut EditState) {
+    let modified = state.modified();
+    let Some(title) = docs().as_mut().and_then(|m| m.get_mut(label)).map(|e| {
+        e.modified = modified;
+        e.title.clone()
+    }) else {
+        return;
+    };
+    let shown = if state.modified() {
+        format!("{title} •")
+    } else {
+        title
+    };
+    if shown != state.shown_title {
+        if let Some(w) = app.get_webview_window(label) {
+            let _ = w.set_title(&shown);
+        }
+        state.shown_title = shown;
+    }
+}
+
+/// Trabalhador que responde: se o da janela caiu e há edição, sobe outro
+/// com o PDF como foi aberto e as operações aplicadas (R28). Bloqueante.
+fn live_worker(app: &AppHandle, label: &str, state: &EditState) -> CmdResult<Arc<Worker>> {
+    let (worker, _) = lookup(label).ok_or_else(|| "io:closed".to_string())?;
+    // Caiu fora de um pedido: marca a falha (a janela é avisada) para
+    // refazer abaixo em vez de mandar a edição a um processo morto.
+    if lock(&worker.failed).is_none() && worker.exited() {
+        worker.fail("crashed");
+    }
+    let failed = *lock(&worker.failed);
+    match failed {
+        None => return Ok(worker),
+        Some("closed") => return Err("io:closed".into()),
+        Some(code) if state.base.is_none() => return Err(code.into()),
+        Some(_) => {}
+    }
+    let base = state.base.clone().unwrap_or_default();
+    let fresh = Worker::spawn(app, label)?;
+    let opened = fresh.call(Request::Open, base.to_vec(), REQUEST_TIMEOUT);
+    if !matches!(opened, Ok((Response::Meta { .. }, _))) {
+        fresh.shutdown();
+        return Err("crashed".into());
+    }
+    let pages = apply_ops(&fresh, state.applied())?;
+    let replaced = match docs().as_mut().and_then(|m| m.get_mut(label)) {
+        Some(e) => {
+            e.pages = pages;
+            Some(std::mem::replace(&mut e.worker, fresh.clone()))
+        }
+        None => None,
+    };
+    match replaced {
+        Some(old) => {
+            old.shutdown();
+            Ok(fresh)
+        }
+        None => {
+            fresh.shutdown();
+            Err("io:closed".into())
+        }
+    }
+}
+
+/// Faz o pedido; se o trabalhador cair no meio, refaz o trabalhador com o
+/// original e as operações aplicadas e tenta uma vez mais (R28).
+fn with_retry<T>(
+    app: &AppHandle,
+    label: &str,
+    state: &EditState,
+    worker: Arc<Worker>,
+    call: impl Fn(&Worker) -> CmdResult<T>,
+) -> CmdResult<T> {
+    match call(&worker) {
+        Err(code) if code == "crashed" && state.base.is_some() => {
+            let fresh: Arc<Worker> = live_worker(app, label, state)?;
+            call(&fresh)
+        }
+        other => other,
+    }
+}
+
+/// Manda a lista ao trabalhador; devolve as páginas do documento editado.
+fn apply_ops(worker: &Worker, ops: &[Op]) -> CmdResult<Pages> {
+    let payload = serde_json::to_vec(ops).map_err(|_| "badEdit".to_string())?;
+    match worker.call(Request::Edit, payload, EDIT_TIMEOUT) {
+        Ok((Response::Meta { pages, .. }, _)) => Ok(Arc::new(pages)),
+        Ok((Response::Error { code }, _)) => Err(code),
+        Ok(_) => Err("protocol".into()),
+        Err(code) => Err(code.into()),
+    }
+}
+
+/// Bytes do documento mostrado (o original antes de editar, o editado
+/// depois).
+fn worker_bytes(worker: &Worker) -> CmdResult<Vec<u8>> {
+    match worker.call(Request::Bytes, Vec::new(), EDIT_TIMEOUT) {
+        Ok((Response::Bytes, bytes)) => Ok(bytes),
+        Ok((Response::Error { code }, _)) => Err(code),
+        Ok(_) => Err("protocol".into()),
+        Err(code) => Err(code.into()),
+    }
+}
+
+/// O que um comando de edição faz com a lista.
+enum Change {
+    Push(Op),
+    Undo,
+    Redo,
+}
+
+/// Aplica a mudança na lista e no trabalhador. Bloqueante: chamar fora da
+/// thread principal. Erro do trabalhador deixa a lista como estava.
+fn change(app: &AppHandle, label: &str, change: Change) -> CmdResult<EditOut> {
+    if locked(app) {
+        return Err("locked".into());
+    }
+    let edit = edit_of(label)?;
+    let mut state = lock(&edit);
+    let worker = live_worker(app, label, &state)?;
+    if state.base.is_none() {
+        // Primeira edição: o original é o do anexo (já na memória) ou o que
+        // o trabalhador ainda mostra.
+        let attachment = docs()
+            .as_ref()
+            .and_then(|m| m.get(label))
+            .and_then(|e| e.attachment.clone());
+        state.base = Some(match attachment {
+            Some(bytes) => bytes,
+            None => Arc::new(worker_bytes(&worker)?),
+        });
+    }
+    let mut next: Vec<Op> = state.applied().to_vec();
+    match &change {
+        Change::Push(op) => {
+            if next.len() >= papeo_pdf::edit::MAX_OPS {
+                return Err("badEdit".into());
+            }
+            next.push(op.clone());
+        }
+        Change::Undo => {
+            if next.pop().is_none() {
+                return Ok(edit_out(&state, &current_pages(label)));
+            }
+        }
+        Change::Redo => match state.ops.get(state.cursor) {
+            Some(op) => next.push(op.clone()),
+            None => return Ok(edit_out(&state, &current_pages(label))),
+        },
+    }
+    let pages = with_retry(app, label, &state, worker, |w| apply_ops(w, &next))?;
+    match change {
+        Change::Push(op) => state.push(op),
+        Change::Undo => {
+            state.undo();
+        }
+        Change::Redo => {
+            state.redo();
+        }
+    }
+    if let Some(e) = docs().as_mut().and_then(|m| m.get_mut(label)) {
+        e.pages = pages.clone();
+    }
+    publish_title(app, label, &mut state);
+    Ok(edit_out(&state, &pages))
+}
+
+async fn run_change(webview: &Webview, c: Change) -> CmdResult<EditOut> {
+    let app = webview.app_handle().clone();
+    let label = webview.label().to_string();
+    tauri::async_runtime::spawn_blocking(move || change(&app, &label, c))
+        .await
+        .map_err(|e| format!("io:{e}"))?
+}
+
+/// Uma alteração nova (spec 37 R9–R11, R20, R23); o que estava desfeito sai.
+#[tauri::command]
+pub async fn pdf_edit(webview: Webview, op: Op) -> CmdResult<EditOut> {
+    run_change(&webview, Change::Push(op)).await
+}
+
+/// Desfaz a última alteração (R4).
+#[tauri::command]
+pub async fn pdf_undo(webview: Webview) -> CmdResult<EditOut> {
+    run_change(&webview, Change::Undo).await
+}
+
+/// Refaz a alteração desfeita (R4).
+#[tauri::command]
+pub async fn pdf_redo(webview: Webview) -> CmdResult<EditOut> {
+    run_change(&webview, Change::Redo).await
+}
+
+/// Destino do "Salvar como" no autoteste (no lugar do diálogo).
+#[cfg(feature = "selftest")]
+pub(crate) static SAVE_AS_TARGET: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Resultado de uma gravação: onde ficou e o estado da edição.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedOut {
+    path: String,
+    title: String,
+    edit: EditOut,
+}
+
+/// Grava o documento editado em `dst` (temporário e troca) e passa a
+/// editar esse arquivo; sem `dst`, no arquivo da própria janela (resolvido
+/// já com o lock da edição, depois de um "Salvar como" na fila).
+/// Bloqueante.
+fn save_to(
+    app: &AppHandle,
+    label: &str,
+    dst: Option<&Path>,
+    check_disk: bool,
+) -> CmdResult<SavedOut> {
+    let edit = edit_of(label)?;
+    let mut state = lock(&edit);
+    let own;
+    let dst = match dst {
+        Some(dst) => dst,
+        None => {
+            own = docs()
+                .as_ref()
+                .and_then(|m| m.get(label))
+                .ok_or_else(|| "io:closed".to_string())?
+                .path
+                .clone()
+                .ok_or_else(|| "needsSaveAs".to_string())?;
+            own.as_path()
+        }
+    };
+    if check_disk {
+        if let Some(stamp) = state.stamp {
+            if Stamp::of(dst) != Some(stamp) {
+                return Err("changedOnDisk".into());
+            }
+        }
+    }
+    let worker = live_worker(app, label, &state)?;
+    let bytes = with_retry(app, label, &state, worker, worker_bytes)?;
+    // O app pode ter bloqueado durante a montagem.
+    if locked(app) {
+        return Err("locked".into());
+    }
+    // A troca cria um arquivo novo: a marca de arquivo vindo da internet
+    // (do anexo, ou que o arquivo do disco já tinha) é posta de novo.
+    // A janela fechou ("Não salvar") enquanto montava: não grava.
+    let from_internet = docs()
+        .as_ref()
+        .and_then(|m| m.get(label))
+        .map(|e| e.from_internet)
+        .ok_or_else(|| "io:closed".to_string())?;
+    let mark = from_internet || crate::mailbox::is_marked_downloaded(dst);
+    write_file(&bytes, dst).map_err(|e| format!("io:{e}"))?;
+    if mark {
+        crate::mailbox::mark_downloaded(dst);
+    }
+    let canon = canonical(dst);
+    let title = title_of(dst);
+    if let Some(e) = docs().as_mut().and_then(|m| m.get_mut(label)) {
+        e.path = Some(canon.clone());
+        e.attachment = None;
+        e.title = title.clone();
+    }
+    state.stamp = Stamp::of(dst);
+    state.mark_saved();
+    // Título novo (Salvar como) ou sem a marca de modificado.
+    state.shown_title.clear();
+    publish_title(app, label, &mut state);
+    crate::docs::touch(app, &canon);
+    Ok(SavedOut {
+        path: canon.display().to_string(),
+        title,
+        edit: edit_out(&state, &current_pages(label)),
+    })
+}
+
+/// Salvar (Ctrl/⌘+S, R2): grava no próprio arquivo. Se o arquivo mudou no
+/// disco desde que foi aberto ou salvo, recusa com `changedOnDisk`, a menos
+/// que `force` (R6). Sem arquivo (anexo): erro `needsSaveAs` (R7).
+#[tauri::command]
+pub async fn pdf_save(webview: Webview, force: Option<bool>) -> CmdResult<SavedOut> {
+    let app = webview.app_handle().clone();
+    if locked(&app) {
+        return Err("locked".into());
+    }
+    let label = webview.label().to_string();
+    let force = force.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || save_to(&app, &label, None, !force))
+        .await
+        .map_err(|e| format!("io:{e}"))?
+}
+
+/// "Salvar como" (Ctrl/⌘+Shift+S, R2): diálogo do sistema; grava e passa a
+/// editar o arquivo novo. De anexo (R7): pasta de downloads por padrão e
+/// marca de arquivo vindo da internet. `None` se a pessoa cancelar.
+#[tauri::command]
+pub async fn pdf_save_as(webview: Webview) -> CmdResult<Option<SavedOut>> {
+    let app = webview.app_handle().clone();
+    if locked(&app) {
+        return Err("locked".into());
+    }
+    let label = webview.label().to_string();
+    let (path, title) = docs()
+        .as_ref()
+        .and_then(|m| m.get(&label))
+        .map(|e| (e.path.clone(), e.title.clone()))
+        .ok_or_else(|| "io:closed".to_string())?;
+    let dir = path
+        .as_ref()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| crate::downloads::downloads_dir(&app));
+    #[cfg(feature = "selftest")]
+    let picked = {
+        let _ = (&dir, &title);
+        lock(&SAVE_AS_TARGET).take()
+    };
+    #[cfg(not(feature = "selftest"))]
+    let picked = {
+        use tauri_plugin_dialog::DialogExt;
+        let app = app.clone();
+        let label = label.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut dialog = app
+                .dialog()
+                .file()
+                .add_filter("PDF", &["pdf"])
+                .set_file_name(&title)
+                .set_directory(dir);
+            if let Some(w) = app.get_webview_window(&label) {
+                dialog = dialog.set_parent(&w);
+            }
+            dialog.blocking_save_file().and_then(|p| p.into_path().ok())
+        })
+        .await
+        .map_err(|e| format!("io:{e}"))?
+    };
+    let Some(mut dst) = picked else {
+        return Ok(None);
+    };
+    let is_pdf = dst
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+    if !is_pdf {
+        let mut s = dst.into_os_string();
+        s.push(".pdf");
+        dst = PathBuf::from(s);
+        // O diálogo confirmou a troca do nome digitado, não deste.
+        if dst.exists() {
+            return Err("exists".into());
+        }
+    }
+    // Outro leitor já mostra esse arquivo: gravar por cima o deixaria
+    // desatualizado.
+    let canon = canonical(&dst);
+    let open_elsewhere = docs().as_ref().is_some_and(|m| {
+        m.iter()
+            .any(|(l, e)| *l != label && e.path.as_ref() == Some(&canon))
+    });
+    if open_elsewhere {
+        return Err("openElsewhere".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || save_to(&app, &label, Some(&dst), false))
+        .await
+        .map_err(|e| format!("io:{e}"))?
+        .map(Some)
+}
+
+/// A pessoa respondeu "Cancelar" à pergunta (ou o salvar não foi até o
+/// fim): a saída do app em andamento para (R5).
+#[tauri::command]
+pub async fn pdf_cancel_close() -> CmdResult<()> {
+    crate::sheets::stop_quit();
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use papeo_pdf::edit::{Rect, Rgb};
+
+    fn cover(page: usize) -> Op {
+        Op::Cover {
+            page,
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 10.0,
+                h: 10.0,
+            },
+            color: Rgb {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+            },
+        }
+    }
+
+    #[test]
+    fn edit_state_undo_redo_and_modified() {
+        let mut s = EditState::new(None, "a.pdf");
+        assert!(!s.modified());
+        assert!(!s.undo() && !s.redo());
+        s.push(cover(0));
+        s.push(cover(1));
+        assert!(s.modified());
+        assert_eq!(s.applied().len(), 2);
+        assert!(s.undo() && s.undo());
+        // Desfazer tudo volta ao arquivo como foi aberto.
+        assert!(!s.modified());
+        assert!(!s.undo());
+        assert!(s.redo());
+        assert_eq!(s.applied(), &[cover(0)]);
+        assert!(s.modified());
+        // Uma operação nova descarta o que estava desfeito.
+        s.push(cover(5));
+        assert_eq!(s.applied(), &[cover(0), cover(5)]);
+        assert!(!s.redo());
+        assert_eq!(s.rev, 6);
+    }
+
+    #[test]
+    fn edit_state_saved_point_survives_undo_until_a_new_branch() {
+        let mut s = EditState::new(None, "a.pdf");
+        s.push(cover(0));
+        s.push(cover(1));
+        s.mark_saved();
+        assert!(!s.modified());
+        assert!(s.undo());
+        assert!(s.modified());
+        assert!(s.redo());
+        // Refazer volta ao ponto salvo.
+        assert!(!s.modified());
+        assert!(s.undo());
+        // Outra coisa depois de desfazer: o ponto salvo deixa de existir.
+        s.push(cover(2));
+        assert_eq!(s.saved, None);
+        assert!(s.modified());
+        assert!(s.undo());
+        assert!(s.modified());
+        // Salvar abaixo do fim mantém o refazer, e o ponto salvo vale.
+        s.mark_saved();
+        assert!(!s.modified());
+        assert!(s.redo());
+        assert!(s.modified());
+        assert!(s.undo());
+        s.push(cover(3));
+        assert!(s.modified());
+    }
+
+    #[test]
+    fn stamp_changes_with_the_file() {
+        let dir = std::env::temp_dir().join(format!("papeo-stamp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.pdf");
+        std::fs::write(&file, b"um").unwrap();
+        let first = Stamp::of(&file).unwrap();
+        assert_eq!(Stamp::of(&file), Some(first));
+        std::fs::write(&file, b"outro tamanho").unwrap();
+        assert_ne!(Stamp::of(&file), Some(first));
+        assert_eq!(Stamp::of(&dir.join("nao-existe.pdf")), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn image_path_accepts_the_own_window_and_listed_scales() {

@@ -11,12 +11,14 @@
 //!
 //! O cabeçalho é um [`Request`] (app → trabalhador) ou um [`Response`]
 //! (trabalhador → app); o payload é binário e opcional (tamanho 0): os bytes
-//! do PDF em `Open`, o PNG em `Png` e o JSON das respostas grandes em
+//! do PDF em `Open`, a lista de operações (JSON) em `Edit`, o PNG em `Png`,
+//! os bytes do arquivo editado em `Bytes` e o JSON das respostas grandes em
 //! `Json` (texto, busca, sumário, links), que podem passar do cabeçalho. Os limites ([`MAX_HEADER`] e o do
 //! payload, por sentido) são conferidos antes de alocar. `stdout` carrega só
 //! quadros: nada mais é impresso nele. O trabalhador não abre arquivos nem
 //! usa a rede: só recebe os bytes do app.
 
+use papeo_pdf::edit::{self, EditError, Op};
 use papeo_pdf::{Document, Error};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -30,8 +32,10 @@ pub const MAX_HEADER: usize = 1 << 20;
 /// Payload do app para o trabalhador: o PDF (até 500 MB) com folga.
 pub const MAX_REQUEST_PAYLOAD: usize = papeo_pdf::MAX_BYTES + (16 << 20);
 /// Payload do trabalhador para o app: um PNG de até 40 megapixels em RGB
-/// (120 MB, no pior caso sem compressão).
-pub const MAX_RESPONSE_PAYLOAD: usize = 160 << 20;
+/// (120 MB, no pior caso sem compressão) ou o arquivo do documento
+/// mostrado (`Bytes`; o editado que passa de `MAX_BYTES` não reabre e é
+/// recusado antes).
+pub const MAX_RESPONSE_PAYLOAD: usize = MAX_REQUEST_PAYLOAD;
 
 /// Pedido do app; o `op` fica no JSON.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -58,6 +62,14 @@ pub enum Request {
     /// Links da página. Resposta: [`Response::Json`] com
     /// `Vec<`[`LinkOut`]`>`.
     Links { page: usize },
+    /// Edição (spec 37): payload com a lista inteira de operações em JSON,
+    /// aplicada sobre o PDF como foi aberto; o documento mostrado passa a ser
+    /// o editado (lista vazia volta ao original). Resposta:
+    /// [`Response::Meta`].
+    Edit,
+    /// Bytes do documento mostrado (o editado, se houver). Resposta:
+    /// [`Response::Bytes`] com o arquivo no payload.
+    Bytes,
 }
 
 /// Resultados de uma busca em lote acima disto: o lote para na página e
@@ -131,12 +143,19 @@ pub struct LinkOut {
 pub enum Response {
     Meta {
         pages: Vec<(f32, f32)>,
+        /// Documento com assinatura digital (spec 37 R8).
+        #[serde(default)]
+        signed: bool,
     },
     Png,
+    /// O payload é o arquivo do documento mostrado.
+    Bytes,
     /// O payload é um JSON (ver o pedido).
     Json,
     /// Código para o app: `notPdf`, `encrypted`, `tooLarge`, `corrupt`,
-    /// `notOpen`, `pageOutOfRange`, `badScale`.
+    /// `notOpen`, `pageOutOfRange`, `badScale`; na edição, `editEncrypted`,
+    /// `editUnsupported`, `charset`, `annotOutOfRange`, `formField`,
+    /// `badEdit`, `editVerify`.
     Error {
         code: String,
     },
@@ -257,7 +276,13 @@ fn error(code: &str) -> (Response, Vec<u8>) {
 fn meta(doc: &Document) -> (Response, Vec<u8>) {
     let pages: Result<Vec<_>, _> = (0..doc.page_count()).map(|i| doc.page_size(i)).collect();
     match pages {
-        Ok(pages) => (Response::Meta { pages }, Vec::new()),
+        Ok(pages) => (
+            Response::Meta {
+                pages,
+                signed: doc.is_signed(),
+            },
+            Vec::new(),
+        ),
         Err(e) => error(error_code(&e)),
     }
 }
@@ -353,48 +378,94 @@ fn links(doc: &Document, page: usize) -> (Response, Vec<u8>) {
     }
 }
 
-/// Um pedido sobre o estado do trabalhador (o documento aberto, se houver).
-pub fn handle(
-    doc: &mut Option<Document>,
-    request: Request,
-    payload: Vec<u8>,
-) -> (Response, Vec<u8>) {
-    match request {
-        Request::Open => match Document::open(payload) {
+/// Documentos do trabalhador: o PDF como foi aberto e, depois de uma
+/// edição, o arquivo editado (que é o mostrado).
+#[derive(Default)]
+pub struct State {
+    original: Option<Document>,
+    edited: Option<Document>,
+}
+
+impl State {
+    /// O documento mostrado (desenho, texto, busca, links).
+    fn shown(&self) -> Option<&Document> {
+        self.edited.as_ref().or(self.original.as_ref())
+    }
+}
+
+fn edit_code(e: &EditError) -> &'static str {
+    match e {
+        EditError::Encrypted => "editEncrypted",
+        EditError::Unsupported => "editUnsupported",
+        EditError::Charset(_) => "charset",
+        EditError::PageOutOfRange(_) => "pageOutOfRange",
+        EditError::AnnotationOutOfRange { .. } => "annotOutOfRange",
+        EditError::FormField { .. } => "formField",
+        EditError::Invalid(_) => "badEdit",
+        EditError::Verify(_) => "editVerify",
+    }
+}
+
+fn apply_edit(state: &mut State, payload: &[u8]) -> (Response, Vec<u8>) {
+    let Some(original) = state.original.as_ref() else {
+        return error("notOpen");
+    };
+    let Ok(ops) = serde_json::from_slice::<Vec<Op>>(payload) else {
+        return error("badEdit");
+    };
+    if ops.is_empty() {
+        state.edited = None;
+        return meta(original);
+    }
+    let bytes = match edit::build(original, &ops) {
+        Ok(bytes) => bytes,
+        Err(e) => return error(edit_code(&e)),
+    };
+    // `build` já reabriu o arquivo para conferir; abrir de novo aqui é o
+    // documento que passa a ser mostrado.
+    match Document::open(bytes) {
+        Ok(doc) => {
+            let reply = meta(&doc);
+            state.edited = Some(doc);
+            reply
+        }
+        Err(_) => error("editVerify"),
+    }
+}
+
+/// Um pedido sobre o estado do trabalhador.
+pub fn handle(state: &mut State, request: Request, payload: Vec<u8>) -> (Response, Vec<u8>) {
+    if let Request::Open = request {
+        return match Document::open(payload) {
             Ok(opened) => {
                 let reply = meta(&opened);
-                *doc = Some(opened);
+                *state = State {
+                    original: Some(opened),
+                    edited: None,
+                };
                 reply
             }
             Err(e) => error(error_code(&e)),
+        };
+    }
+    if let Request::Edit = request {
+        return apply_edit(state, &payload);
+    }
+    let Some(doc) = state.shown() else {
+        return error("notOpen");
+    };
+    match request {
+        Request::Open | Request::Edit => unreachable!("tratados acima"),
+        Request::Meta => meta(doc),
+        Request::RenderPng { page, scale } => match doc.render_png(page, scale) {
+            Ok(png) => (Response::Png, png),
+            Err(e) => error(error_code(&e)),
         },
-        Request::Meta => match doc {
-            Some(doc) => meta(doc),
-            None => error("notOpen"),
-        },
-        Request::RenderPng { page, scale } => match doc {
-            Some(doc) => match doc.render_png(page, scale) {
-                Ok(png) => (Response::Png, png),
-                Err(e) => error(error_code(&e)),
-            },
-            None => error("notOpen"),
-        },
-        Request::Text { page } => match doc {
-            Some(doc) => text(doc, page),
-            None => error("notOpen"),
-        },
-        Request::Find { query, from, to } => match doc {
-            Some(doc) => find(doc, &query, from, to),
-            None => error("notOpen"),
-        },
-        Request::Outline => match doc {
-            Some(doc) => json(&outline_out(doc.outline())),
-            None => error("notOpen"),
-        },
-        Request::Links { page } => match doc {
-            Some(doc) => links(doc, page),
-            None => error("notOpen"),
-        },
+        Request::Text { page } => text(doc, page),
+        Request::Find { query, from, to } => find(doc, &query, from, to),
+        Request::Outline => json(&outline_out(doc.outline())),
+        Request::Links { page } => links(doc, page),
+        Request::Bytes => (Response::Bytes, doc.bytes().to_vec()),
     }
 }
 
@@ -405,7 +476,7 @@ pub fn run() -> i32 {
     let stdout = io::stdout();
     let mut input = io::BufReader::new(stdin.lock());
     let mut output = io::BufWriter::new(stdout.lock());
-    let mut doc: Option<Document> = None;
+    let mut doc = State::default();
     loop {
         let (request, payload) = match read_frame::<_, Request>(&mut input, MAX_REQUEST_PAYLOAD) {
             Ok(Some(frame)) => frame,
@@ -620,7 +691,7 @@ mod tests {
 
     #[test]
     fn handle_open_meta_render() {
-        let mut doc = None;
+        let mut doc = State::default();
         assert_eq!(
             handle(&mut doc, Request::Meta, vec![]).0,
             Response::Error {
@@ -631,7 +702,8 @@ mod tests {
         assert_eq!(
             resp,
             Response::Meta {
-                pages: vec![(200.0, 300.0)]
+                pages: vec![(200.0, 300.0)],
+                signed: false,
             }
         );
         assert_eq!(handle(&mut doc, Request::Meta, vec![]).0, resp);
@@ -740,7 +812,7 @@ startxref
         out
     }
 
-    fn json_of<T: DeserializeOwned>(doc: &mut Option<Document>, req: Request) -> T {
+    fn json_of<T: DeserializeOwned>(doc: &mut State, req: Request) -> T {
         let (resp, bytes) = handle(doc, req, vec![]);
         assert_eq!(resp, Response::Json);
         serde_json::from_slice(&bytes).unwrap()
@@ -748,7 +820,7 @@ startxref
 
     #[test]
     fn handle_text_find_outline_links() {
-        let mut doc = None;
+        let mut doc = State::default();
         handle(&mut doc, Request::Open, sample_pdf());
         let text: TextOut = json_of(&mut doc, Request::Text { page: 0 });
         let words: Vec<&str> = text.words.iter().map(|w| w.t.as_str()).collect();
@@ -829,7 +901,7 @@ startxref
                 290 - n * 9
             ));
         }
-        let mut doc = None;
+        let mut doc = State::default();
         let pdf = many_pages_pdf(&content, 3);
         assert!(matches!(
             handle(&mut doc, Request::Open, pdf).0,
@@ -860,7 +932,7 @@ startxref
                 295.0 - f64::from(n) * 2.0
             ));
         }
-        let mut doc = None;
+        let mut doc = State::default();
         handle(&mut doc, Request::Open, many_pages_pdf(&content, 1));
         let text: TextOut = json_of(&mut doc, Request::Text { page: 0 });
         assert_eq!(text.words.len(), MAX_TEXT_WORDS);
@@ -873,7 +945,7 @@ startxref
 
     #[test]
     fn handle_open_errors_are_codes() {
-        let mut doc = None;
+        let mut doc = State::default();
         for (bytes, code) in [
             (b"hello".to_vec(), "notPdf"),
             (b"%PDF-1.7\ngarbage".to_vec(), "corrupt"),
@@ -882,7 +954,68 @@ startxref
                 handle(&mut doc, Request::Open, bytes).0,
                 Response::Error { code: code.into() }
             );
-            assert!(doc.is_none());
+            assert!(doc.shown().is_none());
         }
+    }
+
+    fn edit(doc: &mut State, ops: &str) -> Response {
+        handle(doc, Request::Edit, ops.as_bytes().to_vec()).0
+    }
+
+    #[test]
+    fn edit_shows_the_edited_document_and_empty_list_goes_back() {
+        let mut doc = State::default();
+        assert_eq!(
+            edit(&mut doc, "[]"),
+            Response::Error {
+                code: "notOpen".into()
+            }
+        );
+        let original = sample_pdf();
+        handle(&mut doc, Request::Open, original.clone());
+        let ops = r#"[{"op":"addText","page":0,"at":{"x":20,"y":20},"text":"Inserido","size":12,"color":{"r":0,"g":0,"b":0}}]"#;
+        assert!(matches!(edit(&mut doc, ops), Response::Meta { .. }));
+        let text: TextOut = json_of(&mut doc, Request::Text { page: 0 });
+        assert!(text.words.iter().any(|w| w.t == "Inserido"));
+        let (resp, bytes) = handle(&mut doc, Request::Bytes, vec![]);
+        assert_eq!(resp, Response::Bytes);
+        assert!(bytes.len() > original.len() && bytes.starts_with(&original));
+
+        // A lista é sempre a inteira, sobre o original: reaplicar não acumula.
+        assert!(matches!(edit(&mut doc, ops), Response::Meta { .. }));
+        let text: TextOut = json_of(&mut doc, Request::Text { page: 0 });
+        assert_eq!(text.words.iter().filter(|w| w.t == "Inserido").count(), 1);
+
+        assert!(matches!(edit(&mut doc, "[]"), Response::Meta { .. }));
+        assert_eq!(handle(&mut doc, Request::Bytes, vec![]).1, original);
+    }
+
+    #[test]
+    fn edit_errors_are_codes_and_keep_the_shown_document() {
+        let mut doc = State::default();
+        handle(&mut doc, Request::Open, sample_pdf());
+        for (ops, code) in [
+            ("nada", "badEdit"),
+            (r#"[{"op":"formatDisk"}]"#, "badEdit"),
+            (
+                r#"[{"op":"addText","page":0,"at":{"x":1,"y":1},"text":"日本","size":12,"color":{"r":0,"g":0,"b":0}}]"#,
+                "charset",
+            ),
+            (
+                r#"[{"op":"deleteAnnotation","page":0,"index":99}]"#,
+                "annotOutOfRange",
+            ),
+            (
+                r#"[{"op":"cover","page":9,"rect":{"x":1,"y":1,"w":2,"h":2},"color":{"r":1,"g":1,"b":1}}]"#,
+                "pageOutOfRange",
+            ),
+        ] {
+            assert_eq!(
+                edit(&mut doc, ops),
+                Response::Error { code: code.into() },
+                "{ops}"
+            );
+        }
+        assert_eq!(handle(&mut doc, Request::Bytes, vec![]).1, sample_pdf());
     }
 }

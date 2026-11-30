@@ -5,7 +5,7 @@
 // retângulo casar com o desenho). Texto, busca, sumário e links são falsos
 // mas seguem o contrato de `pdf_text`/`pdf_find`/`pdf_outline`/`pdf_links`.
 
-import type { PdfFind, PdfLink, PdfMeta, PdfOutlineItem, PdfRect, PdfText } from "../api";
+import type { PdfEdit, PdfFind, PdfLink, PdfMeta, PdfOp, PdfOutlineItem, PdfRect, PdfSaved, PdfText } from "../api";
 
 interface MWord {
   t: string;
@@ -171,6 +171,17 @@ function outline(): PdfOutlineItem[] {
 export function createPdfMock() {
   const pages = Array.from({ length: PAGE_COUNT }, (_, i) => (i % 17 === 5 ? { w: 842, h: 595 } : { w: 595, h: 842 }));
   const cache = new Map<number, MPage>();
+  const ops: PdfOp[] = [];
+  let cursor = 0;
+  let saved: number | null = 0;
+  let rev = 0;
+  const editState = (): PdfEdit => ({
+    rev,
+    pages,
+    canUndo: cursor > 0,
+    canRedo: cursor < ops.length,
+    modified: saved !== cursor,
+  });
   const page = (i: unknown): MPage => {
     if (typeof i !== "number" || !Number.isInteger(i) || i < 0 || i >= PAGE_COUNT) throw "pageOutOfRange";
     let p = cache.get(i);
@@ -206,10 +217,39 @@ export function createPdfMock() {
   return (cmd: string, args: Record<string, unknown> = {}): unknown => {
     switch (cmd) {
       case "pdf_meta": {
-        const m: PdfMeta = { title: "Documento de teste.pdf", path: null, pages, lang: "pt", position: null };
+        const m: PdfMeta = {
+          title: "Documento de teste.pdf",
+          path: null,
+          pages,
+          lang: "pt",
+          position: null,
+          signed: false,
+          attachment: false,
+          edit: editState(),
+        };
         return m;
       }
       case "pdf_close":
+        return undefined;
+      // Edição (spec 37): guarda só a lista; as imagens não mudam no mock.
+      case "pdf_edit":
+        ops.splice(cursor);
+        ops.push(args.op as PdfOp);
+        cursor = ops.length;
+        if (saved !== null && saved > cursor) saved = null;
+        rev++;
+        return editState();
+      case "pdf_undo":
+        if (cursor > 0) { cursor--; rev++; }
+        return editState();
+      case "pdf_redo":
+        if (cursor < ops.length) { cursor++; rev++; }
+        return editState();
+      case "pdf_save":
+      case "pdf_save_as":
+        saved = cursor;
+        return { path: "/Users/voce/Documentos/Documento de teste.pdf", title: "Documento de teste.pdf", edit: editState() } satisfies PdfSaved;
+      case "pdf_cancel_close":
         return undefined;
       // Tela Documentos no navegador: não há janela do leitor para abrir.
       case "pdf_open":

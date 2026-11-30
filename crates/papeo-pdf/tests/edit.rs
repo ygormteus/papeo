@@ -1040,3 +1040,50 @@ fn edits_pages_whose_annotation_list_has_entries_that_do_not_resolve() {
     let again = edit::build(&edited, &[note, Op::DeleteAnnotation { page: 0, index: 0 }]).unwrap();
     open(again);
 }
+
+#[test]
+fn operations_round_trip_as_json() {
+    let json = r#"[
+        {"op":"addAnnotation","page":0,"annotation":{"kind":{"type":"markup","kind":"squiggly","rects":[{"x":1,"y":2,"w":3,"h":4}]},"color":{"r":1,"g":0,"b":0}}},
+        {"op":"addAnnotation","page":0,"annotation":{"kind":{"type":"textBox","rect":{"x":1,"y":2,"w":30,"h":40},"text":"oi","size":10,"border":null},"color":{"r":0,"g":0,"b":1},"author":"Ana"}},
+        {"op":"deleteAnnotation","page":1,"index":2},
+        {"op":"addText","page":0,"at":{"x":5,"y":6},"text":"t","size":12,"color":{"r":0,"g":0,"b":0}},
+        {"op":"cover","page":0,"rect":{"x":1,"y":1,"w":2,"h":2},"color":{"r":1,"g":1,"b":1}}
+    ]"#;
+    let ops: Vec<Op> = serde_json::from_str(json).unwrap();
+    assert_eq!(ops.len(), 5);
+    assert!(matches!(
+        &ops[0],
+        Op::AddAnnotation {
+            annotation: Annotation {
+                kind: AnnotKind::Markup {
+                    kind: MarkupKind::Squiggly,
+                    ..
+                },
+                author: None,
+                ..
+            },
+            ..
+        }
+    ));
+    let back: Vec<Op> = serde_json::from_str(&serde_json::to_string(&ops).unwrap()).unwrap();
+    assert_eq!(back, ops);
+    assert!(serde_json::from_str::<Op>(r#"{"op":"formatDisk"}"#).is_err());
+}
+
+#[test]
+fn signed_documents_are_flagged() {
+    assert!(!open(sample()).is_signed());
+    let pdf = build(
+        &[
+            obj(
+                1,
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] /SigFlags 3 >> >>",
+            ),
+            obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>"),
+        ],
+        "",
+    );
+    assert!(open(pdf).is_signed());
+}

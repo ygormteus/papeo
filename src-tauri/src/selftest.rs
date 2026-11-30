@@ -753,6 +753,195 @@ try {{
     println!("SELFTEST ok   pdf: texto, busca, sumário e links pela janela; link externo abre");
     println!("SELFTEST ok   pdf: posição gravada volta no pdf_meta; cópia salva igual ao original");
 
+    // Edição (spec 37, tarefa 3) pela webview real: lista de operações,
+    // desfazer/refazer, salvar no arquivo, mudança no disco, queda do
+    // trabalhador, "Salvar como" e a pergunta ao fechar.
+    let script = |webview: &str, tag: &str, body: &str| -> Result<String, String> {
+        let js = format!(
+            r#"(async () => {{ const i = {INVOKE}; const r = {{}}; const err = async (f) => {{ try {{ await f(); return "sem erro"; }} catch (e) {{ return String(e); }} }};
+const c = (page, x) => ({{ op: "cover", page, rect: {{ x, y: 10, w: 50, h: 20 }}, color: {{ r: 1, g: 0, b: 0 }} }});
+try {{ {body} }} catch (e) {{ r.err = String(e); }}
+{INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "pdf-edit {tag} " + JSON.stringify(r) }}); }})()"#
+        );
+        let marker = format!("pdf-edit {tag} ");
+        let found = || {
+            lock(&JS_REPLIES)
+                .iter()
+                .find(|r| r.contains(&marker))
+                .cloned()
+        };
+        eval(app, webview, &js)?;
+        wait_for("edição do PDF", Duration::from_secs(60), || {
+            found().is_some()
+        })?;
+        Ok(found().unwrap_or_default())
+    };
+    let expect_all = |reply: &str, what: &str, list: &[&str]| -> Result<(), String> {
+        match list.iter().find(|e| !reply.contains(**e)) {
+            Some(e) => Err(format!("pdf: {what}: faltou {e} em {reply}")),
+            None => Ok(()),
+        }
+    };
+    let original = std::fs::read(&file).map_err(|e| e.to_string())?;
+    let reply = script(
+        &label,
+        "a",
+        r#"let e = await i("pdf_edit", { op: c(0, 10) }); r.e1 = e.modified + ":" + e.canUndo + ":" + e.canRedo + ":" + e.rev;
+  e = await i("pdf_undo"); r.undo = e.modified + ":" + e.canRedo;
+  e = await i("pdf_redo"); r.redo = String(e.modified);
+  r.bad = await err(() => i("pdf_edit", { op: c(9, 10) }));
+  r.bad2 = await err(() => i("pdf_edit", { op: { op: "cover", page: 0 } }));
+  e = (await i("pdf_meta")).edit; r.kept = e.rev + ":" + e.canUndo + ":" + e.modified;
+  const s = await i("pdf_save", {}); r.save = s.edit.modified + ":" + s.title;"#,
+    )?;
+    expect_all(
+        &reply,
+        "editar",
+        &[
+            r#"\"e1\":\"true:true:false:1\""#,
+            r#"\"undo\":\"false:true\""#,
+            r#"\"redo\":\"true\""#,
+            r#"\"bad\":\"pageOutOfRange\""#,
+            r#"\"kept\":\"3:true:true\""#,
+            r#"\"save\":\"false:exemplo.pdf\""#,
+        ],
+    )?;
+    if !reply.contains(r#"\"bad2\":\""#) || reply.contains(r#"\"bad2\":\"sem erro\""#) {
+        return Err(format!("pdf: operação malformada aceita: {reply}"));
+    }
+    let saved = std::fs::read(&file).map_err(|e| e.to_string())?;
+    // Atualização incremental: o arquivo original fica intacto no começo.
+    if saved.len() <= original.len() || !saved.starts_with(&original) {
+        return Err("pdf: o arquivo salvo não é o original mais a edição".into());
+    }
+    println!("SELFTEST ok   pdf: editar, desfazer, refazer; erro não muda a lista; salvar grava incremental");
+
+    // Outro programa mudou o arquivo: salvar recusa; com `force`, grava (e
+    // a marca de arquivo vindo da internet continua, R7).
+    let mut changed = saved.clone();
+    changed.extend_from_slice(b"\n% outro programa\n");
+    std::fs::write(&file, &changed).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    {
+        let mut zone = file.as_os_str().to_owned();
+        zone.push(":Zone.Identifier");
+        std::fs::write(
+            std::path::PathBuf::from(zone),
+            "[ZoneTransfer]\r\nZoneId=3\r\n",
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    let reply = script(
+        &label,
+        "b",
+        r#"r.disk = await err(() => i("pdf_save", {}));
+  const s = await i("pdf_save", { force: true }); r.force = String(s.edit.modified);"#,
+    )?;
+    expect_all(
+        &reply,
+        "mudança no disco",
+        &[r#"\"disk\":\"changedOnDisk\""#, r#"\"force\":\"false\""#],
+    )?;
+    if std::fs::read(&file).ok() != Some(saved.clone()) {
+        return Err("pdf: salvar com force não gravou o documento editado".into());
+    }
+    #[cfg(windows)]
+    if !crate::mailbox::is_marked_downloaded(&file) {
+        return Err("pdf: salvar tirou a marca de arquivo vindo da internet".into());
+    }
+    println!("SELFTEST ok   pdf: mudança no disco pede confirmação; a marca da internet fica");
+
+    // Queda do trabalhador depois de editar: a próxima edição refaz o
+    // trabalhador com o original e as operações (R28).
+    let old = crate::pdf::worker_pid(&label).ok_or("pdf: janela sem trabalhador")?;
+    if !alive(old, true) {
+        return Err("pdf: não consegui derrubar o trabalhador".into());
+    }
+    wait_for("trabalhador cair", Duration::from_secs(10), || {
+        !alive(old, false)
+    })?;
+    let reply = script(
+        &label,
+        "c",
+        r#"const e = await i("pdf_edit", { op: c(0, 80) }); r.respawn = e.modified + ":" + e.canUndo;"#,
+    )?;
+    expect_all(
+        &reply,
+        "refazer o trabalhador",
+        &[r#"\"respawn\":\"true:true\""#],
+    )?;
+    let new = crate::pdf::worker_pid(&label).ok_or("pdf: sem trabalhador novo")?;
+    let png = crate::pdf::serve(&label, &format!("/{label}/0/1.png"));
+    if new == old || png.status() != 200 {
+        return Err(format!(
+            "pdf: depois da queda: pid {old} → {new}, página {}",
+            png.status()
+        ));
+    }
+    println!("SELFTEST ok   pdf: queda do trabalhador na edição é refeita com as operações");
+
+    // "Salvar como" (sem extensão: o app acrescenta `.pdf`); a janela passa
+    // a editar o arquivo novo.
+    let target = dir.join("editado.pdf");
+    let _ = std::fs::remove_file(&target);
+    *lock(&crate::pdf::SAVE_AS_TARGET) = Some(dir.join("editado"));
+    let reply = script(
+        &label,
+        "d",
+        r#"const s = await i("pdf_save_as"); r.as = s.title + ":" + s.edit.modified;
+  r.meta = (await i("pdf_meta")).title;"#,
+    )?;
+    expect_all(
+        &reply,
+        "salvar como",
+        &[
+            r#"\"as\":\"editado.pdf:false\""#,
+            r#"\"meta\":\"editado.pdf\""#,
+        ],
+    )?;
+    let as_bytes = std::fs::read(&target).map_err(|e| e.to_string())?;
+    if !as_bytes.starts_with(&original) || as_bytes.len() <= saved.len() {
+        return Err("pdf: o arquivo do Salvar como não tem as duas edições".into());
+    }
+    if std::fs::read(&file).ok() != Some(saved.clone()) {
+        return Err("pdf: Salvar como mexeu no arquivo anterior".into());
+    }
+    println!("SELFTEST ok   pdf: Salvar como grava o arquivo novo e passa a editá-lo");
+
+    // Fechar com alteração não salva pergunta em vez de fechar (R5); a
+    // janela principal não alcança os comandos de edição.
+    let asked: std::sync::Arc<Mutex<u32>> = Default::default();
+    let ask_listener = {
+        let asked = asked.clone();
+        app.listen_any(crate::pdf::ASK_CLOSE, move |_| *lock(&asked) += 1)
+    };
+    let reply = script(
+        &label,
+        "e",
+        r#"await i("pdf_edit", { op: c(0, 140) }); await i("pdf_close", {}); r.close = "ok";"#,
+    )?;
+    expect_all(&reply, "fechar", &[r#"\"close\":\"ok\""#])?;
+    wait_for("pergunta ao fechar", Duration::from_secs(5), || {
+        *lock(&asked) > 0
+    })?;
+    app.unlisten(ask_listener);
+    if app.get_webview_window(&label).is_none() || !crate::sheets::any_modified() {
+        return Err("pdf: fechar com alteração não salva não perguntou".into());
+    }
+    let reply = script(
+        crate::state::UI_WEBVIEW,
+        "f",
+        r#"r.edit = await err(() => i("pdf_edit", { op: c(0, 10) })); r.save = await err(() => i("pdf_save", {}));"#,
+    )?;
+    // Recusa da ACL (não um erro do comando, que viria se ele rodasse).
+    if reply.matches("not allowed").count() != 2 {
+        return Err(format!(
+            "pdf: a janela principal alcançou a edição: {reply}"
+        ));
+    }
+    println!("SELFTEST ok   pdf: fechar com alteração pergunta; a janela principal não edita");
+    let pid = new;
+
     // Fechar a janela encerra o processo.
     let window = app.get_webview_window(&label).ok_or("pdf: janela sumiu")?;
     window.destroy().map_err(|e| e.to_string())?;

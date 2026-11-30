@@ -600,6 +600,37 @@ pub(crate) fn write_new(
     Ok(path)
 }
 
+/// O arquivo tem a marca de baixado da internet (para mantê-la ao trocar o
+/// arquivo por uma versão nova).
+pub(crate) fn is_marked_downloaded(path: &std::path::Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let (Ok(file), Ok(name)) = (
+            std::ffi::CString::new(path.as_os_str().as_bytes()),
+            std::ffi::CString::new("com.apple.quarantine"),
+        ) else {
+            return false;
+        };
+        // SAFETY: ponteiros válidos durante a chamada; buffer nulo com
+        // tamanho 0 só pergunta se o atributo existe.
+        let size =
+            unsafe { libc::getxattr(file.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0, 0, 0) };
+        size >= 0
+    }
+    #[cfg(windows)]
+    {
+        let mut stream = path.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        std::fs::metadata(std::path::PathBuf::from(stream)).is_ok()
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 /// Marca o arquivo como baixado da internet: o sistema avisa antes de abrir
 /// um executável (Gatekeeper no macOS, SmartScreen no Windows).
 pub(crate) fn mark_downloaded(path: &std::path::Path) {

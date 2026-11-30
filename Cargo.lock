@@ -3526,6 +3526,8 @@ dependencies = [
  "hayro",
  "lopdf",
  "png",
+ "serde",
+ "serde_json",
  "unicode-bidi",
  "unicode-normalization",
 ]

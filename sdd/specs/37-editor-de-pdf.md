@@ -229,19 +229,34 @@ ou on-line, que leva o documento para fora do computador.
     funções com argumentos extremos e no preditor PNG) → argumentos só
     nossos e tudo no trabalhador; PDFs fora do padrão que o `lopdf` não
     lê → o leitor abre, o editor recusa com mensagem; criptografia
-    (#574, #608, #623) → PDF cifrado não é editado até a tarefa 3
-    decidir o caminho do R8.
-- **Processo:** o trabalhador ganha pedidos `apply` (prévia) e `build`
-  (bytes do arquivo final), com prazo maior para `build`; o app grava em
-  temporário e troca, como o "Salvar uma cópia" (R2, R28). Detecção de
-  mudança no disco pelo tamanho e data guardados ao abrir (R6).
+    (#574, #608, #623) → PDF cifrado não é editado (erro
+    `editEncrypted`); "Salvar como" sem a proteção (R8) entra com a
+    reescrita da tarefa 8.
+- **Processo:** o trabalhador ganha os pedidos `Edit` (payload: a lista
+  inteira de operações em JSON; monta o arquivo a partir do original e
+  passa a mostrar o editado, lista vazia volta ao original; prazo de
+  60 s) e `Bytes` (o arquivo do documento mostrado); `Meta` passa a dizer
+  se o documento tem assinatura digital (`signed`, R8). Prévia e gravação
+  usam o mesmo arquivo montado. O app guarda a lista, o cursor do
+  desfazer, o ponto salvo e, na primeira edição, os bytes originais; se o
+  trabalhador cair, a próxima edição ou gravação o refaz com o original e
+  as operações aplicadas (R28). Grava em temporário e troca, como o
+  "Salvar uma cópia" (R2), e põe de novo a marca de arquivo vindo da
+  internet quando o arquivo era de anexo ou já a tinha (R7). Mudança no
+  disco pelo tamanho e data guardados ao abrir e a cada gravação (R6).
 - **Dados persistidos:** autor padrão das anotações (R12) como campo novo
   opcional nas configurações (`settings.rs`, ausente = ainda não
   perguntado; entra no backup como as demais preferências);
   `signatures.bin` cifrado com a chave do cofre (R18), fora do backup e
   da sincronização, apagado por "Esqueci o PIN".
-- **Comandos e permissões:** capability `pdf` ganha `pdf_edit_apply`,
-  `pdf_edit_undo`, `pdf_edit_redo`, `pdf_save`, `pdf_save_as`,
+- **Comandos e permissões:** capability `pdf` ganha `pdf_edit` (uma
+  operação nova), `pdf_undo`, `pdf_redo`, `pdf_save` (`force` depois de
+  `changedOnDisk`; `needsSaveAs` no anexo), `pdf_save_as` (diálogo do
+  sistema; `exists` quando o `.pdf` acrescentado já existe,
+  `openElsewhere` quando outra janela mostra o destino),
+  `pdf_cancel_close` (a pessoa cancelou a pergunta; a saída do app para)
+  e `pdf_close` passa a aceitar `discard`; o evento `pdf-ask-close` pede a
+  pergunta Salvar / Não salvar / Cancelar. Nas próximas tarefas:
   `pdf_annots`, `pdf_fields`, `pdf_insert_from` (diálogo do sistema),
   `pdf_extract` e `pdf_signatures`; `default` e `docs`
   ganham `pdf_merge` (R26). Nenhum recebe caminho da janela; o backend
@@ -294,9 +309,37 @@ ou on-line, que leva o documento para fora do computador.
    `/Rotate` nas anotações de texto (a aparência já sai de pé).
    PDFs reais (4 amostras do spike): 1–9 ms por gravação, qpdf sem
    problemas.
-3. [ ] Trabalhador e app: `apply`/`build`, salvar, salvar como, desfazer,
+3. [x] Trabalhador e app: `apply`/`build`, salvar, salvar como, desfazer,
    pergunta ao fechar/sair/atualizar, mudança no disco, anexo, bloqueio
    (R2, R4–R8, R28, R32) — autoteste.
+   Feito: pedidos `Edit` e `Bytes` no trabalhador; comandos `pdf_edit`,
+   `pdf_undo`, `pdf_redo`, `pdf_save`, `pdf_save_as`, `pdf_cancel_close`
+   e `pdf_close(discard)` na capability `pdf`; `pdf_meta` com `signed`,
+   `attachment` e o estado da edição (`rev`, páginas, desfazer/refazer,
+   modificado). Erro de uma operação não muda a lista. Título com " •"
+   enquanto modificado; fechar a janela, sair do Papeo (fila única com as
+   planilhas) e atualizar o app perguntam ou recusam. Gravação com
+   temporário e troca, conferência de mudança no disco, marca da
+   internet mantida, comandos recusados com o app bloqueado. A interface
+   que usa tudo isso (botões, atalhos, pergunta) é da tarefa 4; as
+   imagens das páginas devem levar `?v=<rev>` para não reaproveitar a
+   versão anterior. "Salvar uma cópia" (spec 36) continua copiando o
+   arquivo do disco, sem as alterações não salvas. R8 no protegido:
+   por ora o editor recusa (`editEncrypted`). Gravação com `sync_all`
+   antes da troca; no macOS o arquivo trocado mantém as permissões. Se o
+   trabalhador cair no meio de uma edição ou gravação, o app o refaz e
+   tenta uma vez mais. Pendências da tarefa 4: escutar `pdf-ask-close` e
+   fechar com `pdf_close(true)` depois de "Não salvar"; limpar o aviso de
+   queda do trabalhador quando uma edição ou gravação der certo e pedir
+   as imagens de novo. Limite conhecido: perto de 500 MB, original,
+   editado e cópia no trabalhador podem passar do teto de memória
+   (erro `memory`); dois "Salvar como" de janelas diferentes para o
+   mesmo arquivo novo, ao mesmo tempo, não são impedidos.
+   Revisão independente: 1 alto (PDF acima de 160 MB não salvava: teto
+   da resposta do trabalhador) e 5 médios (sem `sync_all`, permissões,
+   nova tentativa depois da queda, `pdf_meta` esperando no runtime,
+   autoteste da ACL) corrigidos; baixos corrigidos, menos o "Salvar
+   como" duplo.
 4. [ ] Interface de anotações: modo de edição, ferramentas, seleção e
    painel de anotações (R1, R9–R11, R13, R33).
 5. [ ] Formulários: leitura dos campos, controles, aparências, achatar
@@ -314,4 +357,9 @@ ou on-line, que leva o documento para fora do computador.
 |---|---|---|---|
 | R3, R9, R10, R12, R23 | testes `tests/edit.rs` (prefixo intacto, cada tipo com `/AP` desenhado, excluir/trocar, cobrir); app e interface nas tarefas 3–4 | — | ok (testes) |
 | R20 | texto adicionado legível na posição, em todas as rotações (`added_text_*`); só alfabetos do WinAnsi até a tarefa 6 | — | parcial |
-| R1, R2, R4–R8, R11, R13–R19, R21, R22, R24–R33 | não verificado | — | — |
+| R2, R4, R6, R28 | autoteste (`pdf_case`): editar/desfazer/refazer pela webview, salvar incremental com prefixo intacto, `changedOnDisk` e `force`, "Salvar como" com `.pdf`, queda do trabalhador refeita com as operações; testes de `EditState`/`Stamp`/`write_file`; botões e atalhos na tarefa 4 | — | parcial (sem interface) |
+| R5 | autoteste: fechar com alteração emite `pdf-ask-close` e não fecha; `any_modified` vê o PDF (sair e atualizar); pergunta na interface na tarefa 4 | — | parcial |
+| R7 | autoteste: a marca da internet continua depois de salvar; anexo pede `needsSaveAs` (código) | — | parcial |
+| R8 | `signed` no `pdf_meta` (teste); cifrado recusado com `editEncrypted`; aviso na tarefa 4, "Salvar como" sem proteção na tarefa 8 | — | parcial |
+| R32 | comandos de edição e gravação recusam com o app bloqueado (código; autoteste do bloqueio das janelas da spec 36) | — | parcial |
+| R1, R11, R13–R19, R21, R22, R24–R27, R29–R31, R33 | não verificado | — | — |

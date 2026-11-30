@@ -1646,6 +1646,61 @@ export interface PdfMeta {
   lang: "pt" | "en";
   /** Onde a pessoa parou da última vez (spec 36 R9); `null` sem registro. */
   position: { page: number; zoom: number } | null;
+  /** Documento com assinatura digital: editar a invalida (spec 37 R8). */
+  signed: boolean;
+  /** Anexo sem arquivo no disco: salvar pede "Salvar como" (spec 37 R7). */
+  attachment: boolean;
+  /** Estado da edição (spec 37). */
+  edit: PdfEdit;
+}
+
+// ---- Edição de PDF (spec 37) ----
+// Coordenadas em pontos, origem no topo, no referencial das páginas de
+// `pdf_meta` (já com /Rotate). Cores de 0 a 1.
+
+export interface PdfRgb { r: number; g: number; b: number }
+export interface PdfPoint { x: number; y: number }
+export interface PdfBox { x: number; y: number; w: number; h: number }
+
+export type PdfAnnotKind =
+  | { type: "markup"; kind: "highlight" | "underline" | "strikeOut" | "squiggly"; rects: PdfBox[] }
+  | { type: "note"; at: PdfPoint; text: string }
+  | { type: "textBox"; rect: PdfBox; text: string; size: number; border: number | null }
+  | { type: "ink"; strokes: PdfPoint[][]; width: number }
+  | { type: "shape"; kind: "rectangle" | "ellipse"; rect: PdfBox; width: number; fill: PdfRgb | null }
+  | { type: "line"; from: PdfPoint; to: PdfPoint; width: number; arrow: boolean };
+
+export interface PdfAnnotation {
+  kind: PdfAnnotKind;
+  color: PdfRgb;
+  /** Autor (R12); `null` fica sem autor. */
+  author?: string | null;
+}
+
+/** Uma alteração. `index` é a posição na lista de anotações da página como
+ *  ela está quando a operação se aplica (só excluir desloca as seguintes). */
+export type PdfOp =
+  | { op: "addAnnotation"; page: number; annotation: PdfAnnotation }
+  | { op: "replaceAnnotation"; page: number; index: number; annotation: PdfAnnotation }
+  | { op: "deleteAnnotation"; page: number; index: number }
+  | { op: "addText"; page: number; at: PdfPoint; text: string; size: number; color: PdfRgb }
+  | { op: "cover"; page: number; rect: PdfBox; color: PdfRgb };
+
+/** Estado da edição. `rev` muda a cada versão mostrada: as imagens das
+ *  páginas devem ser pedidas de novo. */
+export interface PdfEdit {
+  rev: number;
+  pages: { w: number; h: number }[];
+  canUndo: boolean;
+  canRedo: boolean;
+  modified: boolean;
+}
+
+/** Gravação concluída: arquivo que a janela passa a editar. */
+export interface PdfSaved {
+  path: string;
+  title: string;
+  edit: PdfEdit;
 }
 
 /** Retângulo `[x0, y0, x1, y1]` em pontos, origem no topo, no referencial das
@@ -1681,7 +1736,9 @@ export interface PdfLink {
 
 export const pdfApi = {
   meta: () => invoke<PdfMeta>("pdf_meta"),
-  close: () => invoke<void>("pdf_close"),
+  /** Fecha a janela. Com alterações não salvas e sem `discard`, emite
+   *  `PDF_ASK_CLOSE` em vez de fechar. */
+  close: (discard?: boolean) => invoke<void>("pdf_close", { discard: discard ?? null }),
   text: (page: number) => invoke<PdfText>("pdf_text", { page }),
   find: (query: string, from: number) => invoke<PdfFind>("pdf_find", { query, from }),
   outline: () => invoke<PdfOutlineItem[]>("pdf_outline"),
@@ -1694,7 +1751,24 @@ export const pdfApi = {
   print: () => invoke<void>("pdf_print"),
   /** "Salvar uma cópia": caminho salvo, `null` se a pessoa cancelar. */
   saveCopy: () => invoke<string | null>("pdf_save_copy"),
+  /** Aplica uma alteração (spec 37). Erros: `editEncrypted`,
+   *  `editUnsupported`, `charset`, `pageOutOfRange`, `annotOutOfRange`,
+   *  `formField`, `badEdit`, `editVerify`, `locked`; a lista não muda. */
+  edit: (op: PdfOp) => invoke<PdfEdit>("pdf_edit", { op }),
+  undo: () => invoke<PdfEdit>("pdf_undo"),
+  redo: () => invoke<PdfEdit>("pdf_redo"),
+  /** Salva no próprio arquivo (R2). Erros: `changedOnDisk` (repetir com
+   *  `force` para sobrescrever, R6), `needsSaveAs` (anexo, R7), `locked`. */
+  save: (force?: boolean) => invoke<PdfSaved>("pdf_save", { force: force ?? null }),
+  /** "Salvar como": `null` se a pessoa cancelar. Erros: `exists`,
+   *  `openElsewhere`, `locked`. */
+  saveAs: () => invoke<PdfSaved | null>("pdf_save_as"),
+  /** A pessoa cancelou a pergunta de fechar: a saída do app para. */
+  cancelClose: () => invoke<void>("pdf_cancel_close"),
 };
+
+/** Fechar com alterações não salvas: perguntar Salvar / Não salvar / Cancelar. */
+export const PDF_ASK_CLOSE = "pdf-ask-close";
 
 /** O trabalhador do PDF caiu: payload `crashed` | `timeout` | `memory`. */
 export const PDF_WORKER_FAILED = "pdf-worker-failed";

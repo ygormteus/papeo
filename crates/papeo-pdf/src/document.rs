@@ -102,8 +102,19 @@ impl Document {
         self.pdf.pages().len()
     }
 
+    /// O documento declara assinatura digital (`/AcroForm /SigFlags`, bit
+    /// 1): alterar invalida a assinatura (spec 37 R8).
+    pub fn is_signed(&self) -> bool {
+        use hayro::hayro_syntax::object::Dict;
+        let xref = self.pdf.xref();
+        xref.get::<Dict<'_>>(xref.root_id())
+            .and_then(|root| root.get::<Dict<'_>>("AcroForm"))
+            .and_then(|form| form.get::<i32>("SigFlags"))
+            .is_some_and(|flags| flags & 1 != 0)
+    }
+
     /// Bytes do arquivo como foi aberto (a gravação da spec 37 parte deles).
-    pub(crate) fn bytes(&self) -> &[u8] {
+    pub fn bytes(&self) -> &[u8] {
         self.pdf.data().as_ref()
     }
 

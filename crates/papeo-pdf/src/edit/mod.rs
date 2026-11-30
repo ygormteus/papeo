@@ -20,6 +20,7 @@ mod geom;
 use crate::document::Document;
 use geom::{bbox, PageSpace};
 use lopdf::{dictionary, Dictionary, IncrementalDocument, Object, ObjectId, Stream};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -46,7 +47,7 @@ const WIDTH_RANGE: std::ops::RangeInclusive<f32> = 0.1..=100.0;
 const FONT_KEY: &str = "PapeoHelv";
 
 /// Cor RGB com componentes de 0 a 1.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Rgb {
     pub r: f32,
     pub g: f32,
@@ -54,14 +55,14 @@ pub struct Rgb {
 }
 
 /// Ponto na tela da página (pontos, origem no topo).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Point {
     pub x: f32,
     pub y: f32,
 }
 
 /// Retângulo na tela da página: canto superior esquerdo, largura e altura.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Rect {
     pub x: f32,
     pub y: f32,
@@ -69,7 +70,8 @@ pub struct Rect {
     pub h: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum MarkupKind {
     Highlight,
     Underline,
@@ -77,14 +79,16 @@ pub enum MarkupKind {
     Squiggly,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum ShapeKind {
     Rectangle,
     Ellipse,
 }
 
 /// O que a anotação desenha (R9, R10).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
 pub enum AnnotKind {
     /// Destacar, sublinhar, riscar, ondulado: um retângulo por trecho de
     /// linha selecionado.
@@ -117,17 +121,19 @@ pub enum AnnotKind {
     },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Annotation {
     pub kind: AnnotKind,
     pub color: Rgb,
     /// Autor (R12); vazio fica sem `/T`.
+    #[serde(default)]
     pub author: Option<String>,
 }
 
 /// Uma alteração. `page` é o índice base 0; `index` é a posição na lista de
 /// anotações da página como ela está quando a operação se aplica.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
 pub enum Op {
     AddAnnotation {
         page: usize,

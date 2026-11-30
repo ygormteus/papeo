@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pdf-save-as"
+description = "Enables the pdf_save_as command without any pre-configured scope."
+commands.allow = ["pdf_save_as"]
+
+[[permission]]
+identifier = "deny-pdf-save-as"
+description = "Denies the pdf_save_as command without any pre-configured scope."
+commands.deny = ["pdf_save_as"]
