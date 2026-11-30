@@ -485,3 +485,64 @@ fn inserted_form_brings_missing_fonts() {
     let doc = open(bytes);
     assert_eq!(field_names(&doc, 1), vec![("nome".into(), "Ana".into())]);
 }
+
+/// R30: 500 páginas com anotações; gravação incremental até 2 s e
+/// reescrita (páginas) até 10 s, no mesmo processo que o trabalhador.
+#[test]
+#[ignore = "medição de desempenho: rodar com --release"]
+fn five_hundred_pages_save_within_limits() {
+    use papeo_pdf::edit::{AnnotKind, Annotation, ShapeKind};
+    use std::time::Instant;
+    let doc = open(many_pages(500));
+    let shape = |page| Op::AddAnnotation {
+        page,
+        annotation: Annotation {
+            kind: AnnotKind::Shape {
+                kind: ShapeKind::Rectangle,
+                rect: Rect {
+                    x: 50.0,
+                    y: 50.0,
+                    w: 100.0,
+                    h: 60.0,
+                },
+                width: 2.0,
+                fill: None,
+            },
+            color: BLACK,
+            author: None,
+        },
+    };
+    let annotated: Vec<Op> = (0..500).step_by(5).map(shape).collect();
+    let start = Instant::now();
+    let bytes = edit::build(&doc, &annotated).unwrap();
+    let incremental = start.elapsed();
+    let edited = open(bytes);
+    let mut ops = annotated.clone();
+    ops.push(Op::MovePages {
+        pages: vec![499],
+        to: 0,
+    });
+    ops.push(Op::DeletePages {
+        pages: vec![10, 20, 30],
+    });
+    ops.push(Op::RotatePages {
+        pages: (0..100).collect(),
+        quarters: 1,
+    });
+    let start = Instant::now();
+    let rewritten = edit::build(&doc, &ops).unwrap();
+    let rewrite = start.elapsed();
+    let extract_start = Instant::now();
+    let extracted = edit::extract(&edited, &(0..250).collect::<Vec<_>>()).unwrap();
+    let extract = extract_start.elapsed();
+    eprintln!(
+        "500 páginas: incremental {incremental:?}, reescrita {rewrite:?}, extrair 250 {extract:?}"
+    );
+    assert_eq!(open(rewritten).page_count(), 497);
+    assert_eq!(open(extracted).page_count(), 250);
+    assert!(
+        incremental.as_secs_f32() < 2.0,
+        "incremental {incremental:?}"
+    );
+    assert!(rewrite.as_secs_f32() < 10.0, "reescrita {rewrite:?}");
+}

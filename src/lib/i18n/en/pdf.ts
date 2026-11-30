@@ -176,6 +176,8 @@ const en: Record<string, string> = {
   "O PDF escolhido é protegido por senha.": "The chosen PDF is password-protected.",
   "O PDF escolhido está corrompido ou não pôde ser lido.": "The chosen PDF is corrupted or couldn't be read.",
   "Os PDFs inseridos nesta janela passam de 256 MB.": "The PDFs inserted in this window exceed 256 MB.",
+  "Salvando o PDF…": "Saving the PDF…",
+  "Aplicando a alteração…": "Applying the change…",
 };
 
 export default en;

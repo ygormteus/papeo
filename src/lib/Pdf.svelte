@@ -228,7 +228,16 @@
 
   // ---- salvar (R2, R5–R7) ----
 
-  let savingEdit = false;
+  let savingEdit = $state(false);
+  /** Alteração ou gravação passando de 1 s: aviso de andamento (R30). */
+  let slow = $state("");
+  $effect(() => {
+    const what = savingEdit ? tk("Salvando o PDF…") : editor.busy ? tk("Aplicando a alteração…") : "";
+    slow = "";
+    if (!what) return;
+    const timer = setTimeout(() => (slow = t(what)), 1000);
+    return () => clearTimeout(timer);
+  });
   function afterSave(r: PdfSaved) {
     meta = { ...meta, title: r.title, path: r.path, attachment: false, edit: r.edit };
     say(t("Salvo em {path}", { path: r.path }));
@@ -938,6 +947,8 @@
       <span>{t("Preparando a impressão… {done} de {n}", { done: printDone, n: printUrls.length })}</span>
       <button class="text" onclick={cancelPrint}>{t("Cancelar")}</button>
     </div>
+  {:else if slow}
+    <div class="note" role="status" aria-live="polite">{slow}</div>
   {:else if notice}
     <div class="note" role="status">{notice}</div>
   {/if}

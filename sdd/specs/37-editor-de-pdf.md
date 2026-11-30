@@ -588,6 +588,20 @@ ou on-line, que leva o documento para fora do computador.
    números novos acima do maior objeto lido (o `/Size` pode mentir).
 9. [ ] Desempenho e compatibilidade (R30, R31); conferência manual no
    macOS e no Windows.
+   Feito até aqui: medição `five_hundred_pages_save_within_limits`
+   (`tests/pages.rs`, `--release --ignored`): 500 páginas, 100
+   anotações por atualização incremental em 12 ms, reescrita com mover,
+   excluir e girar 100 páginas em 24 ms, extrair 250 em 10 ms (Windows,
+   2026-11-30). Aviso "Aplicando a alteração…"/"Salvando o PDF…" na barra
+   quando passa de 1 s; montagem e gravação já rodam fora da janela.
+   `tests/compat.rs` (`--ignored`, `PAPEO_COMPAT_DIR`) grava seis
+   arquivos de conferência (todos os tipos de anotação; texto em outros
+   alfabetos, cobrir e assinatura; páginas; sumário com página excluída;
+   juntado; duas atualizações incrementais). Firefox (pdf.js, sem
+   interface) desenhou anotações, conteúdo e páginas como no Papeo.
+   Falta: Acrobat Reader, Chrome/Edge (o modo sem interface não desenha
+   PDF) e Preview, e a conferência visual e por teclado das tarefas 4–8
+   nos dois sistemas.
 
 ## Verificação
 
@@ -608,4 +622,6 @@ ou on-line, que leva o documento para fora do computador.
 | R21, R22 | `tests/retext.rs` (trechos na posição do leitor, recuo do `TJ` como espaço, troca na fonte embutida com o anterior intacto e o resto do conteúdo, troca repetida, junto de outras operações, recusas `charset`/`fontNotEmbedded`/trecho inexistente/quebra de linha, cor de fundo), testes de unidade do leitor de fluxo, `/ToUnicode`, nomes de glifo, `'` e palavras numa linha, `tests/pdf-retext.test.mjs`; autoteste: troca pela webview, recusa, cobrir e escrever por cima; conferência visual pendente | — | parcial |
 | R23 | `Cover` em `tests/edit.rs`; ferramenta "Apagar área" com aviso na barra; autoteste cobre pelo comando; conferência visual pendente | — | parcial |
 | R24–R27 | `tests/pages.rs` (girar e texto na tela girada, excluir com sumário, links, destinos e nome limpos, primeira página excluída, mover, duplicar com as alterações anteriores, em branco e de outro PDF, extrair e juntar com links do inserido, trechos de texto pela posição, widgets da cópia no mesmo campo e campo da página excluída fora, campos do PDF inserido), testes de unidade do planejador e do giro, `sources_insert_extract_and_merge` no trabalhador, `tests/pdf-pages.test.mjs`; autoteste: girar, duplicar, mover, excluir (recusa sem página), em branco, inserir de outro PDF, extrair, desfazer e "Salvar como" pela webview, e juntar abrindo janela não salva; miniaturas sem conferência visual e por teclado | — | parcial |
-| R29–R31 | não verificado | — | — |
+| R30 | `five_hundred_pages_save_within_limits` (`--release`): incremental 12 ms, reescrita 24 ms em 500 páginas; aviso de andamento acima de 1 s (código) | — | parcial |
+| R31 | `tests/compat.rs` gera os arquivos; Firefox desenhou todos os conferidos; Acrobat, Chrome/Edge e Preview pendentes | — | parcial |
+| R29 | não verificado | — | — |
