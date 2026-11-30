@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import {
     ArrowDown,
     ArrowUp,
@@ -32,7 +32,7 @@
     outline: PdfOutlineItem[];
     thumbUrl: (page: number) => string;
     /** Leva à página (base 0). */
-    ongo: (page: number) => void;
+    ongo: (page: number, keepFocus?: boolean) => void;
     /** Anotações do documento (spec 37 R13) e a versão delas. */
     editor: PdfEditor;
     rev: number;
@@ -65,7 +65,8 @@
       sel = pick(sel, anchor, i, mode);
       if (mode !== "range") anchor = i;
     }
-    ongo(i);
+    // No modo de edição o foco fica nas miniaturas (Delete, Alt+↑/↓).
+    ongo(i, editor.on);
   }
 
   async function rotatePages(quarters: 1 | 3) {
@@ -78,11 +79,14 @@
   async function duplicatePages() {
     if (await editor.duplicatePages(target)) sel = [];
   }
-  async function move(to: number, list = target) {
-    if (isNoop(list, to)) return;
-    if (await editor.movePages(list, to)) {
-      sel = moved(list, to);
-      ongo(sel[0]);
+  async function move(to: number, chosen = target) {
+    if (isNoop(chosen, to)) return;
+    if (await editor.movePages(chosen, to)) {
+      sel = moved(chosen, to);
+      ongo(sel[0], true);
+      // O foco acompanha a página movida (teclado e leitor de tela).
+      await tick();
+      list?.querySelector<HTMLElement>(`[data-index="${sel[0]}"]`)?.focus();
     }
   }
   function step(dir: -1 | 1) {
@@ -95,7 +99,7 @@
     const near = pages[after - 1] ?? pages[0] ?? { w: 595, h: 842 };
     if (await editor.insertBlank(after, near.w, near.h)) {
       sel = [after];
-      ongo(after);
+      ongo(after, true);
     }
   }
   /** Páginas de outro PDF depois das escolhidas ou, com `before`, antes
@@ -332,6 +336,7 @@
             class:lift={drag?.active && drag.list.includes(i)}
             aria-current={i === current ? "page" : undefined}
             aria-pressed={editor.on ? sel.includes(i) : undefined}
+            data-index={i}
             aria-label={t("Página {n}", { n: i + 1 })}
             style:top="{tl.tops[i]}px"
             style:height="{tl.heights[i]}px"

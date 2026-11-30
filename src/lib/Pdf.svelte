@@ -964,9 +964,9 @@
       {editor}
       rev={meta.edit.rev}
       onsay={say}
-      ongo={(i) => {
+      ongo={(i, keepFocus) => {
         goTo(i + 1);
-        scroller?.focus();
+        if (!keepFocus) scroller?.focus();
       }}
       onannot={(page, index) => {
         goTo(page + 1);
@@ -1063,6 +1063,7 @@
   }
   .bar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 4px;
     padding: 6px 10px;
