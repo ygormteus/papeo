@@ -14,15 +14,19 @@
 //! texto.
 
 mod annot;
+mod embed;
 mod field;
 mod font;
 mod geom;
+mod stamp;
+
+pub use stamp::{MAX_IMAGE_B64, MAX_TYPED};
 
 use crate::document::Document;
 use geom::{bbox, PageSpace};
 use lopdf::{dictionary, Dictionary, IncrementalDocument, Object, ObjectId, Stream};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 /// Operações acima disso numa lista são recusadas.
@@ -131,6 +135,21 @@ pub struct Annotation {
     pub author: Option<String>,
 }
 
+/// O que a assinatura visual desenha (R17). Pontos do traço de 0 a 1 no
+/// retângulo do carimbo (origem no topo).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Mark {
+    Ink {
+        strokes: Vec<Vec<Point>>,
+        width: f32,
+    },
+    /// Nome na fonte manuscrita embutida.
+    Typed { text: String },
+    /// PNG em base64.
+    Image { png: String },
+}
+
 /// Valor de um campo de formulário (R15).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -183,6 +202,13 @@ pub enum Op {
         name: String,
         value: FieldValue,
     },
+    /// Assinatura visual como conteúdo da página (R17, R19).
+    Stamp {
+        page: usize,
+        rect: Rect,
+        color: Rgb,
+        mark: Mark,
+    },
 }
 
 impl Op {
@@ -193,7 +219,8 @@ impl Op {
             | Op::ReplaceAnnotation { page, .. }
             | Op::DeleteAnnotation { page, .. }
             | Op::AddText { page, .. }
-            | Op::Cover { page, .. } => Some(*page),
+            | Op::Cover { page, .. }
+            | Op::Stamp { page, .. } => Some(*page),
             Op::SetField { .. } => None,
         }
     }
@@ -317,6 +344,12 @@ fn check_width(v: f32) -> Result<(), EditError> {
     }
 }
 
+/// Texto adicionado: na Helvetica padrão ou, fora do WinAnsi, na fonte
+/// embutida (R20).
+fn writable(text: &str) -> Result<(), EditError> {
+    encodable(text).or_else(|_| embed::Face::Sans.covers(text).map_err(EditError::Charset))
+}
+
 /// Cada linha cabe na Helvetica padrão (WinAnsi).
 fn encodable(text: &str) -> Result<(), EditError> {
     text.split('\n')
@@ -329,13 +362,34 @@ fn encodable(text: &str) -> Result<(), EditError> {
 struct Budget {
     points: usize,
     text: usize,
+    image: usize,
+    /// Imagens já contadas (a mesma imagem em vários carimbos vira um objeto
+    /// só e conta uma vez).
+    seen: std::collections::HashSet<u64>,
 }
+
+/// Bytes (base64) de imagens distintas de assinatura somados na lista.
+const MAX_TOTAL_IMAGE: usize = 32_000_000;
 
 impl Budget {
     fn points(&mut self, n: usize) -> Result<(), EditError> {
         self.points = self.points.saturating_add(n);
         if self.points > MAX_POINTS {
             return Err(EditError::Invalid("too many points"));
+        }
+        Ok(())
+    }
+
+    fn image(&mut self, png: &str) -> Result<(), EditError> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        png.hash(&mut h);
+        if !self.seen.insert(h.finish()) {
+            return Ok(());
+        }
+        self.image = self.image.saturating_add(png.len());
+        if self.image > MAX_TOTAL_IMAGE {
+            return Err(EditError::Invalid("too many images"));
         }
         Ok(())
     }
@@ -453,7 +507,14 @@ fn validate_sizes(ops: &[Op], sizes: &[(f32, f32)]) -> Result<(), EditError> {
                 budget.text(text)?;
                 check_size(*size)?;
                 check_color(*color)?;
-                encodable(text)?;
+                writable(text)?;
+            }
+            Op::Stamp {
+                rect, color, mark, ..
+            } => {
+                b.rect(*rect)?;
+                check_color(*color)?;
+                check_mark(mark, &mut budget)?;
             }
             Op::Cover { rect, color, .. } => {
                 b.rect(*rect)?;
@@ -463,6 +524,54 @@ fn validate_sizes(ops: &[Op], sizes: &[(f32, f32)]) -> Result<(), EditError> {
         }
     }
     Ok(())
+}
+
+/// Uma assinatura guardada para reuso (R18) vale: os tetos de um carimbo e,
+/// na imagem, um PNG que abre dentro dos limites de pixels.
+pub fn check_signature(mark: &Mark) -> Result<(), EditError> {
+    check_mark(mark, &mut Budget::default())?;
+    if let Mark::Image { png } = mark {
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(png)
+            .map_err(|_| EditError::Invalid("signature image"))?;
+        stamp::decode_png(&bytes).ok_or(EditError::Invalid("signature image"))?;
+    }
+    Ok(())
+}
+
+/// Tetos da assinatura: pontos de 0 a 1, nome curto na fonte manuscrita,
+/// imagem dentro do tamanho (os pixels são conferidos ao montar).
+fn check_mark(mark: &Mark, budget: &mut Budget) -> Result<(), EditError> {
+    match mark {
+        Mark::Ink { strokes, width } => {
+            check_width(*width)?;
+            if strokes.is_empty() || strokes.iter().any(Vec::is_empty) {
+                return Err(EditError::Invalid("ink strokes"));
+            }
+            budget.points(strokes.iter().map(Vec::len).sum())?;
+            let unit = |v: f32| v.is_finite() && (0.0..=1.0).contains(&v);
+            if strokes.iter().flatten().all(|p| unit(p.x) && unit(p.y)) {
+                Ok(())
+            } else {
+                Err(EditError::Invalid("point"))
+            }
+        }
+        Mark::Typed { text } => {
+            let n = text.chars().count();
+            if n == 0 || n > MAX_TYPED || text.contains(['\n', '\r']) {
+                return Err(EditError::Invalid("signature text"));
+            }
+            budget.text(text)?;
+            embed::Face::Script.covers(text).map_err(EditError::Charset)
+        }
+        Mark::Image { png } => {
+            if png.is_empty() || png.len() > MAX_IMAGE_B64 {
+                return Err(EditError::Invalid("signature image"));
+            }
+            budget.image(png)
+        }
+    }
 }
 
 /// Tetos de uma operação de campo (o resto depende do campo e é conferido
@@ -498,6 +607,8 @@ struct PageEdit {
     resources: Option<Dictionary>,
     /// Nome da Helvetica do Papeo nos recursos.
     font: Option<String>,
+    /// Nomes das fontes embutidas nos recursos.
+    embedded: BTreeMap<ObjectId, String>,
 }
 
 /// Monta o arquivo editado: original + atualização incremental com as
@@ -523,6 +634,9 @@ pub fn build(doc: &Document, ops: &[Op]) -> Result<Vec<u8>, EditError> {
     } = start(doc, ops.len())?;
     let mut edits: BTreeMap<usize, PageEdit> = BTreeMap::new();
     let mut forms = field::Forms::default();
+    let mut fonts = embed::Fonts::default();
+    // Imagem de assinatura repetida: um XObject só, decodificado uma vez.
+    let mut images: HashMap<&str, ObjectId> = HashMap::new();
     // Só o último valor de cada campo é montado: os anteriores criariam
     // aparências que ninguém usa (cada um foi conferido ao entrar na lista).
     let mut last: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
@@ -573,13 +687,44 @@ pub fn build(doc: &Document, ops: &[Op]) -> Result<Vec<u8>, EditError> {
                 color,
                 ..
             } => {
-                let key = font_key(&mut inc, page_id, edit)?;
-                add_text(&mut edit.content, &key, space, *at, text, *size, *color);
+                if encodable(text).is_ok() {
+                    let key = font_key(&mut inc, page_id, edit)?;
+                    add_text(&mut edit.content, &key, space, *at, text, *size, *color);
+                } else {
+                    add_text_embedded(
+                        &mut inc, &mut fonts, page_id, edit, space, *at, text, *size, *color,
+                    )?;
+                }
             }
             Op::Cover { rect, color, .. } => add_cover(&mut edit.content, space, *rect, *color),
+            Op::Stamp {
+                rect, color, mark, ..
+            } => {
+                let mut content = std::mem::take(&mut edit.content);
+                let mut key = |inc: &mut IncrementalDocument, need: stamp::Needs| match need {
+                    stamp::Needs::Font(id) => embedded_key(inc, page_id, edit, id),
+                    stamp::Needs::Image(id) => {
+                        resource_key(inc, page_id, edit, "XObject", "PapeoIm", id)
+                    }
+                };
+                let r = stamp::draw(
+                    &mut inc,
+                    &mut fonts,
+                    &mut images,
+                    &mut content,
+                    space,
+                    *rect,
+                    *color,
+                    mark,
+                    &mut key,
+                );
+                edit.content = content;
+                r?;
+            }
             Op::SetField { .. } => {}
         }
     }
+    fonts.finish(&mut inc)?;
     finish(doc, inc, &pages, edits)
 }
 
@@ -917,6 +1062,70 @@ fn add_text(
         );
     }
     out.push_str("ET Q\n");
+}
+
+/// Nome da fonte embutida `id` nos recursos da página.
+fn embedded_key(
+    inc: &IncrementalDocument,
+    page: ObjectId,
+    edit: &mut PageEdit,
+    id: ObjectId,
+) -> String {
+    if let Some(k) = edit.embedded.get(&id) {
+        return k.clone();
+    }
+    let k = resource_key(inc, page, edit, "Font", "PapeoEmb", id);
+    edit.embedded.insert(id, k.clone());
+    k
+}
+
+/// Texto adicionado na fonte embutida (outros alfabetos, R20).
+#[allow(clippy::too_many_arguments)]
+fn add_text_embedded(
+    inc: &mut IncrementalDocument,
+    fonts: &mut embed::Fonts,
+    page: ObjectId,
+    edit: &mut PageEdit,
+    space: &PageSpace,
+    at: Point,
+    text: &str,
+    size: f32,
+    color: Rgb,
+) -> Result<(), EditError> {
+    use std::fmt::Write as _;
+    let face = embed::Face::Sans;
+    let (_, ascent, _) = face.metrics();
+    // A mesma entrelinha da Helvetica (e da prévia na tela).
+    let leading = font::LEADING;
+    let _ = writeln!(edit.content, "q BT {}", annot::rgb_fill(color));
+    for (i, line) in text.split('\n').enumerate() {
+        let glyphs = face
+            .glyphs(line.trim_end_matches('\r'))
+            .map_err(EditError::Charset)?;
+        if glyphs.is_empty() {
+            continue;
+        }
+        let (font, hex) = fonts.encode(inc, face, &glyphs)?;
+        let key = embedded_key(inc, page, edit, font);
+        let baseline = Point {
+            x: at.x,
+            y: at.y + size * ascent + i as f32 * size * leading,
+        };
+        let m = space.upright(space.point(baseline)).0;
+        let _ = writeln!(
+            edit.content,
+            "/{key} {} Tf {} {} {} {} {} {} Tm {hex} Tj",
+            annot::num(size.into()),
+            annot::num(m[0]),
+            annot::num(m[1]),
+            annot::num(m[2]),
+            annot::num(m[3]),
+            annot::num(m[4]),
+            annot::num(m[5]),
+        );
+    }
+    edit.content.push_str("ET Q\n");
+    Ok(())
 }
 
 fn add_cover(out: &mut String, space: &PageSpace, r: Rect, color: Rgb) {

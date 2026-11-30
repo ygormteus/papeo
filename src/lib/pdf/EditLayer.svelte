@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { t } from "../i18n.svelte";
   import type { PdfAnnotKind, PdfPageAnnotation, PdfPoint, PdfRect } from "../api";
   import {
@@ -18,6 +19,7 @@
     unboxPoint,
   } from "./annot";
   import { isMarkup, type PdfEditor } from "./editor.svelte";
+  import { dragStamp, placeStamp } from "./sign";
 
   // Camada de edição de uma página (spec 37 R9–R11), no palco da página sem
   // girar (pontos × zoom), como a camada de texto. Desenha a prévia do que a
@@ -37,14 +39,18 @@
   type Drag =
     | { mode: "draw"; start: PdfPoint; cur: PdfPoint }
     | { mode: "ink"; points: PdfPoint[] }
+    | { mode: "stamp"; start: PdfPoint; cur: PdfPoint }
     | { mode: "move"; start: PdfPoint; cur: PdfPoint; target: PdfPageAnnotation & { kind: PdfAnnotKind } }
     | { mode: "resize"; corner: number; cur: PdfPoint; target: PdfPageAnnotation & { kind: PdfAnnotKind } };
 
   let drag = $state<Drag | null>(null);
   /** Texto em edição: nota ou caixa nova (`target` vazio) ou existente. */
   let draft = $state<{ kind: PdfAnnotKind; target: PdfPageAnnotation | null; text: string } | null>(null);
+  /** Texto novo como conteúdo da página (R20), com canto em `at`. */
+  let writing = $state<{ at: PdfPoint; text: string } | null>(null);
   let root: HTMLDivElement | undefined = $state();
   let field: HTMLTextAreaElement | undefined = $state();
+  let writeField: HTMLTextAreaElement | undefined = $state();
 
   const selected = $derived(editor.selected?.page === index ? editor.find(editor.selected) : null);
   const active = $derived(editor.on && !isMarkup(editor.tool));
@@ -68,7 +74,7 @@
   const editable = (a: PdfPageAnnotation | null): a is PdfPageAnnotation & { kind: PdfAnnotKind } => !!a?.kind;
 
   function onpointerdown(e: PointerEvent) {
-    if (e.button !== 0 || !active || draft || editor.busy) return;
+    if (e.button !== 0 || !active || draft || writing || editor.busy) return;
     // O `preventDefault` abaixo impede o foco de sair da barra: o foco volta
     // ao documento, onde Delete, setas e Enter agem na seleção.
     root?.closest<HTMLElement>(".scroller")?.focus({ preventScroll: true });
@@ -88,6 +94,13 @@
       draft = { kind: { type: "note", at: atp, text: "" }, target: null, text: "" };
       e.preventDefault();
       return;
+    } else if (tool === "text") {
+      writing = { at: p, text: "" };
+      e.preventDefault();
+      return;
+    } else if (tool === "stamp") {
+      if (!editor.stamp) return;
+      drag = { mode: "stamp", start: p, cur: p };
     } else if (tool === "ink") {
       drag = { mode: "ink", points: [p] };
     } else {
@@ -130,6 +143,10 @@
     const tool = editor.tool;
     if (d.mode === "ink") {
       await editor.add(index, { type: "ink", strokes: [d.points], width: editor.width });
+    } else if (d.mode === "stamp") {
+      const s = editor.stamp;
+      if (!s) return;
+      await editor.placeStamp(index, dragStamp(d.start, d.cur, s.aspect, page) ?? placeStamp(d.start, s.aspect, page));
     } else if (d.mode === "draw") {
       const r = between(d.start, d.cur);
       const big = r[2] - r[0] >= MIN_BOX || r[3] - r[1] >= MIN_BOX;
@@ -177,6 +194,54 @@
 
   $effect(() => {
     if (draft && field) field.focus();
+  });
+  $effect(() => {
+    if (writing && writeField) writeField.focus();
+  });
+
+  let writeCancelled = false;
+  let committing = false;
+  async function commitWriting() {
+    const w = writing;
+    if (!w || committing) return;
+    if (writeCancelled) {
+      writeCancelled = false;
+      writing = null;
+      return;
+    }
+    const text = w.text.replace(/\r\n?/g, "\n").replace(/\s+$/, "");
+    if (!text.trim()) {
+      writing = null;
+      return;
+    }
+    // Recusado (caractere sem fonte, app bloqueado): o campo fica aberto
+    // com o texto, para corrigir ou cancelar.
+    committing = true;
+    const ok = await editor.addText(index, w.at, text);
+    committing = false;
+    if (ok) writing = null;
+    else void tick().then(() => writeField?.focus());
+  }
+
+  function onwritekey(e: KeyboardEvent) {
+    e.stopPropagation();
+    if (e.key === "Escape") {
+      e.preventDefault();
+      writeCancelled = true;
+      writeField?.blur();
+    } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      writeField?.blur();
+    }
+  }
+
+  /** Prévia do carimbo durante o arrasto (ou no ponto do clique). */
+  const stampGhost = $derived.by((): PdfRect | null => {
+    const d = drag;
+    const s = editor.stamp;
+    if (!d || d.mode !== "stamp" || !s) return null;
+    const b = dragStamp(d.start, d.cur, s.aspect, page) ?? placeStamp(d.start, s.aspect, page);
+    return [b.x, b.y, b.x + b.w, b.y + b.h];
   });
 
   let cancelled = false;
@@ -287,6 +352,16 @@
     ></div>
   {/if}
 
+  {#if stampGhost}
+    <div
+      class="ghost"
+      style:left="{z(stampGhost[0])}px"
+      style:top="{z(stampGhost[1])}px"
+      style:width="{z(stampGhost[2] - stampGhost[0])}px"
+      style:height="{z(stampGhost[3] - stampGhost[1])}px"
+    ></div>
+  {/if}
+
   {#if drag && (drag.mode === "draw" || drag.mode === "ink")}
     <svg class="preview" width={z(page.w)} height={z(page.h)} viewBox="0 0 {page.w} {page.h}" aria-hidden="true">
       {#if drag.mode === "ink"}
@@ -336,6 +411,24 @@
       style:color={draft.kind.type === "textBox" ? color : undefined}
       onkeydown={onfieldkey}
       onblur={() => void commit()}
+      onpointerdown={(e) => e.stopPropagation()}
+    ></textarea>
+  {/if}
+
+  {#if writing}
+    <textarea
+      class="draft write"
+      bind:this={writeField}
+      bind:value={writing.text}
+      aria-label={t("Texto na página")}
+      placeholder={t("Escreva o texto. Ctrl/⌘+Enter conclui, Esc cancela.")}
+      style:left="{z(writing.at.x)}px"
+      style:top="{z(writing.at.y)}px"
+      style:width="{Math.max(120, z(Math.min(240, page.w - writing.at.x)))}px"
+      style:font-size="{z(editor.size)}px"
+      style:color={color}
+      onkeydown={onwritekey}
+      onblur={() => void commitWriting()}
       onpointerdown={(e) => e.stopPropagation()}
     ></textarea>
   {/if}
@@ -406,5 +499,10 @@
   }
   .draft.box {
     background: rgb(255 255 255 / 0.92);
+  }
+  .draft.write {
+    padding: 0 2px;
+    background: rgb(255 255 255 / 0.85);
+    line-height: 1.1;
   }
 </style>

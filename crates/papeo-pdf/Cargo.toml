@@ -21,6 +21,12 @@ png = "0.18"
 lopdf = { version = "0.47", default-features = false }
 # Operações de edição chegam do app em JSON (spec 37).
 serde = { version = "1", features = ["derive"] }
+# Fontes embutidas (spec 37 R17, R20): tabela de caracteres e larguras (a
+# mesma versão que o hayro já usa) e subconjunto no PDF, sem fontes variáveis.
+skrifa = "0.49"
+subsetter = { version = "0.2.6", default-features = false }
+# Imagem de assinatura chega em base64 (a mesma versão do papeo-core).
+base64 = "0.21"
 
 [dev-dependencies]
 serde_json = "1"

@@ -1416,6 +1416,46 @@ pub async fn pdf_author(app: AppHandle) -> CmdResult<Option<String>> {
     Ok(inner.config.settings.annotation_author.clone())
 }
 
+/// Assinaturas guardadas (spec 37 R18). Cofre e disco fora do executor.
+async fn signatures_job<T: Send + 'static>(
+    app: AppHandle,
+    job: impl FnOnce(&AppHandle) -> CmdResult<T> + Send + 'static,
+) -> CmdResult<T> {
+    if locked(&app) {
+        return Err("locked".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || job(&app))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn pdf_signatures(app: AppHandle) -> CmdResult<Vec<crate::pdf_signatures::Signature>> {
+    signatures_job(app, crate::pdf_signatures::list).await
+}
+
+/// Guarda uma assinatura (`full` com 5; `badSignature`,
+/// `signatureTooLarge`; `signaturesUnreadable` se a lista guardada não
+/// abre); devolve a lista.
+#[tauri::command]
+pub async fn pdf_signature_save(
+    app: AppHandle,
+    mark: papeo_pdf::edit::Mark,
+) -> CmdResult<Vec<crate::pdf_signatures::Signature>> {
+    signatures_job(app, move |app| crate::pdf_signatures::add(app, mark)).await
+}
+
+#[tauri::command]
+pub async fn pdf_signature_delete(
+    app: AppHandle,
+    id: Option<String>,
+) -> CmdResult<Vec<crate::pdf_signatures::Signature>> {
+    signatures_job(app, move |app| {
+        crate::pdf_signatures::delete(app, id.as_deref())
+    })
+    .await
+}
+
 /// Guarda o autor padrão das anotações (a resposta da primeira pergunta).
 #[tauri::command]
 pub async fn pdf_set_author(app: AppHandle, name: String) -> CmdResult<String> {

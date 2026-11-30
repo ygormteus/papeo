@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pdf-signatures"
+description = "Enables the pdf_signatures command without any pre-configured scope."
+commands.allow = ["pdf_signatures"]
+
+[[permission]]
+identifier = "deny-pdf-signatures"
+description = "Denies the pdf_signatures command without any pre-configured scope."
+commands.deny = ["pdf_signatures"]

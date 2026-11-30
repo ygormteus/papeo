@@ -2,12 +2,14 @@
   import {
     Circle,
     Highlighter,
+    LetterText,
     Minus,
     MousePointer2,
     MoveUpRight,
     PenLine,
     Redo2,
     Save,
+    Signature,
     Square,
     StickyNote,
     Strikethrough,
@@ -26,13 +28,15 @@
   // Ferramentas do modo de edição (spec 37 R1, R9–R11, R33): todas com rótulo
   // e alcançáveis por Tab; a cor vale para a ferramenta escolhida ou, com uma
   // anotação selecionada, troca a cor dela.
-  let { editor, edit, form, onsave, onflatten, onremove, onrecolor }: {
+  let { editor, edit, form, onsave, onflatten, onsign, onremove, onrecolor }: {
     editor: PdfEditor;
     edit: PdfEdit;
     /** Documento com formulário: oferece "Salvar como achatado…" (R16). */
     form: boolean;
     onsave: () => void;
     onflatten: () => void;
+    /** Abre o diálogo de assinatura (R17). */
+    onsign: () => void;
     onremove: () => void;
     onrecolor: (c: PdfRgb) => void;
   } = $props();
@@ -48,6 +52,7 @@
     [
       { id: "note", label: tk("Nota"), icon: StickyNote },
       { id: "textBox", label: tk("Caixa de texto"), icon: Type },
+      { id: "text", label: tk("Texto na página"), icon: LetterText },
     ],
     [
       { id: "ink", label: tk("Desenho à mão livre"), icon: PenLine },
@@ -100,6 +105,17 @@
       </button>
     {/each}
   {/each}
+  <button
+    type="button"
+    aria-label={t("Assinatura")}
+    title={t("Assinatura")}
+    aria-pressed={editor.tool === "stamp"}
+    data-tool="stamp"
+    class:on={editor.tool === "stamp"}
+    onclick={onsign}
+  >
+    <Signature size={16} />
+  </button>
   <span class="sep"></span>
   <div class="colors" role="group" aria-label={sel ? t("Cor da anotação") : t("Cor")}>
     {#each PALETTE as c, i (i)}
@@ -118,7 +134,7 @@
     <select class="pick" aria-label={t("Espessura")} title={t("Espessura")} bind:value={editor.width}>
       {#each WIDTHS as w (w)}<option value={w}>{w} pt</option>{/each}
     </select>
-  {:else if editor.tool === "textBox"}
+  {:else if editor.tool === "textBox" || editor.tool === "text"}
     <select class="pick" aria-label={t("Tamanho do texto")} title={t("Tamanho do texto")} bind:value={editor.size}>
       {#each SIZES as s (s)}<option value={s}>{s} pt</option>{/each}
     </select>
@@ -130,6 +146,10 @@
   {/if}
   {#if isMarkup(editor.tool)}
     <span class="hint">{t("Selecione o texto na página.")}</span>
+  {:else if editor.tool === "stamp"}
+    <span class="hint">{t("Clique ou arraste na página para pôr a assinatura.")}</span>
+  {:else if editor.tool === "text"}
+    <span class="hint">{t("Clique na página onde o texto começa.")}</span>
   {/if}
   <span class="grow"></span>
   <button type="button" aria-label={t("Desfazer")} title={t("Desfazer")} disabled={!edit.canUndo || editor.busy} onclick={() => void editor.undo()}>

@@ -179,8 +179,9 @@ ou on-line, que leva o documento para fora do computador.
 - [x] **Assinaturas guardadas (R18):** até 5, cifradas, apagadas por
   "Esqueci o PIN" (Ygor, 2026-11-30).
 - [x] **Requisitos R1–R33:** aprovados (Ygor, 2026-11-30).
-- [ ] **Fonte manuscrita (R17):** qual fonte livre (OFL) embutir, e com
-  quanto custo no binário (meta: até 200 KB). (spike)
+- [x] **Fonte manuscrita (R17):** Dancing Script (OFL, ~118 KB no
+  binário); para texto fora do WinAnsi (R20), Noto Sans (OFL, ~431 KB) no
+  app (Ygor, 2026-11-30). No PDF, só o subconjunto dos glifos usados.
 
 ## Design (preliminar; fecha depois do spike)
 
@@ -440,7 +441,46 @@ ou on-line, que leva o documento para fora do computador.
    existente só é refeita se o valor couber na Helvetica (senão a do
    arquivo fica); o `/DR` vira um objeto só, referenciado pelas aparências;
    o rascunho em gravação não é gravado de novo ao desmontar.
-6. [ ] Assinatura visual e texto adicionado (R17–R20).
+6. [x] Assinatura visual e texto adicionado (R17–R20).
+   Feito: operação `stamp { page, rect, color, mark }` com `mark` traço
+   (`ink`, pontos de 0 a 1 no retângulo, origem no topo), nome digitado
+   (`typed`, até 200 caracteres numa linha, na Dancing Script) ou imagem
+   (`image`, PNG em base64 até 8 MB; até 4 096 px de lado e 4 milhões de
+   pixels; transparência em `/SMask`; a mesma imagem em vários carimbos
+   vira um objeto só; 32 MB de imagens distintas por lista). O
+   carimbo vai para o conteúdo da página (`q … cm … Q`), de pé na tela em
+   página girada; nenhuma anotação é criada (R19). O nome digitado cabe na
+   altura e na largura do retângulo, centrado. Texto adicionado (R20) usa a
+   Helvetica quando cabe no WinAnsi e, senão, a Noto Sans embutida (latim
+   estendido, grego, cirílico); caractere que nem ela tem (CJK, árabe,
+   emoji) é recusado com `charset`. As fontes embutidas vão em subconjunto
+   (`subsetter`) como Type0/`Identity-H`, com larguras e `/ToUnicode`
+   (texto buscável e extraível), uma por montagem, com os glifos de todas
+   as páginas; sem formatação complexa (um glifo por caractere). Guardadas
+   (R18): `signatures.bin` cifrado com chave aleatória do cofre de senhas,
+   até 5, imagem guardada até 2 MB; comandos `pdf_signatures`,
+   `pdf_signature_save`, `pdf_signature_delete`; "Esqueci o PIN" apaga o
+   arquivo e a chave. Interface: botão "Assinatura" abre o diálogo
+   (desenhar, digitar com prévia na mesma fonte, importar PNG/JPEG reduzido
+   a 1 200 px e convertido em PNG; lista das guardadas com usar e excluir;
+   aviso de que não é assinatura digital); a assinatura escolhida vira a
+   ferramenta de carimbo (clique centra um carimbo de 160 pt; arrasto
+   define a largura; a proporção é mantida). Ferramenta "Texto na página":
+   clique abre o campo no ponto; Ctrl/⌘+Enter ou sair do campo grava, Esc
+   cancela. Texto e assinatura começam em preto, com a cor própria.
+   Lista guardada que não abre (falha do cofre, chave ausente) não é
+   regravada: o diálogo avisa e oferece "Apagar as guardadas". Texto
+   recusado mantém o campo aberto com o digitado.
+   Limites: valores de campo de formulário continuam só no WinAnsi
+   (aparência em Helvetica); o traço desenhado é guardado numa proporção
+   fixa de 3:1 e com até 6 000 pontos; caracteres que dividem o mesmo glifo
+   (espaço sem quebra, sinal de ohm) são extraídos como o primeiro usado; no
+   macOS a chave fica num arquivo da mesma pasta (a cifra protege a cópia
+   isolada do arquivo). Revisão independente: 2 médios (imagem repetida
+   duplicada a cada carimbo; chave refeita numa falha passageira do cofre,
+   perdendo as guardadas) e baixos (teto do traço, texto perdido com o
+   editor ocupado, entrelinha, imagem decodificada a cada leitura)
+   corrigidos; os demais ficaram como limites acima.
 7. [ ] Troca de texto limitada, cobrir e apagar área (R21–R23).
 8. [ ] Páginas: reescrita completa, miniaturas editáveis, inserir de
    outro PDF, extrair, "Juntar PDFs…" (R24–R27).
@@ -452,7 +492,9 @@ ou on-line, que leva o documento para fora do computador.
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
 | R3, R9, R10, R12, R23 | testes `tests/edit.rs` (prefixo intacto, cada tipo com `/AP` desenhado, excluir/trocar, cobrir); app e interface nas tarefas 3–4 | — | ok (testes) |
-| R20 | texto adicionado legível na posição, em todas as rotações (`added_text_*`); só alfabetos do WinAnsi até a tarefa 6 | — | parcial |
+| R20 | texto adicionado legível na posição, em todas as rotações (`added_text_*`); grego, cirílico e latim estendido embutidos e extraíveis, CJK recusado (`tests/stamp.rs`); autoteste: texto em grego e cirílico pela webview e recusa `charset`; conferência visual pendente | — | parcial |
+| R17, R19 | `tests/stamp.rs` (traço, nome na Dancing Script extraível e de pé em página girada, imagem com transparência, nenhuma anotação criada, recusas), `tests/pdf-sign.test.mjs` (traço normalizado, carimbo dentro da página com a proporção); autoteste: carimbo do nome pela webview, texto extraível; diálogo sem conferência visual | — | parcial |
+| R18 | testes de `pdf_signatures.rs` (cifrado só abre com a chave, itens inválidos descartados, tetos); autoteste: guardar, listar, arquivo sem o nome em claro, excluir apaga o arquivo; ACL recusa a janela principal; "Esqueci o PIN" apaga (código) | — | parcial |
 | R2, R4, R6, R28 | autoteste (`pdf_case`): editar/desfazer/refazer pela webview, salvar incremental com prefixo intacto, `changedOnDisk` e `force`, "Salvar como" com `.pdf`, queda do trabalhador refeita com as operações; testes de `EditState`/`Stamp`/`write_file`; botões e atalhos na tarefa 4 | — | parcial (sem interface) |
 | R5 | autoteste: fechar com alteração emite `pdf-ask-close` e não fecha; `any_modified` vê o PDF (sair e atualizar); pergunta na interface na tarefa 4 | — | parcial |
 | R7 | autoteste: a marca da internet continua depois de salvar; anexo pede `needsSaveAs` (código) | — | parcial |
@@ -461,4 +503,4 @@ ou on-line, que leva o documento para fora do computador.
 | R1, R9–R11, R13, R33 | testes `tests/annots.rs` (cada tipo gravado volta igual, em página girada; posição bruta; tipos desconhecidos só excluir), `tests/pdf-annot.test.mjs` (mover, redimensionar, seleção, tela↔página); autoteste: modo de edição desenha um retângulo pela interface e `pdf_annots` o devolve; conferência visual e por teclado pendente | — | parcial |
 | R12 | autor pelo comando e pelas Configurações (`clean_author`, teste de `settings.rs`); pergunta da primeira anotação sem conferência na tela | — | parcial |
 | R14–R16 | testes `tests/forms.rs` (cada tipo lido com herança e ordem do Tab, página girada, texto/caixa/opção/lista gravados e desenhados, mesmo nome, recusas, achatar igual e com campo sem aparência, `/DR`), `tests/pdf-form.test.mjs`; autoteste: campo preenchido e caixa marcada pela interface, cópia achatada sem campos, recusa no próprio arquivo; conferência visual e por teclado pendente | — | parcial |
-| R17–R19, R21, R22, R24–R27, R29–R31 | não verificado | — | — |
+| R21, R22, R24–R27, R29–R31 | não verificado | — | — |

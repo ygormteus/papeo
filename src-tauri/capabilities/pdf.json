@@ -27,6 +27,9 @@
     "allow-pdf-annots",
     "allow-pdf-fields",
     "allow-pdf-author",
-    "allow-pdf-set-author"
+    "allow-pdf-set-author",
+    "allow-pdf-signatures",
+    "allow-pdf-signature-save",
+    "allow-pdf-signature-delete"
   ]
 }

@@ -1701,7 +1701,22 @@ export type PdfOp =
   | { op: "addText"; page: number; at: PdfPoint; text: string; size: number; color: PdfRgb }
   | { op: "cover"; page: number; rect: PdfBox; color: PdfRgb }
   /** Todos os campos com o nome completo `name` (R15). */
-  | { op: "setField"; name: string; value: PdfFieldValue };
+  | { op: "setField"; name: string; value: PdfFieldValue }
+  /** Assinatura visual como conteúdo da página (R17, R19). */
+  | { op: "stamp"; page: number; rect: PdfBox; color: PdfRgb; mark: PdfMark };
+
+/** O que a assinatura visual desenha: traço (pontos de 0 a 1 no retângulo,
+ *  origem no topo), nome na fonte manuscrita ou imagem PNG em base64. */
+export type PdfMark =
+  | { type: "ink"; strokes: PdfPoint[][]; width: number }
+  | { type: "typed"; text: string }
+  | { type: "image"; png: string };
+
+/** Assinatura guardada para reuso (R18). */
+export interface PdfSignature {
+  id: string;
+  mark: PdfMark;
+}
 
 /** Widget de um campo na página: `index` na lista da página, `rect` na tela,
  *  `on` o estado ligado (caixa e opção). */
@@ -1846,6 +1861,14 @@ export const pdfApi = {
   author: () => invoke<string | null>("pdf_author"),
   /** Guarda o autor padrão; devolve o nome como ficou (limpo). */
   setAuthor: (name: string) => invoke<string>("pdf_set_author", { name }),
+  /** Assinaturas guardadas neste computador (R18), a mais nova primeiro. */
+  signatures: () => invoke<PdfSignature[]>("pdf_signatures"),
+  /** Guarda uma assinatura; devolve a lista. Erros: `full` (5 guardadas),
+   *  `badSignature`, `signatureTooLarge`, `signaturesUnreadable` (a lista
+   *  guardada não abre; nada é gravado por cima), `locked`. */
+  saveSignature: (mark: PdfMark) => invoke<PdfSignature[]>("pdf_signature_save", { mark }),
+  /** Exclui uma assinatura; `null` apaga todas (também a lista que não abre). */
+  deleteSignature: (id: string | null) => invoke<PdfSignature[]>("pdf_signature_delete", { id }),
 };
 
 /** Fechar com alterações não salvas: perguntar Salvar / Não salvar / Cancelar. */

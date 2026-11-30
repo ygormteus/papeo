@@ -974,10 +974,11 @@ try {{ {body} }} catch (e) {{ r.err = String(e); }}
         crate::state::UI_WEBVIEW,
         "f",
         r#"r.edit = await err(() => i("pdf_edit", { op: c(0, 10) })); r.save = await err(() => i("pdf_save", {}));
-  r.annots = await err(() => i("pdf_annots", { page: 0 })); r.author = await err(() => i("pdf_set_author", { name: "x" }));"#,
+  r.annots = await err(() => i("pdf_annots", { page: 0 })); r.author = await err(() => i("pdf_set_author", { name: "x" }));
+  r.signs = await err(() => i("pdf_signatures", {}));"#,
     )?;
     // Recusa da ACL (não um erro do comando, que viria se ele rodasse).
-    if reply.matches("not allowed").count() != 4 {
+    if reply.matches("not allowed").count() != 5 {
         return Err(format!(
             "pdf: a janela principal alcançou a edição: {reply}"
         ));
@@ -1067,6 +1068,51 @@ try {{ {body} }} catch (e) {{ r.err = String(e); }}
         return Err("pdf: a cópia achatada gravou por cima do arquivo da janela".into());
     }
     println!("SELFTEST ok   pdf: formulário preenchido pela interface; cópia achatada sem campos");
+
+    // Assinatura visual e texto em outro alfabeto (spec 37, tarefa 6): a
+    // assinatura guardada fica cifrada no disco; o carimbo e o texto viram
+    // conteúdo da página, extraível.
+    crate::pdf_signatures::init_test(app, &dir);
+    let reply = script(
+        &label,
+        "j",
+        r#"const mark = { type: "typed", text: "Ana Souza" };
+  r.saved = String((await i("pdf_signature_save", { mark })).length);
+  const list = await i("pdf_signatures", {});
+  r.listed = list.length + ":" + list[0].mark.text;
+  r.bad = await err(() => i("pdf_signature_save", { mark: { type: "typed", text: "" } }));
+  await i("pdf_edit", { op: { op: "stamp", page: 0, rect: { x: 20, y: 200, w: 150, h: 40 }, color: { r: 0, g: 0, b: 0.5 }, mark } });
+  await i("pdf_edit", { op: { op: "addText", page: 0, at: { x: 10, y: 255 }, text: "Ωμέγα Привет", size: 10, color: { r: 0, g: 0, b: 0 } } });
+  const words = (await i("pdf_text", { page: 0 })).words.map((w) => w.t);
+  r.words = ["Souza", "Ωμέγα", "Привет"].filter((w) => words.includes(w)).join(",");
+  r.cjk = await err(() => i("pdf_edit", { op: { op: "addText", page: 0, at: { x: 10, y: 280 }, text: "日本", size: 12, color: { r: 0, g: 0, b: 0 } } }));"#,
+    )?;
+    expect_all(
+        &reply,
+        "assinatura",
+        &[
+            r#"\"saved\":\"1\""#,
+            r#"\"listed\":\"1:Ana Souza\""#,
+            r#"\"bad\":\"badSignature\""#,
+            r#"\"words\":\"Souza,Ωμέγα,Привет\""#,
+            r#"\"cjk\":\"charset\""#,
+        ],
+    )?;
+    let sealed = std::fs::read(dir.join("signatures.bin"))
+        .map_err(|e| format!("pdf: assinatura não guardada: {e}"))?;
+    if String::from_utf8_lossy(&sealed).contains("Ana") {
+        return Err("pdf: a assinatura guardada não está cifrada".into());
+    }
+    let reply = script(
+        &label,
+        "k",
+        r#"const [s] = await i("pdf_signatures", {}); r.left = String((await i("pdf_signature_delete", { id: s.id })).length);"#,
+    )?;
+    expect_all(&reply, "excluir assinatura", &[r#"\"left\":\"0\""#])?;
+    if dir.join("signatures.bin").exists() {
+        return Err("pdf: a lista vazia de assinaturas ficou no disco".into());
+    }
+    println!("SELFTEST ok   pdf: assinatura guardada cifrada; carimbo e texto em outro alfabeto na página");
     let window = app.get_webview_window(&label).ok_or("pdf: janela sumiu")?;
     window.destroy().map_err(|e| e.to_string())?;
     wait_for(

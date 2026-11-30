@@ -7,8 +7,11 @@ import {
   type PdfAnnotKind,
   type PdfEdit,
   type PdfFieldValue,
+  type PdfBox,
   type PdfFormField,
+  type PdfMark,
   type PdfOp,
+  type PdfPoint,
   type PdfPageAnnotation,
   type PdfRgb,
 } from "../api";
@@ -25,7 +28,14 @@ export type Tool =
   | "rectangle"
   | "ellipse"
   | "line"
-  | "arrow";
+  | "arrow"
+  /** Texto como conteúdo da página (R20). */
+  | "text"
+  /** Carimbo da assinatura escolhida (R17). */
+  | "stamp";
+
+/** Ferramentas que escrevem na página (texto e assinatura): cor própria. */
+export const isWriting = (t: Tool): t is "text" | "stamp" => t === "text" || t === "stamp";
 
 export const MARKUP_TOOLS: Tool[] = ["highlight", "underline", "strikeOut", "squiggly"];
 export const isMarkup = (t: Tool): t is "highlight" | "underline" | "strikeOut" | "squiggly" => MARKUP_TOOLS.includes(t);
@@ -41,6 +51,7 @@ export const PALETTE: PdfRgb[] = [
 ];
 const YELLOW = PALETTE[0];
 const RED = PALETTE[4];
+const BLACK = PALETTE[6];
 
 export const WIDTHS = [1, 2, 4, 8];
 export const SIZES = [9, 11, 14, 18, 24];
@@ -68,6 +79,9 @@ export class PdfEditor {
   /** Cor de cada família: marcação começa amarela, o resto vermelho. */
   markColor = $state<PdfRgb>(YELLOW);
   drawColor = $state<PdfRgb>(RED);
+  writeColor = $state<PdfRgb>(BLACK);
+  /** Assinatura escolhida para carimbar e a proporção dela (largura/altura). */
+  stamp = $state.raw<{ mark: PdfMark; aspect: number } | null>(null);
   width = $state(2);
   size = $state(11);
   selected = $state<Selected | null>(null);
@@ -92,11 +106,13 @@ export class PdfEditor {
   constructor(private hooks: EditorHooks) {}
 
   get color(): PdfRgb {
-    return isMarkup(this.tool) ? this.markColor : this.drawColor;
+    if (isMarkup(this.tool)) return this.markColor;
+    return isWriting(this.tool) ? this.writeColor : this.drawColor;
   }
 
   setColor(c: PdfRgb) {
     if (isMarkup(this.tool)) this.markColor = c;
+    else if (isWriting(this.tool)) this.writeColor = c;
     else this.drawColor = c;
   }
 
@@ -221,6 +237,21 @@ export class PdfEditor {
   /** Aplica uma operação; `false` se foi recusada ou cancelada. */
   apply(op: PdfOp): Promise<boolean> {
     return this.run(async () => op);
+  }
+
+  /** Texto como conteúdo da página, com canto superior esquerdo em `at`. */
+  addText(page: number, at: PdfPoint, text: string): Promise<boolean> {
+    // Espera a vez (o texto digitado não se perde com outra alteração em
+    // andamento).
+    const op: PdfOp = { op: "addText", page, at, text, size: this.size, color: this.writeColor };
+    return this.run(async () => op, true);
+  }
+
+  /** Carimba a assinatura escolhida em `rect`. */
+  placeStamp(page: number, rect: PdfBox): Promise<boolean> {
+    const s = this.stamp;
+    if (!s) return Promise.resolve(false);
+    return this.apply({ op: "stamp", page, rect, color: this.writeColor, mark: s.mark });
   }
 
   add(page: number, kind: PdfAnnotKind, color = this.color): Promise<boolean> {

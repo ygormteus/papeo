@@ -11,12 +11,14 @@ import type {
   PdfFind,
   PdfFormField,
   PdfLink,
+  PdfMark,
   PdfMeta,
   PdfOp,
   PdfOutlineItem,
   PdfPageAnnotation,
   PdfRect,
   PdfSaved,
+  PdfSignature,
   PdfText,
 } from "../api";
 import { kindBounds, toHex } from "./annot";
@@ -230,6 +232,7 @@ export function createPdfMock() {
     return list.map((a, i) => ({ ...a, index: i }));
   };
   let author: string | null = null;
+  let signatures: PdfSignature[] = [];
   // Formulário na página 0 (spec 37 R14): um campo de cada tipo, com os
   // valores que as operações `setField` aplicadas deixam.
   const fieldsOf = (page: number): PdfFormField[] => {
@@ -374,6 +377,15 @@ export function createPdfMock() {
         return fieldsOf(args.page as number);
       case "pdf_author":
         return author;
+      case "pdf_signatures":
+        return signatures;
+      case "pdf_signature_save":
+        if (signatures.length >= 5) throw "full";
+        signatures = [{ id: Math.random().toString(16).slice(2, 18).padEnd(16, "0"), mark: args.mark as PdfMark }, ...signatures];
+        return signatures;
+      case "pdf_signature_delete":
+        signatures = args.id == null ? [] : signatures.filter((s) => s.id !== args.id);
+        return signatures;
       case "pdf_set_author":
         author = String(args.name ?? "").trim().slice(0, 100);
         return author;

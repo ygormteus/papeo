@@ -29,6 +29,7 @@
   import EditBar from "./pdf/EditBar.svelte";
   import FormLayer from "./pdf/FormLayer.svelte";
   import EditLayer from "./pdf/EditLayer.svelte";
+  import SignDialog from "./pdf/SignDialog.svelte";
   import { PdfEditor, isMarkup } from "./pdf/editor.svelte";
   import { mergeLineRects, rectBox, translate, unboxPoint } from "./pdf/annot";
 
@@ -82,6 +83,8 @@
     | { kind: "close" }
     | { kind: "disk" };
   let ask = $state<Ask | null>(null);
+  /** Diálogo de assinatura aberto (R17). */
+  let signing = $state(false);
   let authorField: HTMLInputElement | undefined = $state();
   const NO_ANNOTS: PdfPageAnnotation[] = [];
   const NO_FIELDS: PdfFormField[] = [];
@@ -557,6 +560,8 @@
   }
 
   function onkeydown(e: KeyboardEvent) {
+    // O diálogo de assinatura cuida das próprias teclas (Esc fecha).
+    if (signing) return;
     const mod = isMac ? e.metaKey : e.ctrlKey;
     const key = e.key;
     if (mod && key.toLowerCase() === "w") {
@@ -847,6 +852,7 @@
       form={meta.form}
       onsave={() => void saveEdits()}
       onflatten={() => void saveFlat()}
+      onsign={() => (signing = true)}
       onremove={removeSelected}
       onrecolor={recolor}
     />
@@ -990,6 +996,18 @@
   {/if}
   </div>
 </div>
+
+{#if signing}
+  <SignDialog
+    onclose={() => (signing = false)}
+    onuse={(mark, aspect) => {
+      signing = false;
+      editor.stamp = { mark, aspect };
+      editor.tool = "stamp";
+      editor.selected = null;
+    }}
+  />
+{/if}
 
 {#if printUrls.length}
   {#key printGen}

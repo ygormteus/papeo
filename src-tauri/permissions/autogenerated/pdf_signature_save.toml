@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pdf-signature-save"
+description = "Enables the pdf_signature_save command without any pre-configured scope."
+commands.allow = ["pdf_signature_save"]
+
+[[permission]]
+identifier = "deny-pdf-signature-save"
+description = "Denies the pdf_signature_save command without any pre-configured scope."
+commands.deny = ["pdf_signature_save"]
