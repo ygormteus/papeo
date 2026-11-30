@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sheet-meta"
+description = "Enables the sheet_meta command without any pre-configured scope."
+commands.allow = ["sheet_meta"]
+
+[[permission]]
+identifier = "deny-sheet-meta"
+description = "Denies the sheet_meta command without any pre-configured scope."
+commands.deny = ["sheet_meta"]

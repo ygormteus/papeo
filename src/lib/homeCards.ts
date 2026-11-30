@@ -2,7 +2,7 @@
 // ids seguem `HOME_CARDS` de `papeo_core::settings`, na ordem padrão.
 // Sem runas nem `t()`: roda também no Node (`tests/home-cards.test.mjs`).
 
-export const HOME_CARDS = ["silence", "usage", "today", "mail", "recent", "downloads"] as const;
+export const HOME_CARDS = ["silence", "usage", "today", "mail", "recent", "downloads", "docs"] as const;
 export type HomeCard = (typeof HOME_CARDS)[number];
 
 // Chaves em português (catálogo i18n): traduza com `t(...)` ao exibir.
@@ -15,6 +15,7 @@ export const HOME_CARD_LABEL: Record<HomeCard, string> = {
   mail: tk("E-mail"),
   recent: tk("Conversas recentes"),
   downloads: tk("Downloads recentes"),
+  docs: tk("Documentos recentes"),
 };
 
 const known = (id: string): id is HomeCard => (HOME_CARDS as readonly string[]).includes(id);

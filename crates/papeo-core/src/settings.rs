@@ -10,7 +10,15 @@ pub const DND_FOREVER: u64 = u64::MAX;
 /// Cartões do Início que a pessoa pode mostrar, esconder e reordenar, na
 /// ordem padrão (spec 34). Texto, não enum: um id de versão mais nova não
 /// quebra a leitura aqui, só é ignorado.
-pub const HOME_CARDS: [&str; 6] = ["silence", "usage", "today", "mail", "recent", "downloads"];
+pub const HOME_CARDS: [&str; 7] = [
+    "silence",
+    "usage",
+    "today",
+    "mail",
+    "recent",
+    "downloads",
+    "docs",
+];
 
 /// Só ids conhecidos, cada um uma vez, na ordem em que vieram (R7).
 fn known_cards(ids: Vec<String>) -> Vec<String> {

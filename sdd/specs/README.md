@@ -39,6 +39,8 @@ Como escrever e o ciclo de cada uma: [`../README.md`](../README.md). Modelo:
 | 32 | [Conta em janela separada](32-janela-separada.md) | implementada (0.18.0) |
 | 33 | [Tempo de uso por conta](33-tempo-de-uso.md) | implementada (0.19.0) |
 | 34 | [Início personalizável](34-inicio-personalizavel.md) | implementada (0.19.0) |
+| 35 | [Planilhas](35-planilhas.md) | entregue (0.19.0, ainda não lançada) |
+| 36 | [Leitor de PDF](36-leitor-de-pdf.md) | entregue (0.19.0, ainda não lançada) |
 
 Nas tabelas de verificação, "não verificado" é dívida conhecida: o
 requisito existe no código, mas ninguém o viu funcionar naquela

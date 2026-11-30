@@ -1,8 +1,9 @@
 /// Comandos do app. Com o manifesto, cada um só fica disponível para quem a
 /// capability liberar: a interface recebe todos os outros; os sites dos
 /// serviços, só `service_notify` e `service_status`; a barra da prévia de
-/// links, só os `preview_*`; a do anexo, só os `attachment_*` (ver
-/// `capabilities/`).
+/// links, só os `preview_*`; a do anexo, só os `attachment_*`; as janelas
+/// de planilha, só os `sheet_*`; as do leitor de PDF, só os `pdf_*`
+/// (ver `capabilities/`).
 const COMMANDS: &[&str] = &[
     "get_state",
     "add_service",
@@ -125,6 +126,52 @@ const COMMANDS: &[&str] = &[
     "attachment_open_app",
     "attachment_reveal",
     "attachment_close",
+    "attachment_edit",
+    "attachment_pdf",
+    "sheet_new",
+    "sheet_open",
+    "sheet_meta",
+    "sheet_view",
+    "sheet_input",
+    "sheet_set",
+    "sheet_clear",
+    "sheet_format",
+    "sheet_warnings",
+    "sheet_structure",
+    "sheet_col_width",
+    "sheet_row_height",
+    "sheet_freeze",
+    "sheet_merge",
+    "sheet_unmerge",
+    "sheet_add_tab",
+    "sheet_rename_tab",
+    "sheet_move_tab",
+    "sheet_delete_tab",
+    "sheet_undo",
+    "sheet_redo",
+    "sheet_copy",
+    "sheet_paste",
+    "sheet_save",
+    "sheet_save_as",
+    "sheet_close",
+    "sheet_cancel_close",
+    "pdf_meta",
+    "pdf_close",
+    "pdf_text",
+    "pdf_find",
+    "pdf_outline",
+    "pdf_links",
+    "pdf_open_link",
+    "pdf_open",
+    "pdf_position",
+    "pdf_print",
+    "pdf_save_copy",
+    "docs_recent",
+    "docs_forget",
+    "docs_clear",
+    "docs_reveal",
+    "docs_view",
+    "docs_ready",
 ];
 
 fn main() {

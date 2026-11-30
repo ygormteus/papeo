@@ -1,9 +1,10 @@
 <script lang="ts">
+  import { sheetError } from "./sheet/errors";
   import { t, tk } from "./i18n.svelte";
-  import { CirclePlus, House, ListTodo, MessageCircle, NotebookPen, Search, Settings, SquareCheck } from "@lucide/svelte";
+  import { CirclePlus, FileSpreadsheet, FileText, FolderOpen, House, ListTodo, MessageCircle, NotebookPen, Search, Settings, SquareCheck } from "@lucide/svelte";
   import Modal from "./Modal.svelte";
   import ServiceAvatar from "./ServiceAvatar.svelte";
-  import { searchable, type Contact, type Organizer, type RecentChat, type ServiceView } from "./api";
+  import { searchable, sheetApi, type Contact, type Organizer, type RecentChat, type ServiceView } from "./api";
   import { contactLabel, contactOf, whenLabel } from "./tasks";
   import { TAB_LABEL, searchSettings, type SettingsTarget } from "./settingsIndex";
 
@@ -14,6 +15,7 @@
     onselect,
     onadd,
     onchat,
+    onerror,
     org,
     ontasks,
     oncontact,
@@ -32,9 +34,11 @@
     onadd: () => void;
     /** Abre o serviço e procura a conversa pelo nome. */
     onchat: (serviceId: string, query: string, exact: boolean) => void;
+    /** Motivo de uma abertura que falhou (a paleta já fechou). */
+    onerror: (message: string) => void;
   } = $props();
 
-  type Kind = "service" | "chat" | "search" | "home" | "add" | "task" | "note" | "tasks" | "setting";
+  type Kind = "service" | "chat" | "search" | "home" | "add" | "task" | "note" | "tasks" | "setting" | "sheet" | "open-sheet" | "open-pdf";
   type Entry = {
     key: string;
     kind: Kind;
@@ -152,6 +156,9 @@
       { key: "tasks", kind: "tasks", group: "Papeo", label: tk("Tarefas"), run: ontasks },
       { key: "add", kind: "add", group: "Papeo", label: tk("Adicionar serviço"), run: onadd },
       { key: "settings", kind: "setting", group: "Papeo", label: tk("Configurações"), run: () => onsetting() },
+      { key: "sheet-new", kind: "sheet", group: "Papeo", label: tk("Nova planilha"), run: () => launch(sheetApi.newSheet()) },
+      { key: "sheet-open", kind: "open-sheet", group: "Papeo", label: tk("Abrir planilha…"), run: () => launch(sheetApi.openSheet()) },
+      { key: "pdf-open", kind: "open-pdf", group: "Papeo", label: tk("Abrir PDF…"), run: () => launch(sheetApi.openPdf()) },
     ];
     return [
       ...accounts,
@@ -168,6 +175,13 @@
     query;
     index = 0;
   });
+
+  /** Abre a janela do documento e fecha a paleta; o motivo de uma falha vai
+   *  para o aviso da janela principal (spec 36 R14). */
+  function launch(action: Promise<void>) {
+    onclose();
+    action.catch((e) => onerror(sheetError(e)));
+  }
 
   function keydown(e: KeyboardEvent) {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -228,6 +242,12 @@
           <span class="glyph"><NotebookPen size={17} /></span>
         {:else if entry.kind === "tasks"}
           <span class="glyph"><ListTodo size={17} /></span>
+        {:else if entry.kind === "sheet"}
+          <span class="glyph"><FileSpreadsheet size={17} /></span>
+        {:else if entry.kind === "open-sheet"}
+          <span class="glyph"><FolderOpen size={17} /></span>
+        {:else if entry.kind === "open-pdf"}
+          <span class="glyph"><FileText size={17} /></span>
         {:else if entry.kind === "setting"}
           <span class="glyph"><Settings size={17} /></span>
         {:else}

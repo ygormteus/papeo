@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sheet-undo"
+description = "Enables the sheet_undo command without any pre-configured scope."
+commands.allow = ["sheet_undo"]
+
+[[permission]]
+identifier = "deny-sheet-undo"
+description = "Denies the sheet_undo command without any pre-configured scope."
+commands.deny = ["sheet_undo"]

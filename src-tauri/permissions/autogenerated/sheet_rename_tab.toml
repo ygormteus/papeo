@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sheet-rename-tab"
+description = "Enables the sheet_rename_tab command without any pre-configured scope."
+commands.allow = ["sheet_rename_tab"]
+
+[[permission]]
+identifier = "deny-sheet-rename-tab"
+description = "Denies the sheet_rename_tab command without any pre-configured scope."
+commands.deny = ["sheet_rename_tab"]

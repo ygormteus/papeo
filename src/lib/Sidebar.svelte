@@ -8,6 +8,7 @@
     Download,
     House,
     Layers,
+    FileText,
     ListTodo,
     MemoryStick,
     Settings,
@@ -45,12 +46,13 @@
     onupdate,
     onnotes,
     ontasks,
+    ondocuments,
     onmode,
     onautomode,
   }: {
     snap: Snapshot;
     collapsed: boolean;
-    page: "home" | "settings" | "tasks";
+    page: "home" | "settings" | "tasks" | "documents";
     onselect: (id: string | null) => void;
     onadd: () => void;
     onsettings: () => void;
@@ -66,6 +68,8 @@
     onupdate: () => void;
     onnotes: () => void;
     ontasks: () => void;
+    /** Tela Documentos (planilhas e recentes; spec 35 R29). */
+    ondocuments: () => void;
     /** Troca rápida de modo (trabalho, pessoal, todas). */
     onmode: (mode: Mode) => void;
     /** Desfaz a troca manual e volta ao expediente. */
@@ -271,6 +275,16 @@
           <span class="count count-neutral" aria-label={t("{n} para hoje", { n: snap.tasks.today })}>{snap.tasks.today}</span>
         {/if}
       {/if}
+    </button>
+    <button
+      class="item"
+      class:active={snap.active === null && page === "documents"}
+      aria-current={snap.active === null && page === "documents" ? "page" : undefined}
+      onclick={ondocuments}
+      title={t("Documentos: planilhas e arquivos recentes")}
+    >
+      <FileText size={18} />
+      {#if !collapsed}<span class="label">{t("Documentos")}</span>{/if}
     </button>
 
     {#if modes && !collapsed}

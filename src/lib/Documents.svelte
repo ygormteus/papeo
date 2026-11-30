@@ -1,0 +1,244 @@
+<script lang="ts">
+  // Tela Documentos (spec 35 R29, R30; spec 36 R11): criar e abrir planilhas,
+  // abrir PDFs e a lista de recentes.
+  import { onMount } from "svelte";
+  import { listen } from "@tauri-apps/api/event";
+  import { FilePlus2, FileText, FolderOpen, Upload } from "@lucide/svelte";
+  import { api, SHEET_ERROR, sheetApi } from "./api";
+  import { t } from "./i18n.svelte";
+  import RecentDocs from "./RecentDocs.svelte";
+  import { sheetError } from "./sheet/errors";
+
+  let notice = $state("");
+  let count = $state(0);
+  /** Montada na camada `docs-*`, que recebe arquivos soltos com o caminho. */
+  const layer = (window as { __PAPEO_VIEW?: string }).__PAPEO_VIEW === "documents";
+  let dragging = $state(false);
+
+  onMount(() => {
+    if (!layer) return;
+    // Mesmo tema da interface (o backend troca depois por `eval`).
+    document.documentElement.dataset.theme = (window as { __PAPEO_THEME?: string }).__PAPEO_THEME ?? "light";
+    const offs = [
+      listen<string>(SHEET_ERROR, (e) => (notice = sheetError(e.payload))),
+      listen<boolean>("papeo://docs-drag", (e) => {
+        dragging = e.payload;
+        if (dragging) notice = "";
+      }),
+    ];
+    return () => offs.forEach((p) => void p.then((off) => off()));
+  });
+
+  /** Na camada, aparece só com a lista já lida: a troca com a tela de
+   *  baixo (igual) não pisca. */
+  let shown = false;
+  /** Lista lida ao menos uma vez (antes disso, nem o aviso de vazia). */
+  let loaded = $state(false);
+  function listed(n: number) {
+    count = n;
+    loaded = true;
+    if (layer && !shown) {
+      shown = true;
+      // Um quadro depois, com a lista já desenhada.
+      requestAnimationFrame(() => void api.docsReady());
+    }
+  }
+
+  const call = (action: Promise<void>) => {
+    notice = "";
+    action.catch((e) => (notice = sheetError(e)));
+  };
+</script>
+
+<div class="page">
+  <div class="head">
+    <div>
+      <h1>{t("Documentos")}</h1>
+      <p class="sub">{t("Planilhas do Excel editadas no próprio Papeo, sem perder o resto do arquivo, e PDFs no leitor do Papeo.")}</p>
+      <!-- Também na interface: as duas versões da tela ficam iguais (a camada
+           aparece por cima depois de montar). -->
+      <p class="hint">{t("Arraste um arquivo .xlsx, .csv ou .pdf para esta tela para abri-lo.")}</p>
+    </div>
+  </div>
+
+  <div class="actions">
+    <button class="action card" onclick={() => call(sheetApi.newSheet())}>
+      <FilePlus2 size={22} />
+      <span>
+        <strong>{t("Nova planilha")}</strong>
+        <small>{t("Pasta em branco com uma aba")}</small>
+      </span>
+    </button>
+    <button class="action card" onclick={() => call(sheetApi.openSheet())}>
+      <FolderOpen size={22} />
+      <span>
+        <strong>{t("Abrir planilha…")}</strong>
+        <small>{t("Arquivo .xlsx ou .csv do computador")}</small>
+      </span>
+    </button>
+    <button class="action card" onclick={() => call(sheetApi.openPdf())}>
+      <FileText size={22} />
+      <span>
+        <strong>{t("Abrir PDF…")}</strong>
+        <small>{t("Ler, buscar e imprimir no Papeo")}</small>
+      </span>
+    </button>
+  </div>
+
+  {#if dragging}
+    <div class="drop" aria-hidden="true">
+      <Upload size={32} />
+      <span>{t("Solte para abrir")}</span>
+    </div>
+  {/if}
+
+  {#if notice}
+    <p class="notice" role="alert">{notice}</p>
+  {/if}
+
+  <section class="card block" aria-labelledby="docs-title">
+    <div class="block-head">
+      <h2 id="docs-title">{t("Recentes")}</h2>
+      {#if count}
+        <button class="btn small" onclick={() => api.clearDocs().catch((e) => (notice = String(e)))}>{t("Limpar lista")}</button>
+      {/if}
+    </div>
+    <RecentDocs onfail={(m) => (notice = m)} onchange={listed} />
+    {#if loaded && !count}
+      <p class="empty">{t("Os arquivos que você abrir ou salvar aparecem aqui.")}</p>
+    {/if}
+  </section>
+</div>
+
+<style>
+  .page {
+    height: 100%;
+    overflow-y: auto;
+    padding: 30px 32px 40px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  .page > :global(*) {
+    width: 100%;
+    max-width: 960px;
+    margin-inline: auto;
+  }
+
+  h1 {
+    margin: 0;
+    font-size: 34px;
+    font-weight: 500;
+    letter-spacing: -0.02em;
+  }
+
+  .sub {
+    margin: 4px 0 0;
+    color: var(--text-muted);
+    font-size: 16px;
+  }
+
+  .hint {
+    margin: 6px 0 0;
+    color: var(--text-faint);
+    font-size: 13px;
+  }
+
+  .drop {
+    position: fixed;
+    inset: 12px;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    width: auto;
+    max-width: none;
+    margin: 0;
+    border: 2px dashed var(--accent);
+    border-radius: var(--radius);
+    background: color-mix(in srgb, var(--bg) 88%, transparent);
+    color: var(--text);
+    font-size: 17px;
+    font-weight: 550;
+    pointer-events: none;
+  }
+
+  .actions {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    gap: 12px;
+  }
+
+  .action {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 16px 18px;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .action:hover {
+    background: var(--bg-hover);
+  }
+
+  .action:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .action span {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .action small {
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+
+  .notice {
+    margin: 0;
+    padding: 10px 14px;
+    border-radius: var(--radius-sm);
+    background: var(--danger-bg);
+    color: var(--danger);
+  }
+
+  .block {
+    padding: 20px 22px 12px;
+  }
+
+  .block-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 8px;
+  }
+
+  h2 {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 600;
+  }
+
+  .empty {
+    margin: 4px 0 8px;
+    color: var(--text-muted);
+  }
+
+  .btn.small {
+    height: 30px;
+    padding: 0 10px;
+    font-size: 13px;
+  }
+</style>

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sheet-warnings"
+description = "Enables the sheet_warnings command without any pre-configured scope."
+commands.allow = ["sheet_warnings"]
+
+[[permission]]
+identifier = "deny-sheet-warnings"
+description = "Denies the sheet_warnings command without any pre-configured scope."
+commands.deny = ["sheet_warnings"]

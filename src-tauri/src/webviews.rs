@@ -109,6 +109,22 @@ pub fn open_external(app: &AppHandle, url: &str) {
     }
 }
 
+/// Link de fora das janelas do app (contas, leitor de PDF): navegador
+/// padrão ou, se escolhido, a prévia do Papeo (só páginas web); `mailto` no
+/// programa padrão; outros esquemas são ignorados.
+pub fn open_link(app: &AppHandle, url: tauri::Url) {
+    let preview = matches!(url.scheme(), "http" | "https")
+        && app.state::<AppState>().lock().config.settings.open_links
+            == papeo_core::LinkTarget::Preview;
+    if preview {
+        // Fora da thread principal: criar a janela espera por ela.
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move { crate::preview::open(&app, url) });
+    } else if matches!(url.scheme(), "http" | "https" | "mailto") {
+        open_external(app, url.as_str());
+    }
+}
+
 /// Teto das não lidas vindas do site (título ou página).
 pub const UNREAD_MAX: u32 = 999_999;
 
@@ -171,18 +187,7 @@ pub fn create_service_webview(
         .on_new_window({
             let app = app.clone();
             move |url, _features| {
-                // Links "abrir em nova janela" vão para o navegador padrão ou,
-                // se escolhido, para a prévia do Papeo (só páginas web).
-                let preview = matches!(url.scheme(), "http" | "https")
-                    && app.state::<AppState>().lock().config.settings.open_links
-                        == papeo_core::LinkTarget::Preview;
-                if preview {
-                    // Fora da thread principal: criar a janela espera por ela.
-                    let app = app.clone();
-                    tauri::async_runtime::spawn(async move { crate::preview::open(&app, url) });
-                } else if matches!(url.scheme(), "http" | "https" | "mailto") {
-                    open_external(&app, url.as_str());
-                }
+                open_link(&app, url);
                 NewWindowResponse::Deny
             }
         });
@@ -417,7 +422,7 @@ pub fn restart(app: &AppHandle, id: &str) -> Result<bool, String> {
 /// os demais carregados ficam ocultos.
 pub fn apply_layout(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let (ids, overlay) = {
+    let (ids, overlay, docs_area) = {
         let inner = state.lock();
         // Contas no leitor de e-mail: o site (se carregado para os avisos)
         // fica escondido; a tela é do Papeo.
@@ -431,7 +436,10 @@ pub fn apply_layout(app: &AppHandle) {
             .map(|s| (s.id.clone(), inner.reader(&s.id), inner.pane_area(&s.id)))
             .collect();
         // Bloqueado: nenhuma conversa aparece.
-        (ids, inner.overlay || inner.locked)
+        let overlay = inner.overlay || inner.locked;
+        // Tela Documentos (camada própria): só sem conta aberta.
+        let docs_area = (!overlay && inner.active.is_none()).then_some(inner.area);
+        (ids, overlay, docs_area)
     };
     for (id, reader, pane) in ids {
         let Some(webview) = app.get_webview(&id) else {
@@ -446,6 +454,9 @@ pub fn apply_layout(app: &AppHandle) {
         }
     }
     crate::detach::sync_lock(app);
+    crate::sheets::sync_lock(app);
+    crate::pdf::sync_lock(app);
+    crate::docs::sync_view(app, docs_area);
 }
 
 /// Mostra um serviço (criando a webview se estiver hibernado) ou o Início.

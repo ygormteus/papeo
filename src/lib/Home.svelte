@@ -24,6 +24,7 @@
   import UsageList from "./UsageList.svelte";
   import HomeCustomize from "./HomeCustomize.svelte";
   import { shownCards } from "./homeCards";
+  import RecentDocs from "./RecentDocs.svelte";
   import Switch from "./Switch.svelte";
   import Modal from "./Modal.svelte";
   import {
@@ -251,6 +252,10 @@
   const cards = $derived(shownCards(snap.settings.homeOrder, snap.settings.homeHidden));
   let customizing = $state(false);
 
+  /** Cartão "Documentos recentes": some com a lista vazia. */
+  let docsCount = $state(0);
+  let docsError = $state("");
+
   onMount(watchMemory);
 </script>
 
@@ -307,6 +312,8 @@
       {@render recentCard()}
     {:else if id === "downloads"}
       {@render downloadsCard()}
+    {:else if id === "docs"}
+      {@render docsCard()}
     {/if}
   {/each}
 
@@ -414,6 +421,16 @@
       />
     </section>
   {/if}
+{/snippet}
+
+{#snippet docsCard()}
+  <section class="card block" class:hidden={!docsCount} aria-labelledby="docs-title">
+    <div class="block-head">
+      <h2 id="docs-title">{t("Documentos recentes")}</h2>
+    </div>
+    {#if docsError}<p class="docs-error" role="alert">{docsError}</p>{/if}
+    <RecentDocs limit={5} onfail={(m) => (docsError = m)} onchange={(n) => (docsCount = n)} />
+  </section>
 {/snippet}
 
 {#snippet downloadsCard()}
@@ -754,6 +771,15 @@
   .head-actions {
     display: flex;
     gap: 6px;
+  }
+
+  .hidden {
+    display: none;
+  }
+
+  .docs-error {
+    margin: 0 0 8px;
+    color: var(--danger);
   }
 
   h2 {

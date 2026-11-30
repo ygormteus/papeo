@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sheet-merge"
+description = "Enables the sheet_merge command without any pre-configured scope."
+commands.allow = ["sheet_merge"]
+
+[[permission]]
+identifier = "deny-sheet-merge"
+description = "Denies the sheet_merge command without any pre-configured scope."
+commands.deny = ["sheet_merge"]

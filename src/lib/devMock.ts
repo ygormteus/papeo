@@ -17,6 +17,8 @@ import {
   type UsageView,
 } from "./api";
 import { addDays, dateKey, groupOf, startOfDay } from "./tasks";
+import { createSheetMock } from "./sheet/mock";
+import { createPdfMock } from "./pdf/mock";
 
 const DEFAULT_URL: Record<string, string> = {
   whatsapp: "https://web.whatsapp.com/",
@@ -360,8 +362,31 @@ export function installDevMock() {
   const drafts = new Map<string, import("./api").MailDraft>();
   let unsentTaken = false;
 
+  // Planilhas (spec 35): modelo em memória em `sheet/mock.ts`.
+  const sheetMock = createSheetMock();
+  const pdfMock = createPdfMock();
+  let recentDocs: import("./api").RecentDoc[] = [
+    { path: "C:\Users\Ana\Documents\Orçamento 2026.xlsx", name: "Orçamento 2026.xlsx", dir: "C:\Users\Ana\Documents", at: Math.floor(Date.now() / 1000) - 600, exists: true, kind: "sheet" },
+    { path: "C:\Users\Ana\Documents\Contrato.pdf", name: "Contrato.pdf", dir: "C:\Users\Ana\Documents", at: Math.floor(Date.now() / 1000) - 3600, exists: true, kind: "pdf" },
+    { path: "C:\Users\Ana\Downloads\Relatório.xlsx", name: "Relatório.xlsx", dir: "C:\Users\Ana\Downloads", at: Math.floor(Date.now() / 1000) - 86400 * 3, exists: false, kind: "sheet" },
+  ];
+
   mockIPC((cmd, payload) => {
     const args = (payload ?? {}) as Record<string, unknown>;
+    if (cmd.startsWith("sheet_")) return sheetMock(cmd, args);
+    if (cmd.startsWith("pdf_")) return pdfMock(cmd, args);
+    if (cmd === "docs_recent") return recentDocs;
+    if (cmd === "docs_forget") {
+      recentDocs = recentDocs.filter((d) => d.path !== args.path);
+      emit("papeo://docs");
+      return undefined;
+    }
+    if (cmd === "docs_clear") {
+      recentDocs = [];
+      emit("papeo://docs");
+      return undefined;
+    }
+    if (cmd === "docs_reveal") return undefined;
     const find = () => {
       const s = services.find((x) => x.id === args.id);
       if (!s) throw "Serviço não encontrado.";
@@ -765,14 +790,22 @@ export function installDevMock() {
       case "clear_downloads":
         downloads.splice(0, downloads.length, ...downloads.filter((d) => d.state === "downloading"));
         return snap();
-      case "attachment_state":
-        // `#attachment?windows`: Excel sem visualização (como no Windows).
+      case "attachment_state": {
+        // `#attachment?windows`: Excel sem visualização (como no Windows);
+        // `?pdf`: PDF, com "Abrir no leitor do Papeo".
+        const q = new URLSearchParams(location.search);
+        const pdf = q.has("pdf");
         return {
-          fileName: "Orçamento 2026.xlsx",
-          view: new URLSearchParams(location.search).has("windows") ? "external" : "quickLook",
+          fileName: pdf ? "Contrato assinado.pdf" : "Orçamento 2026.xlsx",
+          view: q.has("windows") ? "external" : "quickLook",
           saved: false,
+          editable: !pdf,
+          pdf,
         };
+      }
       case "attachment_save":
+      case "attachment_edit":
+      case "attachment_pdf":
       case "attachment_open_app":
       case "attachment_reveal":
       case "attachment_close":

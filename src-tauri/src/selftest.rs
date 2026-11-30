@@ -13,9 +13,16 @@
 //! - um anexo (PDF) baixado com "Visualizar antes" abre na janela de anexo
 //!   (Quick Look no Mac, página no Windows) sem ir para os downloads; salvar
 //!   copia para lá e fechar apaga o temporário.
+//! - "Abrir com" (spec 35 R28): arquivo pedido pelo sistema abre numa
+//!   janela de planilha, uma vez só, e com o app bloqueado espera o
+//!   desbloqueio.
+//! - editor de planilhas (spec 35): a janela edita e salva o `.xlsx` pelos
+//!   comandos da capability `sheets`, o `.csv` só grava depois da
+//!   confirmação e o bloqueio esconde a janela.
 //!
-//! Uso: `pnpm build && cargo run -p papeo --features selftest`. Sai com
-//! código 0 se tudo passou. Os links "abertos no navegador" só são anotados.
+//! Uso: `pnpm build && cargo run -p papeo --features selftest` (a feature
+//! liga `tauri/custom-protocol`: as janelas locais usam o `dist`, nunca o
+//! `pnpm dev`). Sai com código 0 se tudo passou. Os links "abertos no navegador" só são anotados.
 
 use crate::state::AppState;
 use std::io::{BufRead, BufReader, Write};
@@ -23,10 +30,13 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Listener, Manager};
 
 /// Links que iriam para o navegador.
 static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Respostas dos scripts do autoteste nas janelas locais (evento
+/// `papeo-selftest`).
+static JS_REPLIES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Caminhos pedidos ao servidor local.
 static REQUESTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -301,7 +311,593 @@ fn run(app: &AppHandle) -> Result<(), String> {
     )?;
     println!("SELFTEST ok   prévia fechou pelo atalho");
 
+    open_with_case(app)?;
+    editor_case(app)?;
+    pdf_case(app)?;
+    pdf_long_case(app)?;
     attachment_case(app, &id)
+}
+
+/// Editor de planilhas na webview real (spec 35): a janela chama os
+/// comandos pela capability `sheets`, a edição recalcula e "Salvar" grava
+/// o `.xlsx`; num `.csv`, salvar sem confirmar não grava (`csvConfirm`) e
+/// confirmado grava os valores; o bloqueio esconde a janela.
+fn editor_case(app: &AppHandle) -> Result<(), String> {
+    let dir = base_dir().join("editor");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let xlsx = dir.join("conta.xlsx");
+    let csv = dir.join("lista.csv");
+    std::fs::write(&xlsx, papeo_office::blank_xlsx("Plan1")).map_err(|e| e.to_string())?;
+    std::fs::write(&csv, "nome;qtd\nCaneta;3\n").map_err(|e| e.to_string())?;
+    let read = |p: &std::path::Path| std::fs::read(p).unwrap_or_default();
+
+    // Abre e devolve o rótulo da janela nova.
+    let open = |path: &std::path::Path| -> Result<String, String> {
+        let before: Vec<String> = crate::sheets::windows(app)
+            .iter()
+            .map(|w| w.label().to_string())
+            .collect();
+        crate::sheets::open_requested(app, vec![path.to_path_buf()]);
+        let mut label = None;
+        wait_for("janela da planilha", Duration::from_secs(20), || {
+            label = crate::sheets::windows(app)
+                .iter()
+                .map(|w| w.label().to_string())
+                .find(|l| !before.contains(l));
+            label.is_some()
+        })?;
+        label.ok_or_else(|| "janela da planilha".to_string())
+    };
+    // Repete o script até o arquivo mudar (a página pode ainda estar
+    // carregando na primeira vez).
+    let until_written = |label: &str, js: &str, path: &std::path::Path, what: &str| {
+        let old = read(path);
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(30) {
+            eval(app, label, js)?;
+            if wait_for(what, Duration::from_secs(2), || read(path) != old).is_ok() {
+                return Ok(());
+            }
+        }
+        Err(format!(
+            "tempo esgotado esperando: {what} (respostas da página: {:?})",
+            lock(&JS_REPLIES)
+        ))
+    };
+    const INVOKE: &str = "window.__TAURI_INTERNALS__.invoke";
+    // O resultado de cada script volta como evento: uma falha mostra o
+    // erro do comando em vez de só esgotar o tempo.
+    let report = |js: String| {
+        format!(
+            r#"try {{ {js}.then((r) => {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "ok " + JSON.stringify(r) }}), (e) => {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "erro " + String(e) }})); }} catch (e) {{ {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "exceção " + String(e) }}); }}"#
+        )
+    };
+    lock(&JS_REPLIES).clear();
+    let listener = app.listen_any("papeo-selftest", |event| {
+        lock(&JS_REPLIES).push(event.payload().to_string());
+    });
+
+    let label = open(&xlsx)?;
+    until_written(
+        &label,
+        &report(format!(
+            r#"{INVOKE}("sheet_set", {{ sheet: 0, r: 0, c: 0, text: "=2*21" }}).then(() => {INVOKE}("sheet_save", {{ sheet: 0, csvOk: false }}))"#
+        )),
+        &xlsx,
+        "planilha salva pelo editor",
+    )?;
+    let wb = papeo_office::Workbook::open(read(&xlsx)).map_err(|e| e.to_string())?;
+    let a1 = wb.cell(0, 1, 1).ok_or("A1 vazia no arquivo salvo")?;
+    if a1.formula != Some("2*21") || a1.value != papeo_office::CellValue::Number(42.0) {
+        return Err(format!(
+            "A1 salva errada: {:?} = {:?}",
+            a1.formula, a1.value
+        ));
+    }
+    println!("SELFTEST ok   editor: edição recalculada e salva no .xlsx");
+
+    // Bloqueio (R23): a janela some e volta.
+    let window = app
+        .get_webview_window(&label)
+        .ok_or("janela da planilha sumiu")?;
+    let set_locked = |locked: bool| {
+        app.state::<AppState>().lock().locked = locked;
+        crate::webviews::apply_layout(app);
+    };
+    set_locked(true);
+    let hidden = wait_for(
+        "planilha esconder no bloqueio",
+        Duration::from_secs(5),
+        || !window.is_visible().unwrap_or(true),
+    );
+    set_locked(false);
+    hidden?;
+    wait_for(
+        "planilha voltar no desbloqueio",
+        Duration::from_secs(5),
+        || window.is_visible().unwrap_or(false),
+    )?;
+    println!("SELFTEST ok   editor: bloqueio esconde e devolve a janela");
+
+    // CSV (R26): sem confirmar não grava; confirmado grava os valores.
+    let label = open(&csv)?;
+    // A página precisa ter carregado para a tentativa sem confirmação valer.
+    std::thread::sleep(Duration::from_secs(3));
+    let before = read(&csv);
+    eval(
+        app,
+        &label,
+        &report(format!(
+            r#"{INVOKE}("sheet_set", {{ sheet: 0, r: 1, c: 1, text: "7" }}).then(() => {INVOKE}("sheet_save", {{ sheet: 0, csvOk: false }}))"#
+        )),
+    )?;
+    std::thread::sleep(Duration::from_secs(3));
+    if read(&csv) != before {
+        return Err("csv: gravou sem a confirmação".into());
+    }
+    until_written(
+        &label,
+        &report(format!(
+            r#"{INVOKE}("sheet_set", {{ sheet: 0, r: 1, c: 1, text: "7" }}).then(() => {INVOKE}("sheet_save", {{ sheet: 0, csvOk: true }}))"#
+        )),
+        &csv,
+        "csv salvo depois da confirmação",
+    )?;
+    let text = String::from_utf8(read(&csv)).map_err(|e| e.to_string())?;
+    let sep = if text.contains(';') { ';' } else { ',' };
+    if text != format!("\u{FEFF}nome{sep}qtd\r\nCaneta{sep}7\r\n") {
+        return Err(format!("csv salvo errado: {text:?}"));
+    }
+    println!("SELFTEST ok   editor: csv só grava depois da confirmação");
+
+    app.unlisten(listener);
+    for w in crate::sheets::windows(app) {
+        let _ = w.destroy();
+    }
+    Ok(())
+}
+
+/// Leitor de PDF (spec 36): abre um PDF, a janela pede a imagem da página
+/// pelo protocolo `papeo-pdf` e a recebe; outra webview não; fechar a janela
+/// encerra o processo trabalhador, e a queda dele avisa a janela. A CSP não
+/// deixa o `fetch` chegar ao protocolo (só `img-src` o libera), então a
+/// webview pede por `<img>` e o status e o tipo da resposta saem de `serve`,
+/// a mesma função que o protocolo usa.
+/// R15, R17: PDF de 500 páginas. Abre, desenha páginas espalhadas pelo
+/// documento e confere que a memória do trabalhador não cresce com o que
+/// já foi visto; fechar encerra o processo. O tempo de 2 s é medido em
+/// release no teste ignorado do `papeo-pdf` (aqui o build é de depuração).
+fn pdf_long_case(app: &AppHandle) -> Result<(), String> {
+    let dir = base_dir().join("pdf");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join("longo.pdf");
+    std::fs::write(&file, crate::pdf_worker::long_pdf(500)).map_err(|e| e.to_string())?;
+    let before: Vec<String> = crate::pdf::windows(app)
+        .iter()
+        .map(|w| w.label().to_string())
+        .collect();
+    let start = Instant::now();
+    crate::pdf::open_path(app, file)?;
+    let mut found = None;
+    wait_for("pdf longo: janela abrir", Duration::from_secs(20), || {
+        found = crate::pdf::windows(app)
+            .iter()
+            .map(|w| w.label().to_string())
+            .find(|l| !before.contains(l));
+        found.is_some()
+    })?;
+    let label = found.ok_or("pdf longo: janela não abriu")?;
+    let page = |i: usize| -> Result<(), String> {
+        let r = crate::pdf::serve(&label, &format!("/{label}/{i}/1.png"));
+        if r.status() == 200 && r.body().starts_with(b"\x89PNG") {
+            Ok(())
+        } else {
+            Err(format!("pdf longo: página {i} → {}", r.status()))
+        }
+    };
+    page(0)?;
+    let first = start.elapsed();
+    let pid = crate::pdf::worker_pid(&label).ok_or("pdf longo: sem trabalhador")?;
+    let memory = || -> u64 {
+        let Ok(mut system) = sysinfo::System::new() else {
+            return 0;
+        };
+        let pid = sysinfo::Pid::from_u32(pid);
+        system.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::Some(&[pid]),
+            true,
+            sysinfo::ProcessRefreshKind::nothing().with_memory(),
+        );
+        system.process(pid).map_or(0, |p| p.memory())
+    };
+    // Aquece (fontes, tabelas) e mede; depois percorre o documento.
+    for i in 1..20 {
+        page(i)?;
+    }
+    let warm = memory();
+    for i in (20..500).step_by(4) {
+        page(i)?;
+    }
+    page(499)?;
+    let after = memory();
+    const MB: u64 = 1024 * 1024;
+    println!(
+        "SELFTEST info pdf longo: 1ª página em {first:?} (depuração); trabalhador {} MB → {} MB após 140 páginas",
+        warm / MB,
+        after / MB
+    );
+    if warm == 0 || after > warm + 64 * MB {
+        return Err(format!(
+            "pdf longo: memória do trabalhador cresceu de {} MB para {} MB",
+            warm / MB,
+            after / MB
+        ));
+    }
+    if let Some(w) = app.get_webview_window(&label) {
+        let _ = w.destroy();
+    }
+    wait_for(
+        "pdf longo: trabalhador encerrar",
+        Duration::from_secs(10),
+        || crate::pdf::worker_pid(&label).is_none(),
+    )?;
+    println!("SELFTEST ok   pdf: 500 páginas abrem; memória do trabalhador estável ao percorrer");
+    Ok(())
+}
+
+fn pdf_case(app: &AppHandle) -> Result<(), String> {
+    let dir = base_dir().join("pdf");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join("exemplo.pdf");
+    let crash = dir.join("queda.pdf");
+    std::fs::write(&file, crate::pdf_worker::sample_pdf()).map_err(|e| e.to_string())?;
+    std::fs::write(&crash, crate::pdf_worker::sample_pdf()).map_err(|e| e.to_string())?;
+    let labels = || -> Vec<String> {
+        crate::pdf::windows(app)
+            .iter()
+            .map(|w| w.label().to_string())
+            .collect()
+    };
+    let open = |path: &std::path::Path| -> Result<String, String> {
+        let before = labels();
+        crate::pdf::open_path(app, path.to_path_buf())?;
+        let mut label = None;
+        wait_for("janela do PDF", Duration::from_secs(20), || {
+            label = labels().into_iter().find(|l| !before.contains(l));
+            label.is_some()
+        })?;
+        label.ok_or_else(|| "janela do PDF".to_string())
+    };
+    // O processo existe? Com `kill`, também o derruba.
+    let alive = |pid: u32, kill: bool| -> bool {
+        let Ok(mut system) = sysinfo::System::new() else {
+            return false;
+        };
+        let pid = sysinfo::Pid::from_u32(pid);
+        system.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::Some(&[pid]),
+            true,
+            sysinfo::ProcessRefreshKind::nothing(),
+        );
+        system
+            .process(pid)
+            .is_some_and(|p| if kill { p.kill() } else { true })
+    };
+    const INVOKE: &str = "window.__TAURI_INTERNALS__.invoke";
+    lock(&JS_REPLIES).clear();
+    let listener = app.listen_any("papeo-selftest", |event| {
+        lock(&JS_REPLIES).push(event.payload().to_string());
+    });
+    let failures: std::sync::Arc<Mutex<Vec<String>>> = Default::default();
+    let failed_listener = {
+        let failures = failures.clone();
+        app.listen_any(crate::pdf::WORKER_FAILED, move |event| {
+            lock(&failures).push(event.payload().to_string());
+        })
+    };
+
+    let label = open(&file)?;
+    // O mesmo arquivo de novo traz a janela, sem abrir outra.
+    crate::pdf::open_path(app, file.clone())?;
+    if labels().len() != 1 {
+        return Err(format!(
+            "pdf: o mesmo arquivo abriu outra janela: {:?}",
+            labels()
+        ));
+    }
+    let pid = crate::pdf::worker_pid(&label).ok_or("pdf: janela sem trabalhador")?;
+    if !alive(pid, false) {
+        return Err("pdf: o processo trabalhador não está rodando".into());
+    }
+
+    // Protocolo: a janela dona recebe o PNG; outras webviews, 403.
+    let path = format!("/{label}/0/1.png");
+    let ok = crate::pdf::serve(&label, &path);
+    let content_type = ok
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    if ok.status() != 200 || content_type != "image/png" || !ok.body().starts_with(b"\x89PNG") {
+        return Err(format!(
+            "pdf: resposta da própria janela: {} {content_type}",
+            ok.status()
+        ));
+    }
+    for (webview, path, status) in [
+        (crate::state::UI_WEBVIEW, path.clone(), 403),
+        (label.as_str(), format!("/{label}/0/7.png"), 400),
+        (label.as_str(), format!("/{label}/1/1.png"), 404),
+    ] {
+        let got = crate::pdf::serve(webview, &path).status();
+        if got != status {
+            return Err(format!(
+                "pdf: {webview} {path}: esperava {status}, veio {got}"
+            ));
+        }
+    }
+    println!("SELFTEST ok   pdf: protocolo responde PNG à janela dona e recusa as outras");
+
+    // Na webview real: a janela dona carrega a imagem; a principal, não.
+    let ask = |webview: &str, tag: &str, expect: &str| -> Result<(), String> {
+        let js = format!(
+            r#"(() => {{ const img = new Image(); const done = (s) => {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "pdf-img {tag} " + s }}); img.onload = () => done("ok " + img.naturalWidth + "x" + img.naturalHeight); img.onerror = () => done("erro"); img.src = "{base}/{label}/0/1.png?" + Date.now(); }})()"#,
+            base = crate::pdf::IMAGE_BASE
+        );
+        let marker = format!("pdf-img {tag} ");
+        let found = || {
+            lock(&JS_REPLIES)
+                .iter()
+                .find(|r| r.contains(&marker))
+                .cloned()
+        };
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(40) {
+            eval(app, webview, &js)?;
+            if wait_for("resposta da página", Duration::from_secs(3), || {
+                found().is_some()
+            })
+            .is_ok()
+            {
+                let reply = found().unwrap_or_default();
+                return if reply.contains(&format!("{marker}{expect}")) {
+                    Ok(())
+                } else {
+                    Err(format!("pdf: {tag}: esperava {expect:?}, veio {reply}"))
+                };
+            }
+        }
+        Err(format!(
+            "pdf: {tag}: a webview não respondeu ({:?})",
+            lock(&JS_REPLIES)
+        ))
+    };
+    ask(&label, "dona", "ok 200x300")?;
+    ask(crate::state::UI_WEBVIEW, "outra", "erro")?;
+    println!("SELFTEST ok   pdf: a janela carrega a página 1; a principal não");
+
+    // Comandos da tarefa 3 pela webview real (ACL incluída): texto, busca,
+    // sumário, links e abrir link externo; a principal não os alcança.
+    let commands = |webview: &str, tag: &str| -> Result<String, String> {
+        let js = format!(
+            r#"(async () => {{ const i = {INVOKE}; const r = {{}}; const err = async (f) => {{ try {{ await f(); return "sem erro"; }} catch (e) {{ return String(e); }} }};
+try {{
+  const t = await i("pdf_text", {{ page: 0 }}); r.text = t.words.map((w) => w.t).join(" ") + "|" + t.lines.length;
+  const f = await i("pdf_find", {{ query: "world", from: 0 }}); r.find = f.hits.length + ":" + f.next + ":" + f.hits[0].rects.length;
+  const o = await i("pdf_outline"); r.outline = o.map((x) => x.title + "@" + x.page).join();
+  const l = await i("pdf_links", {{ page: 0 }}); r.links = l.map((x) => x.uri || "p" + x.page).join();
+  await i("pdf_open_link", {{ page: 0, index: 0 }}); r.open = "ok";
+  r.internal = await err(() => i("pdf_open_link", {{ page: 0, index: 1 }}));
+  r.long = await err(() => i("pdf_find", {{ query: "x".repeat(201), from: 0 }}));
+  r.range = await err(() => i("pdf_text", {{ page: 9 }}));
+  await i("pdf_position", {{ page: 0, zoom: 1.5 }}); const m = await i("pdf_meta"); r.pos = m.position ? m.position.page + "@" + m.position.zoom : "none";
+  r.badzoom = await err(() => i("pdf_position", {{ page: 0, zoom: 99 }}));
+  r.copy = String(await i("pdf_save_copy"));
+}} catch (e) {{ r.err = String(e); }}
+{INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "pdf-cmd {tag} " + JSON.stringify(r) }}); }})()"#
+        );
+        let marker = format!("pdf-cmd {tag} ");
+        let found = || {
+            lock(&JS_REPLIES)
+                .iter()
+                .find(|r| r.contains(&marker))
+                .cloned()
+        };
+        eval(app, webview, &js)?;
+        wait_for("comandos do PDF", Duration::from_secs(30), || {
+            found().is_some()
+        })?;
+        Ok(found().unwrap_or_default())
+    };
+    // Navegador (o caso da prévia deixa `Preview`): o link só é anotado.
+    app.state::<AppState>().update(|inner| {
+        inner.config.settings.open_links = papeo_core::LinkTarget::Browser;
+        Ok(())
+    })?;
+    lock(&OPENED).clear();
+    let copy = file.with_file_name("copia-salva.pdf");
+    let _ = std::fs::remove_file(&copy);
+    // Sem extensão: o app acrescenta `.pdf`.
+    *lock(&crate::pdf::SAVE_TARGET) = Some(file.with_file_name("copia-salva"));
+    let reply = commands(&label, "dona")?;
+    for expect in [
+        r#"\"pos\":\"0@1.5\""#,
+        r#"\"badzoom\":\"badZoom\""#,
+        "copia-salva.pdf",
+        r#"\"text\":\"Hello World|1\""#,
+        r#"\"find\":\"1:null:1\""#,
+        r#"\"outline\":\"Inicio@0\""#,
+        r#"\"links\":\"https://example.com/,p0\""#,
+        r#"\"open\":\"ok\""#,
+        r#"\"internal\":\"badLink\""#,
+        r#"\"long\":\"queryTooLong\""#,
+        r#"\"range\":\"pageOutOfRange\""#,
+    ] {
+        if !reply.contains(expect) {
+            return Err(format!("pdf: comandos: faltou {expect} em {reply}"));
+        }
+    }
+    if std::fs::read(&copy).ok() != std::fs::read(&file).ok() {
+        return Err("pdf: a cópia salva não é igual ao original".into());
+    }
+    if !lock(&OPENED).iter().any(|u| u == "https://example.com/") {
+        return Err(format!("pdf: link externo não abriu: {:?}", lock(&OPENED)));
+    }
+    let reply = commands(crate::state::UI_WEBVIEW, "outra")?;
+    if !reply.contains(r#"\"err\""#) || reply.contains("Hello") {
+        return Err(format!(
+            "pdf: a janela principal alcançou pdf_text: {reply}"
+        ));
+    }
+    println!("SELFTEST ok   pdf: texto, busca, sumário e links pela janela; link externo abre");
+    println!("SELFTEST ok   pdf: posição gravada volta no pdf_meta; cópia salva igual ao original");
+
+    // Fechar a janela encerra o processo.
+    let window = app.get_webview_window(&label).ok_or("pdf: janela sumiu")?;
+    window.destroy().map_err(|e| e.to_string())?;
+    wait_for("janela do PDF fechar", Duration::from_secs(10), || {
+        labels().is_empty()
+    })?;
+    wait_for("trabalhador encerrar", Duration::from_secs(10), || {
+        !alive(pid, false)
+    })?;
+    if crate::pdf::worker_pid(&label).is_some() {
+        return Err("pdf: a entrada ficou no registro".into());
+    }
+    println!("SELFTEST ok   pdf: fechar a janela encerra o trabalhador");
+
+    // Queda do trabalhador: a janela é avisada e o pedido seguinte falha.
+    let label = open(&crash)?;
+    let pid = crate::pdf::worker_pid(&label).ok_or("pdf: janela sem trabalhador")?;
+    if !alive(pid, true) {
+        return Err("pdf: não consegui derrubar o trabalhador".into());
+    }
+    let path = format!("/{label}/0/1.png");
+    let reply = crate::pdf::serve(&label, &path);
+    if reply.status() != 500 || reply.body() != b"crashed" {
+        return Err(format!("pdf: depois da queda: {}", reply.status()));
+    }
+    wait_for("aviso de queda", Duration::from_secs(5), || {
+        lock(&failures).iter().any(|p| p.contains("crashed"))
+    })?;
+    if crate::pdf::serve(&label, &path).status() != 500 {
+        return Err("pdf: pedido depois da queda não falhou".into());
+    }
+    println!("SELFTEST ok   pdf: queda do trabalhador avisa a janela");
+
+    app.unlisten(listener);
+    app.unlisten(failed_listener);
+    for w in crate::pdf::windows(app) {
+        let _ = w.destroy();
+    }
+    wait_for("janelas do PDF fecharem", Duration::from_secs(10), || {
+        labels().is_empty()
+    })
+}
+
+/// "Abrir com" (spec 35 R28) pelo mesmo caminho da segunda execução e do
+/// `Opened` do macOS: abre a planilha; o mesmo arquivo de novo não cria
+/// outra janela; com o app bloqueado o pedido espera e abre no desbloqueio.
+fn open_with_case(app: &AppHandle) -> Result<(), String> {
+    let dir = base_dir().join("abrir-com");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let first = dir.join("vendas.csv");
+    let second = dir.join("estoque.csv");
+    std::fs::write(&first, "produto;qtd\nCaneta;3\n").map_err(|e| e.to_string())?;
+    std::fs::write(&second, "item;saldo\nPapel;10\n").map_err(|e| e.to_string())?;
+    let count = || crate::sheets::windows(app).len();
+    let before = count();
+    let args = |p: &std::path::Path| {
+        vec![
+            "papeo.exe".to_string(),
+            "--hidden".to_string(),
+            p.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+        ]
+    };
+
+    let files = crate::sheets::files_in_args(&args(&first), &dir);
+    crate::sheets::open_requested(app, files.clone());
+    wait_for("planilha pedida abrir", Duration::from_secs(20), || {
+        count() == before + 1
+    })?;
+    crate::sheets::open_requested(app, files);
+    std::thread::sleep(Duration::from_secs(2));
+    if count() != before + 1 {
+        return Err("abrir com: o mesmo arquivo abriu outra janela".into());
+    }
+    println!("SELFTEST ok   abrir com: arquivo pedido abre uma vez");
+
+    let set_locked = |locked: bool| {
+        app.state::<AppState>().lock().locked = locked;
+        crate::webviews::apply_layout(app);
+    };
+    set_locked(true);
+    crate::sheets::open_requested(app, crate::sheets::files_in_args(&args(&second), &dir));
+    std::thread::sleep(Duration::from_secs(2));
+    if count() != before + 1 {
+        set_locked(false);
+        return Err("abrir com: abriu com o app bloqueado".into());
+    }
+    set_locked(false);
+    wait_for(
+        "pedido abrir no desbloqueio",
+        Duration::from_secs(20),
+        || count() == before + 2,
+    )?;
+    println!("SELFTEST ok   abrir com: pedido no bloqueio abre depois");
+
+    // PDF pelo mesmo caminho (spec 36 R10, R13): o pedido despacha pela
+    // extensão, espera o desbloqueio e o arquivo entra nos recentes (R11).
+    let pdf = dir.join("relatorio.pdf");
+    std::fs::write(&pdf, crate::pdf_worker::sample_pdf()).map_err(|e| e.to_string())?;
+    let pdfs = || crate::pdf::windows(app).len();
+    let pdf_before = pdfs();
+    set_locked(true);
+    crate::sheets::open_requested(app, crate::sheets::files_in_args(&args(&pdf), &dir));
+    std::thread::sleep(Duration::from_secs(2));
+    if pdfs() != pdf_before {
+        set_locked(false);
+        return Err("abrir com: PDF abriu com o app bloqueado".into());
+    }
+    set_locked(false);
+    wait_for(
+        "PDF pedido abrir no desbloqueio",
+        Duration::from_secs(20),
+        || pdfs() == pdf_before + 1,
+    )?;
+    // Os recentes são gravados logo depois de a janela existir: espera.
+    let listed = || {
+        tauri::async_runtime::block_on(crate::docs::docs_recent(app.clone()))
+            .ok()
+            .and_then(|r| serde_json::to_value(&r).ok())
+            .and_then(|v| v.as_array().cloned())
+            .is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|d| d["kind"] == "pdf" && d["name"] == "relatorio.pdf")
+            })
+    };
+    wait_for("PDF nos recentes", Duration::from_secs(10), listed)
+        .map_err(|e| format!("abrir com: o PDF não entrou nos recentes ({e})"))?;
+    println!("SELFTEST ok   abrir com: PDF pedido abre no leitor e entra nos recentes");
+    for w in crate::pdf::windows(app) {
+        let _ = w.destroy();
+    }
+    wait_for("leitor fechar", Duration::from_secs(10), || {
+        pdfs() == pdf_before
+    })?;
+
+    for w in crate::sheets::windows(app) {
+        let _ = w.destroy();
+    }
+    wait_for("planilhas fecharem", Duration::from_secs(10), || {
+        count() == before
+    })?;
+    Ok(())
 }
 
 /// Anexo com "Visualizar antes": abre na janela, salva e limpa.
@@ -343,8 +939,84 @@ fn attachment_case(app: &AppHandle, id: &str) -> Result<(), String> {
         return Err("anexo: o arquivo temporário ficou depois de fechar".into());
     }
     println!("SELFTEST ok   anexo salvo e temporário apagado");
+    attachment_pdf_case(app, id, &downloads)?;
     #[cfg(not(windows))]
     recovery_case(app, id)?;
+    Ok(())
+}
+
+/// Anexo PDF no leitor do Papeo (spec 36 R12): "Abrir no leitor" fecha a
+/// visualização e abre o leitor; "Salvar uma cópia" grava os bytes do anexo
+/// (não há arquivo no disco) com a marca de arquivo vindo da internet.
+fn attachment_pdf_case(
+    app: &AppHandle,
+    id: &str,
+    downloads: &std::path::Path,
+) -> Result<(), String> {
+    // O download pela página já foi conferido; aqui o anexo entra pelo
+    // caminho do e-mail (a mesma visualização), sem depender do navegador
+    // aceitar um segundo download automático.
+    if !crate::attachment::show_bytes(app, id, "anexo.pdf", ATTACHMENT_PDF.as_bytes())? {
+        return Err("anexo no leitor: PDF sem visualização".into());
+    }
+    wait_for("anexo abrir de novo", Duration::from_secs(20), || {
+        crate::attachment::inspect(app).is_some_and(|(_, temp, shown)| shown && temp.is_file())
+    })?;
+    let labels = || -> Vec<String> {
+        crate::pdf::windows(app)
+            .iter()
+            .map(|w| w.label().to_string())
+            .collect()
+    };
+    let old = labels();
+    let before = old.len();
+    tauri::async_runtime::block_on(crate::attachment::attachment_pdf(app.clone()))
+        .map_err(|e| format!("anexo no leitor: {e}"))?;
+    wait_for("leitor do anexo abrir", Duration::from_secs(20), || {
+        crate::pdf::windows(app).len() == before + 1
+            && app.get_window(crate::attachment::ATTACHMENT).is_none()
+    })?;
+    let label = labels()
+        .into_iter()
+        .find(|l| !old.contains(l))
+        .ok_or("anexo no leitor: janela sumiu")?;
+    let webview = app
+        .get_webview(&label)
+        .ok_or("anexo no leitor: webview sumiu")?;
+    let target = downloads.join("leitor-copia.pdf");
+    let _ = std::fs::remove_file(&target);
+    *lock(&crate::pdf::SAVE_TARGET) = Some(target.clone());
+    let saved = tauri::async_runtime::block_on(crate::pdf::pdf_save_copy(webview))
+        .map_err(|e| format!("anexo no leitor: salvar cópia: {e}"))?;
+    if saved.is_none() || std::fs::read(&target).ok().as_deref() != Some(ATTACHMENT_PDF.as_bytes())
+    {
+        return Err(format!("anexo no leitor: cópia errada ({saved:?})"));
+    }
+    #[cfg(windows)]
+    {
+        let zone = format!("{}:Zone.Identifier", target.display());
+        if !std::fs::read_to_string(&zone).is_ok_and(|z| z.contains("ZoneId=3")) {
+            return Err("anexo no leitor: cópia sem a marca de internet".into());
+        }
+    }
+    println!("SELFTEST ok   anexo PDF abre no leitor; cópia salva com a marca de internet");
+    // "Esqueci o PIN" fecha o leitor do anexo (só os de anexo).
+    crate::pdf::close_attachments(app);
+    wait_for("leitor do anexo fechar", Duration::from_secs(10), || {
+        crate::pdf::windows(app).len() == before
+    })?;
+    // O mesmo para a planilha aberta de um anexo ("Editar no Papeo").
+    let sheets = crate::sheets::windows(app).len();
+    crate::sheets::open_attachment(app, papeo_office::blank_xlsx("Plan1"), "anexo.xlsx")
+        .map_err(|e| format!("planilha do anexo: {e}"))?;
+    wait_for("planilha do anexo abrir", Duration::from_secs(20), || {
+        crate::sheets::windows(app).len() == sheets + 1
+    })?;
+    crate::sheets::close_attachments(app);
+    wait_for("planilha do anexo fechar", Duration::from_secs(10), || {
+        crate::sheets::windows(app).len() == sheets
+    })?;
+    println!("SELFTEST ok   \"Esqueci o PIN\" fecha o leitor e a planilha de anexos");
     Ok(())
 }
 

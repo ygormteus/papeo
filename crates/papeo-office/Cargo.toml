@@ -1,0 +1,11 @@
+[package]
+name = "papeo-office"
+version = "0.19.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+# Planilhas (spec 35): pacote .xlsx e XML. Mesmas versões já usadas no workspace.
+zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+quick-xml = "0.42"

@@ -392,6 +392,9 @@ fn wipe_integrations(app: &AppHandle, ids: &[String]) -> Result<(), String> {
     // recusa o resultado de um que termine depois).
     crate::microsoft::cancel_login();
     crate::attachment::close(app);
+    // Anexo PDF aberto no leitor: some junto (spec 36 R12).
+    crate::pdf::close_attachments(app);
+    crate::sheets::close_attachments(app);
     crate::attachment::clear_temp(app).map_err(failed)?;
     crate::mail::sync(app);
     crate::talk::sync(app);
@@ -410,6 +413,8 @@ fn wipe_integrations(app: &AppHandle, ids: &[String]) -> Result<(), String> {
     note(crate::secrets::delete_all(app, ids));
     note(crate::address_book::forget_all(app));
     note(crate::usage::forget_all(app));
+    note(crate::docs::forget_all(app));
+    note(crate::pdf_positions::forget_all(app));
     note(crate::mail_cache::forget_all(app));
     match first_err {
         Some(err) => Err(failed(err)),

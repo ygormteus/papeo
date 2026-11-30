@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-docs-clear"
+description = "Enables the docs_clear command without any pre-configured scope."
+commands.allow = ["docs_clear"]
+
+[[permission]]
+identifier = "deny-docs-clear"
+description = "Denies the docs_clear command without any pre-configured scope."
+commands.deny = ["docs_clear"]

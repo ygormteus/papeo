@@ -50,5 +50,7 @@ jobs:
       - shell: bash
         run: mkdir -p dist && echo '<!doctype html>' > dist/index.html
       - run: cargo clippy -p papeo-core --all-targets -- -D warnings
+      - run: cargo clippy -p papeo-office --all-targets -- -D warnings
+      - run: cargo clippy -p papeo-pdf --all-targets -- -D warnings
       - run: cargo clippy -p papeo --all-targets -- -D warnings
       - run: cargo clippy -p papeo --all-targets --features selftest -- -D warnings

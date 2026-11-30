@@ -10,6 +10,8 @@
     "allow-attachment-save",
     "allow-attachment-open-app",
     "allow-attachment-reveal",
-    "allow-attachment-close"
+    "allow-attachment-close",
+    "allow-attachment-edit",
+    "allow-attachment-pdf"
   ]
 }

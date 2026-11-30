@@ -756,6 +756,15 @@ export const api = {
   revealDownload: (id: number) => invoke<void>("reveal_download", { id }),
   openDownloadsDir: () => invoke<void>("open_downloads_dir"),
   clearDownloads: () => invoke<Snapshot>("clear_downloads"),
+  /** Documentos recentes (spec 35 R30): só neste computador. */
+  recentDocs: () => invoke<RecentDoc[]>("docs_recent"),
+  forgetDoc: (path: string) => invoke<void>("docs_forget", { path }),
+  clearDocs: () => invoke<void>("docs_clear"),
+  revealDoc: (path: string) => invoke<void>("docs_reveal", { path }),
+  /** A tela Documentos abriu ou fechou: o backend põe por cima a camada que aceita soltar arquivos. */
+  docsView: (open: boolean, theme: string) => invoke<void>("docs_view", { open, theme }),
+  /** Camada da tela Documentos montada (só a camada `docs-*` chama). */
+  docsReady: () => invoke<void>("docs_ready"),
   getMemory: () => invoke<MemoryReport>("get_memory"),
   getUsage: () => invoke<UsageView>("get_usage"),
   clearUsage: () => invoke<void>("clear_usage"),
@@ -818,6 +827,10 @@ export const api = {
   attachmentState: () => invoke<AttachmentInfo>("attachment_state"),
   attachmentSave: () => invoke<void>("attachment_save"),
   attachmentOpenApp: () => invoke<void>("attachment_open_app"),
+  /** Planilha do anexo no editor do Papeo (spec 35 R2); erro como código (`sheetError`). */
+  attachmentEdit: () => invoke<void>("attachment_edit"),
+  /** PDF do anexo no leitor do Papeo (spec 36 R12); erro como código. */
+  attachmentPdf: () => invoke<void>("attachment_pdf"),
   attachmentReveal: () => invoke<void>("attachment_reveal"),
   attachmentClose: () => invoke<void>("attachment_close"),
 };
@@ -865,6 +878,10 @@ export interface AttachmentInfo {
   /** Sem valor: nada aberto. `external`: sem visualização aqui (Windows, Office). */
   view?: "quickLook" | "web" | "external" | null;
   saved: boolean;
+  /** `.xlsx`: "Editar no Papeo". */
+  editable?: boolean;
+  /** `.pdf`: "Abrir no leitor do Papeo". */
+  pdf?: boolean;
 }
 
 export function onAttachment(cb: (a: AttachmentInfo) => void): Promise<UnlistenFn> {
@@ -1450,3 +1467,234 @@ export type MenuItem = {
   run: () => void;
   danger?: boolean;
 };
+
+/** Arquivo aberto ou salvo no editor (spec 35 R30). `at` em segundos Unix. */
+export interface RecentDoc {
+  path: string;
+  name: string;
+  dir: string;
+  at: number;
+  exists: boolean;
+  /** `pdf` abre no leitor; `sheet`, no editor. */
+  kind: "sheet" | "pdf";
+}
+
+/** A lista de documentos recentes mudou. */
+export function onDocs(cb: () => void): Promise<UnlistenFn> {
+  return listen("papeo://docs", () => cb());
+}
+
+// ---- Planilhas (spec 35 etapa 5) ----
+// A janela `sheet-<n>` só recebe os comandos `sheet_*` (capability `sheets`);
+// o documento é o da própria janela (o backend o identifica pelo rótulo).
+// Abas, linhas e colunas contam a partir de 0 (A1 = linha 0, coluna 0);
+// `freeze` recebe quantidades (linhas e colunas congeladas).
+
+/** Estilo resolvido de uma célula (só o que difere do padrão vem preenchido). */
+export interface SheetStyle {
+  b?: boolean;
+  i?: boolean;
+  u?: boolean;
+  s?: boolean;
+  /** `#rrggbb` */
+  color?: string;
+  fill?: string;
+  h?: "general" | "left" | "center" | "right" | "fill" | "justify" | "centerContinuous" | "distributed";
+  v?: "top" | "center" | "bottom" | "justify" | "distributed";
+  wrap?: boolean;
+  /** pontos */
+  size?: number;
+  font?: string;
+  /** Código do formato de número na forma do arquivo (`#,##0.00`). */
+  numFmt?: string;
+}
+
+export interface SheetCell {
+  r: number;
+  c: number;
+  /** Texto já formatado no idioma. */
+  text: string;
+  /** Índice em `SheetView.styles`. */
+  style: number;
+  /** Cor pedida pelo formato de número (`#rrggbb`). */
+  color?: string;
+  /** Número: à direita no alinhamento geral. */
+  num?: boolean;
+  /** Erro/lógico: centralizado no alinhamento geral. */
+  center?: boolean;
+  /** Fórmula que o Papeo não calcula: valor gravado (R14). */
+  uncalc?: boolean;
+  circular?: boolean;
+  formula?: boolean;
+}
+
+export interface SheetView {
+  cells: SheetCell[];
+  styles: Record<number, SheetStyle>;
+  /** Larguras em caracteres (Excel) das colunas com largura própria no trecho. */
+  cols: { c: number; w: number }[];
+  /** Alturas em pontos das linhas com altura própria no trecho. */
+  rows: { r: number; h: number }[];
+  /** Mesclas que tocam o trecho: [r1, c1, r2, c2]. */
+  merges: [number, number, number, number][];
+  /** Linhas e colunas congeladas. */
+  freeze: [number, number] | null;
+  /** Largura padrão em caracteres e altura padrão em pontos. */
+  defaultColWidth: number;
+  defaultRowHeight: number;
+  /** Última linha/coluna com conteúdo na aba (para a rolagem). */
+  lastRow: number;
+  lastCol: number;
+}
+
+export interface SheetMeta {
+  /** Nome do arquivo (ou "Pasta1" na nova). */
+  title: string;
+  path: string | null;
+  modified: boolean;
+  sheets: string[];
+  canUndo: boolean;
+  canRedo: boolean;
+  /** Fórmulas e números na forma deste idioma (R12). */
+  lang: "pt" | "en";
+}
+
+export type SheetFormatChange = {
+  b?: boolean;
+  i?: boolean;
+  u?: boolean;
+  s?: boolean;
+  /** `null`: automática / sem preenchimento / geral. */
+  color?: string | null;
+  fill?: string | null;
+  h?: SheetStyle["h"] | null;
+  v?: SheetStyle["v"] | null;
+  wrap?: boolean;
+  /** Forma do arquivo; `"General"` volta para Geral. */
+  numFmt?: string;
+};
+
+export type SheetRange = [number, number, number, number];
+export type SheetStructOp = "insertRows" | "deleteRows" | "insertCols" | "deleteCols";
+
+/** Erros vêm como código (`blocked.table`, `badFormula:5`…): `sheetError` traduz. */
+export const sheetApi = {
+  /** Janela principal: planilha nova (R1) ou abrir (diálogo; R2). */
+  newSheet: () => invoke<void>("sheet_new"),
+  openSheet: (path?: string) => invoke<void>("sheet_open", { path: path ?? null }),
+  /** Abre um PDF no leitor (spec 36 R11); sem caminho, pergunta. */
+  openPdf: (path?: string) => invoke<void>("pdf_open", { path: path ?? null }),
+
+  meta: () => invoke<SheetMeta>("sheet_meta"),
+  view: (sheet: number, range: SheetRange) => invoke<SheetView>("sheet_view", { sheet, range }),
+  /** Texto do editor (fórmula na forma da tela). */
+  input: (sheet: number, r: number, c: number) => invoke<string>("sheet_input", { sheet, r, c }),
+  /** Grava o texto digitado (número, data, `=fórmula`, texto). */
+  set: (sheet: number, r: number, c: number, text: string) => invoke<void>("sheet_set", { sheet, r, c, text }),
+  clear: (sheet: number, range: SheetRange) => invoke<void>("sheet_clear", { sheet, range }),
+  format: (sheet: number, range: SheetRange, change: SheetFormatChange) =>
+    invoke<void>("sheet_format", { sheet, range, change }),
+  /** Avisos (R11) antes de inserir/excluir, renomear ou excluir aba; já traduzidos. */
+  warnings: (sheet: number) => invoke<string[]>("sheet_warnings", { sheet }),
+  structure: (sheet: number, op: SheetStructOp, at: number, n: number) =>
+    invoke<void>("sheet_structure", { sheet, op, at, n }),
+  colWidth: (sheet: number, c1: number, c2: number, width: number | null) =>
+    invoke<void>("sheet_col_width", { sheet, c1, c2, width }),
+  rowHeight: (sheet: number, r: number, height: number | null) =>
+    invoke<void>("sheet_row_height", { sheet, r, height }),
+  freeze: (sheet: number, rows: number, cols: number) => invoke<void>("sheet_freeze", { sheet, rows, cols }),
+  merge: (sheet: number, range: SheetRange) => invoke<void>("sheet_merge", { sheet, range }),
+  unmerge: (sheet: number, range: SheetRange) => invoke<void>("sheet_unmerge", { sheet, range }),
+  addTab: (name: string) => invoke<number>("sheet_add_tab", { name }),
+  renameTab: (sheet: number, name: string) => invoke<void>("sheet_rename_tab", { sheet, name }),
+  moveTab: (from: number, to: number) => invoke<void>("sheet_move_tab", { from, to }),
+  deleteTab: (sheet: number) => invoke<void>("sheet_delete_tab", { sheet }),
+  undo: () => invoke<boolean>("sheet_undo"),
+  redo: () => invoke<boolean>("sheet_redo"),
+  /** Copiar: texto separado por tabulação (R7) e os dados internos (fórmulas e formatos). */
+  copy: (sheet: number, range: SheetRange) => invoke<{ tsv: string; data: string }>("sheet_copy", { sheet, range }),
+  /** Colar em (r, c): `data` interno se veio do Papeo, senão o texto. */
+  paste: (sheet: number, r: number, c: number, tsv: string, data: string | null) =>
+    invoke<SheetRange>("sheet_paste", { sheet, r, c, tsv, data }),
+  /** Salvar (R8): `null` se a pessoa cancelou o diálogo. */
+  /** Grava a pasta; num `.csv`, só os valores da aba `sheet` (R26). Sem
+   *  `csvOk`, um `.csv` ainda não confirmado nesta janela falha com
+   *  `csvConfirm`: a interface avisa da perda e chama de novo com `true`
+   *  (o caminho escolhido fica guardado no backend). `null`: cancelado. */
+  save: (sheet: number, csvOk = false) => invoke<string | null>("sheet_save", { sheet, csvOk }),
+  saveAs: (sheet: number) => invoke<string | null>("sheet_save_as", { sheet }),
+  /** Fecha a janela; `discard` descarta mudanças (depois da pergunta R15). */
+  close: (discard: boolean) => invoke<void>("sheet_close", { discard }),
+  /** "Cancelar" na pergunta de fechar (ou salvar cancelado): a saída do app para. */
+  cancelClose: () => invoke<void>("sheet_cancel_close"),
+};
+
+/** Evento do backend pedindo a pergunta Salvar/Descartar/Cancelar (R15). */
+export const SHEET_ASK_CLOSE = "sheet-ask-close";
+/** Erro fora de um comando (arquivo arrastado que não abriu): código para `sheetError`. */
+export const SHEET_ERROR = "sheet-error";
+
+// ---- Leitor de PDF (spec 36, tarefas 2 e 3) ----
+// A janela `pdf-<n>` só recebe os comandos `pdf_*` da capability `pdf`; o
+// arquivo é o da própria janela. As imagens vêm do protocolo `papeo-pdf`.
+
+export interface PdfMeta {
+  title: string;
+  path: string | null;
+  /** Tamanho de cada página em pontos, já com /Rotate. */
+  pages: { w: number; h: number }[];
+  lang: "pt" | "en";
+  /** Onde a pessoa parou da última vez (spec 36 R9); `null` sem registro. */
+  position: { page: number; zoom: number } | null;
+}
+
+/** Retângulo `[x0, y0, x1, y1]` em pontos, origem no topo, no referencial das
+ *  páginas de `pdf_meta` (já com /Rotate, antes do girar da visualização). */
+export type PdfRect = [number, number, number, number];
+
+/** Texto de uma página: palavras em ordem lógica; `lines[i]` cobre `words[from..to)`. */
+export interface PdfText {
+  words: { t: string; r: PdfRect }[];
+  lines: { from: number; to: number; rtl: boolean }[];
+}
+
+/** Um lote de busca: resultados (cada um pode ter vários retângulos) e a
+ *  próxima página a buscar (`null` no fim). Erros: `queryTooLong`. */
+export interface PdfFind {
+  hits: { page: number; rects: PdfRect[] }[];
+  next: number | null;
+}
+
+export interface PdfOutlineItem {
+  title: string;
+  /** Base 0; `null` quando o marcador não leva a uma página. */
+  page: number | null;
+  children: PdfOutlineItem[];
+}
+
+/** Link da página: `page` (base 0) se interno, `uri` (http/https/mailto) se externo. */
+export interface PdfLink {
+  r: PdfRect;
+  page?: number | null;
+  uri?: string | null;
+}
+
+export const pdfApi = {
+  meta: () => invoke<PdfMeta>("pdf_meta"),
+  close: () => invoke<void>("pdf_close"),
+  text: (page: number) => invoke<PdfText>("pdf_text", { page }),
+  find: (query: string, from: number) => invoke<PdfFind>("pdf_find", { query, from }),
+  outline: () => invoke<PdfOutlineItem[]>("pdf_outline"),
+  links: (page: number) => invoke<PdfLink[]>("pdf_links", { page }),
+  /** Abre o link externo `index` de `links(page)` (o backend relê os links). */
+  openLink: (page: number, index: number) => invoke<void>("pdf_open_link", { page, index }),
+  /** Guarda a página (base 0) e o zoom do arquivo (R9). */
+  position: (page: number, zoom: number) => invoke<void>("pdf_position", { page, zoom }),
+  /** Imprime a janela (a visão de impressão já montada, R6). */
+  print: () => invoke<void>("pdf_print"),
+  /** "Salvar uma cópia": caminho salvo, `null` se a pessoa cancelar. */
+  saveCopy: () => invoke<string | null>("pdf_save_copy"),
+};
+
+/** O trabalhador do PDF caiu: payload `crashed` | `timeout` | `memory`. */
+export const PDF_WORKER_FAILED = "pdf-worker-failed";

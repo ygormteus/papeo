@@ -877,6 +877,12 @@ pub async fn set_preferences(
         for window in crate::detach::windows(&app) {
             let _ = window.set_content_protected(v);
         }
+        for window in crate::sheets::windows(&app)
+            .into_iter()
+            .chain(crate::pdf::windows(&app))
+        {
+            let _ = window.set_content_protected(v);
+        }
     }
     if prefs.open_links == Some(papeo_core::LinkTarget::Browser) {
         crate::preview::close(&app);
@@ -890,6 +896,9 @@ pub async fn set_preferences(
             crate::notifications::relabel();
             crate::preview::relabel(&app);
             crate::attachment::relabel(&app);
+            crate::docs::relabel(&app);
+            crate::sheets::relabel(&app);
+            crate::pdf::relabel(&app);
             // Menu do macOS na thread principal, fora do lock do estado; a
             // bandeja refaz o menu no `publish`.
             #[cfg(target_os = "macos")]
@@ -1420,6 +1429,12 @@ pub async fn set_appearance(
         }
     }
     for window in crate::detach::windows(&app) {
+        let _ = window.set_theme(crate::window_theme(appearance));
+    }
+    for window in crate::sheets::windows(&app)
+        .into_iter()
+        .chain(crate::pdf::windows(&app))
+    {
         let _ = window.set_theme(crate::window_theme(appearance));
     }
     Ok(publish(&app))

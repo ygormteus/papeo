@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-docs-ready"
+description = "Enables the docs_ready command without any pre-configured scope."
+commands.allow = ["docs_ready"]
+
+[[permission]]
+identifier = "deny-docs-ready"
+description = "Denies the docs_ready command without any pre-configured scope."
+commands.deny = ["docs_ready"]

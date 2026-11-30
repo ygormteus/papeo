@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "docs",
+  "description": "Camada local da tela Documentos (`docs-<n>`, spec 35 R29): soltar arquivos com o caminho, criar e abrir planilhas e a lista de recentes. Nada mais da interface.",
+  "webviews": [
+    "docs-*"
+  ],
+  "permissions": [
+    "core:event:default",
+    "allow-docs-recent",
+    "allow-docs-forget",
+    "allow-docs-clear",
+    "allow-docs-reveal",
+    "allow-docs-ready",
+    "allow-sheet-new",
+    "allow-sheet-open",
+    "allow-pdf-open"
+  ]
+}

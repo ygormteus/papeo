@@ -41,6 +41,10 @@ pub struct AttachmentInfo {
     view: Option<AttachmentView>,
     /// Já copiado para a pasta de downloads.
     saved: bool,
+    /// Planilha `.xlsx`: dá para editar no Papeo (spec 35 R2).
+    editable: bool,
+    /// `.pdf`: dá para abrir no leitor do Papeo (spec 36 R12).
+    pdf: bool,
 }
 
 struct Current {
@@ -321,6 +325,10 @@ fn open(app: &AppHandle, service_id: &str, file: PathBuf) {
     };
     let previous = current().replace(Current {
         info: AttachmentInfo {
+            editable: Path::new(&file_name)
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("xlsx")),
+            pdf: crate::pdf::is_pdf_file(Path::new(&file_name)),
             file_name,
             view: Some(view),
             saved: false,
@@ -746,6 +754,78 @@ pub async fn attachment_reveal(app: AppHandle) -> Result<(), String> {
             .map_err(|e| e.to_string())
     })
     .await
+}
+
+/// Abre a planilha do anexo no editor do Papeo e fecha a visualização
+/// (spec 35 R2). Erros voltam como código (`sheetError`).
+#[tauri::command]
+pub async fn attachment_edit(app: AppHandle) -> Result<(), String> {
+    hand_over(app, Target::Sheet).await
+}
+
+/// Abre o PDF do anexo no leitor do Papeo e fecha a visualização (spec 36
+/// R12). Erros voltam como código (`sheetError`).
+#[tauri::command]
+pub async fn attachment_pdf(app: AppHandle) -> Result<(), String> {
+    hand_over(app, Target::Pdf).await
+}
+
+#[derive(Clone, Copy)]
+enum Target {
+    Sheet,
+    Pdf,
+}
+
+/// Lê o anexo e o entrega ao editor ou ao leitor do Papeo.
+async fn hand_over(app: AppHandle, target: Target) -> Result<(), String> {
+    // Reserva o temporário (como no salvar): fechar ou trocar de anexo
+    // durante a leitura não o apaga debaixo dela.
+    let (temp, name, window) = {
+        let mut cur = current();
+        let c = cur.as_mut().ok_or_else(|| "io:closed".to_string())?;
+        match target {
+            Target::Sheet if !c.info.editable => return Err("notXlsx".into()),
+            Target::Pdf if !c.info.pdf => return Err("notPdf".into()),
+            _ => {}
+        }
+        if c.saving {
+            return Err("io:busy".into());
+        }
+        c.saving = true;
+        (c.temp.clone(), c.info.file_name.clone(), c.window)
+    };
+    let read_temp = temp.clone();
+    let read = tauri::async_runtime::spawn_blocking(move || std::fs::read(&read_temp))
+        .await
+        .map_err(|e| format!("io:{e}"))
+        .and_then(|r| r.map_err(|e| format!("io:{e}")));
+    let still_open = {
+        let mut cur = current();
+        match cur.as_mut().filter(|c| c.temp == temp) {
+            Some(c) => {
+                c.saving = false;
+                true
+            }
+            None => false,
+        }
+    };
+    if !still_open {
+        remove_temp(&app, &temp);
+    }
+    let bytes = read?;
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || match target {
+        Target::Sheet => crate::sheets::open_attachment(&handle, bytes, &name),
+        Target::Pdf => crate::pdf::open_attachment(&handle, bytes, &name),
+    })
+    .await
+    .map_err(|e| format!("io:{e}"))??;
+    // Só fecha a visualização se ela ainda mostra este anexo.
+    let same = current().as_ref().is_some_and(|c| c.window == window);
+    if same {
+        close(&app);
+    }
+    Ok(())
 }
 
 #[tauri::command]

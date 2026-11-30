@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pdf-meta"
+description = "Enables the pdf_meta command without any pre-configured scope."
+commands.allow = ["pdf_meta"]
+
+[[permission]]
+identifier = "deny-pdf-meta"
+description = "Denies the pdf_meta command without any pre-configured scope."
+commands.deny = ["pdf_meta"]

@@ -1,0 +1,22 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "pdf",
+  "description": "Janelas do leitor de PDF (interface local `pdf-<n>`, spec 36): só os comandos `pdf_*` do próprio documento, identificado pelo rótulo da webview. As imagens das páginas vêm do protocolo `papeo-pdf`, que só responde à própria janela.",
+  "webviews": [
+    "pdf-*"
+  ],
+  "permissions": [
+    "core:event:default",
+    "core:window:allow-start-dragging",
+    "allow-pdf-meta",
+    "allow-pdf-close",
+    "allow-pdf-text",
+    "allow-pdf-find",
+    "allow-pdf-outline",
+    "allow-pdf-links",
+    "allow-pdf-open-link",
+    "allow-pdf-position",
+    "allow-pdf-print",
+    "allow-pdf-save-copy"
+  ]
+}

@@ -7,12 +7,18 @@
 
 ## 1. Propósito e escopo
 
-O Papeo junta mensageiros e e-mail (WhatsApp, Telegram, Discord, Gmail,
-Outlook, webmail, qualquer site) numa janela só no macOS e no Windows. Cada
-conta é o próprio site, aberto numa webview do sistema com sessão isolada.
-Em volta disso o app acrescenta notificações nativas, não perturbe,
-bloqueio, tarefas ligadas a conversas, resposta rápida, leitor de e-mail
-por IMAP e economia de memória.
+O Papeo é uma suíte leve de comunicação e trabalho no macOS e no Windows.
+Ele junta mensageiros e e-mail (WhatsApp, Telegram, Discord, Gmail,
+Outlook, webmail, qualquer site) numa janela só. Cada conta é o próprio
+site, aberto numa webview do sistema com sessão isolada. Em volta disso o
+app acrescenta notificações nativas, não perturbe, bloqueio, tarefas
+ligadas a conversas, resposta rápida, leitor de e-mail por IMAP e economia
+de memória.
+
+A partir da spec 35, o Papeo também edita documentos localmente,
+começando pelas planilhas (`.xlsx` e `.csv`). O motor é próprio, em Rust,
+e preserva o que não foi editado. Documentos de texto virão em uma
+especificação própria.
 
 Este documento descreve **como o Papeo é construído hoje**. O
 comportamento esperado de cada recurso fica nas especificações de
@@ -29,6 +35,9 @@ comportamento esperado de cada recurso fica nas especificações de
    (sincronização opcional, cifrada de ponta a ponta).
 4. **Sites intocados:** o Papeo observa e conversa com o site por um script
    pequeno, sem alterar o funcionamento do site.
+5. **Documentos leves:** editar arquivos de escritório sem instalar outro
+   programa nem enviar o arquivo a um site, com motor próprio em Rust,
+   carregado só quando um documento está aberto.
 
 ### Fora do escopo
 
@@ -83,13 +92,15 @@ flowchart LR
   SY -.-> GD[(Google Drive appData)]
 ```
 
-Três camadas:
+Camadas:
 
 | Camada | Onde | Papel |
 |---|---|---|
 | Interface | `src/` (Svelte 5 + Vite) | Telas, diálogos, atalhos. Não guarda estado de verdade: recebe o `Snapshot` do backend e chama comandos. |
 | App nativo | `src-tauri/src/` (Tauri 2, `unstable` para multiwebview) | Janelas e webviews, ACL de comandos, notificações, bandeja, bloqueio, rede (IMAP, SMTP, OAuth, Drive), laços de fundo. |
 | Núcleo | `crates/papeo-core/` (Rust puro, sem Tauri) | Modelo de dados, validação, formatos em disco, regras puras, cliente IMAP, criptografia da sincronização. Testável em qualquer máquina. |
+| Documentos | `crates/papeo-office/` (Rust puro, sem Tauri) | Planilhas (spec 35): leitura e gravação de `.xlsx` sem perdas; depois fórmulas, formatos e CSV. Testável em qualquer máquina. |
+| PDF | `crates/papeo-pdf/` (Rust puro, sem Tauri) | Leitor de PDF (spec 36): desenho pelo `hayro`; extração de texto, busca sem acento e sem caixa, ordem bidi, sumário e links nossos; tetos de bytes, pixels e glifos. Testável em qualquer máquina. |
 
 Mais dois scripts injetados em toda webview de serviço:
 `notification_shim.js` (ponte com o site) e `voice_enhance.js` (limpeza de
@@ -140,7 +151,10 @@ voz do WhatsApp).
 | `sync.rs`, `organizer.rs` | Sincronização das tarefas pelo Drive; tarefas, lembretes e anotações |
 | `updater.rs` | Consulta e instalação de versões (`tauri-plugin-updater`) |
 | `webcrypto.rs` | Chave mestra do WebCrypto do WebKit em arquivo (macOS 15+), sem pedir senha a cada versão |
+| `docs.rs` | Documentos recentes (spec 35 R30, R31): `recent-docs.json`, comandos `docs_*`, evento `papeo://docs`; camada `docs-<n>` sobre a área de conteúdo na tela Documentos, com o soltar de arquivos nativo (posicionada por `apply_layout`) |
+| `sheets.rs` | Planilhas (spec 35): janela `sheet-<n>` por documento; o `Workbook` (`papeo-office`) vive numa thread própria por documento, que executa as tarefas dos comandos em ordem; registro com lock próprio; desfazer/refazer (conteúdo anterior ou reconstrução a partir da última gravação), copiar/colar, salvar por temporário e troca, pergunta ao fechar ou sair, janelas escondidas no bloqueio; `.csv` aberto pela conversão do crate e gravado pela extensão do caminho: `sheet_save(sheet, csvOk)`/`sheet_save_as(sheet)` recebem a aba ativa e, num `.csv` ainda não confirmado na janela, falham com `csvConfirm` guardando o caminho para o salvar confirmado (R26) |
 | `selftest.rs` | Autoteste no app de verdade (só com `--features selftest`) |
+| `pdf.rs`, `pdf_worker.rs`, `pdf_positions.rs` | Leitor de PDF (spec 36): posição de leitura por arquivo em `pdf_positions.rs`; janela `pdf-<n>` por documento, cada uma com um processo `papeo --pdf-worker` (o mesmo executável, sai antes do `Builder`) que recebe os bytes do PDF e responde por stdin/stdout em quadros `u32 cabeçalho | u32 carga | JSON | bytes` com tetos; um pedido por vez, prazo por pedido, teto de memória (Job Object no Windows, vigia por `sysinfo` no macOS); queda, prazo ou memória encerram o processo e emitem `pdf-worker-failed` à janela. Pedidos: abrir, metadados, PNG, texto, busca por faixa (corta o lote acima de 2 000 resultados), sumário e links; respostas grandes vão em JSON no payload. Imagens das páginas pelo esquema `papeo-pdf` (`<base>/<rótulo>/<página>/<escala>.png`, escalas 0,25–4, só para a própria webview, `no-store`, 503 com mais de 12 na fila); registro com lock próprio; janelas escondidas no bloqueio |
 
 ### 4.1 Núcleo (`crates/papeo-core/src`)
 
@@ -163,6 +177,42 @@ voz do WhatsApp).
 
 O núcleo não tem TLS: recebe um transporte `Read + Write` e o app entra
 com o `native-tls`.
+
+### 4.1.1 Documentos (`crates/papeo-office/src`, spec 35)
+
+Rust puro, sem Tauri, como o núcleo. Por enquanto só planilhas: arquivo
+sem perdas (etapa 1) e fórmulas com recálculo incremental (etapa 2). O app
+ainda não usa o crate.
+
+| Módulo | Conteúdo |
+|---|---|
+| `workbook.rs` | `Workbook`: abrir (`open`), ler células (`cell`, `cells_in` para a área visível), editar (`set` com `Input`; fórmula na forma do arquivo, validada e normalizada) e gravar (`save`). `set_locale`, `set_utc_offset_minutes`, `prepare_calc`, `recalc_all`. Formato: `style` (estilo resolvido de `CellView::style`) e `set_format` (retângulo até 65.536 células, `FormatChange`) |
+| `calc.rs` | Motor de cálculo, montado na primeira edição: árvores por fórmula (filhas de compartilhada usam a da mestre com deslocamento), índice de dependências em baldes, recálculo só das dependentes e voláteis em ordem topológica, referência circular mostra 0. Resultados numa camada à parte; sem cálculo (R14), vale o valor gravado |
+| `formula/` | Analisador e impressor em inglês (arquivo, `_xlfn.`) e português (tela) (`parse`, `to_file`, `to_display`, `display_to_file`, `file_to_display`); avaliador com as regras de coerção e comparação do Excel (`eval.rs`); funções por família em `functions/` (cerca de 200, anexo A da spec 35 incluso); `locale.rs` com a tabela de nomes |
+| `workbook/layout.rs`, `workbook/sheets.rs` | Estrutura (R5, R10, R11): `insert_rows`/`delete_rows`/`insert_cols`/`delete_cols`, `structure_warnings`, `add_sheet`/`rename_sheet`/`move_sheet`/`delete_sheet`, `set_col_width`, `set_row_height`, `set_freeze`, `merge`/`unmerge`, `sheet_layout`. Muda a memória na hora (fórmulas que mudam de texto viram edições; compartilhadas cortadas viram comuns) e guarda um registro de passos (`Step`) refeito em ordem sobre o XML original na gravação |
+| `structure.rs`, `sheet_layout.rs`, `formula/adjust.rs` | Reescrita do XML pelos passos (linhas/células, mesclas, CF, validação, filtro, links, comentários, desenhos, VML, tabelas, gráficos, nomes, lista de abas, relações, tipos) e o ajuste de referências como o Excel |
+| `styles.rs` | `styles.xml`: formatos de número, fontes, preenchimentos e `cellXfs` com alinhamento e quebra; cores RGB, indexadas e de tema (`theme1.xml`) com `tint`. Estilo novo reaproveita ou acrescenta fonte, preenchimento, `numFmt` (ids a partir de 164) e `xf` no fim das listas, sem mexer nos existentes |
+| `numfmt.rs` | Códigos de formato de número do Excel (seções, condições, cores, datas e horas, `[h]`, frações, moeda `[$…-416]`, "Geral") → texto da célula no idioma; formatos internos 0–49; usado também por TEXTO |
+| `csv.rs` | CSV (R25, R26): `csv_to_xlsx` decodifica (UTF-8 com/sem BOM, UTF-16 com BOM, Windows-1252), acha o separador (`sep=`, ou o que divide as primeiras linhas igual: tabulação, `;`, `,`) e monta um pacote `.xlsx` de uma aba (números, % e datas pelo idioma; `=…`, zero à esquerda e mais de 15 dígitos ficam texto); `Workbook::to_csv` grava os valores mostrados de uma aba em UTF-8 com BOM, `;` (pt) ou `,` (en), CRLF. Limite de 100 MB (`MAX_CSV_BYTES`) |
+| `package.rs` | Pacote zip: recusa não-zip e cifrado (OLE), limite de 500 MB descompactado conferido na leitura (zip-bomba), relações (as externas nunca são seguidas) |
+| `read.rs` | Workbook, textos compartilhados (rich text sem fonética, escape `_xHHHH_`) e abas para a grade; aceita células e linhas sem `r` e prefixo de namespace |
+| `grid.rs` | Grade compacta: célula de 16 bytes, fórmula e valor guardado à parte, textos em arena (cerca de 29 B por célula com fórmulas) |
+| `write.rs` | Gravação por recorte: troca só as células editadas e copia o resto do XML; as outras partes vão sem recomprimir. Fórmula editada sai com o valor calculado; fórmula recalculada não editada troca só `<v>` e `t`; célula só reformatada troca só o `s`; `styles.xml` recebe os estilos novos no fim das listas. Depois de inserir/excluir, só a aba da operação e as partes que apontam para ela mudam. `fullCalcOnLoad` e remoção do `calcChain` ao editar |
+
+Invariante: tudo o que não foi editado nem recalculado sai byte a byte
+igual (spec 35 R9; `tests/xlsx.rs`). Recalculadas são as dependentes das
+edições, as voláteis (AGORA, ALEATÓRIO, INDIRETO, DESLOC…) e as fórmulas
+que vieram sem valor; delas muda só o `<v>`/`t`, e nunca de célula com
+metadados de valor (`vm`). Na dúvida, o motor deixa a célula não calculada
+e mantém o valor gravado, inclusive em quem depende dela (R14). A avaliação
+é recursiva (altura de fórmula até 256, nomes somados até 384 níveis): o app
+deve calcular numa thread com pilha explícita de 8 MB
+(`std::thread::Builder::stack_size`), nunca na thread principal. A célula mestre de uma fórmula
+compartilhada do Excel ainda não pode ser editada
+(`Error::SharedFormulaMaster`; desfazer a fórmula compartilhada fica com a
+etapa 4, que já reescreve fórmulas). Fórmulas de matriz (`t="array"`),
+resultados com mais de uma célula, referências externas, 3D e estruturadas
+ficam com o valor gravado (R14).
 
 ### 4.2 Interface (`src/`)
 
@@ -264,6 +314,8 @@ Todos ficam na pasta de dados do app (`app_config_dir`/`app_data_dir`).
 | `mail-contacts.json` | `address_book.rs` | Em `app_local_data_dir`. Endereços que cada conta do leitor usou (nome, endereço, contagens, última vez), por `id` do serviço. Ilegível: começa vazio. Sai junto com o IMAP da conta (`mail::forget`). Fora do backup e da sincronização |
 | `usage.json` | `usage.rs` | Em `app_local_data_dir`, modo 0600 (spec 33). `version` 1 e segundos por dia local (`num_days_from_ce`) e `id` do serviço, só dos últimos 7 dias. Grava a cada 5 min se mudou e ao sair. Ilegível, maior que 256 KB ou de versão mais nova: começa vazio. Lock próprio, nunca junto do `AppState`. Poda os dias vencidos ao gravar, mesmo com a opção desligada. Sai a conta removida, com dados apagados ou que não volta no backup restaurado; "Apagar histórico" e "Esqueci o PIN" apagam o arquivo e a sobra `usage.tmp-papeo`. Fora do backup e da sincronização |
 | `mail-cache/<id>.json` | `mail_cache.rs` | Em `app_local_data_dir`, modo 0600 (spec 27). `version` 1 e `account` (`usuário@servidor:porta`): de outra versão, de outra conta ou ilegível é ignorado e regravado. Pastas e as 50 mais novas (sem busca) de até 8 pastas usadas há pouco, para o leitor abrir na hora; cada lista guarda a UIDVALIDITY (`validity`, opcional): a tela manda a geração da lista em cada ação por UID e, se a pasta mudou (ou a lista é de antes do campo), a lista daquela pasta sai do arquivo (`drop_list`) e a tela recarrega (spec 09, R15). Sai com `mail::forget`. Fora do backup e da sincronização |
+| `recent-docs.json` | `docs.rs` | Documentos recentes do editor e do leitor de PDF (spec 35 R30, R31; spec 36 R11; o tipo vem da extensão): lista `{path, at}` (caminho absoluto, segundos Unix), até 20, o mais novo primeiro, gravada inteira com `write_atomic` sob o lock próprio da lista (nunca junto do `AppState`). Ilegível: começa vazia. Entra ao abrir ou salvar arquivo do disco no editor; anexos não entram. "Esqueci o PIN" apaga. Fora do backup e da sincronização |
+| `pdf-positions.json` | `pdf_positions.rs` | Posição de leitura do leitor de PDF (spec 36 R9): mapa caminho → `{page, zoom, at}` (página base 0, zoom de 0,25 a 8, segundos Unix), até 200 arquivos (os de uso mais antigo saem), gravado inteiro com `write_atomic` sob o lock próprio. Ilegível: vazio; entrada com zoom fora da faixa é descartada. Só neste computador: fora do backup e da sincronização; apagado por "Esqueci o PIN" |
 | `outbox/<id>.json` | `outbox.rs` | Em `app_local_data_dir`. E-mail em espera para desfazer (texto e anexos), modo 0600. Apagado quando o envio dá certo ou quando o e-mail volta ao editor (`mail_unsent_taken`); desfeito ou com falha fica até lá. Ao abrir, só sobra com mais de 30 dias ou de conteúdo inválido é apagada (nunca por conta nem por falha de leitura: a configuração pode ter vindo dos padrões). A de uma conta sai em `mail::forget` (conta removida, sem o IMAP, dados apagados); "Esqueci o PIN" apaga a pasta inteira (`outbox::forget_all`, inclusive órfãos e ilegíveis). Gravações da fila conferem, sob o lock da fila, que a entrada ainda está nela (`write_live`): nada volta depois de um `forget` (spec 16, R13). Nunca é enviado sozinho depois de reabrir. A espera (agendados) fica na memória do backend: `mail_send_waiting` e o evento `papeo://mail-outbox`. Fora do backup |
 
 **Regra de compatibilidade:** todo campo novo precisa de `serde(default)` e
@@ -276,7 +328,7 @@ aceito e documentado nas notas da versão.
 
 ### 7.1 Comandos e ACL
 
-Os 121 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
+Os 154 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
 `generate_handler!` (`lib.rs`). As duas listas são mantidas à mão. Cada
 janela só chama o que sua capability libera:
 
@@ -286,10 +338,14 @@ janela só chama o que sua capability libera:
 | `popover` | `popover` | `get_state`, `send_reply`, `show_app`, `hide_popover`, `set_dnd`, `lock_now`, `get_organizer`, `set_task_done`, `show_task`, `reply_later` |
 | `services` | `svc-*` (remoto `http(s)://*`) | **só** `service_notify` e `service_status` |
 | `preview` | `preview-bar` | `preview_state`, `preview_open_browser`, `preview_close` |
-| `attachment` | `attachment-bar` | `attachment_state`, `attachment_save`, `attachment_open_app`, `attachment_reveal`, `attachment_close` |
+| `attachment` | `attachment-bar` | `attachment_state`, `attachment_save`, `attachment_open_app`, `attachment_reveal`, `attachment_close`, `attachment_edit` (planilha no editor, spec 35), `attachment_pdf` (PDF no leitor, spec 36 R12: bytes só na memória, cópia com a marca de internet; "Esqueci o PIN" fecha) |
+| `docs` | `docs-*` (camada da tela Documentos, spec 35 R29) | `docs_recent`, `docs_forget`, `docs_clear`, `docs_reveal`, `docs_ready`, `sheet_new`, `sheet_open`, `pdf_open` (spec 36 R11) |
+| `sheets` | `sheet-*` (editor de planilhas, spec 35) | os `sheet_*` do próprio documento (o rótulo da webview identifica o documento; nenhum recebe caminho), menos `sheet_new` e `sheet_open`, que ficam na `default` |
+| `pdf` | `pdf-*` (leitor de PDF, spec 36) | `pdf_meta`, `pdf_text`, `pdf_find` (lotes de 25 páginas; `next` continua), `pdf_outline`, `pdf_links`, `pdf_open_link` (relê o link pelo trabalhador; só `http`/`https`/`mailto`, pelo `webviews::open_link` das contas), `pdf_position`, `pdf_print` (impressão da webview), `pdf_save_copy` (diálogo do sistema; cópia por temporário e troca), `pdf_close` (o rótulo da webview identifica o documento; nenhum recebe caminho nem endereço) |
 
 `tests/capabilities.test.mjs` confere que todo comando chamado em `api.ts`
-está liberado na capability da janela que o usa.
+(`api`, `syncApi`, `sheetApi` e `pdfApi`) está liberado na capability da janela que o
+usa.
 
 Comando novo: entra em `COMMANDS`, no `generate_handler!`, na capability
 certa, em `api.ts` e em `devMock.ts`.
@@ -310,6 +366,10 @@ certa, em `api.ts` e em `devMock.ts`.
 | `papeo://talk-reveal` | abrir uma conversa do Talk no leitor a partir de um aviso (`{id, token}`) |
 | `papeo://talk-rooms` | lista de conversas de cada consulta do vigia do Talk (`{id, rooms}`), só para a `ui` e o leitor separado da conta e só desbloqueado; a tela não consulta por conta própria |
 | `papeo://preview`, `papeo://attachment` | estado das janelas de prévia e anexo |
+| `sheet-ask-close` | pede à janela de planilha a pergunta Salvar/Descartar/Cancelar (fechar ou sair com mudanças; spec 35 R15) |
+| `papeo://docs` | a lista de documentos recentes mudou (`ui` e camada `docs-*`): a tela Documentos e o cartão do Início releem `docs_recent` |
+| `papeo://docs-drag` | arquivo arrastado por cima da camada `docs-*` (`true`/`false`), para realçar |
+| `sheet-error` | código de erro fora de um comando (arquivo arrastado que não abriu) |
 
 ### 7.3 Protocolo com os sites (`notification_shim.js`)
 
@@ -532,6 +592,15 @@ oculta).
   segura o lock do estado nunca chama `publish`.
 - IO bloqueante (IMAP, SMTP, arquivos grandes, PIN) vai para
   `spawn_blocking` ou para um thread do subsistema.
+- Planilhas: cada documento tem a própria thread (o `Workbook` não é
+  `Send`); comandos mandam tarefas por canal e esperam em
+  `spawn_blocking`. O registro dos documentos (`sheets.rs`) tem lock
+  próprio, nunca segurado junto do `AppState::lock()` nem durante chamadas
+  de janela.
+- Leitor de PDF: o registro (`pdf.rs`) tem lock próprio; cada trabalhador
+  tem o lock `io` (um pedido por vez, segurado durante a espera) e o de
+  falha, nunca junto do registro, do `AppState::lock()` nem de chamadas de
+  janela. O esquema `papeo-pdf` responde em `spawn_blocking`.
 - A interface ignora estado atrasado: `Snapshot.rev` cresce a cada mudança
   publicada e `fresher()` só aceita `rev` igual ou maior.
 
@@ -550,6 +619,7 @@ oculta).
 | Sincronização | Cifra de ponta a ponta (Argon2id + XChaCha20-Poly1305) com frase-senha; o Google só vê blobs cifrados |
 | Atualização adulterada | Pacotes assinados e conferidos pelo plugin; instalação só com clique; Actions fixadas por SHA; atestação de origem |
 | Login OAuth interceptado | PKCE S256 + `state`, retorno só em `localhost` |
+| PDF malformado ou hostil | Lido e desenhado num processo separado sem webview nem comandos, com teto de memória e prazo; queda fecha só aquele leitor com aviso; sem JavaScript nem rede; imagens só para a janela dona e sem cache em disco; links só `http`/`https`/`mailto` |
 
 Riscos aceitos: qualquer página aberta dentro da webview de uma conta pode
 notificar em nome dela (só esse comando, com o limite de frequência).
@@ -576,15 +646,19 @@ qualquer domínio: a tela de visitante (`#body-login`) marca
 | Anexos | Quick Look (`QLPreviewView`) | webview com `file://`; Excel/Word só "Abrir no app" |
 | Memória | footprint (`proc_pid_rusage`) | árvore de processos do WebView2 |
 | Instalador | `.dmg` / `.app`, certificado autoassinado | NSIS, sem assinatura |
+| "Abrir com" `.xlsx`/`.csv` (spec 35 R27, R28) e `.pdf` (spec 36 R10) | `CFBundleDocumentTypes` no `Info.plist` (Editor nas planilhas, Viewer no PDF `com.adobe.pdf`; rank Alternate); arquivo chega por `RunEvent::Opened` | ganchos NSIS (`src-tauri/nsis/hooks.nsh`): ProgID `Papeo.<ext>`, `OpenWithProgids` e `Applications\papeo.exe`, sem trocar o padrão da extensão (o `bundle.fileAssociations` do Tauri trocaria); `tauri-plugin-single-instance` entrega os argumentos da segunda execução; arquivo na linha de comando abre no `RunEvent::Ready`. O pedido despacha pela extensão (`sheets::open_document`: `.pdf` no leitor, o resto no editor), com a mesma fila do bloqueio |
 
 ## 12. Contratos compartilhados (consultar impacto antes de mudar)
 
 - Comandos e ACL: `src-tauri/build.rs`, `src-tauri/capabilities/`,
   `src/lib/api.ts`, `src/lib/devMock.ts`.
 - Estado e locks: `state.rs`, `webviews.rs`, `notify.rs`, `tray.rs`,
-  `downloads.rs`.
+  `downloads.rs`, `sheets.rs` (registro dos documentos e saída do app).
+- Leitor de PDF: `pdf.rs` (registro e esquema `papeo-pdf`), `pdf_worker.rs`
+  (quadros app↔trabalhador; os dois lados vêm do mesmo executável) e a CSP
+  (`img-src` com `papeo-pdf:`/`http://papeo-pdf.localhost`).
 - Formato persistido: `crates/papeo-core/src/store.rs`, `service.rs`,
-  `settings.rs`, `organizer.rs`, `sync.rs`.
+  `settings.rs`, `organizer.rs`, `sync.rs`, `pdf_positions.rs`.
 - Idioma: frases marcadas com `t`/`tr` são chaves dos catálogos
   (`src/lib/i18n/en/`, `crates/papeo-core/src/i18n/en_*.rs`); mudar a
   frase em português exige mudar a chave no catálogo.

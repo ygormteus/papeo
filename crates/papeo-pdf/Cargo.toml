@@ -1,0 +1,17 @@
+[package]
+name = "papeo-pdf"
+version = "0.19.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+# Leitor de PDF (spec 36). O hayro reexporta o interpretador e o parser
+# (`hayro::hayro_interpret`, `hayro::hayro_syntax`), então as versões deles
+# nunca divergem. Recursos padrão: fontes e mapas de caracteres embutidos, para
+# PDFs sem fonte própria (R8).
+hayro = "0.9"
+unicode-normalization = "0.1"
+unicode-bidi = "0.3"
+# PNG com compressão rápida (a do hayro usa a padrão). Mesma versão do workspace.
+png = "0.18"

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sheet-open"
+description = "Enables the sheet_open command without any pre-configured scope."
+commands.allow = ["sheet_open"]
+
+[[permission]]
+identifier = "deny-sheet-open"
+description = "Denies the sheet_open command without any pre-configured scope."
+commands.deny = ["sheet_open"]
