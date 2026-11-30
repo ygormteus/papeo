@@ -1,7 +1,7 @@
 # 36 — Leitor de PDF
 
-- **Estado:** entregue (0.19.0, ainda não lançada; aprovada pelo Ygor em 2026-11-29)
-- **Versão:** 0.19.0
+- **Estado:** implementada (aprovada pelo Ygor em 2026-11-29)
+- **Versão:** 0.20.0
 - **Relacionadas:** 05 (bloqueio), 06 (arquivos e anexos), 20 (idioma),
   21 (anexos do e-mail na tela), 35 (planilhas: Documentos, recentes,
   "Abrir com", instância única)
@@ -266,7 +266,7 @@ busca nem miniaturas iguais e não abre PDF do disco.
 | R16 | código: janela com o tema da aparência e `set_theme`/idioma aplicados às janelas `pdf-*` (`commands.rs`); catálogo en cobre os textos do leitor; papel branco fixo. Conferência visual nos temas pendente | ok | ok |
 | R14 | testes do `papeo-pdf`: não é PDF, corrompido, com senha, página grande demais (`rejects_what_is_not_a_pdf`, `header_only_or_garbage_after_header_is_corrupt`, cifrado, `TooLarge`); `open_error` mapeia para os códigos da interface (`pdfTooLarge` com texto próprio); o app só lê o arquivo | ok (testes) | ok (testes) |
 
-Conferência manual no Windows (2026-11-29, Ygor, instalador 0.19.0 de `d6e5b4a`): "Abrir com" sem trocar o leitor padrão, leitura de PDF real (rolagem, zoom, girar, miniaturas, sumário), seleção e cópia, impressão do sistema, salvar cópia e voltar onde parou, anexo de e-mail no leitor e troca de tema: tudo certo. Conferência manual no macOS (2026-11-29, Ygor, pacote 0.19.0 de `48dd857`, Apple Silicon): o mesmo roteiro, com "Abrir com" pelo Finder sem trocar o Preview: tudo certo.
+Conferência manual no Windows (2026-11-29, Ygor, instalador da branch (número 0.19.0; código da 0.20.0) de `d6e5b4a`): "Abrir com" sem trocar o leitor padrão, leitura de PDF real (rolagem, zoom, girar, miniaturas, sumário), seleção e cópia, impressão do sistema, salvar cópia e voltar onde parou, anexo de e-mail no leitor e troca de tema: tudo certo. Conferência manual no macOS (2026-11-29, Ygor, pacote da branch (número 0.19.0; código da 0.20.0) de `48dd857`, Apple Silicon): o mesmo roteiro, com "Abrir com" pelo Finder sem trocar o Preview: tudo certo.
 
 Matriz visual com o mock de desenvolvimento (Vite, `#pdf`, `?pdf#attachment`, `#attachment`; navegador da prévia, `907b9dd`): 1280x800 e 520x700, claro e escuro, português e inglês. Conferidos: barra completa (cabe em 520, título truncado), papel branco no escuro, painel com miniaturas e sumário, girar com miniaturas acompanhando (caixa girada, imagem centralizada), busca com contador, realce do atual e Esc, End/Home/PageDown, foco visível, "Ir para a página", preparo da impressão com progresso e Cancelar, textos todos em inglês, barra do anexo PDF com "Abrir no leitor do Papeo" (sem erro ao clicar) e barra da planilha sem regressão. Não coberto pela matriz: desenho real do hayro, seleção/cópia nativa, impressão do sistema (o mock chama `window.print()`), "Abrir com".
 

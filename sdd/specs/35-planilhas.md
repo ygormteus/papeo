@@ -1,7 +1,7 @@
 # 35 — Planilhas
 
-- **Estado:** entregue (0.19.0, ainda não lançada)
-- **Versão:** 0.19.0
+- **Estado:** implementada
+- **Versão:** 0.20.0
 - **Relacionadas:** 05, 06, 20, 21
 
 ## Problema
@@ -462,7 +462,7 @@ Cada etapa sai pronta e testável.
     completo passando no MacBook (2026-11-29, HEAD 5e6e34a; a feature
     `selftest` liga `tauri/custom-protocol` para usar o `dist`), e
     `CFBundleDocumentTypes` conferido no `.app`. Conferência manual do
-    Ygor no macOS com o pacote 0.19.0 (2026-11-29): feita.
+    Ygor no macOS com o pacote da branch (número 0.19.0 no pacote; código da 0.20.0) (2026-11-29): feita.
     Revisão final da branch: "Esqueci o PIN" passou a fechar as planilhas
     abertas de anexos (`sheets::close_attachments`), e um anexo que
     termina de abrir com o app bloqueado é descartado, como no PDF.
@@ -488,4 +488,4 @@ Cada etapa sai pronta e testável.
 | R21 | código: `papeo-office` sem dependência de rede; a capability `sheets` só tem os comandos do editor (sem `http`/`shell`); abre só `.xlsx` e `.csv` (sem macros); vínculos externos (`REL_EXTERNAL`) e partes desconhecidas são guardados sem seguir, e a tela mostra os valores salvos | ok | ok |
 | R24 | `tests/i18n.test.mjs` (catálogo en completo, interface e Rust); troca de idioma relê as janelas de planilha (etapa 8) | ok | ok |
 
-Conferência final do Ygor (2026-11-29), Windows e macOS com o pacote 0.19.0: todos os testes manuais da spec, inclusive abrir no Excel o arquivo salvo, nomes de função num Excel pt-BR, desinstalar removendo o "Abrir com" e a interface com 100 mil linhas (R16 aprovado).
+Conferência final do Ygor (2026-11-29), Windows e macOS com os pacotes da branch (número 0.19.0 no pacote; código da 0.20.0): todos os testes manuais da spec, inclusive abrir no Excel o arquivo salvo, nomes de função num Excel pt-BR, desinstalar removendo o "Abrir com" e a interface com 100 mil linhas (R16 aprovado).
