@@ -5,6 +5,7 @@ import Popover from "./lib/Popover.svelte";
 import PreviewBar from "./lib/PreviewBar.svelte";
 import AttachmentBar from "./lib/AttachmentBar.svelte";
 import DetachedReader from "./lib/DetachedReader.svelte";
+import ComposeWindow from "./lib/ComposeWindow.svelte";
 import Sheet from "./lib/Sheet.svelte";
 import Pdf from "./lib/Pdf.svelte";
 import Documents from "./lib/Documents.svelte";
@@ -29,6 +30,8 @@ const attachment = view === "attachment" || location.hash === "#attachment";
 
 // E o leitor de uma conta em janela separada (`src-tauri/src/detach.rs`, spec 32).
 const reader = view === "reader";
+// E o editor de e-mail em janela própria (`src-tauri/src/compose_window.rs`, spec 38); `#compose`.
+const compose = view === "compose" || location.hash === "#compose";
 
 // E a janela de uma planilha (`src-tauri/src/sheets.rs`, spec 35); `#sheet` no navegador.
 const sheet = view === "sheet" || location.hash === "#sheet";
@@ -45,7 +48,9 @@ const app = mount(
         ? AttachmentBar
         : reader
           ? DetachedReader
-          : pdf
+          : compose
+            ? ComposeWindow
+            : pdf
             ? Pdf
             : sheet
             ? Sheet

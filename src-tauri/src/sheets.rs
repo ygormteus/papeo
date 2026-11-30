@@ -907,10 +907,15 @@ pub fn sync_lock(app: &AppHandle) {
 /// Alguma planilha ou PDF com mudanças não salvas (atualizar o app as
 /// perderia; spec 37 R5).
 pub fn any_modified() -> bool {
-    docs_snapshot().iter().any(|(_, m)| *m) || !crate::pdf::modified_labels().is_empty()
+    docs_snapshot().iter().any(|(_, m)| *m)
+        || !crate::pdf::modified_labels().is_empty()
+        || crate::compose_window::labels_snapshot()
+            .iter()
+            .any(|(_, d)| *d)
 }
 
-/// Documentos abertos (planilhas e PDFs) e se têm mudanças não salvas.
+/// Documentos abertos (planilhas, PDFs e editores de e-mail em janela,
+/// spec 38) e se têm mudanças não salvas.
 fn all_documents() -> Vec<(String, bool)> {
     let pdfs = crate::pdf::modified_labels();
     let mut all = docs_snapshot();
@@ -918,6 +923,7 @@ fn all_documents() -> Vec<(String, bool)> {
         let modified = pdfs.contains(&l);
         (l, modified)
     }));
+    all.extend(crate::compose_window::labels_snapshot());
     all
 }
 
@@ -997,6 +1003,8 @@ fn continue_quit(app: &AppHandle) {
             }
             let event = if label.starts_with(crate::pdf::PREFIX) {
                 crate::pdf::ASK_CLOSE
+            } else if label.starts_with(crate::compose_window::PREFIX) {
+                crate::compose_window::ASK_CLOSE
             } else {
                 ASK_CLOSE
             };

@@ -280,6 +280,12 @@ const en: Record<string, string> = {
   "Link ({atalho}K)": "Link ({atalho}K)",
   "Tirar formatação": "Clear formatting",
   "Pôr link": "Add link",
+  "Escrever — {conta}": "Write — {conta}",
+  "Esta conta não tem mais o leitor de e-mail do Papeo.": "This account no longer uses Papeo's email reader.",
+  "Feche um dos e-mails em edição antes de abrir outro.": "Close one of the emails you're writing before opening another.",
+  "E-mails em edição": "Emails being written",
+  "Voltar à leitura": "Back to reading",
+  "Leitura": "Reading",
 };
 
 export default en;

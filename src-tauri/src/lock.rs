@@ -395,6 +395,8 @@ fn wipe_integrations(app: &AppHandle, ids: &[String]) -> Result<(), String> {
     // Anexo PDF aberto no leitor: some junto (spec 36 R12).
     crate::pdf::close_attachments(app);
     crate::sheets::close_attachments(app);
+    // Editores de e-mail em janela: os dados das contas somem.
+    crate::compose_window::close_all(app);
     crate::attachment::clear_temp(app).map_err(failed)?;
     crate::mail::sync(app);
     crate::talk::sync(app);

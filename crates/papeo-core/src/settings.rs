@@ -80,6 +80,8 @@ pub struct Settings {
     /// Espera antes de o leitor de e-mail enviar, para dar tempo de
     /// desfazer (spec 16). 0 = envia na hora.
     pub mail_undo_secs: u8,
+    /// Onde o leitor de e-mail abre o editor (spec 38).
+    pub mail_compose: ComposeMode,
     /// Resumo do que chegou durante o não perturbe ou o horário silencioso
     /// (spec 17).
     pub silence_summary: bool,
@@ -316,6 +318,17 @@ pub enum LinkTarget {
     Preview,
 }
 
+/// Onde o leitor de e-mail abre o editor (spec 38).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ComposeMode {
+    /// Em abas dentro do leitor (o editor fica aberto ao ler outra).
+    #[default]
+    Tab,
+    /// Numa janela própria do sistema.
+    Window,
+}
+
 /// Anexos (arquivos baixados pelos sites dos serviços).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -439,6 +452,7 @@ impl Default for Settings {
             account_frame: true,
             diagnostics: false,
             mail_undo_secs: MAIL_UNDO_DEFAULT,
+            mail_compose: ComposeMode::Tab,
             silence_summary: true,
             usage_tracking: false,
             home_order: Vec::new(),
@@ -827,6 +841,17 @@ mod tests {
         assert_eq!(old.open_links, LinkTarget::Browser);
         let preview: Settings = serde_json::from_str(r#"{"openLinks":"preview"}"#).unwrap();
         assert_eq!(preview.open_links, LinkTarget::Preview);
+    }
+
+    #[test]
+    fn mail_compose_defaults_to_tab() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.mail_compose, ComposeMode::Tab);
+        let w: Settings = serde_json::from_str(r#"{"mailCompose":"window"}"#).unwrap();
+        assert_eq!(w.mail_compose, ComposeMode::Window);
+        assert!(serde_json::to_string(&w)
+            .unwrap()
+            .contains(r#""mailCompose":"window""#));
     }
 
     #[test]

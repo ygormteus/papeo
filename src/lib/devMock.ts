@@ -611,6 +611,22 @@ export function installDevMock() {
         const draft = args.draft as import("./api").MailDraft;
         return draft.draftToken ?? Math.random().toString(16).slice(2).padEnd(24, "0").slice(0, 24);
       }
+      case "mail_compose_window":
+        // No navegador, a janela do editor é `#compose` numa aba nova (com a
+        // mesma busca, `?demo`, para a conta existir lá).
+        localStorage.setItem("papeo.compose", JSON.stringify({ id: args.id, start: args.start }));
+        window.open(`${location.pathname}${location.search}#compose`, "_blank");
+        return undefined;
+      case "mail_compose_start": {
+        const saved = localStorage.getItem("papeo.compose");
+        if (!saved) throw "Não deu para abrir o editor.";
+        return JSON.parse(saved);
+      }
+      case "mail_compose_dirty":
+        return undefined;
+      case "mail_compose_close":
+        window.close();
+        return undefined;
       case "mail_discard_draft":
         return undefined;
       case "mail_open_draft":

@@ -352,6 +352,8 @@ export interface Settings {
   diagnostics: boolean;
   /** Espera antes de o leitor enviar um e-mail, para desfazer (0, 5, 10 ou 20 s). */
   mailUndoSecs: number;
+  /** Onde o leitor abre o editor: abas no leitor ou janela própria (spec 38). */
+  mailCompose: "tab" | "window";
   /** Resumo do que chegou durante o não perturbe (spec 17). */
   silenceSummary: boolean;
   /** Tempo de uso por conta (spec 33). */
@@ -535,6 +537,7 @@ export const EMPTY_SNAPSHOT: Snapshot = {
     accountFrame: true,
     diagnostics: false,
     mailUndoSecs: 5,
+    mailCompose: "tab",
     silenceSummary: true,
     usageTracking: false,
     homeOrder: [],
@@ -642,6 +645,17 @@ export const api = {
   mailSend: (id: string, draft: MailDraft) => invoke<void>("mail_send", { id, draft }),
   /** Salva o rascunho na pasta Rascunhos do servidor; devolve o token dele. */
   mailSaveDraft: (id: string, draft: MailDraft) => invoke<string>("mail_save_draft", { id, draft }),
+  /** Abre o editor da conta numa janela própria (spec 38, R4). `start` é o
+   * `ComposeStart` do editor. */
+  mailComposeWindow: (id: string, start: object) => invoke<void>("mail_compose_window", { id, start }),
+  /** Na janela do editor: conta e conteúdo inicial (uma vez só). */
+  mailComposeStart: () => invoke<{ id: string; start: object }>("mail_compose_start"),
+  /** Na janela do editor: terminou (fecha a janela). */
+  mailComposeClose: () => invoke<void>("mail_compose_close"),
+  /** Na janela do editor: há texto ainda não salvo (fechar não força).
+   * `stopQuit`: o "Fechar" pedido pela saída do app falhou; a saída para. */
+  mailComposeDirty: (dirty: boolean, stopQuit = false) =>
+    invoke<void>("mail_compose_dirty", { dirty, stopQuit }),
   mailDiscardDraft: (id: string, token: string | null, replaces: MailDraft["replaces"]) =>
     invoke<void>("mail_discard_draft", { id, token, replaces: replaces ?? null }),
   mailOpenDraft: (id: string, folder: string, uid: number, validity: MailValidity) =>
@@ -745,6 +759,7 @@ export const api = {
         | "accountFrame"
         | "diagnostics"
         | "mailUndoSecs"
+        | "mailCompose"
         | "silenceSummary"
         | "usageTracking"
         | "homeOrder"
@@ -1638,6 +1653,9 @@ export const sheetApi = {
   /** "Cancelar" na pergunta de fechar (ou salvar cancelado): a saída do app para. */
   cancelClose: () => invoke<void>("sheet_cancel_close"),
 };
+
+/** Evento do backend pedindo o "Fechar" do editor em janela (spec 38, R6). */
+export const MAIL_COMPOSE_CLOSE = "mail-compose-close";
 
 /** Evento do backend pedindo a pergunta Salvar/Descartar/Cancelar (R15). */
 export const SHEET_ASK_CLOSE = "sheet-ask-close";

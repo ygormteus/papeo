@@ -135,6 +135,7 @@ voz do WhatsApp).
 | `reply.rs` | Resposta rápida: carrega a conta, confere o site e pede ao shim para enviar |
 | `popover.rs` | Mini janela da barra de menus ou da bandeja |
 | `detach.rs` | Conta em janela separada (spec 32): janela `win-<id>-<n>`, a webview do site passa para ela (`reparent`) e volta ao fechar; o leitor ganha a webview local `rd-<id>` (`DetachedReader.svelte`), que também recebe `papeo://state` |
+| `compose_window.rs` | Editor de e-mail em janela própria (spec 38): janela `mc-<n>` com a interface montando só o editor (`ComposeWindow.svelte`); o conteúdo inicial fica num mapa com lock próprio até `mail_compose_start`; some no bloqueio, fecha ao apagar dados e ao restaurar backup |
 | `tray.rs`, `menu.rs` | Ícone e menu da bandeja; menu nativo (só macOS) |
 | `downloads.rs`, `attachment.rs`, `preview.rs` | Downloads, visualização de anexos dos sites e do leitor de e-mail (Quick Look ou webview; spec 21), prévia de links |
 | `lock.rs` | Bloqueio com Touch ID/Windows Hello ou PIN do Papeo |
@@ -281,7 +282,9 @@ silencioso, pasta de downloads, bandeja e início escondido, prévia das
 notificações, proteção de tela, bloqueio, aparência, atualizações, recarga
 por memória, links, anexos, captura de voz, respostas prontas, modo e
 expediente, hibernar fora do modo, moldura da conta, modo de diagnóstico e
-espera para desfazer o envio de e-mail (`mail_undo_secs`: 0, 5, 10 ou 20)
+espera para desfazer o envio de e-mail (`mail_undo_secs`: 0, 5, 10 ou 20),
+onde o leitor abre o editor (`mail_compose`: `tab` padrão ou `window`;
+spec 38),
 resumo ao sair do silêncio (`silence_summary`), tempo de uso
 (`usage_tracking`, padrão desligado e deste computador: restaurar backup não
 muda; spec 33), cartões do Início (`home_order` e `home_hidden`: ids em
@@ -337,7 +340,7 @@ janela só chama o que sua capability libera:
 
 | Capability | Webviews | Comandos |
 |---|---|---|
-| `default` | `ui`, `rd-*` (leitor em janela separada, spec 32) | quase todos os da interface |
+| `default` | `ui`, `rd-*` (leitor em janela separada, spec 32), `mc-*` (editor de e-mail em janela, spec 38: `mail_compose_start`, `mail_compose_dirty` e `mail_compose_close` agem só na janela que chama) | quase todos os da interface |
 | `popover` | `popover` | `get_state`, `send_reply`, `show_app`, `hide_popover`, `set_dnd`, `lock_now`, `get_organizer`, `set_task_done`, `show_task`, `reply_later` |
 | `services` | `svc-*` (remoto `http(s)://*`) | **só** `service_notify` e `service_status` |
 | `preview` | `preview-bar` | `preview_state`, `preview_open_browser`, `preview_close` |
@@ -518,6 +521,15 @@ repetido e confere o nome no cabeçalho antes de enviar.
   a lista rola sem fim, pedindo `mail_list` a partir de quantas já estão
   na tela (`skip`), sem repetir UID. A mensagem abre num quadro isolado, sem scripts e com CSP
   própria. Imagens de fora ficam bloqueadas até "Mostrar imagens".
+  Corpo, prévia e assunto passam por `decode_text` (spec 38): UTF-8
+  inválido vira Windows-1252, UTF-8 rotulado como Latin fica UTF-8 e o
+  HTML sem charset usa o da `<meta>`; o `<body>` do e-mail vira
+  `div.papeo-body` com fundo, cor, `style` e `class`.
+- **Editores (spec 38):** em abas no leitor (`MailReader.svelte` mantém
+  os editores montados; ler outra mensagem só esconde) ou, com
+  `mail_compose = window`, numa janela própria (`compose_window.rs`). O
+  editor em aba passa para a janela com o token do rascunho, sem salvar
+  de novo.
 - **Envio:** SMTP derivado do servidor IMAP (tabela de provedores, senão
   `imap.` → `smtp.` na 465). Grava cópia em Enviados quando o provedor não
   faz isso sozinho. Com espera para desfazer (`outbox.rs`), o e-mail é

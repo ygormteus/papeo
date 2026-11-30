@@ -58,6 +58,7 @@
     service,
     reveal,
     undoSecs,
+    composeMode = "tab",
     onsite,
     onconfigure,
     ontoast,
@@ -68,6 +69,8 @@
     reveal: { query: string; n: number; uid?: number | null; validity?: MailValidity } | null;
     /** Espera para desfazer o envio (spec 16); 0 envia na hora. */
     undoSecs: number;
+    /** Onde abrir o editor (spec 38): abas aqui ou janela própria. */
+    composeMode?: "tab" | "window";
     onsite: () => void;
     onconfigure: () => void;
     ontoast: (text: string, action?: { label: string; run: () => void }) => void;
@@ -144,7 +147,66 @@
   let opening = $state(false);
   let openError = $state("");
   let showImages = $state(false);
-  let composing = $state<ComposeStart | null>(null);
+  // Editores abertos (spec 38): ficam montados em abas enquanto a pessoa
+  // lê outras mensagens; `shown` é o que está à vista (`null`: nenhum).
+  type Draft = { key: number; start: ComposeStart; subject: string; token: string };
+  const MAX_DRAFTS = 6;
+  let drafts = $state<Draft[]>([]);
+  let shown = $state<number | null>(null);
+  let draftSeq = 0;
+  /** Um editor à vista: os atalhos do leitor ficam quietos. */
+  const composing = $derived(shown !== null && drafts.some((d) => d.key === shown));
+
+  /** Abre um editor novo: em aba ou, no modo janela, numa janela própria. */
+  function openEditor(start: ComposeStart, inTab = composeMode === "tab") {
+    if (!inTab) {
+      void popOut(start);
+      return;
+    }
+    if (drafts.length >= MAX_DRAFTS) {
+      ontoast(t("Feche um dos e-mails em edição antes de abrir outro."));
+      return;
+    }
+    const key = ++draftSeq;
+    drafts.push({ key, start, subject: start.subject ?? "", token: start.draftToken ?? "" });
+    shown = key;
+  }
+
+  /** Abre a janela do editor; `false` (com aviso) se não deu. */
+  async function popOut(start: ComposeStart): Promise<boolean> {
+    try {
+      await api.mailComposeWindow(service.id, start);
+      return true;
+    } catch (err) {
+      ontoast(errorMessage(err));
+      return false;
+    }
+  }
+
+  /** Aba passada para a janela própria (spec 38, R5). */
+  async function popOutDraft(key: number, start: ComposeStart): Promise<boolean> {
+    const ok = await popOut(start);
+    if (ok) dropDraft(key);
+    return ok;
+  }
+
+  function dropDraft(key: number) {
+    drafts = drafts.filter((d) => d.key !== key);
+    if (shown === key) shown = null;
+  }
+
+  function draftMeta(key: number, m: { subject: string; token: string }) {
+    const d = drafts.find((x) => x.key === key);
+    if (d && (d.subject !== m.subject || d.token !== m.token)) {
+      d.subject = m.subject;
+      d.token = m.token;
+    }
+  }
+
+  /** Volta para uma aba: a mensagem aberta continua na lista. */
+  function showDraft(key: number) {
+    shown = key;
+  }
   let confirmDelete = $state(false);
   let frame: HTMLIFrameElement | undefined = $state();
 
@@ -329,11 +391,12 @@
     loadUnsent(id).catch(() => {});
   });
   $effect(() => {
-    if (composing || !outbox.returned.some((r) => r.id === service.id)) return;
+    if (drafts.length >= MAX_DRAFTS || !outbox.returned.some((r) => r.id === service.id)) return;
     const r = takeReturned(service.id);
     if (!r) return;
     const d = r.draft;
-    composing = {
+    // Devolvido (desfeito, falhou): sempre numa aba daqui (spec 38, R4).
+    openEditor({
       to: d.to.join(", "),
       cc: d.cc.join(", "),
       bcc: d.bcc.join(", "),
@@ -351,7 +414,7 @@
       unsaved: true,
       notice: r.notice,
       noticeError: r.error,
-    };
+    }, true);
     releaseReturned(r);
   });
   let sentSeen = outbox.sent?.n ?? 0;
@@ -409,7 +472,7 @@
     folder = inbox;
     filter = "all";
     picked = [];
-    composing = null;
+    shown = null;
     const bySubject = () => {
       query = searched = subject;
       void loadList().then((current) => {
@@ -542,13 +605,25 @@
     messageGen = gen;
     openError = "";
     message = null;
-    composing = null;
+    shown = null;
+    // Rascunho de outro programa que já está numa aba: mostra a aba.
+    const open = drafts.find((x) => x.start.replaces?.folder === folder && x.start.replaces?.uid === uid);
+    if (open) {
+      shown = open.key;
+      return;
+    }
     opening = true;
     const path = folder;
     try {
       const d = await api.mailOpenDraft(service.id, path, uid, gen);
       if (seq !== openSeq) return;
-      composing = {
+      // Rascunho do Papeo que já está numa aba (mesmo token): mostra a aba.
+      const same = d.draftToken ? drafts.find((x) => x.token === d.draftToken) : undefined;
+      if (same) {
+        shown = same.key;
+        return;
+      }
+      openEditor({
         to: d.to.join(", "),
         cc: d.cc.join(", "),
         bcc: d.bcc.join(", "),
@@ -560,7 +635,7 @@
         attachments: d.attachments,
         draftToken: d.draftToken,
         replaces: d.replaces,
-      };
+      });
     } catch (err) {
       if (seq !== openSeq) return;
       if (isStaleMail(err)) invalidate(path, err);
@@ -588,7 +663,7 @@
     const k = keyOf(path, gen, uid);
     // O resumo da lista só vale se ela é da mesma geração.
     const sameList = gen === validity;
-    composing = null;
+    shown = null;
     selected = uid;
     // A geração vale já durante o pedido: uma lista de outra geração que
     // chegue no meio fecha (e cancela) esta abertura.
@@ -940,11 +1015,11 @@
         .map((p) => p.split("="))
         .map(([k = "", v = ""]) => [decode(k).toLowerCase(), decode(v)] as const),
     );
-    composing = {
+    openEditor({
       to: decode(to),
       subject: params.get("subject") || "unsubscribe",
       body: params.get("body") ?? "",
-    };
+    });
   }
 
   async function toggle(m: MailSummary, flag: "seen" | "flagged", gen: MailValidity = genOf([m.uid])) {
@@ -1084,7 +1159,7 @@
           .filter((a) => a.email.toLowerCase() !== me && !target.some((t) => t.email === a.email))
           .map(addr)
       : [];
-    composing = {
+    openEditor({
       to: toList.join(", "),
       cc: ccList.join(", "),
       subject: prefixed(m.subject, "Re"),
@@ -1094,7 +1169,7 @@
       replyFolder: folder,
       replyUid: m.uid,
       replyValidity: messageGen,
-    };
+    });
   }
 
   function forward() {
@@ -1109,15 +1184,15 @@
     ]
       .filter(Boolean)
       .join("\n");
-    composing = { subject: prefixed(m.subject, t("Enc")), body: `${signature}\n\n${head}\n\n${m.text}` };
+    openEditor({ subject: prefixed(m.subject, t("Enc")), body: `${signature}\n\n${head}\n\n${m.text}` });
   }
 
   function compose(to = "") {
-    composing = { to, body: signature };
+    openEditor({ to, body: signature });
   }
 
-  function sent(queued: boolean) {
-    composing = null;
+  function sent(key: number, queued: boolean) {
+    dropDraft(key);
     if (queued) return; // A barra de espera mostra; o aviso vem no fim.
     ontoast(t("E-mail enviado."));
     if (current?.role === "sent") void loadList(true);
@@ -1125,11 +1200,14 @@
 
   // ---- Corpo do e-mail (HTML isolado num quadro sem scripts)
 
+  // `overflow-wrap: break-word`, não `anywhere`: `anywhere` encolhe as
+  // colunas das tabelas e quebra palavras no meio. `.papeo-body` leva o
+  // fundo e o estilo do `<body>` do e-mail (spec 38).
   const srcdoc = $derived.by(() => {
     if (!message?.html) return "";
     const img = showImages ? "data: https: http:" : "data:";
     const csp = `default-src 'none'; img-src ${img}; style-src 'unsafe-inline'${showImages ? " https:" : ""}; font-src data:${showImages ? " https:" : ""}`;
-    return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank"><style>html,body{margin:0;background:#fff;color:#1f2328;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;overflow-wrap:anywhere}body{padding:16px}img{max-width:100%;height:auto}table{max-width:100%}pre{white-space:pre-wrap}</style></head><body>${message.html}</body></html>`;
+    return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank"><style>html,body{margin:0;background:#fff;color:#1f2328;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;overflow-wrap:break-word}html{height:100%}body{padding:16px;min-height:100%;box-sizing:border-box}body:has(>.papeo-body){padding:0}.papeo-body{padding:16px;min-height:100%;box-sizing:border-box}img{max-width:100%;height:auto}table{max-width:100%}pre{white-space:pre-wrap}</style></head><body>${message.html}</body></html>`;
   });
 
   function link(href: string | null) {
@@ -1281,6 +1359,27 @@
 </script>
 
 <svelte:window onkeydown={windowKey} />
+
+{#snippet draftTabs()}
+  <nav class="draft-tabs" aria-label={t("E-mails em edição")}>
+    {#if shown !== null}
+      <button type="button" class="draft-tab back-tab" onclick={() => (shown = null)} title={t("Voltar à leitura")}>
+        <ArrowLeft size={14} /> {t("Leitura")}
+      </button>
+    {/if}
+    {#each drafts as d (d.key)}
+      <button
+        type="button"
+        class="draft-tab"
+        aria-current={shown === d.key ? "true" : undefined}
+        onclick={() => showDraft(d.key)}
+        title={d.subject.trim() || t("Nova mensagem")}
+      >
+        <PenLine size={13} /> <span>{d.subject.trim() || t("Nova mensagem")}</span>
+      </button>
+    {/each}
+  </nav>
+{/snippet}
 
 <div class="reader">
   {#if unset}
@@ -1454,25 +1553,30 @@
           {/if}
         {/if}
       </ul>
+      {#if drafts.length}{@render draftTabs()}{/if}
     </section>
 
     <section class="view" aria-label={t("Mensagem")}>
-      {#if composing}
-        <!-- Cada composição é um editor novo: "Escrever" com outro aberto
-             desmonta o anterior (que guarda o rascunho dele) em vez de
-             trocar as propriedades de um editor já montado. -->
-        {#key composing}
+      <!-- Editores em abas (spec 38): todos montados, só o da vez à vista;
+           ler outra mensagem não fecha nem salva às pressas. -->
+      {#each drafts as d (d.key)}
+        <div class="draft" hidden={shown !== d.key}>
           <MailComposer
             {service}
-            start={composing}
+            start={d.start}
             {undoSecs}
-            onclose={() => (composing = null)}
-            onsent={sent}
+            onclose={() => dropDraft(d.key)}
+            onsent={(queued) => sent(d.key, queued)}
+            onpopout={(next) => popOutDraft(d.key, next)}
+            onmeta={(m) => draftMeta(d.key, m)}
             ondraftsaved={() => {
               if (current?.role === "drafts") void loadList(true);
             }}
           />
-        {/key}
+        </div>
+      {/each}
+      {#if composing}
+        <!-- O editor à vista ocupa a área. -->
       {:else if opening}
         {@const s = messages.find((x) => x.uid === selected)}
         {#if s}
@@ -1622,6 +1726,7 @@
           <span>{total ? (total === 1 ? t("{n} mensagem", { n: total }) : t("{n} mensagens", { n: total })) : ""}</span>
         </div>
       {/if}
+      {#if drafts.length}{@render draftTabs()}{/if}
     </section>
   {/if}
   {#if waiting.length}
@@ -2003,6 +2108,59 @@
     min-width: 0;
     min-height: 0;
   }
+  /* Editores em abas (spec 38). */
+  .draft {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .draft[hidden] {
+    display: none;
+  }
+  .draft-tabs {
+    display: flex;
+    gap: 6px;
+    padding: 6px 10px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-subtle);
+    overflow-x: auto;
+    flex-shrink: 0;
+  }
+  .list .draft-tabs {
+    display: none;
+  }
+  .draft-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 220px;
+    padding: 4px 10px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--bg);
+    color: inherit;
+    font: inherit;
+    font-size: 12.5px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .draft-tab span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .draft-tab:hover {
+    border-color: var(--accent);
+  }
+  .draft-tab[aria-current="true"] {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+  }
+  .draft-tab:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
   .placeholder {
     flex: 1;
     display: flex;
@@ -2188,12 +2346,17 @@
     .reader {
       grid-template-columns: 1fr;
     }
-    .reader:has(.view .toolbar) .list,
-    .reader:has(.view :global(.composer)) .list {
+    /* `>`: a barra de formatação do editor escondido também é `.toolbar`. */
+    .reader:has(.view > .toolbar) .list,
+    .reader:has(.view .draft:not([hidden])) .list {
       display: none;
     }
-    .reader:not(:has(.view .toolbar)):not(:has(.view :global(.composer))) .view {
+    .reader:not(:has(.view > .toolbar)):not(:has(.view .draft:not([hidden]))) .view {
       display: none;
+    }
+    /* Com a lista à vista, as abas dos editores ficam embaixo dela. */
+    .list .draft-tabs {
+      display: flex;
     }
     .toolbar .back {
       display: inline-flex;

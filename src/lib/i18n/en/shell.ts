@@ -11,7 +11,6 @@ const en: Record<string, string> = {
   "Abrir em janela separada": "Open in separate window",
   "Voltar para a janela principal": "Back to the main window",
   "Em janela separada": "In a separate window",
-  "O Papeo está bloqueado.": "Papeo is locked.",
   "Esta conta voltou para a janela principal.": "This account went back to the main window.",
   "Dividir a tela com…": "Split the screen with…",
   "Dividir a tela": "Split screen",
