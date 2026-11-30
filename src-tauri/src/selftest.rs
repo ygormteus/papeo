@@ -1277,13 +1277,15 @@ try {{ {body} }} catch (e) {{ r.err = String(e); }}
         r#"const m = await i("pdf_meta"); r.merged = m.pages.length + ":" + m.edit.modified + ":" + m.path + ":" + m.title;
   r.save = await err(() => i("pdf_save", {}));"#,
     )?;
+    // O título segue o idioma do sistema (o CI roda em inglês).
+    let merged = format!(
+        r#"\"merged\":\"4:true:null:{}.pdf\""#,
+        papeo_core::i18n::tr("PDFs juntados")
+    );
     expect_all(
         &reply,
         "juntar",
-        &[
-            r#"\"merged\":\"4:true:null:PDFs juntados.pdf\""#,
-            r#"\"save\":\"needsSaveAs\""#,
-        ],
+        &[merged.as_str(), r#"\"save\":\"needsSaveAs\""#],
     )?;
     if !crate::pdf::modified_labels().contains(&label) {
         return Err("pdf: PDFs juntados não aparecem como não salvos".into());
