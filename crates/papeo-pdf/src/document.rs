@@ -33,6 +33,21 @@ pub struct Rendered {
 /// Páginas lidas por cada `Pdf` temporário da busca em todo o documento.
 const SEARCH_BATCH: usize = 50;
 
+/// O que a edição (spec 37) precisa saber de uma página.
+pub(crate) struct PageGeometry {
+    /// Objeto da página no arquivo (número, geração).
+    pub(crate) id: Option<(u32, i32)>,
+    /// Transformação do espaço do PDF para o da tela (pontos, origem no
+    /// topo, com `/Rotate` e a caixa de recorte), a mesma do desenho e da
+    /// camada de texto.
+    pub(crate) to_display: [f64; 6],
+    /// Largura e altura na tela, em pontos.
+    pub(crate) size: (f32, f32),
+}
+
+/// Teto da contagem de `q` sem `Q` no conteúdo de uma página.
+const MAX_UNBALANCED: usize = 1_000;
+
 /// PDF aberto. Guarda o arquivo, o que o hayro retém das páginas já lidas
 /// (conteúdo decodificado, fontes) e, lidos na primeira vez que o sumário ou
 /// um link precisam, o sumário e os índices de destinos. A busca em todas as
@@ -85,6 +100,83 @@ impl Document {
 
     pub fn page_count(&self) -> usize {
         self.pdf.pages().len()
+    }
+
+    /// O documento declara assinatura digital (`/AcroForm /SigFlags`, bit
+    /// 1): alterar invalida a assinatura (spec 37 R8).
+    pub fn is_signed(&self) -> bool {
+        use hayro::hayro_syntax::object::Dict;
+        let xref = self.pdf.xref();
+        xref.get::<Dict<'_>>(xref.root_id())
+            .and_then(|root| root.get::<Dict<'_>>("AcroForm"))
+            .and_then(|form| form.get::<i32>("SigFlags"))
+            .is_some_and(|flags| flags & 1 != 0)
+    }
+
+    /// O documento tem formulário (`/AcroForm /Fields` com algum campo):
+    /// a interface oferece achatar (spec 37 R16).
+    pub fn has_form(&self) -> bool {
+        use hayro::hayro_syntax::object::{Array, Dict};
+        let xref = self.pdf.xref();
+        xref.get::<Dict<'_>>(xref.root_id())
+            .and_then(|root| root.get::<Dict<'_>>("AcroForm"))
+            .and_then(|form| form.get::<Array<'_>>("Fields"))
+            .is_some_and(|fields| fields.raw_iter().next().is_some())
+    }
+
+    /// Bytes do arquivo como foi aberto (a gravação da spec 37 parte deles).
+    pub fn bytes(&self) -> &[u8] {
+        self.pdf.data().as_ref()
+    }
+
+    /// Geometria de cada página, para a edição.
+    pub(crate) fn page_geometry(&self) -> Vec<PageGeometry> {
+        self.pdf
+            .pages()
+            .iter()
+            .map(|p| PageGeometry {
+                id: p.raw().obj_id().map(|o| (o.obj_number, o.gen_number)),
+                to_display: p.initial_transform(true).as_coeffs(),
+                size: p.render_dimensions(),
+            })
+            .collect()
+    }
+
+    /// Anotações da página para o painel e a seleção (spec 37 R11, R13).
+    pub fn annotations(&self, i: usize) -> Result<Vec<crate::PageAnnotation>, Error> {
+        Ok(crate::annots::page_annotations(&self.pdf, self.page(i)?))
+    }
+
+    /// Campos de formulário com widget na página (spec 37 R14).
+    pub fn fields(&self, i: usize) -> Result<Vec<crate::FormField>, Error> {
+        Ok(crate::forms::page_fields(&self.pdf, self.page(i)?))
+    }
+
+    /// Quantos `q` o conteúdo da página deixa sem o `Q` correspondente (até
+    /// `MAX_UNBALANCED`): a edição fecha todos antes de desenhar o que
+    /// acrescenta.
+    pub(crate) fn unbalanced_saves(&self, i: usize) -> Result<usize, Error> {
+        let mut ops = self.page(i)?.operations();
+        let mut depth = 0usize;
+        while let Some(op) = ops.next() {
+            match &**op.operator {
+                b"q" => depth = (depth + 1).min(MAX_UNBALANCED),
+                b"Q" => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        Ok(depth)
+    }
+
+    /// Entradas de `/Annots` da página, sem resolver as referências (uma
+    /// entrada que não resolve também conta).
+    pub(crate) fn annotation_count(&self, i: usize) -> Result<usize, Error> {
+        use hayro::hayro_syntax::object::Array;
+        Ok(self
+            .page(i)?
+            .raw()
+            .get::<Array<'_>>("Annots")
+            .map_or(0, |a| a.raw_iter().count()))
     }
 
     fn page(&self, i: usize) -> Result<&Page<'_>, Error> {

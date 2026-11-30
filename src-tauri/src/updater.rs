@@ -173,9 +173,10 @@ pub fn clear_quarantine() {
 
 /// Baixa, confere a assinatura, instala e reinicia o app.
 pub async fn install(app: &AppHandle) -> Result<(), String> {
-    // Reiniciar perderia o que não foi salvo nas planilhas (spec 35 R15).
+    // Reiniciar perderia o que não foi salvo nas planilhas e PDFs (spec 35
+    // R15, spec 37 R5).
     if crate::sheets::any_modified() {
-        return Err(tr("Salve ou feche as planilhas abertas antes de atualizar.").into());
+        return Err(tr("Salve ou feche os documentos abertos antes de atualizar.").into());
     }
     if !begin(app, UpdateStatus::Installing { percent: None }) {
         return Ok(());
@@ -225,10 +226,10 @@ pub async fn install(app: &AppHandle) -> Result<(), String> {
     match result {
         Ok(()) => {
             clear_quarantine();
-            // Editaram uma planilha durante o download: reiniciar a perderia.
+            // Editaram um documento durante o download: reiniciar a perderia.
             if crate::sheets::any_modified() {
                 return fail(tr(
-                    "Atualização instalada. Salve as planilhas e reinicie o Papeo para concluir.",
+                    "Atualização instalada. Salve os documentos e reinicie o Papeo para concluir.",
                 )
                 .into());
             }

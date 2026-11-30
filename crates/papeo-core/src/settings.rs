@@ -95,6 +95,25 @@ pub struct Settings {
     /// campo) fica em português, para quem já usa não mudar de idioma.
     #[serde(default = "legacy_language")]
     pub language: crate::i18n::Language,
+    /// Autor das anotações de PDF (spec 37 R12). `None`: ainda não
+    /// perguntado; vazio: a pessoa preferiu não assinar.
+    pub annotation_author: Option<String>,
+}
+
+/// Tamanho máximo do autor das anotações, em caracteres.
+pub const ANNOTATION_AUTHOR_MAX: usize = 100;
+
+/// Autor sem espaços nas pontas, sem caracteres de controle e no limite.
+pub fn clean_author(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(ANNOTATION_AUTHOR_MAX)
+        .collect::<String>()
+        .trim_end()
+        .to_string()
 }
 
 /// Idioma de um arquivo de antes da escolha de idioma: o app só falava
@@ -425,6 +444,7 @@ impl Default for Settings {
             home_order: Vec::new(),
             home_hidden: Vec::new(),
             language: crate::i18n::Language::System,
+            annotation_author: None,
         }
     }
 }
@@ -513,6 +533,7 @@ impl Settings {
             .collect();
         self.home_order = known_cards(std::mem::take(&mut self.home_order));
         self.home_hidden = known_cards(std::mem::take(&mut self.home_hidden));
+        self.annotation_author = self.annotation_author.as_deref().map(clean_author);
         self
     }
 }
@@ -616,6 +637,16 @@ mod tests {
         assert!(old.silence_summary);
         assert!(!old.usage_tracking);
         assert!(old.home_order.is_empty() && old.home_hidden.is_empty());
+        // Antes da spec 37: o autor das anotações ainda não foi perguntado.
+        assert_eq!(old.annotation_author, None);
+        let named: Settings =
+            serde_json::from_str(r#"{"annotationAuthor":"  Ana\u0007 Souza  "}"#).unwrap();
+        assert_eq!(
+            named.sanitized().annotation_author.as_deref(),
+            Some("Ana Souza")
+        );
+        assert_eq!(clean_author(&"x".repeat(300)).len(), ANNOTATION_AUTHOR_MAX);
+        assert_eq!(clean_author("   "), "");
         // Cartão de versão mais nova ou repetido sai; o resto fica (spec 34).
         let custom: Settings = serde_json::from_str(
             r#"{"homeOrder":["mail","widget-novo","today","mail"],"homeHidden":["downloads","x","downloads"]}"#,

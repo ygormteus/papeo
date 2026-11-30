@@ -362,6 +362,9 @@ export interface Settings {
   homeHidden: string[];
   /** Idioma: o do sistema, português ou inglês (spec 20). */
   language: Language;
+  /** Autor das anotações de PDF (spec 37 R12): `null` ainda não perguntado,
+   *  vazio sem autor. */
+  annotationAuthor: string | null;
 }
 
 export type Language = "system" | "pt" | "en";
@@ -537,6 +540,7 @@ export const EMPTY_SNAPSHOT: Snapshot = {
     homeOrder: [],
     homeHidden: [],
     language: "system",
+    annotationAuthor: null,
   },
   dndActive: false,
   autostart: false,
@@ -746,6 +750,7 @@ export const api = {
         | "homeOrder"
         | "homeHidden"
         | "language"
+        | "annotationAuthor"
       >
     >,
   ) => invoke<Snapshot>("set_preferences", { prefs }),
@@ -1584,6 +1589,11 @@ export const sheetApi = {
   openSheet: (path?: string) => invoke<void>("sheet_open", { path: path ?? null }),
   /** Abre um PDF no leitor (spec 36 R11); sem caminho, pergunta. */
   openPdf: (path?: string) => invoke<void>("pdf_open", { path: path ?? null }),
+  /** "Juntar PDFs…" (spec 37 R26): a pessoa escolhe os arquivos no diálogo
+   *  do sistema; o resultado abre numa janela nova, ainda sem arquivo.
+   *  Erros: `mergeFew`, `mergeMany`, `notPdf`, `pdfTooLarge`, `encrypted`,
+   *  `corrupt`, `editEncrypted`, `editUnsupported`. */
+  mergePdfs: () => invoke<void>("pdf_merge"),
 
   meta: () => invoke<SheetMeta>("sheet_meta"),
   view: (sheet: number, range: SheetRange) => invoke<SheetView>("sheet_view", { sheet, range }),
@@ -1646,6 +1656,178 @@ export interface PdfMeta {
   lang: "pt" | "en";
   /** Onde a pessoa parou da última vez (spec 36 R9); `null` sem registro. */
   position: { page: number; zoom: number } | null;
+  /** Documento com assinatura digital: editar a invalida (spec 37 R8). */
+  signed: boolean;
+  /** Documento com formulário: oferece "Salvar como achatado…" (spec 37 R16). */
+  form: boolean;
+  /** Anexo sem arquivo no disco: salvar pede "Salvar como" (spec 37 R7). */
+  attachment: boolean;
+  /** Estado da edição (spec 37). */
+  edit: PdfEdit;
+}
+
+// ---- Edição de PDF (spec 37) ----
+// Coordenadas em pontos, origem no topo, no referencial das páginas de
+// `pdf_meta` (já com /Rotate). Cores de 0 a 1.
+
+export interface PdfRgb { r: number; g: number; b: number }
+export interface PdfPoint { x: number; y: number }
+export interface PdfBox { x: number; y: number; w: number; h: number }
+
+export type PdfAnnotKind =
+  | { type: "markup"; kind: "highlight" | "underline" | "strikeOut" | "squiggly"; rects: PdfBox[] }
+  | { type: "note"; at: PdfPoint; text: string }
+  | { type: "textBox"; rect: PdfBox; text: string; size: number; border: number | null }
+  | { type: "ink"; strokes: PdfPoint[][]; width: number }
+  | { type: "shape"; kind: "rectangle" | "ellipse"; rect: PdfBox; width: number; fill: PdfRgb | null }
+  | { type: "line"; from: PdfPoint; to: PdfPoint; width: number; arrow: boolean };
+
+export interface PdfAnnotation {
+  kind: PdfAnnotKind;
+  color: PdfRgb;
+  /** Autor (R12); `null` fica sem autor. */
+  author?: string | null;
+}
+
+/** Valor de um campo de formulário (spec 37 R15). */
+export type PdfFieldValue =
+  | { type: "text"; text: string }
+  /** Caixa ou opção: nome do estado ligado; `null` desliga. */
+  | { type: "state"; state: string | null }
+  /** Suspensa ou lista: valores de exportação. */
+  | { type: "choice"; values: string[] };
+
+/** Uma alteração. `index` é a posição na lista de anotações da página como
+ *  ela está quando a operação se aplica (só excluir desloca as seguintes). */
+export type PdfOp =
+  | { op: "addAnnotation"; page: number; annotation: PdfAnnotation }
+  | { op: "replaceAnnotation"; page: number; index: number; annotation: PdfAnnotation }
+  | { op: "deleteAnnotation"; page: number; index: number }
+  | { op: "addText"; page: number; at: PdfPoint; text: string; size: number; color: PdfRgb }
+  | { op: "cover"; page: number; rect: PdfBox; color: PdfRgb }
+  /** Todos os campos com o nome completo `name` (R15). */
+  | { op: "setField"; name: string; value: PdfFieldValue }
+  /** Assinatura visual como conteúdo da página (R17, R19). */
+  | { op: "stamp"; page: number; rect: PdfBox; color: PdfRgb; mark: PdfMark }
+  /** Troca o texto do trecho `run` (o `index` de `PdfTextRun`) na mesma
+   *  fonte (R21). */
+  | { op: "replaceText"; page: number; run: number; text: string }
+  /** Páginas (R24, R25): posições como estão quando a operação se aplica.
+   *  Gira `quarters` quartos de volta no sentido horário (1 a 3). */
+  | { op: "rotatePages"; pages: number[]; quarters: number }
+  /** Pelo menos uma página fica. */
+  | { op: "deletePages"; pages: number[] }
+  /** Tira as páginas e põe todas juntas na posição `to` da lista que sobra. */
+  | { op: "movePages"; pages: number[]; to: number }
+  /** Cada página ganha uma cópia logo depois dela. */
+  | { op: "duplicatePages"; pages: number[] }
+  | { op: "insertBlank"; at: number; width: number; height: number }
+  /** Feita pelo backend em `insertFrom` (o arquivo escolhido no diálogo). */
+  | { op: "insertPages"; at: number; source: number };
+
+/** Um trecho de texto da página (uma linha, na mesma fonte), para trocar
+ *  ou cobrir (R21, R22). Coordenadas da tela, em pontos. */
+export interface PdfTextRun {
+  index: number;
+  text: string;
+  rect: PdfRect;
+  /** Onde um texto novo por cima começa (mesma linha de base). */
+  at: PdfPoint;
+  size: number;
+  color: PdfRgb;
+  /** Na horizontal da tela: só então dá para escrever por cima. */
+  upright: boolean;
+  /** Caracteres que a troca aceita. */
+  chars: string;
+  /** Por que não dá para trocar: `fontNotEmbedded`, `type3`, `encoding`,
+   *  `noUnicode`, `invisible`. */
+  refusal: string | null;
+  /** Cor do fundo em volta (para cobrir). */
+  background: PdfRgb;
+}
+
+/** O que a assinatura visual desenha: traço (pontos de 0 a 1 no retângulo,
+ *  origem no topo), nome na fonte manuscrita ou imagem PNG em base64. */
+export type PdfMark =
+  | { type: "ink"; strokes: PdfPoint[][]; width: number }
+  | { type: "typed"; text: string }
+  | { type: "image"; png: string };
+
+/** Assinatura guardada para reuso (R18). */
+export interface PdfSignature {
+  id: string;
+  mark: PdfMark;
+}
+
+/** Widget de um campo na página: `index` na lista da página, `rect` na tela,
+ *  `on` o estado ligado (caixa e opção). */
+export interface PdfFieldWidget {
+  index: number;
+  rect: PdfRect;
+  on: string | null;
+  rotation: number;
+}
+
+/** Campo de formulário com widgets na página (spec 37 R14). */
+export interface PdfFormField {
+  /** Nome completo (os `/T` unidos por ponto): identifica o campo. */
+  name: string;
+  kind: "text" | "check" | "radio" | "combo" | "list";
+  readOnly: boolean;
+  required: boolean;
+  multiline: boolean;
+  password: boolean;
+  comb: boolean;
+  /** Suspensa que aceita texto livre. */
+  editable: boolean;
+  multiSelect: boolean;
+  /** Opção que não desliga clicando de novo. */
+  noToggleOff: boolean;
+  maxLen: number | null;
+  /** Texto (campo de texto e suspensa). */
+  text: string;
+  /** Valores escolhidos (lista). */
+  values: string[];
+  /** Estado ligado (caixa e opção); `null` desligado. */
+  state: string | null;
+  options: { value: string; label: string }[];
+  /** Corpo do texto em pontos; 0 ajusta ao campo. */
+  size: number;
+  color: PdfRgb | null;
+  /** 0 esquerda, 1 centro, 2 direita. */
+  align: number;
+  widgets: PdfFieldWidget[];
+}
+
+/** Estado da edição. `rev` muda a cada versão mostrada: as imagens das
+ *  páginas devem ser pedidas de novo. */
+export interface PdfEdit {
+  rev: number;
+  pages: { w: number; h: number }[];
+  canUndo: boolean;
+  canRedo: boolean;
+  modified: boolean;
+}
+
+/** Anotação já gravada na página (spec 37 R11, R13). `index` é a posição na
+ *  lista da página usada por `replaceAnnotation`/`deleteAnnotation`; `kind`
+ *  vem quando o Papeo sabe refazê-la (sem ele, só excluir). */
+export interface PdfPageAnnotation {
+  index: number;
+  /** `/Subtype` do PDF: `Highlight`, `Text`, `FreeText`, `Stamp`… */
+  subtype: string;
+  rect: PdfRect;
+  color: PdfRgb | null;
+  text: string;
+  author: string;
+  kind: PdfAnnotKind | null;
+}
+
+/** Gravação concluída: arquivo que a janela passa a editar. */
+export interface PdfSaved {
+  path: string;
+  title: string;
+  edit: PdfEdit;
 }
 
 /** Retângulo `[x0, y0, x1, y1]` em pontos, origem no topo, no referencial das
@@ -1681,7 +1863,9 @@ export interface PdfLink {
 
 export const pdfApi = {
   meta: () => invoke<PdfMeta>("pdf_meta"),
-  close: () => invoke<void>("pdf_close"),
+  /** Fecha a janela. Com alterações não salvas e sem `discard`, emite
+   *  `PDF_ASK_CLOSE` em vez de fechar. */
+  close: (discard?: boolean) => invoke<void>("pdf_close", { discard: discard ?? null }),
   text: (page: number) => invoke<PdfText>("pdf_text", { page }),
   find: (query: string, from: number) => invoke<PdfFind>("pdf_find", { query, from }),
   outline: () => invoke<PdfOutlineItem[]>("pdf_outline"),
@@ -1694,7 +1878,52 @@ export const pdfApi = {
   print: () => invoke<void>("pdf_print"),
   /** "Salvar uma cópia": caminho salvo, `null` se a pessoa cancelar. */
   saveCopy: () => invoke<string | null>("pdf_save_copy"),
+  /** Aplica uma alteração (spec 37). Erros: `editEncrypted`,
+   *  `editUnsupported`, `charset`, `pageOutOfRange`, `annotOutOfRange`,
+   *  `formField`, `fieldNotFound`, `fieldReadOnly`, `badEdit`, `editVerify`,
+   *  `textLocked`, `locked`; a lista não muda. */
+  edit: (op: PdfOp) => invoke<PdfEdit>("pdf_edit", { op }),
+  undo: () => invoke<PdfEdit>("pdf_undo"),
+  redo: () => invoke<PdfEdit>("pdf_redo"),
+  /** Salva no próprio arquivo (R2). Erros: `changedOnDisk` (repetir com
+   *  `force` para sobrescrever, R6), `needsSaveAs` (anexo, R7), `locked`. */
+  save: (force?: boolean) => invoke<PdfSaved>("pdf_save", { force: force ?? null }),
+  /** "Salvar como": `null` se a pessoa cancelar. Erros: `exists`,
+   *  `openElsewhere`, `locked`. Com `flatten` (R16), grava uma cópia com o
+   *  formulário achatado e a janela continua no documento dela. */
+  saveAs: (flatten?: boolean) => invoke<PdfSaved | null>("pdf_save_as", { flatten: flatten ?? null }),
+  /** A pessoa cancelou a pergunta de fechar: a saída do app para. */
+  cancelClose: () => invoke<void>("pdf_cancel_close"),
+  /** Anotações da página como ela está agora (com as alterações). */
+  annots: (page: number) => invoke<PdfPageAnnotation[]>("pdf_annots", { page }),
+  /** Campos de formulário da página como ela está agora (R14). */
+  fields: (page: number) => invoke<PdfFormField[]>("pdf_fields", { page }),
+  /** Trechos de texto da página para trocar ou cobrir (R21, R22). */
+  textRuns: (page: number) => invoke<PdfTextRun[]>("pdf_text_runs", { page }),
+  /** "Inserir de outro PDF" (R25): diálogo do sistema; as páginas do arquivo
+   *  entram a partir de `at`. `null` se a pessoa cancelar. Erros: `notPdf`,
+   *  `pdfTooLarge`, `encrypted`, `corrupt`, `sourceTooLarge` e os de `edit`. */
+  insertFrom: (at: number) => invoke<PdfEdit | null>("pdf_insert_from", { at }),
+  /** "Extrair páginas" (R25): diálogo do sistema; devolve o caminho gravado
+   *  ou `null` se a pessoa cancelar. Erros: `exists`, `openElsewhere`,
+   *  `pageOutOfRange`, `locked` e os de `edit`. */
+  extract: (pages: number[]) => invoke<string | null>("pdf_extract", { pages }),
+  /** Autor padrão das anotações: `null` se ainda não foi perguntado (R12). */
+  author: () => invoke<string | null>("pdf_author"),
+  /** Guarda o autor padrão; devolve o nome como ficou (limpo). */
+  setAuthor: (name: string) => invoke<string>("pdf_set_author", { name }),
+  /** Assinaturas guardadas neste computador (R18), a mais nova primeiro. */
+  signatures: () => invoke<PdfSignature[]>("pdf_signatures"),
+  /** Guarda uma assinatura; devolve a lista. Erros: `full` (5 guardadas),
+   *  `badSignature`, `signatureTooLarge`, `signaturesUnreadable` (a lista
+   *  guardada não abre; nada é gravado por cima), `locked`. */
+  saveSignature: (mark: PdfMark) => invoke<PdfSignature[]>("pdf_signature_save", { mark }),
+  /** Exclui uma assinatura; `null` apaga todas (também a lista que não abre). */
+  deleteSignature: (id: string | null) => invoke<PdfSignature[]>("pdf_signature_delete", { id }),
 };
+
+/** Fechar com alterações não salvas: perguntar Salvar / Não salvar / Cancelar. */
+export const PDF_ASK_CLOSE = "pdf-ask-close";
 
 /** O trabalhador do PDF caiu: payload `crashed` | `timeout` | `memory`. */
 export const PDF_WORKER_FAILED = "pdf-worker-failed";

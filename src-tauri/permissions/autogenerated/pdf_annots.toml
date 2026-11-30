@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pdf-annots"
+description = "Enables the pdf_annots command without any pre-configured scope."
+commands.allow = ["pdf_annots"]
+
+[[permission]]
+identifier = "deny-pdf-annots"
+description = "Denies the pdf_annots command without any pre-configured scope."
+commands.deny = ["pdf_annots"]

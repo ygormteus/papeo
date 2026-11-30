@@ -24,6 +24,7 @@ mod organizer;
 mod outbox;
 mod pdf;
 mod pdf_positions;
+mod pdf_signatures;
 mod pdf_worker;
 mod popover;
 mod preview;
@@ -576,6 +577,7 @@ pub fn run() {
                 });
                 sync::init(handle, app.path().app_local_data_dir()?);
                 secrets::init(handle, &app.path().app_local_data_dir()?);
+                pdf_signatures::init(handle, &app.path().app_local_data_dir()?);
                 mail::init(handle);
                 mailbox::init(handle);
                 address_book::init(
@@ -758,6 +760,23 @@ pub fn run() {
             pdf::pdf_position,
             pdf::pdf_print,
             pdf::pdf_save_copy,
+            pdf::pdf_edit,
+            pdf::pdf_undo,
+            pdf::pdf_redo,
+            pdf::pdf_save,
+            pdf::pdf_save_as,
+            pdf::pdf_cancel_close,
+            pdf::pdf_annots,
+            pdf::pdf_fields,
+            pdf::pdf_text_runs,
+            pdf::pdf_insert_from,
+            pdf::pdf_extract,
+            pdf::pdf_merge,
+            pdf::pdf_author,
+            pdf::pdf_set_author,
+            pdf::pdf_signatures,
+            pdf::pdf_signature_save,
+            pdf::pdf_signature_delete,
             docs::docs_recent,
             docs::docs_forget,
             docs::docs_clear,

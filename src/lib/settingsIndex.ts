@@ -74,6 +74,7 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     keywords: "diagnóstico site mudou quebrado problema resposta rápida não funciona seletores",
   },
   { tab: "arquivos", label: "Pasta dos arquivos baixados", keywords: "downloads pasta salvar" },
+  { tab: "arquivos", label: "Autor das anotações", keywords: "pdf anotação comentário nome autor documentos" },
   { tab: "dados", label: "Sincronização", keywords: "google drive nuvem outro computador sync" },
   { tab: "dados", label: "Exportar ou restaurar a configuração", keywords: "backup importar exportar copiar" },
   { tab: "sobre", label: "Sobre", keywords: "versão autor github licença código problema bug" },

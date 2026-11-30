@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pdf-insert-from"
+description = "Enables the pdf_insert_from command without any pre-configured scope."
+commands.allow = ["pdf_insert_from"]
+
+[[permission]]
+identifier = "deny-pdf-insert-from"
+description = "Denies the pdf_insert_from command without any pre-configured scope."
+commands.deny = ["pdf_insert_from"]

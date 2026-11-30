@@ -66,6 +66,13 @@ export class PdfSearch {
     this.clear();
   }
 
+  /** O documento mudou (páginas): busca de novo a mesma consulta. */
+  refresh() {
+    this.cancel();
+    this.clear();
+    if (this.query.trim()) this.start();
+  }
+
   /** O texto da consulta mudou: recomeça depois de uma pausa na digitação. */
   input() {
     this.cancel();

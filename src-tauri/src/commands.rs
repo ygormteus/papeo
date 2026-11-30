@@ -783,6 +783,7 @@ pub struct Preferences {
     home_hidden: Option<Vec<String>>,
     voice_capture: Option<papeo_core::VoiceCapture>,
     language: Option<papeo_core::Language>,
+    annotation_author: Option<String>,
 }
 
 #[tauri::command]
@@ -839,6 +840,9 @@ pub async fn set_preferences(
         }
         if let Some(v) = prefs.usage_tracking {
             s.usage_tracking = v;
+        }
+        if let Some(v) = prefs.annotation_author {
+            s.annotation_author = Some(papeo_core::clean_author(&v));
         }
         // Ids desconhecidos ou repetidos saem no `sanitized` (spec 34 R7).
         let home = prefs.home_order.is_some() || prefs.home_hidden.is_some();

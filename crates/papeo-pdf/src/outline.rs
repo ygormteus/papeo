@@ -351,7 +351,16 @@ pub(crate) fn page_links(page: &Page<'_>, ids: &PageIds, named: &Named) -> Vec<L
 /// Texto de um PDF: UTF-16 com marca de ordem, UTF-8 com marca ou
 /// PDFDocEncoding (Latin-1 com poucos ajustes).
 fn text_string(b: &[u8]) -> String {
-    let s: String = if let Some(rest) = b.strip_prefix(&[0xFE, 0xFF]) {
+    decode_text_string(b)
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect()
+}
+
+/// Texto de uma string do PDF (UTF-16 com BOM, UTF-8 com BOM ou
+/// PDFDocEncoding), sem filtrar caracteres de controle.
+pub(crate) fn decode_text_string(b: &[u8]) -> String {
+    if let Some(rest) = b.strip_prefix(&[0xFE, 0xFF]) {
         decode_utf16(rest, u16::from_be_bytes)
     } else if let Some(rest) = b.strip_prefix(&[0xFF, 0xFE]) {
         decode_utf16(rest, u16::from_le_bytes)
@@ -359,8 +368,7 @@ fn text_string(b: &[u8]) -> String {
         String::from_utf8_lossy(rest).into_owned()
     } else {
         b.iter().copied().map(pdf_doc_char).collect()
-    };
-    s.chars().filter(|c| !c.is_control()).collect()
+    }
 }
 
 fn decode_utf16(b: &[u8], unit: fn([u8; 2]) -> u16) -> String {

@@ -753,6 +753,239 @@ try {{
     println!("SELFTEST ok   pdf: texto, busca, sumário e links pela janela; link externo abre");
     println!("SELFTEST ok   pdf: posição gravada volta no pdf_meta; cópia salva igual ao original");
 
+    // Edição (spec 37, tarefa 3) pela webview real: lista de operações,
+    // desfazer/refazer, salvar no arquivo, mudança no disco, queda do
+    // trabalhador, "Salvar como" e a pergunta ao fechar.
+    let script = |webview: &str, tag: &str, body: &str| -> Result<String, String> {
+        let js = format!(
+            r#"(async () => {{ const i = {INVOKE}; const r = {{}}; const err = async (f) => {{ try {{ await f(); return "sem erro"; }} catch (e) {{ return String(e); }} }};
+const c = (page, x) => ({{ op: "cover", page, rect: {{ x, y: 10, w: 50, h: 20 }}, color: {{ r: 1, g: 0, b: 0 }} }});
+try {{ {body} }} catch (e) {{ r.err = String(e); }}
+{INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "pdf-edit {tag} " + JSON.stringify(r) }}); }})()"#
+        );
+        let marker = format!("pdf-edit {tag} ");
+        let found = || {
+            lock(&JS_REPLIES)
+                .iter()
+                .find(|r| r.contains(&marker))
+                .cloned()
+        };
+        eval(app, webview, &js)?;
+        wait_for("edição do PDF", Duration::from_secs(60), || {
+            found().is_some()
+        })?;
+        Ok(found().unwrap_or_default())
+    };
+    let expect_all = |reply: &str, what: &str, list: &[&str]| -> Result<(), String> {
+        match list.iter().find(|e| !reply.contains(**e)) {
+            Some(e) => Err(format!("pdf: {what}: faltou {e} em {reply}")),
+            None => Ok(()),
+        }
+    };
+    let original = std::fs::read(&file).map_err(|e| e.to_string())?;
+    let reply = script(
+        &label,
+        "a",
+        r#"let e = await i("pdf_edit", { op: c(0, 10) }); r.e1 = e.modified + ":" + e.canUndo + ":" + e.canRedo + ":" + e.rev;
+  e = await i("pdf_undo"); r.undo = e.modified + ":" + e.canRedo;
+  e = await i("pdf_redo"); r.redo = String(e.modified);
+  r.bad = await err(() => i("pdf_edit", { op: c(9, 10) }));
+  r.bad2 = await err(() => i("pdf_edit", { op: { op: "cover", page: 0 } }));
+  e = (await i("pdf_meta")).edit; r.kept = e.rev + ":" + e.canUndo + ":" + e.modified;
+  const s = await i("pdf_save", {}); r.save = s.edit.modified + ":" + s.title;"#,
+    )?;
+    expect_all(
+        &reply,
+        "editar",
+        &[
+            r#"\"e1\":\"true:true:false:1\""#,
+            r#"\"undo\":\"false:true\""#,
+            r#"\"redo\":\"true\""#,
+            r#"\"bad\":\"pageOutOfRange\""#,
+            r#"\"kept\":\"3:true:true\""#,
+            r#"\"save\":\"false:exemplo.pdf\""#,
+        ],
+    )?;
+    if !reply.contains(r#"\"bad2\":\""#) || reply.contains(r#"\"bad2\":\"sem erro\""#) {
+        return Err(format!("pdf: operação malformada aceita: {reply}"));
+    }
+    let saved = std::fs::read(&file).map_err(|e| e.to_string())?;
+    // Atualização incremental: o arquivo original fica intacto no começo.
+    if saved.len() <= original.len() || !saved.starts_with(&original) {
+        return Err("pdf: o arquivo salvo não é o original mais a edição".into());
+    }
+    println!("SELFTEST ok   pdf: editar, desfazer, refazer; erro não muda a lista; salvar grava incremental");
+
+    // Outro programa mudou o arquivo: salvar recusa; com `force`, grava (e
+    // a marca de arquivo vindo da internet continua, R7).
+    let mut changed = saved.clone();
+    changed.extend_from_slice(b"\n% outro programa\n");
+    std::fs::write(&file, &changed).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    {
+        let mut zone = file.as_os_str().to_owned();
+        zone.push(":Zone.Identifier");
+        std::fs::write(
+            std::path::PathBuf::from(zone),
+            "[ZoneTransfer]\r\nZoneId=3\r\n",
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    let reply = script(
+        &label,
+        "b",
+        r#"r.disk = await err(() => i("pdf_save", {}));
+  const s = await i("pdf_save", { force: true }); r.force = String(s.edit.modified);"#,
+    )?;
+    expect_all(
+        &reply,
+        "mudança no disco",
+        &[r#"\"disk\":\"changedOnDisk\""#, r#"\"force\":\"false\""#],
+    )?;
+    if std::fs::read(&file).ok() != Some(saved.clone()) {
+        return Err("pdf: salvar com force não gravou o documento editado".into());
+    }
+    #[cfg(windows)]
+    if !crate::mailbox::is_marked_downloaded(&file) {
+        return Err("pdf: salvar tirou a marca de arquivo vindo da internet".into());
+    }
+    println!("SELFTEST ok   pdf: mudança no disco pede confirmação; a marca da internet fica");
+
+    // Queda do trabalhador depois de editar: a próxima edição refaz o
+    // trabalhador com o original e as operações (R28).
+    let old = crate::pdf::worker_pid(&label).ok_or("pdf: janela sem trabalhador")?;
+    if !alive(old, true) {
+        return Err("pdf: não consegui derrubar o trabalhador".into());
+    }
+    wait_for("trabalhador cair", Duration::from_secs(10), || {
+        !alive(old, false)
+    })?;
+    let reply = script(
+        &label,
+        "c",
+        r#"const e = await i("pdf_edit", { op: c(0, 80) }); r.respawn = e.modified + ":" + e.canUndo;"#,
+    )?;
+    expect_all(
+        &reply,
+        "refazer o trabalhador",
+        &[r#"\"respawn\":\"true:true\""#],
+    )?;
+    let new = crate::pdf::worker_pid(&label).ok_or("pdf: sem trabalhador novo")?;
+    let png = crate::pdf::serve(&label, &format!("/{label}/0/1.png"));
+    if new == old || png.status() != 200 {
+        return Err(format!(
+            "pdf: depois da queda: pid {old} → {new}, página {}",
+            png.status()
+        ));
+    }
+    println!("SELFTEST ok   pdf: queda do trabalhador na edição é refeita com as operações");
+
+    // "Salvar como" (sem extensão: o app acrescenta `.pdf`); a janela passa
+    // a editar o arquivo novo.
+    let target = dir.join("editado.pdf");
+    let _ = std::fs::remove_file(&target);
+    *lock(&crate::pdf::SAVE_AS_TARGET) = Some(dir.join("editado"));
+    let reply = script(
+        &label,
+        "d",
+        r#"const s = await i("pdf_save_as"); r.as = s.title + ":" + s.edit.modified;
+  r.meta = (await i("pdf_meta")).title;"#,
+    )?;
+    expect_all(
+        &reply,
+        "salvar como",
+        &[
+            r#"\"as\":\"editado.pdf:false\""#,
+            r#"\"meta\":\"editado.pdf\""#,
+        ],
+    )?;
+    let as_bytes = std::fs::read(&target).map_err(|e| e.to_string())?;
+    if !as_bytes.starts_with(&original) || as_bytes.len() <= saved.len() {
+        return Err("pdf: o arquivo do Salvar como não tem as duas edições".into());
+    }
+    if std::fs::read(&file).ok() != Some(saved.clone()) {
+        return Err("pdf: Salvar como mexeu no arquivo anterior".into());
+    }
+    println!("SELFTEST ok   pdf: Salvar como grava o arquivo novo e passa a editá-lo");
+
+    // Interface de anotações (spec 37, tarefa 4) na webview real: liga o
+    // modo de edição, desenha um retângulo com o ponteiro, responde à
+    // pergunta do autor e confere pelos comandos `pdf_annots`/`pdf_author`.
+    let reply = script(
+        &label,
+        "g",
+        r#"const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+  const until = async (f) => { for (let k = 0; k < 100 && !f(); k++) await sleep(100); return f(); };
+  const before = (await i("pdf_annots", { page: 0 })).length;
+  await i("pdf_set_author", { name: "" });
+  document.querySelector('[data-action="edit"]').click();
+  await sleep(300);
+  document.querySelector('[data-tool="rectangle"]').click();
+  await sleep(100);
+  const paper = document.querySelector('.paper[data-page="0"]');
+  const layer = paper.querySelector(".layer");
+  const box = paper.getBoundingClientRect();
+  const ev = (type, x, y) => layer.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: box.left + x, clientY: box.top + y, button: 0, pointerId: 7, isPrimary: true }));
+  ev("pointerdown", 20, 20); ev("pointermove", 90, 70); ev("pointerup", 90, 70);
+  const after = async () => (await i("pdf_annots", { page: 0 })).length > before;
+  for (let k = 0; k < 50 && !(await after()); k++) await sleep(100);
+  const l = await i("pdf_annots", { page: 0 });
+  const a = l[l.length - 1];
+  r.ui = l.length - before + ":" + a.subtype + ":" + (a.kind && a.kind.type) + ":" + a.author;
+  r.title = String(await until(() => document.title.endsWith("•")));
+  r.author = String(await i("pdf_author"));
+  r.set = await i("pdf_set_author", { name: "  Ana\u0007  " });
+  r.range = await err(() => i("pdf_annots", { page: 9 }));"#,
+    )?;
+    expect_all(
+        &reply,
+        "interface de anotações",
+        &[
+            r#"\"ui\":\"1:Square:shape:\""#,
+            r#"\"title\":\"true\""#,
+            r#"\"author\":\"\""#,
+            r#"\"set\":\"Ana\""#,
+            r#"\"range\":\"pageOutOfRange\""#,
+        ],
+    )?;
+    println!("SELFTEST ok   pdf: modo de edição desenha pela interface; anotações e autor pelos comandos");
+
+    // Fechar com alteração não salva pergunta em vez de fechar (R5); a
+    // janela principal não alcança os comandos de edição.
+    let asked: std::sync::Arc<Mutex<u32>> = Default::default();
+    let ask_listener = {
+        let asked = asked.clone();
+        app.listen_any(crate::pdf::ASK_CLOSE, move |_| *lock(&asked) += 1)
+    };
+    let reply = script(
+        &label,
+        "e",
+        r#"await i("pdf_edit", { op: c(0, 140) }); await i("pdf_close", {}); r.close = "ok";"#,
+    )?;
+    expect_all(&reply, "fechar", &[r#"\"close\":\"ok\""#])?;
+    wait_for("pergunta ao fechar", Duration::from_secs(5), || {
+        *lock(&asked) > 0
+    })?;
+    app.unlisten(ask_listener);
+    if app.get_webview_window(&label).is_none() || !crate::sheets::any_modified() {
+        return Err("pdf: fechar com alteração não salva não perguntou".into());
+    }
+    let reply = script(
+        crate::state::UI_WEBVIEW,
+        "f",
+        r#"r.edit = await err(() => i("pdf_edit", { op: c(0, 10) })); r.save = await err(() => i("pdf_save", {}));
+  r.annots = await err(() => i("pdf_annots", { page: 0 })); r.author = await err(() => i("pdf_set_author", { name: "x" }));
+  r.signs = await err(() => i("pdf_signatures", {}));"#,
+    )?;
+    // Recusa da ACL (não um erro do comando, que viria se ele rodasse).
+    if reply.matches("not allowed").count() != 5 {
+        return Err(format!(
+            "pdf: a janela principal alcançou a edição: {reply}"
+        ));
+    }
+    println!("SELFTEST ok   pdf: fechar com alteração pergunta; a janela principal não edita");
+    let pid = new;
+
     // Fechar a janela encerra o processo.
     let window = app.get_webview_window(&label).ok_or("pdf: janela sumiu")?;
     window.destroy().map_err(|e| e.to_string())?;
@@ -766,6 +999,303 @@ try {{
         return Err("pdf: a entrada ficou no registro".into());
     }
     println!("SELFTEST ok   pdf: fechar a janela encerra o trabalhador");
+
+    // Formulário (spec 37, tarefa 5) na webview real: o campo de texto e a
+    // caixa viram controles; digitar e clicar gravam pela interface; "Salvar
+    // como achatado…" grava a cópia e a janela continua no documento dela.
+    let form = dir.join("formulario.pdf");
+    let flat = dir.join("achatado.pdf");
+    let _ = std::fs::remove_file(&flat);
+    std::fs::write(&form, crate::pdf_worker::form_pdf()).map_err(|e| e.to_string())?;
+    let label = open(&form)?;
+    *lock(&crate::pdf::SAVE_AS_TARGET) = Some(flat.clone());
+    let reply = script(
+        &label,
+        "h",
+        r#"const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+  const until = async (f) => { for (let k = 0; k < 100; k++) { const v = await f(); if (v) return v; await sleep(100); } return null; };
+  r.form = String((await i("pdf_meta")).form);
+  const inp = await until(() => document.querySelector('.form input[aria-label="nome"]'));
+  r.order = [...document.querySelectorAll(".form .ctl")].map((e) => e.getAttribute("aria-label")).join(",");
+  r.shown = inp ? inp.value : "sem campo";
+  inp.focus(); inp.value = "Bruno";
+  inp.dispatchEvent(new Event("input", { bubbles: true }));
+  inp.dispatchEvent(new Event("change", { bubbles: true }));
+  const field = async (n) => (await i("pdf_fields", { page: 0 })).find((f) => f.name === n);
+  r.text = (await until(async () => (await field("nome")).text === "Bruno" && "Bruno")) || (await field("nome")).text;
+  document.querySelector('.form [role="checkbox"]').click();
+  r.state = (await until(async () => (await field("aceito")).state)) || "off";
+  r.checked = String(await until(() => document.querySelector('.form [role="checkbox"]').getAttribute("aria-checked") === "true"));
+  r.modified = String((await i("pdf_meta")).edit.modified);
+  const s = await i("pdf_save_as", { flatten: true });
+  r.flat = s.path.endsWith("achatado.pdf") + ":" + (await i("pdf_meta")).title;"#,
+    )?;
+    expect_all(
+        &reply,
+        "formulário",
+        &[
+            r#"\"form\":\"true\""#,
+            r#"\"order\":\"nome,aceito\""#,
+            r#"\"shown\":\"Ana\""#,
+            r#"\"text\":\"Bruno\""#,
+            r#"\"state\":\"Sim\""#,
+            r#"\"checked\":\"true\""#,
+            r#"\"modified\":\"true\""#,
+            r#"\"flat\":\"true:formulario.pdf\""#,
+        ],
+    )?;
+    let flat_doc = papeo_pdf::Document::open(std::fs::read(&flat).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("pdf: cópia achatada não abre: {e}"))?;
+    if flat_doc.has_form() || !flat_doc.fields(0).map_err(|e| e.to_string())?.is_empty() {
+        return Err("pdf: a cópia achatada ainda tem formulário".into());
+    }
+    if std::fs::read(&form).ok() != Some(crate::pdf_worker::form_pdf()) {
+        return Err("pdf: a cópia achatada mexeu no arquivo da janela".into());
+    }
+    // A cópia achatada não vai para o próprio arquivo da janela.
+    *lock(&crate::pdf::SAVE_AS_TARGET) = Some(form.clone());
+    let reply = script(
+        &label,
+        "i",
+        r#"r.own = await err(() => i("pdf_save_as", { flatten: true }));"#,
+    )?;
+    expect_all(
+        &reply,
+        "achatar no próprio arquivo",
+        &[r#"\"own\":\"flattenOwnFile\""#],
+    )?;
+    if std::fs::read(&form).ok() != Some(crate::pdf_worker::form_pdf()) {
+        return Err("pdf: a cópia achatada gravou por cima do arquivo da janela".into());
+    }
+    println!("SELFTEST ok   pdf: formulário preenchido pela interface; cópia achatada sem campos");
+
+    // Assinatura visual e texto em outro alfabeto (spec 37, tarefa 6): a
+    // assinatura guardada fica cifrada no disco; o carimbo e o texto viram
+    // conteúdo da página, extraível.
+    crate::pdf_signatures::init_test(app, &dir);
+    let reply = script(
+        &label,
+        "j",
+        r#"const mark = { type: "typed", text: "Ana Souza" };
+  r.saved = String((await i("pdf_signature_save", { mark })).length);
+  const list = await i("pdf_signatures", {});
+  r.listed = list.length + ":" + list[0].mark.text;
+  r.bad = await err(() => i("pdf_signature_save", { mark: { type: "typed", text: "" } }));
+  await i("pdf_edit", { op: { op: "stamp", page: 0, rect: { x: 20, y: 200, w: 150, h: 40 }, color: { r: 0, g: 0, b: 0.5 }, mark } });
+  await i("pdf_edit", { op: { op: "addText", page: 0, at: { x: 10, y: 255 }, text: "Ωμέγα Привет", size: 10, color: { r: 0, g: 0, b: 0 } } });
+  const words = (await i("pdf_text", { page: 0 })).words.map((w) => w.t);
+  r.words = ["Souza", "Ωμέγα", "Привет"].filter((w) => words.includes(w)).join(",");
+  r.cjk = await err(() => i("pdf_edit", { op: { op: "addText", page: 0, at: { x: 10, y: 280 }, text: "日本", size: 12, color: { r: 0, g: 0, b: 0 } } }));"#,
+    )?;
+    expect_all(
+        &reply,
+        "assinatura",
+        &[
+            r#"\"saved\":\"1\""#,
+            r#"\"listed\":\"1:Ana Souza\""#,
+            r#"\"bad\":\"badSignature\""#,
+            r#"\"words\":\"Souza,Ωμέγα,Привет\""#,
+            r#"\"cjk\":\"charset\""#,
+        ],
+    )?;
+    let sealed = std::fs::read(dir.join("signatures.bin"))
+        .map_err(|e| format!("pdf: assinatura não guardada: {e}"))?;
+    if String::from_utf8_lossy(&sealed).contains("Ana") {
+        return Err("pdf: a assinatura guardada não está cifrada".into());
+    }
+    let reply = script(
+        &label,
+        "k",
+        r#"const [s] = await i("pdf_signatures", {}); r.left = String((await i("pdf_signature_delete", { id: s.id })).length);"#,
+    )?;
+    expect_all(&reply, "excluir assinatura", &[r#"\"left\":\"0\""#])?;
+    if dir.join("signatures.bin").exists() {
+        return Err("pdf: a lista vazia de assinaturas ficou no disco".into());
+    }
+    println!("SELFTEST ok   pdf: assinatura guardada cifrada; carimbo e texto em outro alfabeto na página");
+    let window = app.get_webview_window(&label).ok_or("pdf: janela sumiu")?;
+    window.destroy().map_err(|e| e.to_string())?;
+    wait_for(
+        "janela do formulário fechar",
+        Duration::from_secs(10),
+        || labels().is_empty(),
+    )?;
+
+    // Troca de texto (spec 37, tarefa 7): o trecho em grego e cirílico da
+    // fonte embutida troca na mesma fonte; o de Helvetica é recusado e pode
+    // ser coberto e reescrito; apagar área cobre.
+    let texto = dir.join("texto.pdf");
+    let base =
+        papeo_pdf::Document::open(crate::pdf_worker::sample_pdf()).map_err(|e| e.to_string())?;
+    let bytes = papeo_pdf::edit::build(
+        &base,
+        &[papeo_pdf::edit::Op::AddText {
+            page: 0,
+            at: papeo_pdf::edit::Point { x: 20.0, y: 120.0 },
+            text: "Ωμέγα Привет".into(),
+            size: 14.0,
+            color: papeo_pdf::edit::Rgb {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+            },
+        }],
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::write(&texto, bytes).map_err(|e| e.to_string())?;
+    let label = open(&texto)?;
+    let reply = script(
+        &label,
+        "l",
+        r#"const runs = await i("pdf_text_runs", { page: 0 });
+  const g = runs.find((x) => x.text === "Ωμέγα Привет");
+  r.found = String(!!g) + ":" + String(g && g.refusal);
+  await i("pdf_edit", { op: { op: "replaceText", page: 0, run: g.index, text: "Привет Ωμέγα" } });
+  const words = (await i("pdf_text", { page: 0 })).words.map((w) => w.t).join(" ");
+  r.swapped = String(words.includes("Привет Ωμέγα"));
+  r.again = (await i("pdf_text_runs", { page: 0 })).find((x) => x.index === g.index).text;
+  r.missing = await err(() => i("pdf_edit", { op: { op: "replaceText", page: 0, run: g.index, text: "Ωz" } }));
+  const locked = runs.find((x) => x.refusal === "fontNotEmbedded" && x.text.length > 0);
+  r.locked = locked ? await err(() => i("pdf_edit", { op: { op: "replaceText", page: 0, run: locked.index, text: "x" } })) : "sem trecho";
+  const [x0, y0, x1, y1] = locked.rect;
+  await i("pdf_edit", { op: { op: "cover", page: 0, rect: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, color: locked.background } });
+  await i("pdf_edit", { op: { op: "addText", page: 0, at: locked.at, text: "Novo", size: locked.size, color: locked.color } });
+  r.over = String((await i("pdf_meta")).edit.canUndo && (await i("pdf_text", { page: 0 })).words.length > runs.length);"#,
+    )?;
+    expect_all(
+        &reply,
+        "troca de texto",
+        &[
+            r#"\"found\":\"true:null\""#,
+            r#"\"swapped\":\"true\""#,
+            r#"\"again\":\"Привет Ωμέγα\""#,
+            r#"\"missing\":\"charset\""#,
+            r#"\"locked\":\"textLocked\""#,
+            r#"\"over\":\"true\""#,
+        ],
+    )?;
+    println!(
+        "SELFTEST ok   pdf: troca de texto na mesma fonte; recusa e cobrir com texto por cima"
+    );
+    let window = app.get_webview_window(&label).ok_or("pdf: janela sumiu")?;
+    window.destroy().map_err(|e| e.to_string())?;
+    wait_for("janela do texto fechar", Duration::from_secs(10), || {
+        labels().is_empty()
+    })?;
+
+    // Páginas (spec 37, tarefa 8): girar, duplicar, mover, excluir, em
+    // branco, inserir de outro PDF, extrair e salvar com a reescrita.
+    let sample =
+        papeo_pdf::Document::open(crate::pdf_worker::sample_pdf()).map_err(|e| e.to_string())?;
+    let three = papeo_pdf::edit::merge(&[
+        papeo_pdf::Document::open(crate::pdf_worker::sample_pdf()).map_err(|e| e.to_string())?,
+        papeo_pdf::Document::open(crate::pdf_worker::sample_pdf()).map_err(|e| e.to_string())?,
+        sample,
+    ])
+    .map_err(|e| e.to_string())?;
+    let paginas = dir.join("paginas.pdf");
+    std::fs::write(&paginas, three).map_err(|e| e.to_string())?;
+    let extraido = dir.join("extraido.pdf");
+    let salvo = dir.join("paginas-salvo.pdf");
+    let _ = std::fs::remove_file(&extraido);
+    let _ = std::fs::remove_file(&salvo);
+    *lock(&crate::pdf::PICK_TARGETS) = Some(vec![texto.clone()]);
+    *lock(&crate::pdf::SAVE_AS_TARGET) = Some(extraido.clone());
+    let label = open(&paginas)?;
+    let reply = script(
+        &label,
+        "m",
+        r#"const n = (e) => e.pages.length;
+  r.start = String((await i("pdf_meta")).pages.length);
+  let e = await i("pdf_edit", { op: { op: "rotatePages", pages: [0], quarters: 1 } });
+  r.rot = e.pages[0].w + "x" + e.pages[0].h;
+  e = await i("pdf_edit", { op: { op: "duplicatePages", pages: [1] } }); r.dup = String(n(e));
+  e = await i("pdf_edit", { op: { op: "movePages", pages: [3], to: 0 } }); r.move = String(n(e));
+  e = await i("pdf_edit", { op: { op: "deletePages", pages: [0] } }); r.del = String(n(e));
+  r.all = await err(() => i("pdf_edit", { op: { op: "deletePages", pages: [0, 1, 2] } }));
+  e = await i("pdf_edit", { op: { op: "insertBlank", at: 3, width: 100, height: 150 } }); r.blank = n(e) + ":" + e.pages[3].w;
+  e = await i("pdf_insert_from", { at: 0 }); r.from = String(n(e));
+  r.words = (await i("pdf_text", { page: 0 })).words.map((w) => w.t).includes("Ωμέγα") ? "ok" : "sem texto";
+  r.ext = String(!!(await i("pdf_extract", { pages: [0, 1] })));"#,
+    )?;
+    expect_all(
+        &reply,
+        "páginas",
+        &[
+            r#"\"start\":\"3\""#,
+            r#"\"rot\":\"300x200\""#,
+            r#"\"dup\":\"4\""#,
+            r#"\"move\":\"4\""#,
+            r#"\"del\":\"3\""#,
+            r#"\"all\":\"badEdit\""#,
+            r#"\"blank\":\"4:100\""#,
+            r#"\"from\":\"5\""#,
+            r#"\"words\":\"ok\""#,
+            r#"\"ext\":\"true\""#,
+        ],
+    )?;
+    *lock(&crate::pdf::SAVE_AS_TARGET) = Some(salvo.clone());
+    let reply = script(
+        &label,
+        "m2",
+        r#"const e = await i("pdf_undo"); r.undo = String(e.pages.length);
+  const s = await i("pdf_save_as", {}); r.saved = s.edit.pages.length + ":" + s.edit.modified;"#,
+    )?;
+    expect_all(
+        &reply,
+        "páginas salvas",
+        &[r#"\"undo\":\"4\""#, r#"\"saved\":\"4:false\""#],
+    )?;
+    let count = |p: &std::path::Path| -> Result<usize, String> {
+        let bytes = std::fs::read(p).map_err(|e| e.to_string())?;
+        Ok(papeo_pdf::Document::open(bytes)
+            .map_err(|e| e.to_string())?
+            .page_count())
+    };
+    if count(&extraido)? != 2 || count(&salvo)? != 4 {
+        return Err("pdf: páginas extraídas ou salvas com contagem errada".into());
+    }
+    println!("SELFTEST ok   pdf: páginas giradas, duplicadas, movidas, excluídas, inseridas, extraídas e salvas");
+    let window = app.get_webview_window(&label).ok_or("pdf: janela sumiu")?;
+    window.destroy().map_err(|e| e.to_string())?;
+    wait_for(
+        "janela das páginas fechar",
+        Duration::from_secs(10),
+        || labels().is_empty(),
+    )?;
+
+    // Juntar PDFs (R26): janela nova, sem arquivo e marcada como não salva.
+    crate::pdf::merge_files(app, &[paginas.clone(), texto.clone()])?;
+    let mut label = String::new();
+    wait_for("janela dos PDFs juntados", Duration::from_secs(20), || {
+        label = labels().into_iter().next().unwrap_or_default();
+        !label.is_empty()
+    })?;
+    let reply = script(
+        &label,
+        "n",
+        r#"const m = await i("pdf_meta"); r.merged = m.pages.length + ":" + m.edit.modified + ":" + m.path + ":" + m.title;
+  r.save = await err(() => i("pdf_save", {}));"#,
+    )?;
+    expect_all(
+        &reply,
+        "juntar",
+        &[
+            r#"\"merged\":\"4:true:null:PDFs juntados.pdf\""#,
+            r#"\"save\":\"needsSaveAs\""#,
+        ],
+    )?;
+    if !crate::pdf::modified_labels().contains(&label) {
+        return Err("pdf: PDFs juntados não aparecem como não salvos".into());
+    }
+    println!("SELFTEST ok   pdf: juntar PDFs abre janela nova ainda não salva");
+    let window = app.get_webview_window(&label).ok_or("pdf: janela sumiu")?;
+    window.destroy().map_err(|e| e.to_string())?;
+    wait_for(
+        "janela dos PDFs juntados fechar",
+        Duration::from_secs(10),
+        || labels().is_empty(),
+    )?;
 
     // Queda do trabalhador: a janela é avisada e o pedido seguinte falha.
     let label = open(&crash)?;

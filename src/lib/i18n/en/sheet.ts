@@ -123,6 +123,12 @@ const en: Record<string, string> = {
   "Mostrar {nome} na pasta": "Show {nome} in folder",
   "Remover da lista": "Remove from list",
   "Remover {nome} da lista": "Remove {nome} from list",
+  "Juntar PDFs…": "Merge PDFs…",
+  "Vários arquivos num PDF novo, para ordenar e salvar": "Several files in a new PDF, to arrange and save",
+  "Escolha pelo menos dois PDFs para juntar.": "Choose at least two PDFs to merge.",
+  "Escolha até 64 PDFs de uma vez.": "Choose up to 64 PDFs at a time.",
+  "Um dos PDFs é protegido por senha de permissões e não pode ser juntado.": "One of the PDFs is protected by a permissions password and can't be merged.",
+  "Um dos PDFs tem a estrutura fora do padrão e não pode ser juntado.": "One of the PDFs has a non-standard structure and can't be merged.",
 };
 
 export default en;
