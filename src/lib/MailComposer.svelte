@@ -56,7 +56,7 @@
 <script lang="ts">
   import AddressInput from "./AddressInput.svelte";
   import MailEditor from "./MailEditor.svelte";
-  import { LoaderCircle, Paperclip, Send, Trash2, X } from "@lucide/svelte";
+  import { ExternalLink, LoaderCircle, Paperclip, Send, Trash2, X } from "@lucide/svelte";
   import { locale, t, tk } from "./i18n.svelte";
   import { api, errorMessage, type MailDraft, type ServiceView } from "./api";
   import { queueSend } from "./outbox.svelte";
@@ -68,6 +68,8 @@
     onclose,
     onsent,
     ondraftsaved,
+    onpopout,
+    onmeta,
   }: {
     service: ServiceView;
     start: ComposeStart;
@@ -75,9 +77,15 @@
     undoSecs: number;
     onclose: () => void;
     /** `queued`: entrou na espera (ainda não saiu). */
-    onsent: (queued: boolean) => void;
+    onsent: (queued: boolean, holdId?: string) => void;
     /** Rascunho salvo no servidor (para atualizar a pasta Rascunhos). */
     ondraftsaved?: () => void;
+    /** "Abrir em janela separada" (spec 38, R5): `true` se a janela abriu
+     * (o editor daqui termina sem salvar de novo). */
+    onpopout?: (start: ComposeStart) => Promise<boolean>;
+    /** Assunto, token do rascunho e se há texto não salvo (aba do leitor,
+     * janela do editor; spec 38). */
+    onmeta?: (m: { subject: string; token: string; dirty: boolean }) => void;
   } = $props();
 
   const MAX_TOTAL = 25 * 1024 * 1024;
@@ -327,6 +335,65 @@
   }
   let closing = $state(false);
 
+  /** Fechar pedido de fora (barra da janela do editor, spec 38 R6):
+   * `false` se não fechou (erro ao salvar, ou já fechando). */
+  export async function requestClose(): Promise<boolean> {
+    await close();
+    return finished;
+  }
+
+  $effect(() => {
+    onmeta?.({ subject, token, dirty: dirty && hasContent });
+  });
+
+  /** O editor como está agora, para continuar em outro lugar. */
+  function currentStart(): ComposeStart {
+    return {
+      to,
+      cc,
+      bcc,
+      subject,
+      body,
+      bodyHtml: rich ? bodyHtml : null,
+      inReplyTo: start.inReplyTo ?? null,
+      references: start.references ?? [],
+      replyFolder: start.replyFolder ?? null,
+      replyUid: start.replyUid ?? null,
+      replyValidity: start.replyValidity ?? null,
+      attachments: files.map(({ name, mime, data }) => ({ name, mime, data })),
+      // Sempre o token daqui: um salvamento que falhou depois de gravar
+      // no servidor não vira um segundo rascunho na janela.
+      draftToken: token,
+      replaces,
+      unsaved: contentKey() !== savedKey,
+    };
+  }
+
+  /** Passa o editor para uma janela própria (spec 38, R5): espera leituras
+   * de arquivos e o salvamento em curso (o token tem de ser o do servidor)
+   * e só então entrega; daqui não salva mais. */
+  async function popOut() {
+    if (!onpopout || sending || closing) return;
+    closing = true;
+    popping = true;
+    try {
+      const failed = await settleReading();
+      if (failed) {
+        error = failed;
+        return;
+      }
+      if (saving) await saving;
+      const next = currentStart();
+      finished = true;
+      if (!(await onpopout(next))) finished = false;
+    } finally {
+      closing = false;
+      popping = false;
+    }
+  }
+  /** Passando para a janela: nada digitado agora se perderia. */
+  let popping = $state(false);
+
   /** Descartar: fecha e apaga o rascunho salvo. */
   async function discard() {
     if (sending || closing) return;
@@ -433,9 +500,9 @@
     const draft = draftOf();
     try {
       if (undoSecs > 0) {
-        await queueSend(service.id, draft);
+        const holdId = await queueSend(service.id, draft);
         finished = true;
-        onsent(true);
+        onsent(true, holdId);
       } else {
         await api.mailSend(service.id, draft);
         finished = true;
@@ -461,10 +528,22 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<form class="composer" onsubmit={send} onkeydown={keydown} aria-label={t("Escrever e-mail")}>
+<form class="composer" onsubmit={send} onkeydown={keydown} aria-label={t("Escrever e-mail")} inert={popping}>
   <header>
     <h2>{start.inReplyTo ? t("Responder") : t("Nova mensagem")}</h2>
     <span class="from">{t("De {conta}", { conta: service.mail?.user ?? "" })}</span>
+    {#if onpopout}
+      <button
+        type="button"
+        class="icon-btn ghost"
+        onclick={popOut}
+        aria-label={t("Abrir em janela separada")}
+        title={t("Abrir em janela separada")}
+        disabled={sending || closing}
+      >
+        <ExternalLink size={16} />
+      </button>
+    {/if}
     <button
       type="button"
       class="icon-btn ghost"

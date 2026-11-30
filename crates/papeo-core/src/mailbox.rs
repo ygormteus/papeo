@@ -644,13 +644,9 @@ fn summary(items: &HashMap<String, &Tok>) -> Option<Summary> {
             .next()
             .unwrap_or_default();
         out.to = addresses(message.to().as_ref());
-        out.subject = crate::clip(
-            fix_mojibake(message.subject().unwrap_or("").trim()).as_ref(),
-            300,
-        );
+        out.subject = crate::clip(&subject_of(message, &raw), 300);
         out.date = message.date().map(|d| d.to_timestamp()).unwrap_or(0);
-        out.preview = message
-            .body_preview(PREVIEW_CHARS * 2)
+        out.preview = body_preview(message, PREVIEW_CHARS * 2)
             .map(|p| one_line(&p, PREVIEW_CHARS))
             .unwrap_or_default();
         out.has_attachments = message.content_type().is_some_and(|ct| {
@@ -770,6 +766,218 @@ pub fn fix_mojibake(text: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// UTF-8 com os bytes inválidos lidos como Windows-1252 (rodapé em Latin-1
+/// num e-mail UTF-8, ou um e-mail todo em Latin-1). Com `cut` (prévia de
+/// 2 KB), um caractere cortado no fim sai.
+fn utf8_or_cp1252(bytes: &[u8], cut: bool) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    let mut rest = bytes;
+    loop {
+        match std::str::from_utf8(rest) {
+            Ok(text) => {
+                out.push_str(text);
+                return out;
+            }
+            Err(e) => {
+                let (good, bad) = rest.split_at(e.valid_up_to());
+                // Válido até ali: já conferido.
+                out.push_str(std::str::from_utf8(good).unwrap_or_default());
+                let len = match e.error_len() {
+                    Some(len) => len,
+                    None if cut => return out,
+                    None => bad.len(),
+                };
+                out.push_str(&mail_parser::Charset::Windows1252.decode(&bad[..len]));
+                rest = &bad[len..];
+            }
+        }
+    }
+}
+
+/// UTF-8 válido com acentos; com `cut`, aceita um caractere cortado no fim.
+fn utf8_with_accents(bytes: &[u8], cut: bool) -> Option<String> {
+    let text = match std::str::from_utf8(bytes) {
+        Ok(t) => t,
+        Err(e) if cut && e.error_len().is_none() => {
+            std::str::from_utf8(&bytes[..e.valid_up_to()]).ok()?
+        }
+        Err(_) => return None,
+    };
+    (!text.is_ascii()).then(|| text.to_owned())
+}
+
+/// Bytes já sem a codificação de transporte em texto, conforme o que o
+/// remetente usou de fato (spec 38):
+/// - sem charset, com charset UTF-8 ou desconhecido: UTF-8, com os bytes
+///   inválidos lidos como Windows-1252 (o Latin-1 dos programas antigos),
+///   em vez de `�`;
+/// - rotulado como Latin (ISO-8859-1/2/15, Windows-1250/1252, US-ASCII) mas
+///   formando UTF-8 válido com acentos: UTF-8 (texto latino de verdade
+///   praticamente nunca forma UTF-8 válido), em vez de "OperaÃ§Ã£o";
+/// - os demais charsets como rotulados.
+pub fn decode_text(bytes: &[u8], label: Option<&str>) -> String {
+    decode_text_cut(bytes, label, false)
+}
+
+/// [`decode_text`] de um começo cortado (`cut`: prévia da lista).
+fn decode_text_cut(bytes: &[u8], label: Option<&str>, cut: bool) -> String {
+    use mail_parser::Charset;
+    let charset = label
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .and_then(|l| Charset::from_label(l.as_bytes()));
+    match charset {
+        None | Some(Charset::Utf8) => utf8_or_cp1252(bytes, cut),
+        Some(
+            c @ (Charset::Windows1252
+            | Charset::Windows1250
+            | Charset::Iso8859_2
+            | Charset::Iso8859_15),
+        ) => utf8_with_accents(bytes, cut).unwrap_or_else(|| c.decode(bytes).into_owned()),
+        Some(c) => c.decode(bytes).into_owned(),
+    }
+}
+
+/// Charset declarado no próprio HTML (`<meta charset>` ou `http-equiv`),
+/// nos primeiros 4 KB.
+fn meta_charset(bytes: &[u8]) -> Option<String> {
+    let head = &bytes[..bytes.len().min(4096)];
+    let lower = String::from_utf8_lossy(head).to_ascii_lowercase();
+    let mut rest = lower.as_str();
+    while let Some(at) = rest.find("<meta") {
+        rest = &rest[at + 5..];
+        let tag = &rest[..rest.find('>').unwrap_or(rest.len())];
+        if let Some(c) = tag.find("charset=") {
+            let value = tag[c + 8..].trim_start_matches(['"', '\'', ' ']);
+            let end = value
+                .find(|ch: char| {
+                    !(ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':' | '.'))
+                })
+                .unwrap_or(value.len());
+            if end > 0 {
+                // Como no navegador: UTF-16 declarado no HTML vale UTF-8.
+                let label = &value[..end];
+                return Some(
+                    if label.starts_with("utf-16") || label.starts_with("unicode") {
+                        "utf-8".to_owned()
+                    } else {
+                        label.to_owned()
+                    },
+                );
+            }
+        }
+    }
+    None
+}
+
+/// Texto de uma parte de texto ou HTML, com [`decode_text`]. No HTML sem
+/// charset no cabeçalho da parte, vale o da `<meta>`.
+fn part_text(part: &mail_parser::MessagePart<'_>) -> Option<String> {
+    part_text_cut(part, false)
+}
+
+fn part_text_cut(part: &mail_parser::MessagePart<'_>, cut: bool) -> Option<String> {
+    if !part.is_text() {
+        return None;
+    }
+    let bytes = part.decoded();
+    let declared = part
+        .content_type()
+        .and_then(|ct| ct.attribute("charset"))
+        .map(str::to_owned)
+        .filter(|l| !l.trim().is_empty());
+    let label = declared.or_else(|| {
+        part.is_content_type("text", "html")
+            .then(|| meta_charset(&bytes))
+            .flatten()
+    });
+    Some(decode_text_cut(&bytes, label.as_deref(), cut))
+}
+
+fn is_html(part: &mail_parser::MessagePart<'_>) -> bool {
+    matches!(part.kind(), mail_parser::PartKind::Html)
+}
+
+/// Corpo em texto puro (o HTML vira texto quando não há versão em texto).
+fn body_text(message: &mail_parser::Message<'_>) -> Option<String> {
+    let part = message.text_body().next()?;
+    let text = part_text(&part)?;
+    Some(if is_html(&part) {
+        mail_parser::html_to_text(&text)
+    } else {
+        text
+    })
+}
+
+/// HTML do corpo, só quando o e-mail tem uma parte HTML de verdade.
+fn body_html(message: &mail_parser::Message<'_>) -> Option<String> {
+    let part = message.html_body().next()?;
+    if !is_html(&part) {
+        return None;
+    }
+    part_text(&part)
+}
+
+/// Prévia do corpo para a lista (dos primeiros 2 KB), com o mesmo cuidado
+/// de charset.
+fn body_preview(message: &mail_parser::Message<'_>, max: usize) -> Option<String> {
+    let part = message
+        .text_body()
+        .next()
+        .or_else(|| message.html_body().next())?;
+    let text = part_text_cut(&part, true)?;
+    Some(if is_html(&part) {
+        mail_parser::preview_html(&text, max)
+    } else {
+        mail_parser::preview_text(&text, max).into_owned()
+    })
+}
+
+/// Assunto com o charset certo: cabeçalho em 8 bits sem codificação
+/// (`Subject: Operação` em Latin-1) é lido como Windows-1252, não `�`.
+fn subject_of(message: &mail_parser::Message<'_>, raw: &[u8]) -> String {
+    let subject = message.subject().unwrap_or("").trim();
+    if subject.contains('\u{FFFD}') {
+        if let Some(bytes) = raw_header(raw, "Subject") {
+            if std::str::from_utf8(&bytes).is_err() && !bytes.windows(2).any(|w| w == b"=?") {
+                return decode_text(&bytes, None).trim().to_owned();
+            }
+        }
+    }
+    fix_mojibake(subject).into_owned()
+}
+
+/// Valor cru (desdobrado) de um cabeçalho, em bytes.
+fn raw_header(raw: &[u8], name: &str) -> Option<Vec<u8>> {
+    let end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .or_else(|| raw.windows(2).position(|w| w == b"\n\n"))
+        .unwrap_or(raw.len());
+    let mut value: Option<Vec<u8>> = None;
+    for line in raw[..end].split(|&b| b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let continuation = line.first().is_some_and(|b| *b == b' ' || *b == b'\t');
+        match (&mut value, continuation) {
+            (Some(v), true) => {
+                v.push(b' ');
+                v.extend_from_slice(line.trim_ascii());
+            }
+            (Some(_), false) => break,
+            (None, false) => {
+                if line.len() > name.len()
+                    && line[..name.len()].eq_ignore_ascii_case(name.as_bytes())
+                    && line[name.len()] == b':'
+                {
+                    value = Some(line[name.len() + 1..].trim_ascii().to_vec());
+                }
+            }
+            (None, true) => {}
+        }
+    }
+    value
+}
+
 /// `INTERNALDATE` ("17-Jul-1996 02:44:25 -0700") em segundos UTC.
 fn parse_internal_date(text: &str) -> Option<i64> {
     const MONTHS: [&str; 12] = [
@@ -858,10 +1066,7 @@ pub fn message_view(uid: u32, raw: &[u8]) -> MessageView {
         view.text = String::from_utf8_lossy(raw).into_owned();
         return view;
     };
-    view.subject = crate::clip(
-        fix_mojibake(message.subject().unwrap_or("").trim()).as_ref(),
-        1000,
-    );
+    view.subject = crate::clip(&subject_of(&message, raw), 1000);
     view.from = addresses(message.from().as_ref());
     view.to = addresses(message.to().as_ref());
     view.cc = addresses(message.cc().as_ref());
@@ -880,10 +1085,7 @@ pub fn message_view(uid: u32, raw: &[u8]) -> MessageView {
     references.retain(|r| !r.is_empty() && r.len() < 1000);
     references.truncate(50);
     view.references = references;
-    view.text = message
-        .body_text(0)
-        .map(Cow::into_owned)
-        .unwrap_or_default();
+    view.text = body_text(&message).unwrap_or_default();
     view.unsubscribe = header_field(raw, "List-Unsubscribe").and_then(|v| unsubscribe_target(&v));
 
     // Imagens embutidas: `cid:` vira `data:` (só imagem, com teto).
@@ -935,18 +1137,11 @@ pub fn message_view(uid: u32, raw: &[u8]) -> MessageView {
             size: size as u64,
         });
     }
-    if let Some(html) = message.body_html(0) {
-        // Mensagem só com texto: o mail-parser monta um HTML; a tela usa o
-        // texto puro nesse caso.
-        if message
-            .html_body()
-            .next()
-            .is_some_and(|p| p.is_content_type("text", "html"))
-        {
-            let (clean, remote) = sanitize_html(&html, inline);
-            view.html = Some(clean);
-            view.has_remote = remote;
-        }
+    // Mensagem só com texto: a tela usa o texto puro.
+    if let Some(html) = body_html(&message) {
+        let (clean, remote) = sanitize_html(&html, inline);
+        view.html = Some(clean);
+        view.has_remote = remote;
     }
     view
 }
@@ -1073,14 +1268,8 @@ pub fn draft_view(raw: &[u8]) -> Option<DraftView> {
         to: list(message.to().as_ref()),
         cc: list(message.cc().as_ref()),
         bcc: list(message.bcc().as_ref()),
-        subject: crate::clip(
-            fix_mojibake(message.subject().unwrap_or("").trim()).as_ref(),
-            1000,
-        ),
-        text: message
-            .body_text(0)
-            .map(Cow::into_owned)
-            .unwrap_or_default(),
+        subject: crate::clip(&subject_of(&message, raw), 1000),
+        text: body_text(&message).unwrap_or_default(),
         message_id: message.message_id().unwrap_or("").trim().to_owned(),
         in_reply_to: ids(message
             .in_reply_to()
@@ -1090,10 +1279,7 @@ pub fn draft_view(raw: &[u8]) -> Option<DraftView> {
         references: ids(message
             .references()
             .map(|l| l.iter().map(|r| r.to_string()).collect())),
-        html: message
-            .html_body()
-            .next()
-            .and_then(|p| p.html_utf8())
+        html: body_html(&message)
             .map(|h| crate::signature::sanitize_body_html(&h))
             .filter(|h| !h.trim().is_empty()),
         attachments: Vec::new(),
@@ -1138,6 +1324,109 @@ pub fn attachment(raw: &[u8], index: u32) -> Option<(String, Vec<u8>)> {
     Some((name, part.decoded().into_owned()))
 }
 
+/// Atributos de uma tag HTML (`<body bgcolor="#eee" class=x>`), em
+/// minúsculas no nome. Lê só até o `>` da tag.
+fn tag_attributes(tag: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let b = tag.as_bytes();
+    let mut i = 0;
+    while i < b.len() && b[i] != b'>' {
+        while i < b.len() && (b[i].is_ascii_whitespace() || b[i] == b'/') {
+            i += 1;
+        }
+        let start = i;
+        while i < b.len() && !b[i].is_ascii_whitespace() && !matches!(b[i], b'=' | b'>' | b'/') {
+            i += 1;
+        }
+        if start == i {
+            if i < b.len() && b[i] != b'>' {
+                i += 1;
+            }
+            continue;
+        }
+        let name = tag[start..i].to_ascii_lowercase();
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let mut value = String::new();
+        if i < b.len() && b[i] == b'=' {
+            i += 1;
+            while i < b.len() && b[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < b.len() && (b[i] == b'"' || b[i] == b'\'') {
+                let q = b[i];
+                let from = i + 1;
+                let to = b[from..]
+                    .iter()
+                    .position(|&c| c == q)
+                    .map_or(b.len(), |p| from + p);
+                value = tag[from..to].to_owned();
+                i = (to + 1).min(b.len());
+            } else {
+                let from = i;
+                while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'>' {
+                    i += 1;
+                }
+                value = tag[from..i].to_owned();
+            }
+        }
+        out.push((name, value));
+    }
+    out
+}
+
+/// `<div>` de abertura com o estilo do `<body>` do e-mail (fundo, cor do
+/// texto, `style` e `class`). Os valores passam pela mesma limpeza do resto.
+fn body_wrapper(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut style = String::new();
+    let mut class = String::new();
+    let mut at = 0;
+    while let Some(p) = lower[at..].find("<body") {
+        let start = at + p + 5;
+        at = start;
+        // `<bodyx>` não é o body.
+        if !lower[start..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_whitespace() || c == '>' || c == '/')
+        {
+            continue;
+        }
+        for (name, value) in tag_attributes(&html[start..]) {
+            let value = value.trim();
+            match name.as_str() {
+                "bgcolor" if !value.is_empty() => {
+                    style = format!("background-color:{value};{style}");
+                }
+                "text" if !value.is_empty() => style = format!("color:{value};{style}"),
+                "style" => {
+                    style.push_str(value);
+                    style.push(';');
+                }
+                "class" => class = value.to_owned(),
+                _ => {}
+            }
+        }
+        break;
+    }
+    // O valor volta como estava no HTML (entidades como `&quot;` seguem
+    // valendo); só a aspa que fecharia o atributo vira entidade.
+    let escape = |v: &str| v.replace('"', "&quot;");
+    let class = class.trim();
+    let mut open = if class.is_empty() {
+        "<div class=\"papeo-body\"".to_owned()
+    } else {
+        format!("<div class=\"papeo-body {}\"", escape(class))
+    };
+    if !style.is_empty() {
+        open.push_str(&format!(" style=\"{}\"", escape(&style)));
+    }
+    open.push('>');
+    open
+}
+
 /// Limpa o HTML de um e-mail para mostrar num quadro isolado: tira scripts,
 /// formulários, eventos e endereços relativos; troca `cid:` pela imagem
 /// embutida. Diz se sobrou algo de fora (imagem, fonte ou estilo remoto).
@@ -1169,6 +1458,11 @@ pub fn sanitize_html(html: &str, inline: HashMap<String, String>) -> (String, bo
             "size",
             "id",
             "nowrap",
+            "hspace",
+            "vspace",
+            "lang",
+            "title",
+            "role",
         ])
         .add_url_schemes(["cid", "data"])
         .url_relative(ammonia::UrlRelative::Deny)
@@ -1203,7 +1497,10 @@ pub fn sanitize_html(html: &str, inline: HashMap<String, String>) -> (String, bo
             }
             Some(Cow::Borrowed(value))
         });
-    let clean = builder.clean(html).to_string();
+    // O `<body>` some na limpeza: fundo, cor e classe dele passam para uma
+    // `div` em volta do conteúdo (spec 38).
+    let wrapped = format!("{}{html}</div>", body_wrapper(html));
+    let clean = builder.clean(&wrapped).to_string();
     let lower = clean.to_ascii_lowercase();
     // `<style>` passa inteiro: `url(...)` ou `@import` contam como remoto.
     let styled_remote =
@@ -1945,6 +2242,91 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
     use std::net::{TcpListener, TcpStream};
+
+    fn plain(ct: &str, body: &[u8]) -> Vec<u8> {
+        let mut v = format!(
+            "From: a@b.c\r\nSubject: oi\r\nMIME-Version: 1.0\r\nContent-Type: {ct}\r\nContent-Transfer-Encoding: 8bit\r\n\r\n"
+        )
+        .into_bytes();
+        v.extend_from_slice(body);
+        v
+    }
+
+    #[test]
+    fn body_charset_follows_what_the_sender_used() {
+        let latin: &[u8] = b"Opera\xe7\xe3o \x80 10";
+        let utf8 = "Operação € 10".as_bytes();
+        let want = "Operação € 10";
+        for (ct, body) in [
+            ("text/plain; charset=iso-8859-1", latin),
+            ("text/plain", latin),
+            ("text/plain; charset=utf-8", latin),
+            ("text/plain; charset=x-desconhecido", latin),
+            ("text/plain; charset=iso-8859-1", utf8),
+            ("text/plain; charset=us-ascii", utf8),
+            ("text/plain; charset=utf-8", utf8),
+        ] {
+            assert_eq!(message_view(1, &plain(ct, body)).text, want, "{ct}");
+        }
+        // UTF-8 cortado no meio de "ç" (prévia de 2 KB): não vira mojibake.
+        let cut = &"Ação. Operação".as_bytes()[..14];
+        assert_eq!(decode_text_cut(cut, Some("utf-8"), true), "Ação. Opera");
+        assert_eq!(
+            decode_text_cut(cut, Some("iso-8859-1"), true),
+            "Ação. Opera"
+        );
+        assert_eq!(decode_text_cut(cut, None, true), "Ação. Opera");
+        // UTF-8 com rodapé em Latin-1: só o rodapé muda de leitura.
+        let mut mixed = "Operação ".as_bytes().to_vec();
+        mixed.extend_from_slice(b"rodap\xe9");
+        assert_eq!(decode_text(&mixed, Some("utf-8")), "Operação rodapé");
+        // Charset de outra escrita continua como rotulado.
+        assert_eq!(decode_text(b"\xc1\xc2", Some("koi8-r")), "аб");
+        // HTML sem charset no cabeçalho: vale a `<meta>`.
+        let html = b"<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=iso-8859-2\"></head><body>\xb1</body></html>";
+        let v = message_view(1, &plain("text/html", html));
+        assert!(v.html.unwrap().contains('ą'));
+        // Prévia da lista com o mesmo cuidado.
+        let r = response(
+            "* 1 FETCH (UID 7 FLAGS () BODY[HEADER.FIELDS (SUBJECT CONTENT-TYPE)] {0} BODY[TEXT]<0> {0})",
+            &[b"Subject: oi\r\nContent-Type: text/plain\r\n\r\n", latin],
+        );
+        let toks = tokens(&r);
+        let s = summary(&fetch_items(&toks).unwrap()).unwrap();
+        assert_eq!(s.preview, want);
+    }
+
+    #[test]
+    fn raw_latin1_subject_is_read() {
+        let v = message_view(1, b"From: a@b.c\r\nSubject: Opera\xe7\xe3o\r\n\r\noi");
+        assert_eq!(v.subject, "Operação");
+        let v = message_view(1, "From: a@b.c\r\nSubject: Operação\r\n\r\noi".as_bytes());
+        assert_eq!(v.subject, "Operação");
+    }
+
+    #[test]
+    fn body_style_survives_cleaning() {
+        let (html, remote) = sanitize_html(
+            "<html><head><style>.x{color:red}</style></head><body bgcolor=\"#eeeeee\" text=#333 class=\"b\" style=\"margin:0\" onload=\"x()\"><p class=x>oi</p></body></html>",
+            HashMap::new(),
+        );
+        assert!(html.starts_with("<div class=\"papeo-body b\" style=\"color:#333;background-color:#eeeeee;margin:0;\">"), "{html}");
+        assert!(html.contains("<style>.x{color:red}</style>"));
+        assert!(!html.contains("onload"));
+        assert!(!remote);
+        // Fundo remoto no body conta como de fora.
+        let (_, remote) = sanitize_html(
+            "<body style=\"background:url(https://t.x/a.png)\">oi</body>",
+            HashMap::new(),
+        );
+        assert!(remote);
+        // Aspas no valor não abrem atributo novo.
+        let (html, _) = sanitize_html("<body class='a\" onclick=\"x'>oi</body>", HashMap::new());
+        assert!(html.contains("a&quot; onclick=&quot;x\""), "{html}");
+        // Sem body: só o invólucro.
+        let (html, _) = sanitize_html("<p>oi</p>", HashMap::new());
+        assert_eq!(html, "<div class=\"papeo-body\"><p>oi</p></div>");
+    }
 
     #[test]
     fn deep_nesting_does_not_overflow() {

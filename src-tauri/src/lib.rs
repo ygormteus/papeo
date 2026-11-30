@@ -4,6 +4,7 @@
 mod address_book;
 mod attachment;
 mod commands;
+mod compose_window;
 mod detach;
 mod docs;
 mod downloads;
@@ -639,6 +640,10 @@ pub fn run() {
             commands::mail_signature,
             commands::mail_send,
             commands::mail_save_draft,
+            compose_window::mail_compose_window,
+            compose_window::mail_compose_start,
+            compose_window::mail_compose_close,
+            compose_window::mail_compose_dirty,
             commands::mail_discard_draft,
             commands::mail_open_draft,
             commands::mail_send_later,

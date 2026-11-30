@@ -86,18 +86,20 @@ export function startOutbox() {
   return started;
 }
 
-/** Confere e agenda; erro de validação sobe para o editor. */
-export async function queueSend(id: string, draft: MailDraft) {
+/** Confere e agenda; erro de validação sobe para o editor. Devolve o
+ * identificador do envio na espera. */
+export async function queueSend(id: string, draft: MailDraft): Promise<string> {
   await startOutbox();
   watched.add(id);
   const hold = await api.mailSendLater(id, draft);
-  if (finished.has(hold.holdId) || outbox.pending.some((p) => p.holdId === hold.holdId)) return;
+  if (finished.has(hold.holdId) || outbox.pending.some((p) => p.holdId === hold.holdId)) return hold.holdId;
   outbox.pending.push({
     holdId: hold.holdId,
     id,
     subject: draft.subject,
     until: Date.now() + hold.secs * 1000,
   });
+  return hold.holdId;
 }
 
 /** Desfaz; `false` se o e-mail já saiu. */

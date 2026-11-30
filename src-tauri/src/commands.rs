@@ -777,6 +777,7 @@ pub struct Preferences {
     account_frame: Option<bool>,
     diagnostics: Option<bool>,
     mail_undo_secs: Option<u8>,
+    mail_compose: Option<papeo_core::ComposeMode>,
     silence_summary: Option<bool>,
     usage_tracking: Option<bool>,
     home_order: Option<Vec<String>>,
@@ -859,6 +860,9 @@ pub async fn set_preferences(
             s.mail_undo_secs = v;
             *s = std::mem::take(s).sanitized();
         }
+        if let Some(v) = prefs.mail_compose {
+            s.mail_compose = v;
+        }
         if let Some(v) = prefs.reload_above_mb {
             s.reload_above_mb = v;
             *s = std::mem::take(s).sanitized();
@@ -884,6 +888,7 @@ pub async fn set_preferences(
         for window in crate::sheets::windows(&app)
             .into_iter()
             .chain(crate::pdf::windows(&app))
+            .chain(crate::compose_window::windows(&app))
         {
             let _ = window.set_content_protected(v);
         }
@@ -1438,6 +1443,7 @@ pub async fn set_appearance(
     for window in crate::sheets::windows(&app)
         .into_iter()
         .chain(crate::pdf::windows(&app))
+        .chain(crate::compose_window::windows(&app))
     {
         let _ = window.set_theme(crate::window_theme(appearance));
     }

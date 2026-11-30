@@ -82,12 +82,12 @@
   });
 </script>
 
-<main class="detached">
-  {#if snap.locked}
-    <p class="note">{t("O Papeo está bloqueado.")}</p>
-  {:else if service?.reader}
-    <!-- Zoom da conta também aqui (como na janela principal). -->
-    <div class="reader-zoom" style:zoom={service.zoom}>
+<main class="detached" inert={snap.locked}>
+  {#if service?.reader}
+    <!-- Zoom da conta também aqui (como na janela principal). Bloqueado: a
+         janela some e o leitor fica montado, inerte (os editores em aba não
+         são desmontados; spec 38). -->
+    <div class="reader-zoom" style:zoom={service.zoom} style:visibility={snap.locked ? "hidden" : undefined}>
       {#key service.id}
         {#if service.kind === "nextcloud"}
           <TalkReader
@@ -101,6 +101,7 @@
             {service}
             reveal={mailReveal}
             undoSecs={snap.settings.mailUndoSecs}
+            composeMode={snap.settings.mailCompose}
             onsite={() => void run(api.mailShowSite(id, true))}
             onconfigure={() => backToMain(true)}
             ontoast={(text, action) => showToast({ text, action }, action ? 8000 : 4000)}

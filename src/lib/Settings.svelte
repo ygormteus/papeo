@@ -550,6 +550,23 @@
             {/each}
           </select>
         </div>
+        <div class="row">
+          <div class="text">
+            <span class="label">{t("Escrever e-mail")}</span>
+            <span class="hint">
+              {t("Em abas, o e-mail que você está escrevendo fica numa aba enquanto você lê outros. Em janela separada, o editor abre numa janela própria. O editor em aba também tem o botão \"Abrir em janela separada\".")}
+            </span>
+          </div>
+          <select
+            class="select"
+            aria-label={t("Escrever e-mail")}
+            value={settings.mailCompose}
+            onchange={(e) => run(api.setPreferences({ mailCompose: e.currentTarget.value as "tab" | "window" }))}
+          >
+            <option value="tab">{t("Em abas no leitor")}</option>
+            <option value="window">{t("Em janela separada")}</option>
+          </select>
+        </div>
         <div class="row signatures">
           <div class="text">
             <span class="label">{t("Assinaturas")}</span>
