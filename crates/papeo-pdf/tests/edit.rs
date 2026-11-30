@@ -642,9 +642,9 @@ fn refuses_out_of_page_points_and_budgets() {
 }
 
 #[test]
-fn deleting_keeps_indexes_of_later_operations_stable_until_the_end() {
-    // Nota (0) com balão (1) e uma segunda nota (2): excluir a 0 e depois
-    // a 1 (que era a 2) deixa só o balão... que sai no fim junto com a nota.
+fn deleting_removes_the_popup_at_once_so_later_indexes_match_the_result() {
+    // Nota (0) com balão (1) e uma segunda nota (2): excluir a 0 tira o
+    // balão junto, e a segunda nota passa a ser a 0 (como o resultado lista).
     let pdf = build(
         &[
             obj(1, "<< /Type /Catalog /Pages 2 0 R >>"),
@@ -670,11 +670,24 @@ fn deleting_keeps_indexes_of_later_operations_stable_until_the_end() {
         &doc,
         &[
             Op::DeleteAnnotation { page: 0, index: 0 },
-            Op::DeleteAnnotation { page: 0, index: 1 },
+            Op::DeleteAnnotation { page: 0, index: 0 },
         ],
     )
     .unwrap();
     assert!(annots(&out, 0).is_empty());
+    // O índice 1 já não existe depois da primeira exclusão.
+    let err = edit::build(
+        &doc,
+        &[
+            Op::DeleteAnnotation { page: 0, index: 0 },
+            Op::DeleteAnnotation { page: 0, index: 1 },
+        ],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, EditError::AnnotationOutOfRange { .. }),
+        "{err:?}"
+    );
 }
 
 // ---------- C3: excluir e trocar ----------

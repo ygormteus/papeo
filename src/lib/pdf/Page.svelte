@@ -4,12 +4,13 @@
   import type { PageData } from "./data";
   import { loadImage } from "./loader";
   import TextLayer from "./TextLayer.svelte";
+  import type { Snippet } from "svelte";
 
   // Uma página no leitor: contêiner de tamanho exato, papel branco. A imagem
   // nova carrega à parte; até lá a anterior fica esticada (sem piscar branco).
   // Imagem, realces da busca, texto e links ficam num mesmo palco (tamanho da
   // página antes de girar) que gira junto.
-  let { url, w, h, iw, ih, rot, label, index, zoom, load, marks, onlink }: {
+  let { url, w, h, iw, ih, rot, label, index, zoom, load, marks, onlink, overlay }: {
     url: string;
     w: number;
     h: number;
@@ -26,6 +27,8 @@
     /** Realces da busca nesta página: o atual com `cur`. */
     marks: { r: PdfRect; cur: boolean }[];
     onlink: (page: number, link: PdfLink, index: number) => void;
+    /** Camada por cima do texto, no mesmo palco (edição, spec 37). */
+    overlay?: Snippet;
   } = $props();
 
   let shown = $state("");
@@ -72,7 +75,7 @@
   });
 </script>
 
-<div class="paper" style:width="{w}px" style:height="{h}px" role="group" aria-label={label}>
+<div class="paper" data-page={index} style:width="{w}px" style:height="{h}px" role="group" aria-label={label}>
   <div class="stage" style:width="{iw}px" style:height="{ih}px" style:transform="translate(-50%, -50%) rotate({rot}deg)">
     {#if shown && !failed}
       <img src={shown} alt="" draggable="false" />
@@ -88,6 +91,7 @@
       ></div>
     {/each}
     <TextLayer {data} {zoom} pw={iw / zoom} onlink={(l, n) => onlink(index, l, n)} />
+    {@render overlay?.()}
   </div>
   {#if failed}
     <div class="fail">{t("Página não pôde ser desenhada")}</div>

@@ -256,8 +256,12 @@ ou on-line, que leva o documento para fora do computador.
   `openElsewhere` quando outra janela mostra o destino),
   `pdf_cancel_close` (a pessoa cancelou a pergunta; a saída do app para)
   e `pdf_close` passa a aceitar `discard`; o evento `pdf-ask-close` pede a
-  pergunta Salvar / Não salvar / Cancelar. Nas próximas tarefas:
-  `pdf_annots`, `pdf_fields`, `pdf_insert_from` (diálogo do sistema),
+  pergunta Salvar / Não salvar / Cancelar. Na tarefa 4: `pdf_annots`
+  (anotações da página como está agora, com a posição na `/Annots` bruta e,
+  quando o Papeo sabe refazê-la, o tipo no formato das operações),
+  `pdf_author` e `pdf_set_author` (autor padrão, R12; o campo
+  `annotation_author` das configurações também muda pelas Configurações).
+  Nas próximas tarefas: `pdf_fields`, `pdf_insert_from` (diálogo do sistema),
   `pdf_extract` e `pdf_signatures`; `default` e `docs`
   ganham `pdf_merge` (R26). Nenhum recebe caminho da janela; o backend
   identifica o documento pelo rótulo. `api.ts`, `devMock.ts` e o mock do
@@ -289,7 +293,8 @@ ou on-line, que leva o documento para fora do computador.
    riscar, ondulado, nota, caixa de texto, tinta, retângulo, elipse, linha
    e seta (aparência pronta, `/NM`, autor em `/T` só quando preenchido),
    excluir e trocar anotação pela posição na `/Annots` bruta (balão sai
-   junto, no fim; campo de formulário recusado), texto adicionado e
+   junto; campo de formulário recusado; regra do balão revista na
+   tarefa 4), texto adicionado e
    cobrir área como conteúdo da página (fecha os `q` que o original deixa
    abertos). Coordenadas da tela convertidas pela inversa da transformação
    do `hayro` (0/90/180/270 e caixa de recorte deslocada testados).
@@ -340,8 +345,50 @@ ou on-line, que leva o documento para fora do computador.
    nova tentativa depois da queda, `pdf_meta` esperando no runtime,
    autoteste da ACL) corrigidos; baixos corrigidos, menos o "Salvar
    como" duplo.
-4. [ ] Interface de anotações: modo de edição, ferramentas, seleção e
+4. [x] Interface de anotações: modo de edição, ferramentas, seleção e
    painel de anotações (R1, R9–R11, R13, R33).
+   Feito: `papeo-pdf::annots` lê as anotações da página (posição bruta,
+   tipo, retângulo na tela, cor, texto, autor e, para os tipos que o
+   Papeo grava, a anotação no formato das operações; links, balões e
+   campos ficam fora da lista). Modo de edição pelo botão "Editar" e por
+   Ctrl/⌘+E; barra com selecionar, destacar, sublinhar, riscar,
+   ondulado (sobre o texto selecionado), nota, caixa de texto, desenho à
+   mão livre, retângulo, elipse, linha e seta, sete cores, espessura e
+   tamanho do texto; selecionar mostra a caixa com alças (mover,
+   redimensionar quando o tipo permite, trocar cor, Delete exclui, setas
+   movem 1 pt ou 10 com Shift, Enter ou duplo clique editam o texto da
+   nota e da caixa); tipos que o Papeo não refaz só podem ser excluídos.
+   Desfazer/refazer (Ctrl/⌘+Z, Ctrl/⌘+Shift+Z, Ctrl+Y), Salvar
+   (Ctrl/⌘+S com alterações; sem, continua "Salvar uma cópia") e
+   Ctrl/⌘+Shift+S "Salvar como". Perguntas na faixa abaixo da barra:
+   autor na primeira anotação, documento assinado antes da primeira
+   alteração, fechar com alterações (Salvar / Não salvar / Cancelar) e
+   arquivo mudado no disco (Salvar como / Sobrescrever / Cancelar). Aba
+   "Anotações" no painel lateral, por página, com tipo, texto e autor;
+   clicar leva à anotação e a seleciona. Imagens com `?v=<rev>`; aviso de
+   queda do trabalhador some quando uma alteração dá certo. Autor também
+   em Configurações → Arquivos → Documentos. A camada de edição gira com
+   a página; o campo de texto aparece girado quando a visualização está
+   girada.
+   Índices: a posição que `pdf_annots` lê no documento mostrado é a que a
+   próxima operação usa, refeita a lista inteira desde o original; por
+   isso excluir tira o balão (`/Popup`) da anotação na hora (desloca as
+   seguintes) e trocar passa o balão para a anotação nova (mesma posição).
+   Leitura com tetos por anotação e por página (200 000 caracteres e
+   200 000 pontos somados; entradas repetidas contam de novo): acima
+   deles, ou com texto cortado, a anotação só pode ser excluída. Números
+   não finitos caem no padrão; espessura e corpo ficam nos intervalos da
+   edição. Na caixa de texto, a cor vem do `/DA` (o `/C` é o fundo).
+   Trocar (mover, cor, texto) uma anotação de outro programa grava a
+   versão do Papeo: perde texto formatado (`/RC`), opacidade (`/CA`),
+   assunto, datas e o vínculo das respostas (`/IRT`). Revisão
+   independente: 1 alto (índice errado depois de excluir anotação com
+   balão) e 5 médios (tetos somados por página, texto cortado e
+   atributos perdidos ao trocar, cor da caixa de texto, atalhos roubando
+   Enter e setas de botões, números não finitos) corrigidos com teste ou
+   registrados; baixos corrigidos (corrida antes das perguntas, pergunta
+   de autor com o app bloqueado, prévia de mover, lista do painel
+   recomeçando, traço longo).
 5. [ ] Formulários: leitura dos campos, controles, aparências, achatar
    (R14–R16).
 6. [ ] Assinatura visual e texto adicionado (R17–R20).
@@ -362,4 +409,6 @@ ou on-line, que leva o documento para fora do computador.
 | R7 | autoteste: a marca da internet continua depois de salvar; anexo pede `needsSaveAs` (código) | — | parcial |
 | R8 | `signed` no `pdf_meta` (teste); cifrado recusado com `editEncrypted`; aviso na tarefa 4, "Salvar como" sem proteção na tarefa 8 | — | parcial |
 | R32 | comandos de edição e gravação recusam com o app bloqueado (código; autoteste do bloqueio das janelas da spec 36) | — | parcial |
-| R1, R11, R13–R19, R21, R22, R24–R27, R29–R31, R33 | não verificado | — | — |
+| R1, R9–R11, R13, R33 | testes `tests/annots.rs` (cada tipo gravado volta igual, em página girada; posição bruta; tipos desconhecidos só excluir), `tests/pdf-annot.test.mjs` (mover, redimensionar, seleção, tela↔página); autoteste: modo de edição desenha um retângulo pela interface e `pdf_annots` o devolve; conferência visual e por teclado pendente | — | parcial |
+| R12 | autor pelo comando e pelas Configurações (`clean_author`, teste de `settings.rs`); pergunta da primeira anotação sem conferência na tela | — | parcial |
+| R14–R19, R21, R22, R24–R27, R29–R31 | não verificado | — | — |

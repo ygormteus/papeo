@@ -40,9 +40,9 @@ pub(crate) const SQUIGGLY_COST: usize = 200;
 /// Quanto um ponto pode passar da borda da página, em pontos.
 const PAGE_MARGIN: f32 = 72.0;
 /// Corpo do texto, em pontos.
-const SIZE_RANGE: std::ops::RangeInclusive<f32> = 1.0..=200.0;
+pub(crate) const SIZE_RANGE: std::ops::RangeInclusive<f32> = 1.0..=200.0;
 /// Espessura de traço, em pontos.
-const WIDTH_RANGE: std::ops::RangeInclusive<f32> = 0.1..=100.0;
+pub(crate) const WIDTH_RANGE: std::ops::RangeInclusive<f32> = 0.1..=100.0;
 /// Prefixo dos recursos de fonte que o Papeo põe na página.
 const FONT_KEY: &str = "PapeoHelv";
 
@@ -438,9 +438,6 @@ struct PageEdit {
     annots: Option<Vec<Object>>,
     /// Tamanho da lista bruta do original, lida junto com `annots`.
     raw_before: usize,
-    /// Balões das anotações removidas: saem da lista no fim, para não
-    /// deslocar os índices das operações seguintes.
-    popups: Vec<ObjectId>,
     /// Conteúdo acrescentado (texto e coberturas).
     content: String,
     /// Recursos da página com a Helvetica do Papeo, e o nome dela neles.
@@ -452,9 +449,10 @@ struct PageEdit {
 ///
 /// `index` das operações sobre anotações é a posição na lista `/Annots`
 /// bruta da página (todas as entradas, balões inclusive), como ela está
-/// depois das operações anteriores da lista: só `DeleteAnnotation` desloca
-/// as posições seguintes. O balão de uma anotação excluída ou trocada sai
-/// no fim.
+/// depois das operações anteriores da lista, a mesma que
+/// `Document::annotations` lê no resultado: `DeleteAnnotation` tira a
+/// anotação e o balão dela na hora (desloca as posições seguintes);
+/// `ReplaceAnnotation` mantém a posição e passa o balão para a nova.
 pub fn build(doc: &Document, ops: &[Op]) -> Result<Vec<u8>, EditError> {
     let geometry = doc.page_geometry();
     let sizes: Vec<(f32, f32)> = geometry.iter().map(|g| g.size).collect();
@@ -509,12 +507,18 @@ pub fn build(doc: &Document, ops: &[Op]) -> Result<Vec<u8>, EditError> {
                 check_existing(&inc, page_id, edit, page, *index)?;
                 let id = add_annotation(&mut inc, annotation, space, page_id)?;
                 let old = std::mem::replace(&mut annots(&inc, page_id, edit)[*index], id.into());
-                edit.popups.extend(popup(&inc, &old));
+                if let Some(p) = popup(&inc, &old) {
+                    relink_popup(&mut inc, p, id)?;
+                }
             }
             Op::DeleteAnnotation { index, .. } => {
                 check_existing(&inc, page_id, edit, page, *index)?;
-                let old = annots(&inc, page_id, edit).remove(*index);
-                edit.popups.extend(popup(&inc, &old));
+                let list = annots(&inc, page_id, edit);
+                let old = list.remove(*index);
+                if let Some(p) = popup(&inc, &old) {
+                    let list = annots(&inc, page_id, edit);
+                    list.retain(|o| o.as_reference().map_or(true, |id| id != p));
+                }
             }
             Op::AddText {
                 at,
@@ -638,11 +642,48 @@ fn check_existing(
 }
 
 /// Balão (`/Popup`) de uma anotação.
+/// Só um balão de verdade (`/Subtype /Popup`, outro objeto que não a
+/// própria anotação): um `/Popup` que aponta para um campo ou outra
+/// anotação é ignorado, para não tirá-los da lista nem mexer no `/Parent`.
 fn popup(inc: &IncrementalDocument, annot: &Object) -> Option<ObjectId> {
-    resolve(inc, annot)
+    let p = resolve(inc, annot)
         .and_then(|o| o.as_dict().ok())
         .and_then(|d| d.get(b"Popup").ok())
-        .and_then(|p| p.as_reference().ok())
+        .and_then(|p| p.as_reference().ok())?;
+    if annot.as_reference().ok() == Some(p) {
+        return None;
+    }
+    let is_popup = object(inc, p)
+        .and_then(|o| o.as_dict().ok())
+        .and_then(|d| d.get(b"Subtype").ok())
+        .and_then(|s| s.as_name().ok())
+        == Some(b"Popup".as_slice());
+    is_popup.then_some(p)
+}
+
+/// O balão `p` passa a ser da anotação `new` (troca sem mudar posições).
+fn relink_popup(
+    inc: &mut IncrementalDocument,
+    p: ObjectId,
+    new: ObjectId,
+) -> Result<(), EditError> {
+    if resolve(inc, &Object::Reference(p))
+        .and_then(|o| o.as_dict().ok())
+        .is_none()
+    {
+        return Ok(());
+    }
+    inc.opt_clone_object_to_new_document(p)
+        .map_err(|_| EditError::Unsupported)?;
+    inc.new_document
+        .get_dictionary_mut(p)
+        .map_err(|_| EditError::Unsupported)?
+        .set("Parent", new);
+    inc.new_document
+        .get_dictionary_mut(new)
+        .map_err(|_| EditError::Unsupported)?
+        .set("Popup", p);
+    Ok(())
 }
 
 /// Acrescenta um objeto sem o pânico do `lopdf` quando os números acabam.
@@ -831,11 +872,7 @@ fn finish_page(
         .get_dictionary_mut(page)
         .map_err(|_| EditError::Unsupported)?;
     let mut count = None;
-    if let Some(mut list) = edit.annots {
-        list.retain(|o| {
-            o.as_reference()
-                .map_or(true, |id| !edit.popups.contains(&id))
-        });
+    if let Some(list) = edit.annots {
         count = Some(list.len());
         if list.is_empty() {
             dict.remove(b"Annots");

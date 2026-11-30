@@ -3,11 +3,13 @@
   import { t } from "../i18n.svelte";
   import type { PdfOutlineItem } from "../api";
   import Thumb from "./Thumb.svelte";
+  import AnnotList from "./AnnotList.svelte";
+  import type { PdfEditor } from "./editor.svelte";
   import { pageAt, thumbLayout, thumbSize } from "./layout";
 
   // Painel lateral (spec 36 R4): miniaturas virtualizadas (só as visíveis no
   // painel pedem imagem) e, se o PDF tiver, o sumário em árvore recolhível.
-  let { pages, rot, current, outline, thumbUrl, ongo }: {
+  let { pages, rot, current, outline, thumbUrl, ongo, editor, rev, onannot }: {
     pages: { w: number; h: number }[];
     /** Giro do documento (graus), seguido pelas miniaturas. */
     rot: number;
@@ -17,10 +19,15 @@
     thumbUrl: (page: number) => string;
     /** Leva à página (base 0). */
     ongo: (page: number) => void;
+    /** Anotações do documento (spec 37 R13) e a versão delas. */
+    editor: PdfEditor;
+    rev: number;
+    /** Leva à anotação e a seleciona. */
+    onannot: (page: number, index: number) => void;
   } = $props();
 
-  let tab = $state<"thumbs" | "outline">("thumbs");
-  const active = $derived(tab === "outline" && outline.length ? "outline" : "thumbs");
+  let tab = $state<"thumbs" | "outline" | "annots">("thumbs");
+  const active = $derived(tab === "outline" && !outline.length ? "thumbs" : tab);
 
   let list: HTMLDivElement | undefined = $state();
   let listTop = $state(0);
@@ -92,6 +99,9 @@
         {t("Sumário")}
       </button>
     {/if}
+    <button type="button" role="tab" aria-selected={active === "annots"} class:on={active === "annots"} onclick={() => (tab = "annots")}>
+      {t("Anotações")}
+    </button>
   </div>
   {#if active === "thumbs"}
     <div
@@ -120,16 +130,18 @@
         {/each}
       </div>
     </div>
-  {:else}
+  {:else if active === "outline"}
     <nav class="tree" aria-label={t("Sumário do documento")}>
       {@render nodes(outline, 0, "o")}
     </nav>
+  {:else}
+    <AnnotList {editor} {rev} pageCount={pages.length} ongo={onannot} />
   {/if}
 </aside>
 
 <style>
   .side {
-    width: 168px;
+    width: 200px;
     flex-shrink: 0;
     display: flex;
     flex-direction: column;

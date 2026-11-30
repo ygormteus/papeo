@@ -908,6 +908,48 @@ try {{ {body} }} catch (e) {{ r.err = String(e); }}
     }
     println!("SELFTEST ok   pdf: Salvar como grava o arquivo novo e passa a editá-lo");
 
+    // Interface de anotações (spec 37, tarefa 4) na webview real: liga o
+    // modo de edição, desenha um retângulo com o ponteiro, responde à
+    // pergunta do autor e confere pelos comandos `pdf_annots`/`pdf_author`.
+    let reply = script(
+        &label,
+        "g",
+        r#"const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+  const until = async (f) => { for (let k = 0; k < 100 && !f(); k++) await sleep(100); return f(); };
+  const before = (await i("pdf_annots", { page: 0 })).length;
+  await i("pdf_set_author", { name: "" });
+  document.querySelector('[data-action="edit"]').click();
+  await sleep(300);
+  document.querySelector('[data-tool="rectangle"]').click();
+  await sleep(100);
+  const paper = document.querySelector('.paper[data-page="0"]');
+  const layer = paper.querySelector(".layer");
+  const box = paper.getBoundingClientRect();
+  const ev = (type, x, y) => layer.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: box.left + x, clientY: box.top + y, button: 0, pointerId: 7, isPrimary: true }));
+  ev("pointerdown", 20, 20); ev("pointermove", 90, 70); ev("pointerup", 90, 70);
+  const after = async () => (await i("pdf_annots", { page: 0 })).length > before;
+  for (let k = 0; k < 50 && !(await after()); k++) await sleep(100);
+  const l = await i("pdf_annots", { page: 0 });
+  const a = l[l.length - 1];
+  r.ui = l.length - before + ":" + a.subtype + ":" + (a.kind && a.kind.type) + ":" + a.author;
+  r.title = String(await until(() => document.title.endsWith("•")));
+  r.author = String(await i("pdf_author"));
+  r.set = await i("pdf_set_author", { name: "  Ana\u0007  " });
+  r.range = await err(() => i("pdf_annots", { page: 9 }));"#,
+    )?;
+    expect_all(
+        &reply,
+        "interface de anotações",
+        &[
+            r#"\"ui\":\"1:Square:shape:\""#,
+            r#"\"title\":\"true\""#,
+            r#"\"author\":\"\""#,
+            r#"\"set\":\"Ana\""#,
+            r#"\"range\":\"pageOutOfRange\""#,
+        ],
+    )?;
+    println!("SELFTEST ok   pdf: modo de edição desenha pela interface; anotações e autor pelos comandos");
+
     // Fechar com alteração não salva pergunta em vez de fechar (R5); a
     // janela principal não alcança os comandos de edição.
     let asked: std::sync::Arc<Mutex<u32>> = Default::default();
@@ -931,10 +973,11 @@ try {{ {body} }} catch (e) {{ r.err = String(e); }}
     let reply = script(
         crate::state::UI_WEBVIEW,
         "f",
-        r#"r.edit = await err(() => i("pdf_edit", { op: c(0, 10) })); r.save = await err(() => i("pdf_save", {}));"#,
+        r#"r.edit = await err(() => i("pdf_edit", { op: c(0, 10) })); r.save = await err(() => i("pdf_save", {}));
+  r.annots = await err(() => i("pdf_annots", { page: 0 })); r.author = await err(() => i("pdf_set_author", { name: "x" }));"#,
     )?;
     // Recusa da ACL (não um erro do comando, que viria se ele rodasse).
-    if reply.matches("not allowed").count() != 2 {
+    if reply.matches("not allowed").count() != 4 {
         return Err(format!(
             "pdf: a janela principal alcançou a edição: {reply}"
         ));

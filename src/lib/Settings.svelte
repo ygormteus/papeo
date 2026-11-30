@@ -16,6 +16,7 @@
     Bug,
     CodeXml,
     Download,
+    FileText,
     Info,
     FolderOpen,
     HardDrive,
@@ -1009,6 +1010,28 @@
           </div>
         </div>
       </section>
+
+      <section class="card" aria-labelledby="s-docs">
+        <h2 id="s-docs"><FileText size={18} /> {t("Documentos")}</h2>
+        <div class="row">
+          <div class="text">
+            <span class="label">{t("Autor das anotações")}</span>
+            <span class="hint">
+              {t("Nome gravado nas anotações que você faz em PDFs. Em branco, as anotações ficam sem autor.")}
+            </span>
+          </div>
+          <input
+            class="input author"
+            type="text"
+            maxlength="100"
+            autocomplete="off"
+            aria-label={t("Autor das anotações")}
+            placeholder={t("Sem autor")}
+            value={settings.annotationAuthor ?? ""}
+            onchange={(e) => run(api.setPreferences({ annotationAuthor: e.currentTarget.value }))}
+          />
+        </div>
+      </section>
     {:else if tab === "dados"}
       <SyncSettings />
 
@@ -1318,6 +1341,11 @@
   .time {
     height: 34px;
     width: 124px;
+  }
+
+  .author {
+    height: 34px;
+    width: min(240px, 100%);
   }
 
   .select {

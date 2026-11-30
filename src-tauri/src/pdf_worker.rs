@@ -67,6 +67,9 @@ pub enum Request {
     /// o editado (lista vazia volta ao original). Resposta:
     /// [`Response::Meta`].
     Edit,
+    /// Anotações da página do documento mostrado (spec 37 R11, R13).
+    /// Resposta: [`Response::Json`] com `Vec<papeo_pdf::PageAnnotation>`.
+    Annots { page: usize },
     /// Bytes do documento mostrado (o editado, se houver). Resposta:
     /// [`Response::Bytes`] com o arquivo no payload.
     Bytes,
@@ -465,6 +468,10 @@ pub fn handle(state: &mut State, request: Request, payload: Vec<u8>) -> (Respons
         Request::Find { query, from, to } => find(doc, &query, from, to),
         Request::Outline => json(&outline_out(doc.outline())),
         Request::Links { page } => links(doc, page),
+        Request::Annots { page } => match doc.annotations(page) {
+            Ok(list) => json(&list),
+            Err(e) => error(error_code(&e)),
+        },
         Request::Bytes => (Response::Bytes, doc.bytes().to_vec()),
     }
 }

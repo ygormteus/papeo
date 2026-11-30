@@ -5,7 +5,34 @@
 // retângulo casar com o desenho). Texto, busca, sumário e links são falsos
 // mas seguem o contrato de `pdf_text`/`pdf_find`/`pdf_outline`/`pdf_links`.
 
-import type { PdfEdit, PdfFind, PdfLink, PdfMeta, PdfOp, PdfOutlineItem, PdfRect, PdfSaved, PdfText } from "../api";
+import type {
+  PdfAnnotKind,
+  PdfEdit,
+  PdfFind,
+  PdfLink,
+  PdfMeta,
+  PdfOp,
+  PdfOutlineItem,
+  PdfPageAnnotation,
+  PdfRect,
+  PdfSaved,
+  PdfText,
+} from "../api";
+import { kindBounds, toHex } from "./annot";
+
+const SUBTYPE: Record<string, string> = {
+  highlight: "Highlight",
+  underline: "Underline",
+  strikeOut: "StrikeOut",
+  squiggly: "Squiggly",
+  note: "Text",
+  textBox: "FreeText",
+  ink: "Ink",
+  rectangle: "Square",
+  ellipse: "Circle",
+  line: "Line",
+};
+const subtypeOf = (k: PdfAnnotKind) => SUBTYPE[k.type === "markup" || k.type === "shape" ? k.kind : k.type];
 
 interface MWord {
   t: string;
@@ -175,6 +202,33 @@ export function createPdfMock() {
   let cursor = 0;
   let saved: number | null = 0;
   let rev = 0;
+  // Anotações da página como as operações aplicadas as deixam (a página 0
+  // já traz um carimbo, que só pode ser excluído).
+  const annotsOf = (page: number): PdfPageAnnotation[] => {
+    const list: PdfPageAnnotation[] =
+      page === 0
+        ? [{ index: 0, subtype: "Stamp", rect: [380, 60, 540, 110], color: { r: 0.8, g: 0, b: 0 }, text: "", author: "Bia", kind: null }]
+        : [];
+    for (const op of ops.slice(0, cursor)) {
+      if (op.page !== page) continue;
+      if (op.op === "addAnnotation" || op.op === "replaceAnnotation") {
+        const k = op.annotation.kind;
+        const a: PdfPageAnnotation = {
+          index: 0,
+          subtype: subtypeOf(k),
+          rect: kindBounds(k),
+          color: op.annotation.color,
+          text: k.type === "note" || k.type === "textBox" ? k.text : "",
+          author: op.annotation.author ?? "",
+          kind: k,
+        };
+        if (op.op === "addAnnotation") list.push(a);
+        else if (list[op.index]) list[op.index] = a;
+      } else if (op.op === "deleteAnnotation") list.splice(op.index, 1);
+    }
+    return list.map((a, i) => ({ ...a, index: i }));
+  };
+  let author: string | null = null;
   const editState = (): PdfEdit => ({
     rev,
     pages,
@@ -210,6 +264,14 @@ export function createPdfMock() {
       `<rect width="${w}" height="${h}" fill="#fff"/>` +
       `<rect x="20" y="20" width="${w - 40}" height="${h - 40}" fill="none" stroke="#3b82f6" stroke-width="3"/>` +
       words +
+      annotsOf(i)
+        .map((a) => {
+          const r = a.rect;
+          const c = a.color ? toHex(a.color) : "#888";
+          const fill = a.subtype === "Highlight" ? `fill="${c}" fill-opacity="0.35"` : `fill="none"`;
+          return `<rect x="${r[0]}" y="${r[1]}" width="${r[2] - r[0]}" height="${r[3] - r[1]}" ${fill} stroke="${c}" stroke-width="2"/>`;
+        })
+        .join("") +
       `</svg>`;
     return "data:image/svg+xml;utf8," + encodeURIComponent(svg);
   };
@@ -251,6 +313,14 @@ export function createPdfMock() {
         return { path: "/Users/voce/Documentos/Documento de teste.pdf", title: "Documento de teste.pdf", edit: editState() } satisfies PdfSaved;
       case "pdf_cancel_close":
         return undefined;
+      case "pdf_annots":
+        page(args.page);
+        return annotsOf(args.page as number);
+      case "pdf_author":
+        return author;
+      case "pdf_set_author":
+        author = String(args.name ?? "").trim().slice(0, 100);
+        return author;
       // Tela Documentos no navegador: não há janela do leitor para abrir.
       case "pdf_open":
         console.info("[mock] pdf_open", args.path ?? "(diálogo)");

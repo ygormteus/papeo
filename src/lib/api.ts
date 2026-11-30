@@ -362,6 +362,9 @@ export interface Settings {
   homeHidden: string[];
   /** Idioma: o do sistema, português ou inglês (spec 20). */
   language: Language;
+  /** Autor das anotações de PDF (spec 37 R12): `null` ainda não perguntado,
+   *  vazio sem autor. */
+  annotationAuthor: string | null;
 }
 
 export type Language = "system" | "pt" | "en";
@@ -537,6 +540,7 @@ export const EMPTY_SNAPSHOT: Snapshot = {
     homeOrder: [],
     homeHidden: [],
     language: "system",
+    annotationAuthor: null,
   },
   dndActive: false,
   autostart: false,
@@ -746,6 +750,7 @@ export const api = {
         | "homeOrder"
         | "homeHidden"
         | "language"
+        | "annotationAuthor"
       >
     >,
   ) => invoke<Snapshot>("set_preferences", { prefs }),
@@ -1696,6 +1701,20 @@ export interface PdfEdit {
   modified: boolean;
 }
 
+/** Anotação já gravada na página (spec 37 R11, R13). `index` é a posição na
+ *  lista da página usada por `replaceAnnotation`/`deleteAnnotation`; `kind`
+ *  vem quando o Papeo sabe refazê-la (sem ele, só excluir). */
+export interface PdfPageAnnotation {
+  index: number;
+  /** `/Subtype` do PDF: `Highlight`, `Text`, `FreeText`, `Stamp`… */
+  subtype: string;
+  rect: PdfRect;
+  color: PdfRgb | null;
+  text: string;
+  author: string;
+  kind: PdfAnnotKind | null;
+}
+
 /** Gravação concluída: arquivo que a janela passa a editar. */
 export interface PdfSaved {
   path: string;
@@ -1765,6 +1784,12 @@ export const pdfApi = {
   saveAs: () => invoke<PdfSaved | null>("pdf_save_as"),
   /** A pessoa cancelou a pergunta de fechar: a saída do app para. */
   cancelClose: () => invoke<void>("pdf_cancel_close"),
+  /** Anotações da página como ela está agora (com as alterações). */
+  annots: (page: number) => invoke<PdfPageAnnotation[]>("pdf_annots", { page }),
+  /** Autor padrão das anotações: `null` se ainda não foi perguntado (R12). */
+  author: () => invoke<string | null>("pdf_author"),
+  /** Guarda o autor padrão; devolve o nome como ficou (limpo). */
+  setAuthor: (name: string) => invoke<string>("pdf_set_author", { name }),
 };
 
 /** Fechar com alterações não salvas: perguntar Salvar / Não salvar / Cancelar. */

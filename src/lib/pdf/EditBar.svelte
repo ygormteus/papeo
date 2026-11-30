@@ -1,0 +1,239 @@
+<script lang="ts">
+  import {
+    Circle,
+    Highlighter,
+    Minus,
+    MousePointer2,
+    MoveUpRight,
+    PenLine,
+    Redo2,
+    Save,
+    Square,
+    StickyNote,
+    Strikethrough,
+    Trash2,
+    Type,
+    Underline,
+    Undo2,
+    Waves,
+  } from "@lucide/svelte";
+  import type { Component } from "svelte";
+  import { t, tk } from "../i18n.svelte";
+  import type { PdfEdit, PdfRgb } from "../api";
+  import { sameColor, toHex } from "./annot";
+  import { PALETTE, SIZES, WIDTHS, isMarkup, type PdfEditor, type Tool } from "./editor.svelte";
+
+  // Ferramentas do modo de edição (spec 37 R1, R9–R11, R33): todas com rótulo
+  // e alcançáveis por Tab; a cor vale para a ferramenta escolhida ou, com uma
+  // anotação selecionada, troca a cor dela.
+  let { editor, edit, onsave, onremove, onrecolor }: {
+    editor: PdfEditor;
+    edit: PdfEdit;
+    onsave: () => void;
+    onremove: () => void;
+    onrecolor: (c: PdfRgb) => void;
+  } = $props();
+
+  const TOOLS: { id: Tool; label: string; icon: Component }[][] = [
+    [{ id: "select", label: tk("Selecionar"), icon: MousePointer2 }],
+    [
+      { id: "highlight", label: tk("Destacar"), icon: Highlighter },
+      { id: "underline", label: tk("Sublinhar"), icon: Underline },
+      { id: "strikeOut", label: tk("Riscar"), icon: Strikethrough },
+      { id: "squiggly", label: tk("Ondulado"), icon: Waves },
+    ],
+    [
+      { id: "note", label: tk("Nota"), icon: StickyNote },
+      { id: "textBox", label: tk("Caixa de texto"), icon: Type },
+    ],
+    [
+      { id: "ink", label: tk("Desenho à mão livre"), icon: PenLine },
+      { id: "rectangle", label: tk("Retângulo"), icon: Square },
+      { id: "ellipse", label: tk("Elipse"), icon: Circle },
+      { id: "line", label: tk("Linha"), icon: Minus },
+      { id: "arrow", label: tk("Seta"), icon: MoveUpRight },
+    ],
+  ];
+  const COLOR_NAMES = [
+    tk("Amarelo"),
+    tk("Verde"),
+    tk("Azul-claro"),
+    tk("Rosa"),
+    tk("Vermelho"),
+    tk("Azul"),
+    tk("Preto"),
+  ];
+
+  const sel = $derived(editor.find(editor.selected));
+  /** Cor mostrada: a da anotação selecionada ou a da ferramenta. */
+  const shown = $derived(sel?.color ?? editor.color);
+  const drawing = $derived(["ink", "rectangle", "ellipse", "line", "arrow"].includes(editor.tool));
+
+  function pick(c: PdfRgb) {
+    if (sel) onrecolor(c);
+    else editor.setColor(c);
+  }
+  function choose(id: Tool) {
+    editor.tool = id;
+    if (id !== "select") editor.selected = null;
+  }
+</script>
+
+<div class="ebar" role="toolbar" aria-label={t("Ferramentas de edição")}>
+  {#each TOOLS as group, g (g)}
+    {#if g}<span class="sep"></span>{/if}
+    {#each group as tool (tool.id)}
+      {@const Icon = tool.icon}
+      <button
+        type="button"
+        aria-label={t(tool.label)}
+        title={t(tool.label)}
+        aria-pressed={editor.tool === tool.id}
+        data-tool={tool.id}
+        class:on={editor.tool === tool.id}
+        onclick={() => choose(tool.id)}
+      >
+        <Icon size={16} />
+      </button>
+    {/each}
+  {/each}
+  <span class="sep"></span>
+  <div class="colors" role="group" aria-label={sel ? t("Cor da anotação") : t("Cor")}>
+    {#each PALETTE as c, i (i)}
+      <button
+        type="button"
+        class="swatch"
+        aria-label={t(COLOR_NAMES[i])}
+        title={t(COLOR_NAMES[i])}
+        aria-pressed={sameColor(c, shown)}
+        style:--c={toHex(c)}
+        onclick={() => pick(c)}
+      ></button>
+    {/each}
+  </div>
+  {#if drawing}
+    <select class="pick" aria-label={t("Espessura")} title={t("Espessura")} bind:value={editor.width}>
+      {#each WIDTHS as w (w)}<option value={w}>{w} pt</option>{/each}
+    </select>
+  {:else if editor.tool === "textBox"}
+    <select class="pick" aria-label={t("Tamanho do texto")} title={t("Tamanho do texto")} bind:value={editor.size}>
+      {#each SIZES as s (s)}<option value={s}>{s} pt</option>{/each}
+    </select>
+  {/if}
+  {#if sel}
+    <button type="button" aria-label={t("Excluir anotação")} title={t("Excluir anotação")} onclick={onremove} disabled={editor.busy}>
+      <Trash2 size={16} />
+    </button>
+  {/if}
+  {#if isMarkup(editor.tool)}
+    <span class="hint">{t("Selecione o texto na página.")}</span>
+  {/if}
+  <span class="grow"></span>
+  <button type="button" aria-label={t("Desfazer")} title={t("Desfazer")} disabled={!edit.canUndo || editor.busy} onclick={() => void editor.undo()}>
+    <Undo2 size={16} />
+  </button>
+  <button type="button" aria-label={t("Refazer")} title={t("Refazer")} disabled={!edit.canRedo || editor.busy} onclick={() => void editor.redo()}>
+    <Redo2 size={16} />
+  </button>
+  <button type="button" class="save" disabled={!edit.modified || editor.busy} onclick={onsave}>
+    <Save size={16} />
+    <span>{t("Salvar")}</span>
+  </button>
+</div>
+
+<style>
+  .ebar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 4px 10px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .sep {
+    width: 1px;
+    height: 18px;
+    background: var(--border);
+    margin: 0 4px;
+  }
+  .grow {
+    flex: 1;
+  }
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-width: 28px;
+    height: 28px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text);
+    cursor: pointer;
+    font: inherit;
+  }
+  button:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
+  button:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  button.on {
+    background: var(--bg-hover);
+    color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+  button.save {
+    padding: 0 10px;
+    background: var(--primary);
+    color: var(--primary-text);
+  }
+  button.save:hover:not(:disabled) {
+    background: var(--primary);
+    filter: brightness(1.08);
+  }
+  .colors {
+    display: inline-flex;
+    gap: 3px;
+  }
+  .swatch {
+    min-width: 0;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--c);
+    box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.2);
+  }
+  .swatch:hover:not(:disabled) {
+    background: var(--c);
+    transform: scale(1.1);
+  }
+  .swatch[aria-pressed="true"] {
+    box-shadow:
+      0 0 0 2px var(--bg),
+      0 0 0 4px var(--accent);
+  }
+  .pick {
+    height: 28px;
+    padding: 0 6px;
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+  }
+  .hint {
+    color: var(--text-muted);
+    margin-left: 6px;
+    white-space: nowrap;
+  }
+  button:focus-visible,
+  .pick:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+</style>

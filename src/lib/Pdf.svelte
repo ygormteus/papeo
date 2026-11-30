@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-  import { Minus, Plus, RotateCw, MoveHorizontal, Maximize, PanelLeft, Search, Printer, Download } from "@lucide/svelte";
+  import { Minus, Plus, RotateCw, MoveHorizontal, Maximize, PanelLeft, Search, Printer, Download, Pencil } from "@lucide/svelte";
   import {
+    PDF_ASK_CLOSE,
     PDF_WORKER_FAILED,
     isMac,
     isWindows,
@@ -11,9 +12,12 @@
     type PdfLink,
     type PdfMeta,
     type PdfOutlineItem,
+    type PdfPageAnnotation,
     type PdfRect,
+    type PdfRgb,
+    type PdfSaved,
   } from "./api";
-  import { setLang, t } from "./i18n.svelte";
+  import { setLang, t, tk } from "./i18n.svelte";
   import Page from "./pdf/Page.svelte";
   import SearchBar from "./pdf/SearchBar.svelte";
   import PrintView from "./pdf/PrintView.svelte";
@@ -21,6 +25,10 @@
   import { createPageData } from "./pdf/data";
   import { PAD, boxPoint, buildLayout, clampZoom, pageAt, pageBox, scaleBand } from "./pdf/layout";
   import { PdfSearch, type PdfHit } from "./pdf/search.svelte";
+  import EditBar from "./pdf/EditBar.svelte";
+  import EditLayer from "./pdf/EditLayer.svelte";
+  import { PdfEditor, isMarkup } from "./pdf/editor.svelte";
+  import { mergeLineRects, rectBox, translate, unboxPoint } from "./pdf/annot";
 
   // Janela de um PDF (spec 36, tarefas 2 e 3): rolagem contínua virtual. Só as
   // páginas a ±1 tela da área visível existem no DOM (e têm imagem, texto
@@ -61,6 +69,193 @@
   let printGen = $state(0);
   /** A posição já foi restaurada (antes disso não se grava nada, R9). */
   let restored = $state(false);
+
+  // ---- edição (spec 37) ----
+
+  /** Pergunta em andamento na faixa abaixo da barra. */
+  type Ask =
+    | { kind: "author"; name: string; done: (v: string | null) => void }
+    | { kind: "signed"; done: (ok: boolean) => void }
+    | { kind: "close" }
+    | { kind: "disk" };
+  let ask = $state<Ask | null>(null);
+  let authorField: HTMLInputElement | undefined = $state();
+  const NO_ANNOTS: PdfPageAnnotation[] = [];
+
+  const EDIT_ERRORS: Record<string, string> = {
+    editEncrypted: tk("Este PDF é protegido por senha de permissões e ainda não pode ser alterado."),
+    editUnsupported: tk("O Papeo não consegue alterar este PDF: a estrutura do arquivo está fora do padrão."),
+    charset: tk("O texto tem caracteres que o Papeo ainda não grava em PDF."),
+    annotOutOfRange: tk("A anotação mudou enquanto você editava. Tente de novo."),
+    formField: tk("Campos de formulário ainda não podem ser alterados aqui."),
+    editVerify: tk("A alteração não pôde ser conferida e não foi aplicada."),
+    crashed: tk("O leitor parou durante a alteração. Tente de novo."),
+    timeout: tk("A alteração demorou demais. Tente de novo."),
+    memory: tk("Faltou memória para aplicar a alteração."),
+  };
+  const editor = new PdfEditor({
+    changed: (e) => {
+      meta = { ...meta, edit: e };
+      failure = null;
+    },
+    failed: (code) => {
+      if (code !== "locked") say(t(EDIT_ERRORS[code] ?? tk("Não foi possível aplicar a alteração.")));
+    },
+    confirmSigned: () => new Promise((done) => (ask = { kind: "signed", done: (ok) => ((ask = null), done(ok)) })),
+    askAuthor: () =>
+      new Promise((done) => {
+        ask = { kind: "author", name: "", done: (v) => ((ask = null), done(v)) };
+        void tick().then(() => authorField?.focus());
+      }),
+  });
+
+  $effect(() => {
+    editor.signed = meta.signed;
+  });
+  // Versão nova: anotações relidas; no modo de edição, as das páginas à vista.
+  $effect(() => {
+    editor.sync(meta.edit.rev);
+    if (!editor.on) return;
+    const pages = visible;
+    untrack(() => {
+      for (const i of pages) editor.load(i).catch(() => {});
+    });
+  });
+
+  function toggleEdit() {
+    editor.on = !editor.on;
+    editor.selected = null;
+    if (!editor.on) scroller?.focus();
+  }
+
+  /** Retângulos da seleção de texto por página, em pontos da página. */
+  function selectionRects(): Map<number, PdfRect[]> {
+    const out = new Map<number, PdfRect[]>();
+    const sel = getSelection();
+    if (!sel || sel.isCollapsed || !inner) return out;
+    const papers = [...inner.querySelectorAll<HTMLElement>(".paper[data-page]")].map((el) => ({
+      page: Number(el.dataset.page),
+      r: el.getBoundingClientRect(),
+    }));
+    for (let k = 0; k < sel.rangeCount; k++) {
+      for (const cr of sel.getRangeAt(k).getClientRects()) {
+        if (cr.width < 1 || cr.height < 1) continue;
+        const cx = cr.left + cr.width / 2;
+        const cy = cr.top + cr.height / 2;
+        const p = papers.find((q) => cx >= q.r.left && cx <= q.r.right && cy >= q.r.top && cy <= q.r.bottom);
+        const size = p && meta.pages[p.page];
+        if (!p || !size) continue;
+        const a = unboxPoint(size, zoom, rot, cr.left - p.r.left, cr.top - p.r.top);
+        const b = unboxPoint(size, zoom, rot, cr.right - p.r.left, cr.bottom - p.r.top);
+        const r: PdfRect = [Math.min(a.x, b.x), Math.min(a.y, b.y), Math.max(a.x, b.x), Math.max(a.y, b.y)];
+        out.set(p.page, [...(out.get(p.page) ?? []), r]);
+      }
+    }
+    for (const [page, rs] of out) out.set(page, mergeLineRects(rs));
+    return out;
+  }
+
+  /** Soltou o botão com uma ferramenta de marcação: marca o texto selecionado. */
+  function onmarkup() {
+    const tool = editor.tool;
+    if (!editor.on || !isMarkup(tool) || editor.busy) return;
+    // A seleção termina depois do evento.
+    setTimeout(async () => {
+      const byPage = selectionRects();
+      if (!byPage.size) return;
+      getSelection()?.removeAllRanges();
+      for (const [page, rects] of byPage) {
+        if (rects.length && !(await editor.add(page, { type: "markup", kind: tool, rects: rects.map(rectBox) }))) break;
+      }
+    }, 0);
+  }
+
+  function recolor(c: PdfRgb) {
+    const s = editor.selected;
+    const a = editor.find(s);
+    if (!s || !a?.kind) return;
+    void editor.replace(s, a.kind, c, a.author);
+  }
+  function removeSelected() {
+    const s = editor.selected;
+    if (s) void editor.remove(s);
+  }
+  /** Setas com uma anotação selecionada: move 1 pt (10 com Shift). */
+  function nudge(dx: number, dy: number) {
+    const s = editor.selected;
+    const a = editor.find(s);
+    const p = s && meta.pages[s.page];
+    if (!s || !a?.kind || !p) return;
+    void editor.replace(s, translate(a.kind, dx, dy, p), a.color ?? editor.color, a.author);
+  }
+
+  // ---- salvar (R2, R5–R7) ----
+
+  let savingEdit = false;
+  function afterSave(r: PdfSaved) {
+    meta = { ...meta, title: r.title, path: r.path, attachment: false, edit: r.edit };
+    say(t("Salvo em {path}", { path: r.path }));
+  }
+  function saveError(e: unknown) {
+    say(
+      e === "exists"
+        ? t("Já existe um arquivo com esse nome. Escolha outro.")
+        : e === "openElsewhere"
+          ? t("Esse arquivo está aberto em outra janela do Papeo. Feche-a ou escolha outro nome.")
+          : e === "locked"
+            ? t("Desbloqueie o Papeo para salvar.")
+            : t("Não foi possível salvar o PDF."),
+    );
+  }
+  /** Salva no próprio arquivo; `true` se gravou. */
+  async function saveEdits(force = false): Promise<boolean> {
+    if (savingEdit) return false;
+    savingEdit = true;
+    try {
+      afterSave(await pdfApi.save(force));
+      return true;
+    } catch (e) {
+      if (e === "needsSaveAs") {
+        savingEdit = false;
+        return await saveEditsAs();
+      }
+      if (e === "changedOnDisk") ask = { kind: "disk" };
+      else saveError(e);
+      return false;
+    } finally {
+      savingEdit = false;
+    }
+  }
+  async function saveEditsAs(): Promise<boolean> {
+    if (savingEdit) return false;
+    savingEdit = true;
+    try {
+      const r = await pdfApi.saveAs();
+      if (!r) return false;
+      afterSave(r);
+      return true;
+    } catch (e) {
+      saveError(e);
+      return false;
+    } finally {
+      savingEdit = false;
+    }
+  }
+  /** Resposta à pergunta de fechar (R5). */
+  async function answerClose(choice: "save" | "discard" | "cancel") {
+    ask = null;
+    if (choice === "cancel") {
+      await pdfApi.cancelClose().catch(() => {});
+      scroller?.focus();
+      return;
+    }
+    if (choice === "save" && !(await saveEdits())) {
+      // Não salvou (cancelou o "Salvar como", erro): a saída do app para.
+      await pdfApi.cancelClose().catch(() => {});
+      return;
+    }
+    await pdfApi.close(true).catch(() => {});
+  }
 
   const label = (() => {
     try {
@@ -126,7 +321,7 @@
     document.documentElement.dataset.theme = theme;
   });
   $effect(() => {
-    document.title = meta.title;
+    document.title = meta.edit.modified ? `${meta.title} •` : meta.title;
   });
   $effect(() => {
     const c = current + 1;
@@ -136,8 +331,11 @@
   function url(i: number): string {
     const m = mock();
     const p = meta.pages[i];
-    if (m) return m(i, p.w, p.h);
-    return `${base}/${label}/${i}/${scaleBand(zoom, dpr, p)}.png`;
+    // A versão no endereço: depois de uma alteração a imagem é pedida de novo
+    // (o desenho do mock também depende dela).
+    const v = meta.edit.rev;
+    if (m) return m(i, p.w, p.h) + `#${v}`;
+    return `${base}/${label}/${i}/${scaleBand(zoom, dpr, p)}.png?v=${v}`;
   }
   // ---- imprimir, salvar cópia, posição ----
 
@@ -153,7 +351,7 @@
     const m = mock();
     const p = meta.pages[i];
     if (m) return m(i, p.w, p.h);
-    return `${base}/${label}/${i}/${scale}.png`;
+    return `${base}/${label}/${i}/${scale}.png?v=${meta.edit.rev}`;
   }
   function askPrint() {
     if (printing || !meta.pages.length || failure) return;
@@ -243,8 +441,8 @@
   function thumbUrl(i: number): string {
     const m = mock();
     const p = meta.pages[i];
-    if (m) return m(i, p.w, p.h);
-    return `${base}/${label}/${i}/0.25.png`;
+    if (m) return m(i, p.w, p.h) + `#${meta.edit.rev}`;
+    return `${base}/${label}/${i}/0.25.png?v=${meta.edit.rev}`;
   }
 
   // ---- zoom e navegação ----
@@ -340,9 +538,58 @@
       askPrint();
       return;
     }
+    const target0 = e.target instanceof Element ? e.target : null;
+    const inField = !!target0?.closest("input, textarea, select");
     if (mod && key.toLowerCase() === "s") {
       e.preventDefault();
-      void saveCopy();
+      // Com alterações, salva no arquivo (R2); sem, "Salvar uma cópia".
+      if (e.shiftKey) void saveEditsAs();
+      else if (meta.edit.modified) void saveEdits();
+      else void saveCopy();
+      return;
+    }
+    if (mod && key.toLowerCase() === "e") {
+      e.preventDefault();
+      toggleEdit();
+      return;
+    }
+    if (mod && !inField && (key.toLowerCase() === "z" || (key.toLowerCase() === "y" && !isMac))) {
+      e.preventDefault();
+      if (key.toLowerCase() === "y" || e.shiftKey) void editor.redo();
+      else void editor.undo();
+      return;
+    }
+    // Teclas da anotação selecionada só com o foco na página (num botão,
+    // numa aba ou num item da lista, Enter e setas são deles).
+    const interactive = !!target0?.closest("input, textarea, select, button, a, [role=tab], [contenteditable]");
+    if (editor.on && !interactive && !mod && editor.selected) {
+      const sel = editor.selected;
+      if (key === "Delete" || key === "Backspace") {
+        e.preventDefault();
+        removeSelected();
+        return;
+      }
+      if (key === "Escape") {
+        e.preventDefault();
+        editor.selected = null;
+        return;
+      }
+      if (key === "Enter") {
+        e.preventDefault();
+        editor.textRequest = sel;
+        return;
+      }
+      const d = e.shiftKey ? 10 : 1;
+      const arrows: Record<string, [number, number]> = { ArrowLeft: [-d, 0], ArrowRight: [d, 0], ArrowUp: [0, -d], ArrowDown: [0, d] };
+      if (arrows[key]) {
+        e.preventDefault();
+        nudge(...arrows[key]);
+        return;
+      }
+    }
+    if (editor.on && !inField && key === "Escape" && editor.tool !== "select" && !search.open) {
+      e.preventDefault();
+      editor.tool = "select";
       return;
     }
     if (mod && key.toLowerCase() === "f") {
@@ -434,6 +681,8 @@
     watchDpr();
     let unlisten: (() => void) | undefined;
     listen<string>(PDF_WORKER_FAILED, (e) => (failure = e.payload || "crashed")).then((fn) => (unlisten = fn));
+    let unlistenClose: (() => void) | undefined;
+    listen(PDF_ASK_CLOSE, () => (ask = { kind: "close" })).then((fn) => (unlistenClose = fn));
     pdfApi
       .meta()
       .then(async (m) => {
@@ -461,11 +710,17 @@
       ro.disconnect();
       dppx?.removeEventListener("change", onDpr);
       unlisten?.();
+      unlistenClose?.();
     };
   });
 </script>
 
-<svelte:window {onkeydown} oncontextmenu={(e) => e.preventDefault()} onafterprint={() => (printUrls = [])} />
+<svelte:window
+  {onkeydown}
+  onpointerup={onmarkup}
+  oncontextmenu={(e) => e.preventDefault()}
+  onafterprint={() => (printUrls = [])}
+/>
 
 <div class="pdf">
   <div class="bar" role="toolbar" aria-label={t("Ferramentas do leitor de PDF")}>
@@ -478,8 +733,18 @@
     >
       <PanelLeft size={16} />
     </button>
-    <span class="name" title={meta.path ?? meta.title}>{meta.title}</span>
+    <span class="name" title={meta.path ?? meta.title}>{meta.title}{meta.edit.modified ? " •" : ""}</span>
     <span class="grow"></span>
+    <button
+      aria-label={t("Editar")}
+      title={t("Editar (Ctrl/⌘+E)")}
+      aria-pressed={editor.on}
+      data-action="edit"
+      class:on={editor.on}
+      onclick={toggleEdit}
+    >
+      <Pencil size={16} />
+    </button>
     <button
       aria-label={t("Buscar no documento")}
       title={t("Buscar no documento")}
@@ -524,6 +789,56 @@
     <button aria-label={t("Girar 90°")} title={t("Girar 90°")} onclick={rotate}><RotateCw size={16} /></button>
   </div>
 
+  {#if editor.on}
+    <EditBar {editor} edit={meta.edit} onsave={() => void saveEdits()} onremove={removeSelected} onrecolor={recolor} />
+  {/if}
+  {#if ask?.kind === "close"}
+    <div class="warn" role="alertdialog" aria-label={t("Alterações não salvas")}>
+      <span>{t("Salvar as alterações em \"{name}\" antes de fechar?", { name: meta.title })}</span>
+      <button class="text" onclick={() => void answerClose("save")}>{t("Salvar")}</button>
+      <button class="text" onclick={() => void answerClose("discard")}>{t("Não salvar")}</button>
+      <button class="text" onclick={() => void answerClose("cancel")}>{t("Cancelar")}</button>
+    </div>
+  {:else if ask?.kind === "disk"}
+    <div class="warn" role="alertdialog" aria-label={t("Arquivo alterado")}>
+      <span>{t("O arquivo foi alterado por outro programa depois de aberto. Sobrescrever perde essas mudanças.")}</span>
+      <button class="text" onclick={() => ((ask = null), void saveEditsAs())}>{t("Salvar como…")}</button>
+      <button class="text" onclick={() => ((ask = null), void saveEdits(true))}>{t("Sobrescrever")}</button>
+      <button class="text" onclick={() => (ask = null)}>{t("Cancelar")}</button>
+    </div>
+  {:else if ask?.kind === "signed"}
+    {@const a = ask}
+    <div class="warn" role="alertdialog" aria-label={t("Documento assinado")}>
+      <span>{t("Este PDF tem assinatura digital. Qualquer alteração invalida a assinatura.")}</span>
+      <button class="text" onclick={() => a.done(true)}>{t("Alterar mesmo assim")}</button>
+      <button class="text" onclick={() => a.done(false)}>{t("Cancelar")}</button>
+    </div>
+  {:else if ask?.kind === "author"}
+    {@const a = ask}
+    <form
+      class="warn ask"
+      aria-label={t("Autor das anotações")}
+      onsubmit={(e) => {
+        e.preventDefault();
+        a.done(a.name);
+      }}
+    >
+      <label for="pdf-author">{t("Seu nome nas anotações (fica gravado no PDF; muda depois nas Configurações):")}</label>
+      <input
+        id="pdf-author"
+        bind:this={authorField}
+        bind:value={a.name}
+        maxlength="100"
+        autocomplete="name"
+        onkeydown={(e) => {
+          e.stopPropagation();
+          if (e.key === "Escape") a.done(null);
+        }}
+      />
+      <button class="text" type="submit" data-action="author-ok">{t("Continuar")}</button>
+      <button class="text" type="button" onclick={() => a.done("")}>{t("Sem autor")}</button>
+    </form>
+  {/if}
   {#if failure}
     <div class="warn" role="alert">{failureText}</div>
   {/if}
@@ -545,10 +860,25 @@
 
   <div class="body">
   {#if side}
-    <Sidebar pages={meta.pages} {rot} {current} {outline} {thumbUrl} ongo={(i) => {
-      goTo(i + 1);
-      scroller?.focus();
-    }} />
+    <Sidebar
+      pages={meta.pages}
+      {rot}
+      {current}
+      {outline}
+      {thumbUrl}
+      {editor}
+      rev={meta.edit.rev}
+      ongo={(i) => {
+        goTo(i + 1);
+        scroller?.focus();
+      }}
+      onannot={(page, index) => {
+        goTo(page + 1);
+        editor.on = true;
+        editor.tool = "select";
+        editor.selected = { page, index };
+      }}
+    />
   {/if}
   <div
     class="scroller"
@@ -576,7 +906,13 @@
             load={pageData}
             marks={marksFor(i)}
             onlink={openLink}
-          />
+          >
+            {#snippet overlay()}
+              {#if editor.on}
+                <EditLayer index={i} page={p} {zoom} {rot} {editor} list={editor.annots.get(i) ?? NO_ANNOTS} />
+              {/if}
+            {/snippet}
+          </Page>
         </div>
       {/each}
     </div>
@@ -732,5 +1068,19 @@
   }
   .slot {
     position: absolute;
+  }
+  .ask label {
+    white-space: normal;
+  }
+  .ask input {
+    min-width: 160px;
+    flex: 1;
+    max-width: 260px;
+    padding: 4px 8px;
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
   }
 </style>

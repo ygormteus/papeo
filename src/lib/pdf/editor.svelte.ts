@@ -1,0 +1,213 @@
+// Estado do modo de edição do leitor (spec 37 R1, R9–R13): ferramenta, cor,
+// espessura, seleção, anotações por página (pedidas ao trabalhador e
+// descartadas a cada versão nova) e as ações que viram operações.
+
+import { pdfApi, type PdfAnnotKind, type PdfEdit, type PdfOp, type PdfPageAnnotation, type PdfRgb } from "../api";
+
+export type Tool =
+  | "select"
+  | "highlight"
+  | "underline"
+  | "strikeOut"
+  | "squiggly"
+  | "note"
+  | "textBox"
+  | "ink"
+  | "rectangle"
+  | "ellipse"
+  | "line"
+  | "arrow";
+
+export const MARKUP_TOOLS: Tool[] = ["highlight", "underline", "strikeOut", "squiggly"];
+export const isMarkup = (t: Tool): t is "highlight" | "underline" | "strikeOut" | "squiggly" => MARKUP_TOOLS.includes(t);
+
+export const PALETTE: PdfRgb[] = [
+  { r: 1, g: 0.85, b: 0 },
+  { r: 0.4, g: 0.85, b: 0.3 },
+  { r: 0.3, g: 0.75, b: 1 },
+  { r: 1, g: 0.45, b: 0.7 },
+  { r: 0.9, g: 0.1, b: 0.1 },
+  { r: 0.1, g: 0.3, b: 0.85 },
+  { r: 0, g: 0, b: 0 },
+];
+const YELLOW = PALETTE[0];
+const RED = PALETTE[4];
+
+export const WIDTHS = [1, 2, 4, 8];
+export const SIZES = [9, 11, 14, 18, 24];
+
+export interface Selected {
+  page: number;
+  index: number;
+}
+
+export interface EditorHooks {
+  /** Estado da edição devolvido pelo backend. */
+  changed: (e: PdfEdit) => void;
+  /** Código de erro de uma operação recusada. */
+  failed: (code: string) => void;
+  /** PDF com assinatura digital: confirmar antes da primeira alteração (R8). */
+  confirmSigned: () => Promise<boolean>;
+  /** Primeira anotação sem autor guardado: perguntar o nome (R12).
+   *  `null` se a pessoa cancelar. */
+  askAuthor: () => Promise<string | null>;
+}
+
+export class PdfEditor {
+  on = $state(false);
+  tool = $state<Tool>("select");
+  /** Cor de cada família: marcação começa amarela, o resto vermelho. */
+  markColor = $state<PdfRgb>(YELLOW);
+  drawColor = $state<PdfRgb>(RED);
+  width = $state(2);
+  size = $state(11);
+  selected = $state<Selected | null>(null);
+  /** Pedido de editar o texto da anotação (Enter no teclado). */
+  textRequest = $state<Selected | null>(null);
+  busy = $state(false);
+  /** Anotações por página, da versão `rev` (pedidas sob demanda). */
+  annots = $state.raw<Map<number, PdfPageAnnotation[]>>(new Map());
+  private rev = -1;
+  private pending = new Map<number, Promise<void>>();
+  /** `undefined` ainda não lido; `null` nunca perguntado. */
+  private author: string | null | undefined;
+  private signedOk = false;
+  signed = false;
+
+  constructor(private hooks: EditorHooks) {}
+
+  get color(): PdfRgb {
+    return isMarkup(this.tool) ? this.markColor : this.drawColor;
+  }
+
+  setColor(c: PdfRgb) {
+    if (isMarkup(this.tool)) this.markColor = c;
+    else this.drawColor = c;
+  }
+
+  /** Nova versão do documento: as anotações lidas valem até ela. */
+  sync(rev: number) {
+    if (rev === this.rev) return;
+    this.rev = rev;
+    this.pending.clear();
+    this.annots = new Map();
+  }
+
+  /** Pede as anotações da página (uma vez por versão). */
+  load(page: number): Promise<void> {
+    if (this.annots.has(page)) return Promise.resolve();
+    const running = this.pending.get(page);
+    if (running) return running;
+    const rev = this.rev;
+    const p = pdfApi
+      .annots(page)
+      .then((list) => {
+        if (rev !== this.rev) return;
+        const next = new Map(this.annots);
+        next.set(page, list);
+        this.annots = next;
+      })
+      .finally(() => {
+        if (this.pending.get(page) === p) this.pending.delete(page);
+      });
+    this.pending.set(page, p);
+    return p;
+  }
+
+  find(s: Selected | null): PdfPageAnnotation | null {
+    if (!s) return null;
+    return this.annots.get(s.page)?.find((a) => a.index === s.index) ?? null;
+  }
+
+  private async allowed(): Promise<boolean> {
+    if (!this.signed || this.signedOk) return true;
+    this.signedOk = await this.hooks.confirmSigned();
+    return this.signedOk;
+  }
+
+  /** Autor das anotações novas: pergunta na primeira vez (R12). */
+  /** `undefined` se a pessoa cancelou. Erro do backend (app bloqueado)
+   *  sobe sem perguntar. */
+  private async authorName(): Promise<string | undefined> {
+    if (this.author === undefined) this.author = await pdfApi.author();
+    if (this.author !== null) return this.author;
+    const name = await this.hooks.askAuthor();
+    if (name === null) return undefined;
+    this.author = await pdfApi.setAuthor(name);
+    return this.author;
+  }
+
+  /** Uma alteração por vez: `busy` vale desde antes das perguntas (assinatura,
+   *  autor), para dois gestos seguidos não abrirem duas perguntas. */
+  private async run(prepare: () => Promise<PdfOp | null>): Promise<boolean> {
+    if (this.busy) return false;
+    this.busy = true;
+    try {
+      if (!(await this.allowed())) return false;
+      const op = await prepare();
+      if (!op) return false;
+      this.hooks.changed(await pdfApi.edit(op));
+      return true;
+    } catch (e) {
+      this.hooks.failed(String(e));
+      return false;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /** Aplica uma operação; `false` se foi recusada ou cancelada. */
+  apply(op: PdfOp): Promise<boolean> {
+    return this.run(async () => op);
+  }
+
+  add(page: number, kind: PdfAnnotKind, color = this.color): Promise<boolean> {
+    return this.run(async () => {
+      const author = await this.authorName();
+      if (author === undefined) return null;
+      return { op: "addAnnotation", page, annotation: { kind, color, author: author || null } };
+    });
+  }
+
+  /** Troca a anotação `s` (mesma posição na lista). */
+  async replace(s: Selected, kind: PdfAnnotKind, color: PdfRgb, author: string): Promise<boolean> {
+    return this.apply({
+      op: "replaceAnnotation",
+      page: s.page,
+      index: s.index,
+      annotation: { kind, color, author: author || null },
+    });
+  }
+
+  async remove(s: Selected): Promise<boolean> {
+    const ok = await this.apply({ op: "deleteAnnotation", page: s.page, index: s.index });
+    if (ok) this.selected = null;
+    return ok;
+  }
+
+  async undo() {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      this.hooks.changed(await pdfApi.undo());
+      this.selected = null;
+    } catch (e) {
+      this.hooks.failed(String(e));
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  async redo() {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      this.hooks.changed(await pdfApi.redo());
+      this.selected = null;
+    } catch (e) {
+      this.hooks.failed(String(e));
+    } finally {
+      this.busy = false;
+    }
+  }
+}

@@ -1375,6 +1375,42 @@ pub async fn pdf_outline(webview: Webview) -> CmdResult<Vec<pdf_worker::OutlineO
     ask(worker, Request::Outline, REQUEST_TIMEOUT).await
 }
 
+/// Anotações da página, do documento mostrado (spec 37 R11, R13).
+#[tauri::command]
+pub async fn pdf_annots(webview: Webview, page: usize) -> CmdResult<serde_json::Value> {
+    let (worker, pages) = worker_of(&webview)?;
+    check_page(&pages, page)?;
+    ask(worker, Request::Annots { page }, RENDER_TIMEOUT).await
+}
+
+/// Autor padrão das anotações (spec 37 R12): `None` se ainda não foi
+/// perguntado; vazio, sem autor.
+#[tauri::command]
+pub async fn pdf_author(app: AppHandle) -> CmdResult<Option<String>> {
+    let state = app.state::<AppState>();
+    let inner = state.lock();
+    if inner.locked {
+        return Err("locked".into());
+    }
+    Ok(inner.config.settings.annotation_author.clone())
+}
+
+/// Guarda o autor padrão das anotações (a resposta da primeira pergunta).
+#[tauri::command]
+pub async fn pdf_set_author(app: AppHandle, name: String) -> CmdResult<String> {
+    if locked(&app) {
+        return Err("locked".into());
+    }
+    let clean = papeo_core::clean_author(&name);
+    let saved = clean.clone();
+    app.state::<AppState>().update(move |inner| {
+        inner.config.settings.annotation_author = Some(saved);
+        Ok(())
+    })?;
+    crate::state::publish(&app);
+    Ok(clean)
+}
+
 /// Links da página (R7).
 #[tauri::command]
 pub async fn pdf_links(webview: Webview, page: usize) -> CmdResult<Vec<pdf_worker::LinkOut>> {

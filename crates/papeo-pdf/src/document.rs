@@ -131,6 +131,11 @@ impl Document {
             .collect()
     }
 
+    /// Anotações da página para o painel e a seleção (spec 37 R11, R13).
+    pub fn annotations(&self, i: usize) -> Result<Vec<crate::PageAnnotation>, Error> {
+        Ok(crate::annots::page_annotations(&self.pdf, self.page(i)?))
+    }
+
     /// Quantos `q` o conteúdo da página deixa sem o `Q` correspondente (até
     /// `MAX_UNBALANCED`): a edição fecha todos antes de desenhar o que
     /// acrescenta.

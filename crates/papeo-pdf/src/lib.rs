@@ -11,6 +11,7 @@
 //! todas as páginas usa um `Pdf` próprio, recriado a cada 50 páginas, para não
 //! reter o documento inteiro (R17).
 
+mod annots;
 mod document;
 pub mod edit;
 mod error;
@@ -19,6 +20,7 @@ mod outline;
 mod search;
 mod text;
 
+pub use annots::PageAnnotation;
 pub use document::{Document, Rendered, MAX_BYTES, MAX_PIXELS};
 pub use error::Error;
 pub use outline::{Link, LinkTarget, OutlineItem};

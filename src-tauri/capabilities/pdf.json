@@ -23,6 +23,9 @@
     "allow-pdf-redo",
     "allow-pdf-save",
     "allow-pdf-save-as",
-    "allow-pdf-cancel-close"
+    "allow-pdf-cancel-close",
+    "allow-pdf-annots",
+    "allow-pdf-author",
+    "allow-pdf-set-author"
   ]
 }
