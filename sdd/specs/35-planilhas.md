@@ -463,6 +463,9 @@ Cada etapa sai pronta e testável.
     `selftest` liga `tauri/custom-protocol` para usar o `dist`), e
     `CFBundleDocumentTypes` conferido no `.app`. Conferência manual do
     Ygor no macOS com o pacote 0.19.0 (2026-11-29): feita.
+    Revisão final da branch: "Esqueci o PIN" passou a fechar as planilhas
+    abertas de anexos (`sheets::close_attachments`), e um anexo que
+    termina de abrir com o app bloqueado é descartado, como no PDF.
 
 ## Verificação
 

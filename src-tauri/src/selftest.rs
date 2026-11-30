@@ -1004,7 +1004,20 @@ fn attachment_pdf_case(
     crate::pdf::close_attachments(app);
     wait_for("leitor do anexo fechar", Duration::from_secs(10), || {
         crate::pdf::windows(app).len() == before
-    })
+    })?;
+    // O mesmo para a planilha aberta de um anexo ("Editar no Papeo").
+    let sheets = crate::sheets::windows(app).len();
+    crate::sheets::open_attachment(app, papeo_office::blank_xlsx("Plan1"), "anexo.xlsx")
+        .map_err(|e| format!("planilha do anexo: {e}"))?;
+    wait_for("planilha do anexo abrir", Duration::from_secs(20), || {
+        crate::sheets::windows(app).len() == sheets + 1
+    })?;
+    crate::sheets::close_attachments(app);
+    wait_for("planilha do anexo fechar", Duration::from_secs(10), || {
+        crate::sheets::windows(app).len() == sheets
+    })?;
+    println!("SELFTEST ok   \"Esqueci o PIN\" fecha o leitor e a planilha de anexos");
+    Ok(())
 }
 
 /// "Esqueci o PIN" no app de verdade, com dados sintéticos na pasta

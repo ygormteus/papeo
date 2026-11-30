@@ -48,6 +48,8 @@ struct Entry {
     tx: mpsc::Sender<Job>,
     modified: bool,
     path: Option<PathBuf>,
+    /// Veio de um anexo (R2): "Esqueci o PIN" fecha a janela.
+    attachment: bool,
     /// Última vez que o fechar pediu a pergunta à interface.
     asked: Option<std::time::Instant>,
 }
@@ -530,12 +532,18 @@ fn start(
         })
         .map_err(|e| format!("io:{e}"))?;
     ready_rx.recv().map_err(|_| "io:worker".to_string())??;
+    // Anexo que terminou de abrir com o app já bloqueado (e talvez depois de
+    // "Esqueci o PIN"): descartado; soltar o canal encerra a thread.
+    if internet && locked(app) {
+        return Err("locked".into());
+    }
     docs().get_or_insert_with(HashMap::new).insert(
         label.clone(),
         Entry {
             tx,
             modified: false,
             path,
+            attachment: internet,
             asked: None,
         },
     );
@@ -899,6 +907,25 @@ pub fn sync_lock(app: &AppHandle) {
 /// Alguma planilha com mudanças não salvas (atualizar o app as perderia).
 pub fn any_modified() -> bool {
     docs_snapshot().iter().any(|(_, m)| *m)
+}
+
+/// "Esqueci o PIN": fecha, sem perguntar, as planilhas abertas de anexos
+/// (dados das contas, que a recuperação apaga), como os PDFs de anexo.
+pub fn close_attachments(app: &AppHandle) {
+    let labels: Vec<String> = docs()
+        .as_ref()
+        .map(|m| {
+            m.iter()
+                .filter(|(_, e)| e.attachment)
+                .map(|(l, _)| l.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    for label in labels {
+        if let Some(w) = app.get_webview_window(&label) {
+            let _ = w.destroy();
+        }
+    }
 }
 
 /// A janela principal sumiu: as planilhas (já sem mudanças, ver
