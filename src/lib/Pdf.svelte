@@ -98,6 +98,7 @@
     fieldNotFound: tk("Esse campo não existe mais no documento."),
     fieldReadOnly: tk("Esse campo é somente leitura."),
     editVerify: tk("A alteração não pôde ser conferida e não foi aplicada."),
+    textLocked: tk("Esse texto não pode ser trocado."),
     crashed: tk("O leitor parou durante a alteração. Tente de novo."),
     timeout: tk("A alteração demorou demais. Tente de novo."),
     memory: tk("Faltou memória para aplicar a alteração."),

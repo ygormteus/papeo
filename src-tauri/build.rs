@@ -174,6 +174,7 @@ const COMMANDS: &[&str] = &[
     "pdf_cancel_close",
     "pdf_annots",
     "pdf_fields",
+    "pdf_text_runs",
     "pdf_author",
     "pdf_set_author",
     "pdf_signatures",

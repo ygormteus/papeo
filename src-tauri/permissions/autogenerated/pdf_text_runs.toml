@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pdf-text-runs"
+description = "Enables the pdf_text_runs command without any pre-configured scope."
+commands.allow = ["pdf_text_runs"]
+
+[[permission]]
+identifier = "deny-pdf-text-runs"
+description = "Denies the pdf_text_runs command without any pre-configured scope."
+commands.deny = ["pdf_text_runs"]

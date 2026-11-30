@@ -768,6 +768,7 @@ pub fn run() {
             pdf::pdf_cancel_close,
             pdf::pdf_annots,
             pdf::pdf_fields,
+            pdf::pdf_text_runs,
             pdf::pdf_author,
             pdf::pdf_set_author,
             pdf::pdf_signatures,

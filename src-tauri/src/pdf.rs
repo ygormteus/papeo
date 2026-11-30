@@ -1404,6 +1404,15 @@ pub async fn pdf_fields(webview: Webview, page: usize) -> CmdResult<serde_json::
     ask(worker, Request::Fields { page }, RENDER_TIMEOUT).await
 }
 
+/// Trechos de texto da página para trocar ou cobrir (spec 37 R21, R22),
+/// do documento mostrado.
+#[tauri::command]
+pub async fn pdf_text_runs(webview: Webview, page: usize) -> CmdResult<serde_json::Value> {
+    let (worker, pages) = worker_of(&webview)?;
+    check_page(&pages, page)?;
+    ask(worker, Request::TextRuns { page }, RENDER_TIMEOUT).await
+}
+
 /// Autor padrão das anotações (spec 37 R12): `None` se ainda não foi
 /// perguntado; vazio, sem autor.
 #[tauri::command]

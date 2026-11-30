@@ -20,6 +20,7 @@ import type {
   PdfSaved,
   PdfSignature,
   PdfText,
+  PdfTextRun,
 } from "../api";
 import { kindBounds, toHex } from "./annot";
 
@@ -377,6 +378,40 @@ export function createPdfMock() {
         return fieldsOf(args.page as number);
       case "pdf_author":
         return author;
+      // Troca de texto (R21, R22): um trecho que troca e um que só cobre.
+      case "pdf_text_runs": {
+        page(args.page);
+        if (args.page !== 0) return [];
+        const replaced = ops.slice(0, cursor).filter((o) => o.op === "replaceText" && o.run === 3);
+        const last = replaced[replaced.length - 1];
+        const white = { r: 1, g: 1, b: 1 };
+        return [
+          {
+            index: 3,
+            text: last && last.op === "replaceText" ? last.text : "Contrato de serviços",
+            rect: [72, 60, 250, 76],
+            at: { x: 72, y: 61.5 },
+            size: 14,
+            color: { r: 0, g: 0, b: 0 },
+            upright: true,
+            chars: "Contrato deseviçsçãp",
+            refusal: null,
+            background: white,
+          },
+          {
+            index: 9,
+            text: "Fonte padrão",
+            rect: [72, 100, 170, 112],
+            at: { x: 72, y: 101.4 },
+            size: 11,
+            color: { r: 0.2, g: 0.2, b: 0.2 },
+            upright: true,
+            chars: "",
+            refusal: "fontNotEmbedded",
+            background: white,
+          },
+        ] satisfies PdfTextRun[];
+      }
       case "pdf_signatures":
         return signatures;
       case "pdf_signature_save":

@@ -2,6 +2,7 @@
 // espessura, seleção, anotações por página (pedidas ao trabalhador e
 // descartadas a cada versão nova) e as ações que viram operações.
 
+import { untrack } from "svelte";
 import {
   pdfApi,
   type PdfAnnotKind,
@@ -14,6 +15,7 @@ import {
   type PdfPoint,
   type PdfPageAnnotation,
   type PdfRgb,
+  type PdfTextRun,
 } from "../api";
 
 export type Tool =
@@ -32,7 +34,11 @@ export type Tool =
   /** Texto como conteúdo da página (R20). */
   | "text"
   /** Carimbo da assinatura escolhida (R17). */
-  | "stamp";
+  | "stamp"
+  /** Trocar o texto de uma linha (R21, R22). */
+  | "retext"
+  /** Apagar área: retângulo por cima (R23). */
+  | "erase";
 
 /** Ferramentas que escrevem na página (texto e assinatura): cor própria. */
 export const isWriting = (t: Tool): t is "text" | "stamp" => t === "text" || t === "stamp";
@@ -52,6 +58,7 @@ export const PALETTE: PdfRgb[] = [
 const YELLOW = PALETTE[0];
 const RED = PALETTE[4];
 const BLACK = PALETTE[6];
+export const WHITE: PdfRgb = { r: 1, g: 1, b: 1 };
 
 export const WIDTHS = [1, 2, 4, 8];
 export const SIZES = [9, 11, 14, 18, 24];
@@ -80,6 +87,11 @@ export class PdfEditor {
   markColor = $state<PdfRgb>(YELLOW);
   drawColor = $state<PdfRgb>(RED);
   writeColor = $state<PdfRgb>(BLACK);
+  eraseColor = $state<PdfRgb>(WHITE);
+  /** Trechos de texto por página (ferramenta "Editar texto"), da versão
+   *  em que foram lidos. */
+  runs = $state.raw<Map<number, { rev: number; list: PdfTextRun[] }>>(new Map());
+  private runsPending = new Map<string, Promise<void>>();
   /** Assinatura escolhida para carimbar e a proporção dela (largura/altura). */
   stamp = $state.raw<{ mark: PdfMark; aspect: number } | null>(null);
   width = $state(2);
@@ -93,7 +105,8 @@ export class PdfEditor {
   /** Campos por página e a versão em que foram lidos: a lista anterior fica
    *  à vista até a nova chegar (os controles não piscam a cada valor). */
   fields = $state.raw<Map<number, { rev: number; list: PdfFormField[] }>>(new Map());
-  private rev = -1;
+  /** Versão do documento (reativa: a camada de texto relê os trechos). */
+  rev = $state(-1);
   private pending = new Map<number, Promise<void>>();
   private fieldsPending = new Map<string, Promise<void>>();
   /** Quem espera a alteração em andamento acabar (campos na fila). */
@@ -107,18 +120,21 @@ export class PdfEditor {
 
   get color(): PdfRgb {
     if (isMarkup(this.tool)) return this.markColor;
+    if (this.tool === "erase") return this.eraseColor;
     return isWriting(this.tool) ? this.writeColor : this.drawColor;
   }
 
   setColor(c: PdfRgb) {
     if (isMarkup(this.tool)) this.markColor = c;
+    else if (this.tool === "erase") this.eraseColor = c;
     else if (isWriting(this.tool)) this.writeColor = c;
     else this.drawColor = c;
   }
 
   /** Nova versão do documento: as anotações lidas valem até ela. */
   sync(rev: number) {
-    if (rev === this.rev) return;
+    // Lido sem dependência: o efeito que chama não roda de novo por isso.
+    if (rev === untrack(() => this.rev)) return;
     this.rev = rev;
     this.pending.clear();
     this.annots = new Map();
@@ -141,6 +157,26 @@ export class PdfEditor {
       })
       .finally(() => this.fieldsPending.delete(key));
     this.fieldsPending.set(key, p);
+    return p;
+  }
+
+  /** Pede os trechos de texto da página (uma vez por versão). */
+  loadRuns(page: number): Promise<void> {
+    if (this.runs.get(page)?.rev === this.rev) return Promise.resolve();
+    const rev = this.rev;
+    const key = `${page}:${rev}`;
+    const running = this.runsPending.get(key);
+    if (running) return running;
+    const p = pdfApi
+      .textRuns(page)
+      .then((list) => {
+        if (rev !== this.rev) return;
+        const next = new Map(this.runs);
+        next.set(page, { rev, list });
+        this.runs = next;
+      })
+      .finally(() => this.runsPending.delete(key));
+    this.runsPending.set(key, p);
     return p;
   }
 
@@ -245,6 +281,31 @@ export class PdfEditor {
     // andamento).
     const op: PdfOp = { op: "addText", page, at, text, size: this.size, color: this.writeColor };
     return this.run(async () => op, true);
+  }
+
+  /** Troca o texto do trecho (R21); espera a vez. */
+  replaceText(page: number, run: number, text: string): Promise<boolean> {
+    return this.run(async () => ({ op: "replaceText", page, run, text }), true);
+  }
+
+  /** Cobre o trecho com a cor do fundo e escreve o texto novo por cima,
+   *  na mesma linha de base (R22). Duas operações: desfazer volta uma de
+   *  cada vez. */
+  async coverAndWrite(page: number, run: PdfTextRun, text: string): Promise<boolean> {
+    const [x0, y0, x1, y1] = run.rect;
+    const pad = Math.max(1, run.size * 0.08);
+    const rect = { x: x0 - pad, y: y0 - pad, w: x1 - x0 + 2 * pad, h: y1 - y0 + 2 * pad };
+    const covered = await this.run(async () => ({ op: "cover", page, rect, color: run.background }), true);
+    if (!covered || !text.trim()) return covered;
+    return this.run(
+      async () => ({ op: "addText", page, at: run.at, text, size: Math.round(run.size * 10) / 10, color: run.color }),
+      true,
+    );
+  }
+
+  /** Apaga a área (R23): retângulo da cor escolhida por cima. */
+  erase(page: number, rect: PdfBox): Promise<boolean> {
+    return this.apply({ op: "cover", page, rect, color: this.eraseColor });
   }
 
   /** Carimba a assinatura escolhida em `rect`. */

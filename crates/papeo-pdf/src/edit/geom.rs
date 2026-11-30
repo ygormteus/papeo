@@ -41,6 +41,7 @@ impl Matrix {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PageSpace {
     to_pdf: Matrix,
+    to_display: Matrix,
 }
 
 impl PageSpace {
@@ -48,7 +49,13 @@ impl PageSpace {
     pub(crate) fn new(to_display: [f64; 6]) -> Option<PageSpace> {
         Some(PageSpace {
             to_pdf: Matrix(to_display).inverse()?,
+            to_display: Matrix(to_display),
         })
+    }
+
+    /// Do PDF para a tela.
+    pub(crate) fn display(&self) -> Matrix {
+        self.to_display
     }
 
     pub(crate) fn point(&self, p: Point) -> (f64, f64) {

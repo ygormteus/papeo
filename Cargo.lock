@@ -3524,6 +3524,7 @@ name = "papeo-pdf"
 version = "0.20.0"
 dependencies = [
  "base64 0.21.7",
+ "flate2",
  "hayro",
  "lopdf",
  "png",

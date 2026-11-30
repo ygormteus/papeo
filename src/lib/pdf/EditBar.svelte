@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     Circle,
+    Eraser,
     Highlighter,
     LetterText,
     Minus,
@@ -13,6 +14,7 @@
     Square,
     StickyNote,
     Strikethrough,
+    TextCursorInput,
     Trash2,
     Type,
     Underline,
@@ -23,7 +25,7 @@
   import { t, tk } from "../i18n.svelte";
   import type { PdfEdit, PdfRgb } from "../api";
   import { sameColor, toHex } from "./annot";
-  import { PALETTE, SIZES, WIDTHS, isMarkup, type PdfEditor, type Tool } from "./editor.svelte";
+  import { PALETTE, SIZES, WHITE, WIDTHS, isMarkup, type PdfEditor, type Tool } from "./editor.svelte";
 
   // Ferramentas do modo de edição (spec 37 R1, R9–R11, R33): todas com rótulo
   // e alcançáveis por Tab; a cor vale para a ferramenta escolhida ou, com uma
@@ -53,6 +55,8 @@
       { id: "note", label: tk("Nota"), icon: StickyNote },
       { id: "textBox", label: tk("Caixa de texto"), icon: Type },
       { id: "text", label: tk("Texto na página"), icon: LetterText },
+      { id: "retext", label: tk("Editar texto"), icon: TextCursorInput },
+      { id: "erase", label: tk("Apagar área"), icon: Eraser },
     ],
     [
       { id: "ink", label: tk("Desenho à mão livre"), icon: PenLine },
@@ -72,6 +76,12 @@
     tk("Preto"),
   ];
 
+  // Apagar área começa em branco (a cor do papel, na maioria).
+  const swatches = $derived(
+    editor.tool === "erase"
+      ? [{ c: WHITE, name: tk("Branco") }, ...PALETTE.map((c, i) => ({ c, name: COLOR_NAMES[i] }))]
+      : PALETTE.map((c, i) => ({ c, name: COLOR_NAMES[i] })),
+  );
   const sel = $derived(editor.find(editor.selected));
   /** Cor mostrada: a da anotação selecionada ou a da ferramenta. */
   const shown = $derived(sel?.color ?? editor.color);
@@ -118,12 +128,12 @@
   </button>
   <span class="sep"></span>
   <div class="colors" role="group" aria-label={sel ? t("Cor da anotação") : t("Cor")}>
-    {#each PALETTE as c, i (i)}
+    {#each swatches as { c, name }, i (i)}
       <button
         type="button"
         class="swatch"
-        aria-label={t(COLOR_NAMES[i])}
-        title={t(COLOR_NAMES[i])}
+        aria-label={t(name)}
+        title={t(name)}
         aria-pressed={sameColor(c, shown)}
         style:--c={toHex(c)}
         onclick={() => pick(c)}
@@ -150,6 +160,10 @@
     <span class="hint">{t("Clique ou arraste na página para pôr a assinatura.")}</span>
   {:else if editor.tool === "text"}
     <span class="hint">{t("Clique na página onde o texto começa.")}</span>
+  {:else if editor.tool === "retext"}
+    <span class="hint">{t("Clique numa linha de texto para trocá-la.")}</span>
+  {:else if editor.tool === "erase"}
+    <span class="hint">{t("Arraste sobre a área. O conteúdo por baixo continua no arquivo: não é tarja de sigilo.")}</span>
   {/if}
   <span class="grow"></span>
   <button type="button" aria-label={t("Desfazer")} title={t("Desfazer")} disabled={!edit.canUndo || editor.busy} onclick={() => void editor.undo()}>

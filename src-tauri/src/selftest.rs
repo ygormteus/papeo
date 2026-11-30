@@ -1121,6 +1121,68 @@ try {{ {body} }} catch (e) {{ r.err = String(e); }}
         || labels().is_empty(),
     )?;
 
+    // Troca de texto (spec 37, tarefa 7): o trecho em grego e cirílico da
+    // fonte embutida troca na mesma fonte; o de Helvetica é recusado e pode
+    // ser coberto e reescrito; apagar área cobre.
+    let texto = dir.join("texto.pdf");
+    let base =
+        papeo_pdf::Document::open(crate::pdf_worker::sample_pdf()).map_err(|e| e.to_string())?;
+    let bytes = papeo_pdf::edit::build(
+        &base,
+        &[papeo_pdf::edit::Op::AddText {
+            page: 0,
+            at: papeo_pdf::edit::Point { x: 20.0, y: 120.0 },
+            text: "Ωμέγα Привет".into(),
+            size: 14.0,
+            color: papeo_pdf::edit::Rgb {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+            },
+        }],
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::write(&texto, bytes).map_err(|e| e.to_string())?;
+    let label = open(&texto)?;
+    let reply = script(
+        &label,
+        "l",
+        r#"const runs = await i("pdf_text_runs", { page: 0 });
+  const g = runs.find((x) => x.text === "Ωμέγα Привет");
+  r.found = String(!!g) + ":" + String(g && g.refusal);
+  await i("pdf_edit", { op: { op: "replaceText", page: 0, run: g.index, text: "Привет Ωμέγα" } });
+  const words = (await i("pdf_text", { page: 0 })).words.map((w) => w.t).join(" ");
+  r.swapped = String(words.includes("Привет Ωμέγα"));
+  r.again = (await i("pdf_text_runs", { page: 0 })).find((x) => x.index === g.index).text;
+  r.missing = await err(() => i("pdf_edit", { op: { op: "replaceText", page: 0, run: g.index, text: "Ωz" } }));
+  const locked = runs.find((x) => x.refusal === "fontNotEmbedded" && x.text.length > 0);
+  r.locked = locked ? await err(() => i("pdf_edit", { op: { op: "replaceText", page: 0, run: locked.index, text: "x" } })) : "sem trecho";
+  const [x0, y0, x1, y1] = locked.rect;
+  await i("pdf_edit", { op: { op: "cover", page: 0, rect: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, color: locked.background } });
+  await i("pdf_edit", { op: { op: "addText", page: 0, at: locked.at, text: "Novo", size: locked.size, color: locked.color } });
+  r.over = String((await i("pdf_meta")).edit.canUndo && (await i("pdf_text", { page: 0 })).words.length > runs.length);"#,
+    )?;
+    expect_all(
+        &reply,
+        "troca de texto",
+        &[
+            r#"\"found\":\"true:null\""#,
+            r#"\"swapped\":\"true\""#,
+            r#"\"again\":\"Привет Ωμέγα\""#,
+            r#"\"missing\":\"charset\""#,
+            r#"\"locked\":\"textLocked\""#,
+            r#"\"over\":\"true\""#,
+        ],
+    )?;
+    println!(
+        "SELFTEST ok   pdf: troca de texto na mesma fonte; recusa e cobrir com texto por cima"
+    );
+    let window = app.get_webview_window(&label).ok_or("pdf: janela sumiu")?;
+    window.destroy().map_err(|e| e.to_string())?;
+    wait_for("janela do texto fechar", Duration::from_secs(10), || {
+        labels().is_empty()
+    })?;
+
     // Queda do trabalhador: a janela é avisada e o pedido seguinte falha.
     let label = open(&crash)?;
     let pid = crate::pdf::worker_pid(&label).ok_or("pdf: janela sem trabalhador")?;

@@ -138,6 +138,23 @@ const en: Record<string, string> = {
   "Guardar neste computador para usar de novo": "Save on this computer to use again",
   "As assinaturas guardadas não puderam ser lidas.": "The saved signatures could not be read.",
   "Apagar as guardadas": "Delete saved signatures",
+  "Editar texto": "Edit text",
+  "Apagar área": "Erase area",
+  "Branco": "White",
+  "Clique numa linha de texto para trocá-la.": "Click a line of text to replace it.",
+  "Arraste sobre a área. O conteúdo por baixo continua no arquivo: não é tarja de sigilo.": "Drag over the area. The content underneath stays in the file: this is not a redaction.",
+  "A fonte deste texto não está embutida no PDF.": "This text's font is not embedded in the PDF.",
+  "Este texto usa uma fonte desenhada (Type3), que não dá para reescrever.": "This text uses a drawn (Type3) font, which cannot be rewritten.",
+  "A codificação da fonte deste texto não é suportada.": "This text's font encoding is not supported.",
+  "Não deu para ler os caracteres deste texto.": "The characters of this text could not be read.",
+  "Este texto é invisível (camada de reconhecimento de texto).": "This text is invisible (text recognition layer).",
+  "Este texto não pôde ser isolado no conteúdo da página.": "This text could not be isolated in the page content.",
+  "A fonte deste texto não tem o caractere \"{c}\".": "This text's font does not have the character \"{c}\".",
+  "Texto da linha": "Line text",
+  "Cobrir apaga só da vista: o texto antigo continua no arquivo.": "Covering only hides it: the old text stays in the file.",
+  "Cobrir e escrever por cima": "Cover and write over it",
+  "Enter troca, Esc cancela.": "Enter replaces, Esc cancels.",
+  "Esse texto não pode ser trocado.": "This text cannot be replaced.",
 };
 
 export default en;

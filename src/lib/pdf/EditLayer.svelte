@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { tick } from "svelte";
-  import { t } from "../i18n.svelte";
-  import type { PdfAnnotKind, PdfPageAnnotation, PdfPoint, PdfRect } from "../api";
+  import { tick, untrack } from "svelte";
+  import { t, tk } from "../i18n.svelte";
+  import type { PdfAnnotKind, PdfPageAnnotation, PdfPoint, PdfRect, PdfTextRun } from "../api";
   import {
     HIT_SLOP,
     MIN_BOX,
@@ -20,6 +20,7 @@
   } from "./annot";
   import { isMarkup, type PdfEditor } from "./editor.svelte";
   import { dragStamp, placeStamp } from "./sign";
+  import { blocker, cleanLine, runAt } from "./retext";
 
   // Camada de edição de uma página (spec 37 R9–R11), no palco da página sem
   // girar (pontos × zoom), como a camada de texto. Desenha a prévia do que a
@@ -51,6 +52,25 @@
   let root: HTMLDivElement | undefined = $state();
   let field: HTMLTextAreaElement | undefined = $state();
   let writeField: HTMLTextAreaElement | undefined = $state();
+  /** Troca de texto em andamento (R21, R22): o trecho, o texto digitado e,
+   *  se a troca na mesma fonte não dá, o motivo (oferece cobrir). */
+  let retexting = $state<{ run: PdfTextRun; text: string; problem: string | null } | null>(null);
+  let retextField: HTMLInputElement | undefined = $state();
+  // Só a lista da versão mostrada: logo depois de uma troca, a anterior
+  // teria o texto e os caracteres velhos.
+  const runs = $derived.by(() => {
+    const got = editor.runs.get(index);
+    return got && got.rev === editor.rev ? got.list : [];
+  });
+  let replacing = false;
+  const REASONS: Record<string, string> = {
+    fontNotEmbedded: tk("A fonte deste texto não está embutida no PDF."),
+    type3: tk("Este texto usa uma fonte desenhada (Type3), que não dá para reescrever."),
+    encoding: tk("A codificação da fonte deste texto não é suportada."),
+    noUnicode: tk("Não deu para ler os caracteres deste texto."),
+    invisible: tk("Este texto é invisível (camada de reconhecimento de texto)."),
+    textLocked: tk("Este texto não pôde ser isolado no conteúdo da página."),
+  };
 
   const selected = $derived(editor.selected?.page === index ? editor.find(editor.selected) : null);
   const active = $derived(editor.on && !isMarkup(editor.tool));
@@ -74,7 +94,7 @@
   const editable = (a: PdfPageAnnotation | null): a is PdfPageAnnotation & { kind: PdfAnnotKind } => !!a?.kind;
 
   function onpointerdown(e: PointerEvent) {
-    if (e.button !== 0 || !active || draft || writing || editor.busy) return;
+    if (e.button !== 0 || !active || draft || writing || retexting || editor.busy) return;
     // O `preventDefault` abaixo impede o foco de sair da barra: o foco volta
     // ao documento, onde Delete, setas e Enter agem na seleção.
     root?.closest<HTMLElement>(".scroller")?.focus({ preventScroll: true });
@@ -96,6 +116,11 @@
       return;
     } else if (tool === "text") {
       writing = { at: p, text: "" };
+      e.preventDefault();
+      return;
+    } else if (tool === "retext") {
+      const run = runAt(runs, p, 2 / zoom);
+      if (run) retexting = { run, text: run.text, problem: null };
       e.preventDefault();
       return;
     } else if (tool === "stamp") {
@@ -150,6 +175,10 @@
     } else if (d.mode === "draw") {
       const r = between(d.start, d.cur);
       const big = r[2] - r[0] >= MIN_BOX || r[3] - r[1] >= MIN_BOX;
+      if (tool === "erase") {
+        if (big) await editor.erase(index, rectBox(r));
+        return;
+      }
       if (tool === "textBox") {
         const rect = big
           ? rectBox(r)
@@ -198,6 +227,62 @@
   $effect(() => {
     if (writing && writeField) writeField.focus();
   });
+  // "Editar texto": trechos da página (relidos a cada versão).
+  $effect(() => {
+    if (editor.on && editor.tool === "retext") {
+      void editor.rev;
+      untrack(() => editor.loadRuns(index).catch(() => {}));
+    }
+  });
+  // Outra ferramenta: a troca aberta fecha (senão a página fica presa).
+  $effect(() => {
+    if (editor.tool !== "retext" || !editor.on) retexting = null;
+  });
+  $effect(() => {
+    if (retexting && retextField && !retexting.problem) {
+      retextField.focus();
+      retextField.select();
+    }
+  });
+
+  /** Enter: troca na mesma fonte ou, se não dá, mostra o motivo. */
+  async function commitRetext() {
+    const r = retexting;
+    if (!r || r.problem || replacing) return;
+    const text = cleanLine(r.text);
+    if (text === r.run.text) {
+      retexting = null;
+      return;
+    }
+    const b = blocker(r.run, text);
+    if (b) {
+      r.problem = "reason" in b ? t(REASONS[b.reason] ?? REASONS.textLocked) : t("A fonte deste texto não tem o caractere \"{c}\".", { c: b.char });
+      return;
+    }
+    replacing = true;
+    const ok = await editor.replaceText(index, r.run.index, text);
+    replacing = false;
+    // Falha já avisada pelo editor (motivo do erro); o campo fica aberto.
+    if (ok) retexting = null;
+  }
+
+  async function coverWrite() {
+    const r = retexting;
+    if (!r) return;
+    retexting = null;
+    await editor.coverAndWrite(index, r.run, cleanLine(r.text));
+  }
+
+  function onretextkey(e: KeyboardEvent) {
+    e.stopPropagation();
+    if (e.key === "Escape") {
+      e.preventDefault();
+      retexting = null;
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      void commitRetext();
+    }
+  }
 
   let writeCancelled = false;
   let committing = false;
@@ -352,6 +437,62 @@
     ></div>
   {/if}
 
+  {#if editor.on && editor.tool === "retext" && !retexting}
+    {#each runs as r (r.index)}
+      <div
+        class="run"
+        style:left="{z(r.rect[0])}px"
+        style:top="{z(r.rect[1])}px"
+        style:width="{z(r.rect[2] - r.rect[0])}px"
+        style:height="{z(r.rect[3] - r.rect[1])}px"
+      ></div>
+    {/each}
+  {/if}
+
+  {#if retexting}
+    {@const r = retexting.run}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="retext"
+      style:left="{z(r.rect[0]) - 3}px"
+      style:top="{z(r.rect[1]) - 3}px"
+      onpointerdown={(e) => e.stopPropagation()}
+      onkeydown={(e) => {
+        if (e.key !== "Escape") return;
+        e.preventDefault();
+        e.stopPropagation();
+        retexting = null;
+      }}
+    >
+      <input
+        bind:this={retextField}
+        bind:value={retexting.text}
+        aria-label={t("Texto da linha")}
+        maxlength="1000"
+        style:font-size="{Math.max(11, z(r.size))}px"
+        style:min-width="{Math.max(160, z(r.rect[2] - r.rect[0]) + 24)}px"
+        readonly={!!retexting.problem}
+        onkeydown={onretextkey}
+      />
+      {#if retexting.problem}
+        <div class="problem" role="alert">
+          <span>{retexting.problem}</span>
+          {#if r.upright}
+            <span class="hint">{t("Cobrir apaga só da vista: o texto antigo continua no arquivo.")}</span>
+            <div class="row">
+              <button type="button" data-action="cover-write" onclick={() => void coverWrite()}>{t("Cobrir e escrever por cima")}</button>
+              <button type="button" onclick={() => (retexting = null)}>{t("Cancelar")}</button>
+            </div>
+          {:else}
+            <div class="row"><button type="button" onclick={() => (retexting = null)}>{t("Fechar")}</button></div>
+          {/if}
+        </div>
+      {:else}
+        <span class="hint">{t("Enter troca, Esc cancela.")}</span>
+      {/if}
+    </div>
+  {/if}
+
   {#if stampGhost}
     <div
       class="ghost"
@@ -375,7 +516,9 @@
         />
       {:else}
         {@const r = between(drag.start, drag.cur)}
-        {#if editor.tool === "line" || editor.tool === "arrow"}
+        {#if editor.tool === "erase"}
+          <rect x={r[0]} y={r[1]} width={r[2] - r[0]} height={r[3] - r[1]} fill={color} stroke="#3b82f6" stroke-width={1 / zoom} stroke-dasharray="4 3" />
+        {:else if editor.tool === "line" || editor.tool === "arrow"}
           <line x1={drag.start.x} y1={drag.start.y} x2={drag.cur.x} y2={drag.cur.y} stroke={color} stroke-width={editor.width} stroke-linecap="round" />
         {:else if editor.tool === "ellipse"}
           <ellipse cx={(r[0] + r[2]) / 2} cy={(r[1] + r[3]) / 2} rx={(r[2] - r[0]) / 2} ry={(r[3] - r[1]) / 2} fill="none" stroke={color} stroke-width={editor.width} />
@@ -499,6 +642,66 @@
   }
   .draft.box {
     background: rgb(255 255 255 / 0.92);
+  }
+  .run {
+    position: absolute;
+    border-radius: 2px;
+    outline: 1px dashed rgb(59 130 246 / 0.35);
+    cursor: text;
+  }
+  .run:hover {
+    outline: 1.5px solid #3b82f6;
+    background: rgb(59 130 246 / 0.08);
+  }
+  .retext {
+    position: absolute;
+    z-index: 5;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 3px;
+    border-radius: 6px;
+    background: var(--bg, #fff);
+    color: var(--text, #18181b);
+    box-shadow: 0 4px 14px rgb(0 0 0 / 0.22);
+    max-width: 420px;
+    font-size: 12.5px;
+  }
+  .retext input {
+    box-sizing: border-box;
+    padding: 1px 4px;
+    border: 1.5px solid #3b82f6;
+    border-radius: 4px;
+    background: #fffef5;
+    color: #18181b;
+    font-family: Helvetica, Arial, sans-serif;
+    outline: none;
+  }
+  .retext .hint {
+    color: var(--text-muted, #71717a);
+  }
+  .retext .problem {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 2px 2px 0;
+  }
+  .retext .row {
+    display: flex;
+    gap: 6px;
+  }
+  .retext button {
+    height: 26px;
+    padding: 0 10px;
+    border: 1px solid var(--border-strong, #d4d4d8);
+    border-radius: 6px;
+    background: var(--bg, #fff);
+    color: var(--text, #18181b);
+    font: inherit;
+    cursor: pointer;
+  }
+  .retext button:focus-visible {
+    outline: 2px solid var(--accent, #3b82f6);
   }
   .draft.write {
     padding: 0 2px;

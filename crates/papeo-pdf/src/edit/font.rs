@@ -76,6 +76,20 @@ pub(crate) fn encode_char(c: char) -> Option<u8> {
     }
 }
 
+/// Caractere de um código WinAnsi, se houver.
+pub(crate) fn decode_byte(b: u8) -> Option<char> {
+    match b {
+        0x20..=0x7E | 0xA0..=0xFF => Some(char::from(b)),
+        0x80..=0x9F => HIGH[usize::from(b - 0x80)],
+        _ => None,
+    }
+}
+
+/// Largura na Helvetica de um código WinAnsi (milésimos do corpo).
+pub(crate) fn code_width(b: u8) -> f32 {
+    f32::from(WIDTHS[usize::from(b)])
+}
+
 /// Texto em WinAnsi (tabulação vira espaço); devolve o primeiro caractere
 /// que não cabe.
 pub(crate) fn encode(text: &str) -> Result<Vec<u8>, char> {

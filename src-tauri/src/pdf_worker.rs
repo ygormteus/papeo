@@ -79,6 +79,19 @@ pub enum Request {
     /// O documento mostrado com o formulário achatado (R16), sem mudar o
     /// mostrado. Resposta: [`Response::Bytes`].
     Flatten,
+    /// Trechos de texto da página (spec 37 R21, R22), com as trocas da
+    /// lista aplicada e a cor de fundo em volta de cada um. Resposta:
+    /// [`Response::Json`] com `Vec<`[`RunOut`]`>`.
+    TextRuns { page: usize },
+}
+
+/// Um trecho de texto e a cor de fundo em volta (para cobrir, R22).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunOut {
+    #[serde(flatten)]
+    run: papeo_pdf::edit::TextRun,
+    background: papeo_pdf::edit::Rgb,
 }
 
 /// Resultados de uma busca em lote acima disto: o lote para na página e
@@ -397,6 +410,8 @@ fn links(doc: &Document, page: usize) -> (Response, Vec<u8>) {
 pub struct State {
     original: Option<Document>,
     edited: Option<Document>,
+    /// A lista que montou o `edited`.
+    ops: Vec<Op>,
 }
 
 impl State {
@@ -418,6 +433,7 @@ fn edit_code(e: &EditError) -> &'static str {
         EditError::ReadOnly => "fieldReadOnly",
         EditError::Invalid(_) => "badEdit",
         EditError::Verify(_) => "editVerify",
+        EditError::TextLocked(_) => "textLocked",
     }
 }
 
@@ -430,6 +446,7 @@ fn apply_edit(state: &mut State, payload: &[u8]) -> (Response, Vec<u8>) {
     };
     if ops.is_empty() {
         state.edited = None;
+        state.ops = Vec::new();
         return meta(original);
     }
     let bytes = match edit::build(original, &ops) {
@@ -442,10 +459,43 @@ fn apply_edit(state: &mut State, payload: &[u8]) -> (Response, Vec<u8>) {
         Ok(doc) => {
             let reply = meta(&doc);
             state.edited = Some(doc);
+            state.ops = ops;
             reply
         }
         Err(_) => error("editVerify"),
     }
+}
+
+/// Trechos do original com as trocas da lista; o fundo vem da página
+/// mostrada (com as outras alterações).
+fn text_runs(state: &State, page: usize) -> (Response, Vec<u8>) {
+    let (Some(original), Some(shown)) = (state.original.as_ref(), state.shown()) else {
+        return error("notOpen");
+    };
+    let runs = match papeo_pdf::edit::text_runs(original, &state.ops, page) {
+        Ok(runs) => runs,
+        // Conteúdo que não dá para ler: nada para trocar (cobrir continua).
+        Err(EditError::Unsupported) => Vec::new(),
+        Err(e) => return error(edit_code(&e)),
+    };
+    let rects: Vec<[f32; 4]> = runs.iter().map(|r| r.rect).collect();
+    let backgrounds = match shown.render(page, 1.0) {
+        Ok(pixels) => papeo_pdf::edit::backgrounds(&pixels, &rects),
+        Err(_) => vec![
+            papeo_pdf::edit::Rgb {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0
+            };
+            runs.len()
+        ],
+    };
+    let out: Vec<RunOut> = runs
+        .into_iter()
+        .zip(backgrounds)
+        .map(|(run, background)| RunOut { run, background })
+        .collect();
+    json(&out)
 }
 
 /// Um pedido sobre o estado do trabalhador.
@@ -457,6 +507,7 @@ pub fn handle(state: &mut State, request: Request, payload: Vec<u8>) -> (Respons
                 *state = State {
                     original: Some(opened),
                     edited: None,
+                    ops: Vec::new(),
                 };
                 reply
             }
@@ -466,11 +517,16 @@ pub fn handle(state: &mut State, request: Request, payload: Vec<u8>) -> (Respons
     if let Request::Edit = request {
         return apply_edit(state, &payload);
     }
+    if let Request::TextRuns { page } = request {
+        return text_runs(state, page);
+    }
     let Some(doc) = state.shown() else {
         return error("notOpen");
     };
     match request {
-        Request::Open | Request::Edit => unreachable!("tratados acima"),
+        Request::Open | Request::Edit | Request::TextRuns { .. } => {
+            unreachable!("tratados acima")
+        }
         Request::Meta => meta(doc),
         Request::RenderPng { page, scale } => match doc.render_png(page, scale) {
             Ok(png) => (Response::Png, png),
@@ -1104,5 +1160,20 @@ startxref
         let (_, flat) = handle(&mut doc, Request::Flatten, vec![]);
         let flat = Document::open(flat).unwrap();
         assert!(!flat.has_form() && flat.fields(0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn text_runs_come_with_background_and_refusal() {
+        let mut doc = State::default();
+        handle(&mut doc, Request::Open, sample_pdf());
+        let runs: Vec<serde_json::Value> = json_of(&mut doc, Request::TextRuns { page: 0 });
+        let hello = runs
+            .iter()
+            .find(|r| r["text"] == "Hello World")
+            .expect("trecho");
+        assert_eq!(hello["refusal"], "fontNotEmbedded");
+        assert!(hello["background"]["r"].as_f64().unwrap() > 0.9);
+        let (resp, _) = handle(&mut doc, Request::TextRuns { page: 9 }, vec![]);
+        assert!(matches!(resp, Response::Error { .. }));
     }
 }

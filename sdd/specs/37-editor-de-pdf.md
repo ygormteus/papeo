@@ -481,7 +481,56 @@ ou on-line, que leva o documento para fora do computador.
    perdendo as guardadas) e baixos (teto do traço, texto perdido com o
    editor ocupado, entrelinha, imagem decodificada a cada leitura)
    corrigidos; os demais ficaram como limites acima.
-7. [ ] Troca de texto limitada, cobrir e apagar área (R21–R23).
+7. [x] Troca de texto limitada, cobrir e apagar área (R21–R23).
+   Feito: `edit::retext` lê o `/Contents` da página com um leitor de fluxo
+   próprio (posição de cada operador nos bytes; imagens embutidas puladas;
+   fluxo que não lê com segurança não lista nada), segue o estado gráfico
+   e de texto (`cm`, `q`/`Q`, `Tf`, `Td`/`TD`/`Tm`/`T*`, `Tc`/`Tw`/`Tz`/
+   `TL`/`Ts`/`Tr`, cor de preenchimento cinza/RGB/CMYK) e junta os
+   operadores de texto de uma linha (mesmo `BT`, fonte, corpo, cor e modo,
+   na mesma linha de base, sem desenho no meio) num trecho. Larguras de
+   `/Widths` ou `/W`; Unicode pelo `/ToUnicode` ou pela codificação (WinAnsi,
+   ASCII nas outras bases, `/Differences` com nomes conhecidos). Comando
+   `pdf_text_runs(page)`: trechos da página do original com as trocas da
+   lista (texto, retângulo e corpo na tela, cor, linha de base para escrever
+   por cima, caracteres aceitos, motivo de recusa e a cor de fundo em volta,
+   lida da imagem da página mostrada). Operação `replaceText { page, run,
+   text }`: uma linha (até 1 000 caracteres), só com caracteres que a fonte
+   do trecho já desenha nesta página (código usado com ela e lido de volta
+   como um caractere); espaço sem glifo vira avanço de um terço do corpo no
+   `TJ`. Reescreve no lugar só os operadores do trecho (o primeiro vira `TJ`
+   com o texto novo, os outros ficam vazios; `'` e `"` mantêm a mudança de
+   linha), o resto dos bytes do fluxo fica igual, e só o fluxo que mudou é
+   objeto novo. Recusas (R22, erro `textLocked`): fonte não embutida, Type3,
+   Type0 que não é `Identity-H`, caractere sem Unicode, texto invisível;
+   caractere fora da fonte é `charset`. Interface: ferramenta "Editar texto"
+   (contorna os trechos; clique abre o campo com o texto; Enter troca, Esc
+   cancela); quando não dá, diz o motivo e oferece "Cobrir e escrever por
+   cima" (retângulo da cor do fundo e o texto novo em Helvetica/Noto Sans no
+   mesmo corpo, cor e linha de base, avisando que o antigo continua no
+   arquivo; só em trecho na horizontal). "Apagar área" (R23): arrastar um
+   retângulo branco ou da cor escolhida, com o aviso de que não é tarja de
+   sigilo. Limites: texto dentro de formulários (`Do`) e texto acrescentado
+   nesta mesma edição não aparecem como trechos (desfazer serve); a largura
+   do texto novo não é ajustada (pode encostar no seguinte); palavras a
+   mais de meio corpo de distância (colunas, rótulo e valor) são trechos
+   separados; cobrir e escrever são duas operações no desfazer (se a
+   segunda falhar, a cobertura fica até desfazer); texto em espaço de cor
+   nomeado (ICC) é escrito por cima em preto; fonte simples embutida sem
+   `/ToUnicode` nem `/Encoding` não troca (`noUnicode`); conteúdo com
+   filtro que não é `FlateDecode` não lista trechos; um operador cujos
+   operandos ficam no fluxo anterior do `/Contents` perde esses operandos
+   na leitura (posição errada, sem mexer nos bytes). Tetos: 32 MB de
+   conteúdo descomprimido (o teto vale durante a descompressão), 400 mil
+   instruções, 256 fontes e um orçamento de passos por `/W` e
+   `/ToUnicode`; só as fontes usadas por `Tf` são lidas. Revisão
+   independente: 5 médios (laço sem teto na cor de fundo, faixas repetidas
+   de `/W`/`/ToUnicode`, custo de cada listagem, colunas juntadas,
+   descompressão antes do teto) e baixos (fonte simples sem Unicode,
+   `#xx` em nomes, `ID` dentro de nome, somas sem conferência, caracteres
+   por trecho, campo aberto ao trocar de ferramenta, Enter repetido, lista
+   velha, dependência do efeito) corrigidos com teste; os demais ficaram
+   como limites acima.
 8. [ ] Páginas: reescrita completa, miniaturas editáveis, inserir de
    outro PDF, extrair, "Juntar PDFs…" (R24–R27).
 9. [ ] Desempenho e compatibilidade (R30, R31); conferência manual no
@@ -503,4 +552,6 @@ ou on-line, que leva o documento para fora do computador.
 | R1, R9–R11, R13, R33 | testes `tests/annots.rs` (cada tipo gravado volta igual, em página girada; posição bruta; tipos desconhecidos só excluir), `tests/pdf-annot.test.mjs` (mover, redimensionar, seleção, tela↔página); autoteste: modo de edição desenha um retângulo pela interface e `pdf_annots` o devolve; conferência visual e por teclado pendente | — | parcial |
 | R12 | autor pelo comando e pelas Configurações (`clean_author`, teste de `settings.rs`); pergunta da primeira anotação sem conferência na tela | — | parcial |
 | R14–R16 | testes `tests/forms.rs` (cada tipo lido com herança e ordem do Tab, página girada, texto/caixa/opção/lista gravados e desenhados, mesmo nome, recusas, achatar igual e com campo sem aparência, `/DR`), `tests/pdf-form.test.mjs`; autoteste: campo preenchido e caixa marcada pela interface, cópia achatada sem campos, recusa no próprio arquivo; conferência visual e por teclado pendente | — | parcial |
-| R21, R22, R24–R27, R29–R31 | não verificado | — | — |
+| R21, R22 | `tests/retext.rs` (trechos na posição do leitor, recuo do `TJ` como espaço, troca na fonte embutida com o anterior intacto e o resto do conteúdo, troca repetida, junto de outras operações, recusas `charset`/`fontNotEmbedded`/trecho inexistente/quebra de linha, cor de fundo), testes de unidade do leitor de fluxo, `/ToUnicode`, nomes de glifo, `'` e palavras numa linha, `tests/pdf-retext.test.mjs`; autoteste: troca pela webview, recusa, cobrir e escrever por cima; conferência visual pendente | — | parcial |
+| R23 | `Cover` em `tests/edit.rs`; ferramenta "Apagar área" com aviso na barra; autoteste cobre pelo comando; conferência visual pendente | — | parcial |
+| R24–R27, R29–R31 | não verificado | — | — |

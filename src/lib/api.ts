@@ -1703,7 +1703,31 @@ export type PdfOp =
   /** Todos os campos com o nome completo `name` (R15). */
   | { op: "setField"; name: string; value: PdfFieldValue }
   /** Assinatura visual como conteúdo da página (R17, R19). */
-  | { op: "stamp"; page: number; rect: PdfBox; color: PdfRgb; mark: PdfMark };
+  | { op: "stamp"; page: number; rect: PdfBox; color: PdfRgb; mark: PdfMark }
+  /** Troca o texto do trecho `run` (o `index` de `PdfTextRun`) na mesma
+   *  fonte (R21). */
+  | { op: "replaceText"; page: number; run: number; text: string };
+
+/** Um trecho de texto da página (uma linha, na mesma fonte), para trocar
+ *  ou cobrir (R21, R22). Coordenadas da tela, em pontos. */
+export interface PdfTextRun {
+  index: number;
+  text: string;
+  rect: PdfRect;
+  /** Onde um texto novo por cima começa (mesma linha de base). */
+  at: PdfPoint;
+  size: number;
+  color: PdfRgb;
+  /** Na horizontal da tela: só então dá para escrever por cima. */
+  upright: boolean;
+  /** Caracteres que a troca aceita. */
+  chars: string;
+  /** Por que não dá para trocar: `fontNotEmbedded`, `type3`, `encoding`,
+   *  `noUnicode`, `invisible`. */
+  refusal: string | null;
+  /** Cor do fundo em volta (para cobrir). */
+  background: PdfRgb;
+}
 
 /** O que a assinatura visual desenha: traço (pontos de 0 a 1 no retângulo,
  *  origem no topo), nome na fonte manuscrita ou imagem PNG em base64. */
@@ -1840,7 +1864,7 @@ export const pdfApi = {
   /** Aplica uma alteração (spec 37). Erros: `editEncrypted`,
    *  `editUnsupported`, `charset`, `pageOutOfRange`, `annotOutOfRange`,
    *  `formField`, `fieldNotFound`, `fieldReadOnly`, `badEdit`, `editVerify`,
-   *  `locked`; a lista não muda. */
+   *  `textLocked`, `locked`; a lista não muda. */
   edit: (op: PdfOp) => invoke<PdfEdit>("pdf_edit", { op }),
   undo: () => invoke<PdfEdit>("pdf_undo"),
   redo: () => invoke<PdfEdit>("pdf_redo"),
@@ -1857,6 +1881,8 @@ export const pdfApi = {
   annots: (page: number) => invoke<PdfPageAnnotation[]>("pdf_annots", { page }),
   /** Campos de formulário da página como ela está agora (R14). */
   fields: (page: number) => invoke<PdfFormField[]>("pdf_fields", { page }),
+  /** Trechos de texto da página para trocar ou cobrir (R21, R22). */
+  textRuns: (page: number) => invoke<PdfTextRun[]>("pdf_text_runs", { page }),
   /** Autor padrão das anotações: `null` se ainda não foi perguntado (R12). */
   author: () => invoke<string | null>("pdf_author"),
   /** Guarda o autor padrão; devolve o nome como ficou (limpo). */

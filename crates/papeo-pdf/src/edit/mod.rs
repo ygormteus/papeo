@@ -18,8 +18,10 @@ mod embed;
 mod field;
 mod font;
 mod geom;
+mod retext;
 mod stamp;
 
+pub use retext::{backgrounds, TextRun, MAX_REPLACE};
 pub use stamp::{MAX_IMAGE_B64, MAX_TYPED};
 
 use crate::document::Document;
@@ -209,6 +211,13 @@ pub enum Op {
         color: Rgb,
         mark: Mark,
     },
+    /// Troca o texto do trecho `run` (o `index` de [`TextRun`], lido com as
+    /// trocas anteriores da lista) por `text`, na mesma fonte (R21).
+    ReplaceText {
+        page: usize,
+        run: usize,
+        text: String,
+    },
 }
 
 impl Op {
@@ -220,7 +229,8 @@ impl Op {
             | Op::DeleteAnnotation { page, .. }
             | Op::AddText { page, .. }
             | Op::Cover { page, .. }
-            | Op::Stamp { page, .. } => Some(*page),
+            | Op::Stamp { page, .. }
+            | Op::ReplaceText { page, .. } => Some(*page),
             Op::SetField { .. } => None,
         }
     }
@@ -254,6 +264,9 @@ pub enum EditError {
     Invalid(&'static str),
     /// O arquivo montado não reabriu igual (o texto diz o motivo).
     Verify(String),
+    /// O trecho de texto não pode ser trocado (R22): `fontNotEmbedded`,
+    /// `type3`, `encoding`, `noUnicode`, `invisible`.
+    TextLocked(&'static str),
 }
 
 impl fmt::Display for EditError {
@@ -273,6 +286,7 @@ impl fmt::Display for EditError {
             EditError::ReadOnly => write!(f, "read-only form field"),
             EditError::Invalid(what) => write!(f, "invalid edit: {what}"),
             EditError::Verify(why) => write!(f, "edited file did not reopen: {why}"),
+            EditError::TextLocked(why) => write!(f, "text cannot be replaced: {why}"),
         }
     }
 }
@@ -520,6 +534,12 @@ fn validate_sizes(ops: &[Op], sizes: &[(f32, f32)]) -> Result<(), EditError> {
                 b.rect(*rect)?;
                 check_color(*color)?;
             }
+            Op::ReplaceText { text, .. } => {
+                if text.chars().count() > MAX_REPLACE || text.contains(['\n', '\r']) {
+                    return Err(EditError::Invalid("replacement text"));
+                }
+                budget.text(text)?;
+            }
             Op::SetField { .. } => {}
         }
     }
@@ -609,6 +629,8 @@ struct PageEdit {
     font: Option<String>,
     /// Nomes das fontes embutidas nos recursos.
     embedded: BTreeMap<ObjectId, String>,
+    /// `/Contents` do original com as trocas de texto (R21).
+    replaced: Option<Vec<Object>>,
 }
 
 /// Monta o arquivo editado: original + atualização incremental com as
@@ -721,11 +743,42 @@ pub fn build(doc: &Document, ops: &[Op]) -> Result<Vec<u8>, EditError> {
                 edit.content = content;
                 r?;
             }
+            // Montadas juntas, por página, depois do laço.
+            Op::ReplaceText { .. } => {}
             Op::SetField { .. } => {}
+        }
+    }
+    for (page, edit) in edits.iter_mut() {
+        let replaces = replaces_of(ops, *page);
+        if !replaces.is_empty() {
+            edit.replaced = Some(retext::rewrite(&mut inc, pages[*page], &replaces)?);
         }
     }
     fonts.finish(&mut inc)?;
     finish(doc, inc, &pages, edits)
+}
+
+/// Trocas de texto da página, na ordem da lista.
+fn replaces_of(ops: &[Op], page: usize) -> Vec<(usize, &str)> {
+    ops.iter()
+        .filter_map(|op| match op {
+            Op::ReplaceText {
+                page: p, run, text, ..
+            } if *p == page => Some((*run, text.as_str())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Trechos de texto da página `page` como ela fica com as trocas de texto
+/// de `ops` (R21, R22); as outras operações não mudam os trechos. As cores
+/// de fundo ficam para quem chama ([`backgrounds`]).
+pub fn text_runs(doc: &Document, ops: &[Op], page: usize) -> Result<Vec<TextRun>, EditError> {
+    if page >= doc.page_count() {
+        return Err(EditError::PageOutOfRange(page));
+    }
+    let Start { inc, pages, spaces } = start(doc, ops.len())?;
+    retext::runs(&inc, pages[page], &spaces[page], &replaces_of(ops, page))
 }
 
 /// Achatar o formulário (R16): a aparência visível de cada widget vira
@@ -1228,6 +1281,29 @@ fn xobject_key(
     Ok(resource_key(inc, page, edit, "XObject", "PapeoFm", ap))
 }
 
+/// O conteúdo original fica entre `q` e `Q`, e cada `q` que ele deixar
+/// aberto é fechado: o que ele deixar de transformação ou cor não afeta o
+/// nosso, que vem depois.
+fn wrap_contents(
+    inc: &mut IncrementalDocument,
+    old: Vec<Object>,
+    content: &str,
+    depth: usize,
+) -> Result<Vec<Object>, EditError> {
+    let open = add(inc, Stream::new(Dictionary::new(), b"q\n".to_vec()))?;
+    let mut ours = "Q\n".repeat(depth + 1).into_bytes();
+    ours.extend_from_slice(content.as_bytes());
+    let mut ours = Stream::new(Dictionary::new(), ours);
+    if ours.content.len() > 1024 {
+        let _ = ours.compress();
+    }
+    let ours = add(inc, ours)?;
+    let mut list = vec![Object::Reference(open)];
+    list.extend(old);
+    list.push(Object::Reference(ours));
+    Ok(list)
+}
+
 /// Grava a página editada; devolve o tamanho final da lista de anotações,
 /// se ela mudou. `depth` é quantos `q` o conteúdo original deixa abertos.
 fn finish_page(
@@ -1237,7 +1313,9 @@ fn finish_page(
     depth: usize,
 ) -> Result<Option<usize>, EditError> {
     let contents = if edit.content.is_empty() {
-        None
+        edit.replaced.clone()
+    } else if let Some(old) = edit.replaced.clone() {
+        Some(wrap_contents(inc, old, &edit.content, depth)?)
     } else {
         let old: Vec<Object> = object(inc, page)
             .and_then(|p| p.as_dict().ok())
@@ -1251,21 +1329,7 @@ fn finish_page(
                 _ => Vec::new(),
             })
             .unwrap_or_default();
-        // O conteúdo original fica entre `q` e `Q`, e cada `q` que ele
-        // deixar aberto é fechado: o que ele deixar de transformação ou cor
-        // não afeta o nosso.
-        let open = add(inc, Stream::new(Dictionary::new(), b"q\n".to_vec()))?;
-        let mut ours = "Q\n".repeat(depth + 1).into_bytes();
-        ours.extend_from_slice(edit.content.as_bytes());
-        let mut ours = Stream::new(Dictionary::new(), ours);
-        if ours.content.len() > 1024 {
-            let _ = ours.compress();
-        }
-        let ours = add(inc, ours)?;
-        let mut list = vec![Object::Reference(open)];
-        list.extend(old);
-        list.push(Object::Reference(ours));
-        Some(list)
+        Some(wrap_contents(inc, old, &edit.content, depth)?)
     };
     inc.opt_clone_object_to_new_document(page)
         .map_err(|_| EditError::Unsupported)?;
