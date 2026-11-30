@@ -41,7 +41,7 @@ Como escrever e o ciclo de cada uma: [`../README.md`](../README.md). Modelo:
 | 34 | [Início personalizável](34-inicio-personalizavel.md) | implementada (0.19.0) |
 | 35 | [Planilhas](35-planilhas.md) | implementada (0.20.0) |
 | 36 | [Leitor de PDF](36-leitor-de-pdf.md) | implementada (0.20.0) |
-| 37 | [Editor de PDF](37-editor-de-pdf.md) | aprovada |
+| 37 | [Editor de PDF](37-editor-de-pdf.md) | implementada (0.21.0) |
 
 Nas tabelas de verificação, "não verificado" é dívida conhecida: o
 requisito existe no código, mas ninguém o viu funcionar naquela
