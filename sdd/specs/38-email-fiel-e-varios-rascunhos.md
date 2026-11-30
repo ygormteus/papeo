@@ -1,7 +1,7 @@
 # 38 — E-mail fiel ao enviado e vários rascunhos abertos
 
-- **Estado:** implementada
-- **Versão:** —
+- **Estado:** implementada (conferência no app nativo pendente)
+- **Versão:** 0.22.0
 - **Relacionadas:** 09 (leitor), 18 (rascunhos), 28 (leitor completo),
   32 (janela separada)
 
