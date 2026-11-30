@@ -267,9 +267,33 @@ ou on-line, que leva o documento para fora do computador.
    que o `hayro` desenha a aparência das anotações gravadas; escolher a
    fonte manuscrita. Resultado em `RESULTADOS.md` e decisão do Ygor.
    Feito: `lopdf` 0.47 aprovado; a fonte manuscrita fica para a tarefa 6.
-2. [ ] `papeo-pdf/edit`: modelo de operações, gravação incremental,
+2. [x] `papeo-pdf/edit`: modelo de operações, gravação incremental,
    aparências de anotações e de texto, releitura de conferência (R3, R9,
    R10, R12, R20, R23) — testes de unidade sobre PDFs gerados.
+   Feito: `edit::build(&Document, &[Op])` com destacar, sublinhar,
+   riscar, ondulado, nota, caixa de texto, tinta, retângulo, elipse, linha
+   e seta (aparência pronta, `/NM`, autor em `/T` só quando preenchido),
+   excluir e trocar anotação pela posição na `/Annots` bruta (balão sai
+   junto, no fim; campo de formulário recusado), texto adicionado e
+   cobrir área como conteúdo da página (fecha os `q` que o original deixa
+   abertos). Coordenadas da tela convertidas pela inversa da transformação
+   do `hayro` (0/90/180/270 e caixa de recorte deslocada testados).
+   Recusas: página fora, ponto fora da página com margem de 72 pt, cor,
+   corpo, espessura, caractere fora do WinAnsi, orçamentos da lista
+   (10 000 operações, 200 000 caracteres, 200 000 pontos de desenho),
+   PDF cifrado, tabela de referência refeita pelo `lopdf` (fica para a
+   reescrita), página repetida na árvore, números de objeto esgotados.
+   Conferência: o `hayro` reabre e confere páginas e anotações das
+   páginas editadas. Texto em Helvetica padrão com `WinAnsiEncoding`, sem
+   embutir: a fonte embutida do R20 (outros alfabetos) fica para a
+   tarefa 6. 21 testes de integração + 9 de unidade; revisão independente
+   com 1 alto (ondulado sem teto), 5 médios (custo quadrático no texto,
+   tabela refeita sem `/Prev`, números de objeto, página repetida, índice
+   frágil com balão) e baixos corrigidos com teste; aceitos: custo
+   O(operações × anotações) com `/Annots` enorme (prazo do trabalhador) e
+   `/Rotate` nas anotações de texto (a aparência já sai de pé).
+   PDFs reais (4 amostras do spike): 1–9 ms por gravação, qpdf sem
+   problemas.
 3. [ ] Trabalhador e app: `apply`/`build`, salvar, salvar como, desfazer,
    pergunta ao fechar/sair/atualizar, mudança no disco, anexo, bloqueio
    (R2, R4–R8, R28, R32) — autoteste.
@@ -288,4 +312,6 @@ ou on-line, que leva o documento para fora do computador.
 
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
-| R1–R33 | não verificado | — | — |
+| R3, R9, R10, R12, R23 | testes `tests/edit.rs` (prefixo intacto, cada tipo com `/AP` desenhado, excluir/trocar, cobrir); app e interface nas tarefas 3–4 | — | ok (testes) |
+| R20 | texto adicionado legível na posição, em todas as rotações (`added_text_*`); só alfabetos do WinAnsi até a tarefa 6 | — | parcial |
+| R1, R2, R4–R8, R11, R13–R19, R21, R22, R24–R33 | não verificado | — | — |

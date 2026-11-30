@@ -100,7 +100,7 @@ Camadas:
 | App nativo | `src-tauri/src/` (Tauri 2, `unstable` para multiwebview) | Janelas e webviews, ACL de comandos, notificações, bandeja, bloqueio, rede (IMAP, SMTP, OAuth, Drive), laços de fundo. |
 | Núcleo | `crates/papeo-core/` (Rust puro, sem Tauri) | Modelo de dados, validação, formatos em disco, regras puras, cliente IMAP, criptografia da sincronização. Testável em qualquer máquina. |
 | Documentos | `crates/papeo-office/` (Rust puro, sem Tauri) | Planilhas (spec 35): leitura e gravação de `.xlsx` sem perdas; depois fórmulas, formatos e CSV. Testável em qualquer máquina. |
-| PDF | `crates/papeo-pdf/` (Rust puro, sem Tauri) | Leitor de PDF (spec 36): desenho pelo `hayro`; extração de texto, busca sem acento e sem caixa, ordem bidi, sumário e links nossos; tetos de bytes, pixels e glifos. Testável em qualquer máquina. |
+| PDF | `crates/papeo-pdf/` (Rust puro, sem Tauri) | Leitor de PDF (spec 36): desenho pelo `hayro`; extração de texto, busca sem acento e sem caixa, ordem bidi, sumário e links nossos; tetos de bytes, pixels e glifos. Edição (spec 37, módulo `edit`): lista de operações gravada por atualização incremental com o `lopdf` 0.47 (só sobre PDF que o `hayro` já abriu; resultado reaberto pelo `hayro`). Testável em qualquer máquina. |
 
 Mais dois scripts injetados em toda webview de serviço:
 `notification_shim.js` (ponte com o site) e `voice_enhance.js` (limpeza de

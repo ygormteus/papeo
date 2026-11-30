@@ -33,6 +33,21 @@ pub struct Rendered {
 /// Páginas lidas por cada `Pdf` temporário da busca em todo o documento.
 const SEARCH_BATCH: usize = 50;
 
+/// O que a edição (spec 37) precisa saber de uma página.
+pub(crate) struct PageGeometry {
+    /// Objeto da página no arquivo (número, geração).
+    pub(crate) id: Option<(u32, i32)>,
+    /// Transformação do espaço do PDF para o da tela (pontos, origem no
+    /// topo, com `/Rotate` e a caixa de recorte), a mesma do desenho e da
+    /// camada de texto.
+    pub(crate) to_display: [f64; 6],
+    /// Largura e altura na tela, em pontos.
+    pub(crate) size: (f32, f32),
+}
+
+/// Teto da contagem de `q` sem `Q` no conteúdo de uma página.
+const MAX_UNBALANCED: usize = 1_000;
+
 /// PDF aberto. Guarda o arquivo, o que o hayro retém das páginas já lidas
 /// (conteúdo decodificado, fontes) e, lidos na primeira vez que o sumário ou
 /// um link precisam, o sumário e os índices de destinos. A busca em todas as
@@ -85,6 +100,51 @@ impl Document {
 
     pub fn page_count(&self) -> usize {
         self.pdf.pages().len()
+    }
+
+    /// Bytes do arquivo como foi aberto (a gravação da spec 37 parte deles).
+    pub(crate) fn bytes(&self) -> &[u8] {
+        self.pdf.data().as_ref()
+    }
+
+    /// Geometria de cada página, para a edição.
+    pub(crate) fn page_geometry(&self) -> Vec<PageGeometry> {
+        self.pdf
+            .pages()
+            .iter()
+            .map(|p| PageGeometry {
+                id: p.raw().obj_id().map(|o| (o.obj_number, o.gen_number)),
+                to_display: p.initial_transform(true).as_coeffs(),
+                size: p.render_dimensions(),
+            })
+            .collect()
+    }
+
+    /// Quantos `q` o conteúdo da página deixa sem o `Q` correspondente (até
+    /// `MAX_UNBALANCED`): a edição fecha todos antes de desenhar o que
+    /// acrescenta.
+    pub(crate) fn unbalanced_saves(&self, i: usize) -> Result<usize, Error> {
+        let mut ops = self.page(i)?.operations();
+        let mut depth = 0usize;
+        while let Some(op) = ops.next() {
+            match &**op.operator {
+                b"q" => depth = (depth + 1).min(MAX_UNBALANCED),
+                b"Q" => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        Ok(depth)
+    }
+
+    /// Entradas de `/Annots` da página, sem resolver as referências (uma
+    /// entrada que não resolve também conta).
+    pub(crate) fn annotation_count(&self, i: usize) -> Result<usize, Error> {
+        use hayro::hayro_syntax::object::Array;
+        Ok(self
+            .page(i)?
+            .raw()
+            .get::<Array<'_>>("Annots")
+            .map_or(0, |a| a.raw_iter().count()))
     }
 
     fn page(&self, i: usize) -> Result<&Page<'_>, Error> {

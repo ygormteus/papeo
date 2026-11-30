@@ -15,3 +15,7 @@ unicode-normalization = "0.1"
 unicode-bidi = "0.3"
 # PNG com compressão rápida (a do hayro usa a padrão). Mesma versão do workspace.
 png = "0.18"
+# Gravação do editor (spec 37): lê e grava o objeto do PDF, atualização
+# incremental e reescrita. Sem recursos padrão (datas, rayon). Só lê PDF que o
+# hayro já abriu; roda no processo trabalhador.
+lopdf = { version = "0.47", default-features = false }

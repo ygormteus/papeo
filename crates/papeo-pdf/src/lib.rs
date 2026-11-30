@@ -4,13 +4,15 @@
 //! Abre o PDF (erros claros: não é PDF, pede senha, grande demais, corrompido),
 //! desenha páginas pelo `hayro`, extrai o texto (palavras com retângulos, linhas
 //! em ordem lógica com bidi), busca sem acento e sem caixa, e lê sumário e links.
-//! O arquivo nunca é alterado. Páginas são lidas sob demanda e nada é
+//! A leitura nunca altera o arquivo; a edição (spec 37, módulo `edit`) monta
+//! um arquivo novo a partir do original e de uma lista de operações. Páginas são lidas sob demanda e nada é
 //! desenhado nem extraído de antemão, mas o hayro retém o conteúdo
 //! decodificado das páginas já lidas: o `Document` cresce com elas. A busca em
 //! todas as páginas usa um `Pdf` próprio, recriado a cada 50 páginas, para não
 //! reter o documento inteiro (R17).
 
 mod document;
+pub mod edit;
 mod error;
 mod extract;
 mod outline;

@@ -1,0 +1,861 @@
+//! Edição de PDF (spec 37). A janela não altera o arquivo a cada ação: guarda
+//! uma lista de operações, e `build` monta o arquivo inteiro a partir do
+//! original e da lista (prévia e gravação usam o mesmo caminho; desfazer é
+//! tirar operações da lista).
+//!
+//! A gravação é por atualização incremental (R3): os bytes originais ficam
+//! iguais e as mudanças vão no fim do arquivo. O `hayro` continua sendo o
+//! porteiro: `build` parte de um `Document` que ele já abriu, o `lopdf` só
+//! lê esse mesmo arquivo, e o resultado é reaberto pelo `hayro` antes de ser
+//! devolvido (R28).
+//!
+//! Coordenadas: pontos no espaço da página como ela aparece na tela (origem
+//! no topo, já com `/Rotate` e a caixa de recorte), o mesmo da camada de
+//! texto.
+
+mod annot;
+mod font;
+mod geom;
+
+use crate::document::Document;
+use geom::{bbox, PageSpace};
+use lopdf::{dictionary, Dictionary, IncrementalDocument, Object, ObjectId, Stream};
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// Operações acima disso numa lista são recusadas.
+pub const MAX_OPS: usize = 10_000;
+/// Caracteres de um texto (nota, caixa, texto adicionado, autor).
+pub const MAX_TEXT: usize = 10_000;
+/// Caracteres somados de todos os textos da lista.
+pub const MAX_TOTAL_TEXT: usize = 200_000;
+/// Retângulos de uma marcação.
+pub const MAX_RECTS: usize = 2_000;
+/// Orçamento de desenho da lista inteira: cada ponto de tinta conta 1, cada
+/// retângulo de marcação conta 4 e o de ondulado `SQUIGGLY_COST`.
+pub const MAX_POINTS: usize = 200_000;
+/// Custo de um retângulo de ondulado (até 200 segmentos).
+pub(crate) const SQUIGGLY_COST: usize = 200;
+/// Quanto um ponto pode passar da borda da página, em pontos.
+const PAGE_MARGIN: f32 = 72.0;
+/// Corpo do texto, em pontos.
+const SIZE_RANGE: std::ops::RangeInclusive<f32> = 1.0..=200.0;
+/// Espessura de traço, em pontos.
+const WIDTH_RANGE: std::ops::RangeInclusive<f32> = 0.1..=100.0;
+/// Prefixo dos recursos de fonte que o Papeo põe na página.
+const FONT_KEY: &str = "PapeoHelv";
+
+/// Cor RGB com componentes de 0 a 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rgb {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+}
+
+/// Ponto na tela da página (pontos, origem no topo).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Point {
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Retângulo na tela da página: canto superior esquerdo, largura e altura.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkupKind {
+    Highlight,
+    Underline,
+    StrikeOut,
+    Squiggly,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShapeKind {
+    Rectangle,
+    Ellipse,
+}
+
+/// O que a anotação desenha (R9, R10).
+#[derive(Clone, Debug, PartialEq)]
+pub enum AnnotKind {
+    /// Destacar, sublinhar, riscar, ondulado: um retângulo por trecho de
+    /// linha selecionado.
+    Markup { kind: MarkupKind, rects: Vec<Rect> },
+    /// Ícone de nota com o canto superior esquerdo em `at`.
+    Note { at: Point, text: String },
+    /// Texto visível na página, quebrado na largura da caixa.
+    TextBox {
+        rect: Rect,
+        text: String,
+        size: f32,
+        border: Option<f32>,
+    },
+    /// Desenho à mão livre.
+    Ink {
+        strokes: Vec<Vec<Point>>,
+        width: f32,
+    },
+    Shape {
+        kind: ShapeKind,
+        rect: Rect,
+        width: f32,
+        fill: Option<Rgb>,
+    },
+    Line {
+        from: Point,
+        to: Point,
+        width: f32,
+        arrow: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Annotation {
+    pub kind: AnnotKind,
+    pub color: Rgb,
+    /// Autor (R12); vazio fica sem `/T`.
+    pub author: Option<String>,
+}
+
+/// Uma alteração. `page` é o índice base 0; `index` é a posição na lista de
+/// anotações da página como ela está quando a operação se aplica.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Op {
+    AddAnnotation {
+        page: usize,
+        annotation: Annotation,
+    },
+    ReplaceAnnotation {
+        page: usize,
+        index: usize,
+        annotation: Annotation,
+    },
+    DeleteAnnotation {
+        page: usize,
+        index: usize,
+    },
+    /// Texto como conteúdo da página (R20); `at` é o canto superior
+    /// esquerdo da primeira linha; `\n` quebra a linha.
+    AddText {
+        page: usize,
+        at: Point,
+        text: String,
+        size: f32,
+        color: Rgb,
+    },
+    /// Retângulo opaco por cima da página (R23). O conteúdo por baixo
+    /// continua no arquivo.
+    Cover {
+        page: usize,
+        rect: Rect,
+        color: Rgb,
+    },
+}
+
+impl Op {
+    fn page(&self) -> usize {
+        match self {
+            Op::AddAnnotation { page, .. }
+            | Op::ReplaceAnnotation { page, .. }
+            | Op::DeleteAnnotation { page, .. }
+            | Op::AddText { page, .. }
+            | Op::Cover { page, .. } => *page,
+        }
+    }
+}
+
+/// Por que a edição não foi feita. O texto para a pessoa fica no app.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EditError {
+    /// O PDF é cifrado (permissões do documento); a primeira versão não
+    /// edita.
+    Encrypted,
+    /// O `lopdf` não lê o arquivo ou não vê as mesmas páginas que o `hayro`.
+    Unsupported,
+    /// Caractere que a fonte padrão não tem.
+    Charset(char),
+    PageOutOfRange(usize),
+    AnnotationOutOfRange {
+        page: usize,
+        index: usize,
+    },
+    /// Campo de formulário: não se exclui nem troca como anotação.
+    FormField {
+        page: usize,
+        index: usize,
+    },
+    /// Operação com valores fora dos limites (o texto diz qual).
+    Invalid(&'static str),
+    /// O arquivo montado não reabriu igual (o texto diz o motivo).
+    Verify(String),
+}
+
+impl fmt::Display for EditError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            EditError::Encrypted => write!(f, "encrypted document"),
+            EditError::Unsupported => write!(f, "document structure not supported for editing"),
+            EditError::Charset(c) => write!(f, "character {c:?} not available in the font"),
+            EditError::PageOutOfRange(p) => write!(f, "page {p} out of range"),
+            EditError::AnnotationOutOfRange { page, index } => {
+                write!(f, "annotation {index} out of range on page {page}")
+            }
+            EditError::FormField { page, index } => {
+                write!(f, "annotation {index} on page {page} is a form field")
+            }
+            EditError::Invalid(what) => write!(f, "invalid edit: {what}"),
+            EditError::Verify(why) => write!(f, "edited file did not reopen: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for EditError {}
+
+/// Área aceita para pontos e retângulos: a página na tela com uma margem.
+#[derive(Clone, Copy)]
+struct Bounds {
+    w: f32,
+    h: f32,
+}
+
+impl Bounds {
+    fn x(&self, v: f32) -> bool {
+        v.is_finite() && (-PAGE_MARGIN..=self.w + PAGE_MARGIN).contains(&v)
+    }
+
+    fn y(&self, v: f32) -> bool {
+        v.is_finite() && (-PAGE_MARGIN..=self.h + PAGE_MARGIN).contains(&v)
+    }
+
+    fn point(&self, p: Point) -> Result<(), EditError> {
+        if self.x(p.x) && self.y(p.y) {
+            Ok(())
+        } else {
+            Err(EditError::Invalid("point"))
+        }
+    }
+
+    fn rect(&self, r: Rect) -> Result<(), EditError> {
+        let ok = self.x(r.x)
+            && self.y(r.y)
+            && r.w.is_finite()
+            && r.h.is_finite()
+            && r.w > 0.0
+            && r.h > 0.0
+            && self.x(r.x + r.w)
+            && self.y(r.y + r.h);
+        if ok {
+            Ok(())
+        } else {
+            Err(EditError::Invalid("rectangle"))
+        }
+    }
+}
+
+fn check_color(c: Rgb) -> Result<(), EditError> {
+    if [c.r, c.g, c.b].iter().all(|v| (0.0..=1.0).contains(v)) {
+        Ok(())
+    } else {
+        Err(EditError::Invalid("color"))
+    }
+}
+
+fn check_size(v: f32) -> Result<(), EditError> {
+    if SIZE_RANGE.contains(&v) {
+        Ok(())
+    } else {
+        Err(EditError::Invalid("font size"))
+    }
+}
+
+fn check_width(v: f32) -> Result<(), EditError> {
+    if WIDTH_RANGE.contains(&v) {
+        Ok(())
+    } else {
+        Err(EditError::Invalid("stroke width"))
+    }
+}
+
+/// Cada linha cabe na Helvetica padrão (WinAnsi).
+fn encodable(text: &str) -> Result<(), EditError> {
+    text.split('\n')
+        .try_for_each(|l| font::encode(l.trim_end_matches('\r')).map(|_| ()))
+        .map_err(EditError::Charset)
+}
+
+/// Orçamentos da lista inteira.
+#[derive(Default)]
+struct Budget {
+    points: usize,
+    text: usize,
+}
+
+impl Budget {
+    fn points(&mut self, n: usize) -> Result<(), EditError> {
+        self.points = self.points.saturating_add(n);
+        if self.points > MAX_POINTS {
+            return Err(EditError::Invalid("too many points"));
+        }
+        Ok(())
+    }
+
+    fn text(&mut self, s: &str) -> Result<(), EditError> {
+        let n = s.chars().count();
+        if n > MAX_TEXT {
+            return Err(EditError::Invalid("text too long"));
+        }
+        self.text = self.text.saturating_add(n);
+        if self.text > MAX_TOTAL_TEXT {
+            return Err(EditError::Invalid("too much text"));
+        }
+        Ok(())
+    }
+}
+
+fn check_annotation(a: &Annotation, b: Bounds, budget: &mut Budget) -> Result<(), EditError> {
+    check_color(a.color)?;
+    if let Some(author) = &a.author {
+        budget.text(author)?;
+    }
+    match &a.kind {
+        AnnotKind::Markup { kind, rects } => {
+            if rects.is_empty() || rects.len() > MAX_RECTS {
+                return Err(EditError::Invalid("markup rectangles"));
+            }
+            let cost = if *kind == MarkupKind::Squiggly {
+                SQUIGGLY_COST
+            } else {
+                4
+            };
+            budget.points(rects.len() * cost)?;
+            rects.iter().try_for_each(|r| b.rect(*r))
+        }
+        AnnotKind::Note { at, text } => {
+            b.point(*at)?;
+            budget.text(text)
+        }
+        AnnotKind::TextBox {
+            rect,
+            text,
+            size,
+            border,
+        } => {
+            b.rect(*rect)?;
+            budget.text(text)?;
+            check_size(*size)?;
+            if let Some(w) = border {
+                check_width(*w)?;
+            }
+            encodable(text)
+        }
+        AnnotKind::Ink { strokes, width } => {
+            check_width(*width)?;
+            if strokes.is_empty() || strokes.iter().any(Vec::is_empty) {
+                return Err(EditError::Invalid("ink strokes"));
+            }
+            budget.points(strokes.iter().map(Vec::len).sum())?;
+            strokes.iter().flatten().try_for_each(|p| b.point(*p))
+        }
+        AnnotKind::Shape {
+            rect, width, fill, ..
+        } => {
+            b.rect(*rect)?;
+            check_width(*width)?;
+            fill.map_or(Ok(()), check_color)
+        }
+        AnnotKind::Line {
+            from, to, width, ..
+        } => {
+            b.point(*from)?;
+            b.point(*to)?;
+            check_width(*width)
+        }
+    }
+}
+
+/// Confere a lista inteira antes de tocar no arquivo: páginas, limites da
+/// página, cores, corpos, espessuras, caracteres e orçamentos.
+pub fn validate(doc: &Document, ops: &[Op]) -> Result<(), EditError> {
+    let sizes: Vec<(f32, f32)> = doc.page_geometry().iter().map(|g| g.size).collect();
+    validate_sizes(ops, &sizes)
+}
+
+fn validate_sizes(ops: &[Op], sizes: &[(f32, f32)]) -> Result<(), EditError> {
+    if ops.len() > MAX_OPS {
+        return Err(EditError::Invalid("too many operations"));
+    }
+    let mut budget = Budget::default();
+    for op in ops {
+        let Some(&(w, h)) = sizes.get(op.page()) else {
+            return Err(EditError::PageOutOfRange(op.page()));
+        };
+        let b = Bounds { w, h };
+        match op {
+            Op::AddAnnotation { annotation, .. } | Op::ReplaceAnnotation { annotation, .. } => {
+                check_annotation(annotation, b, &mut budget)?
+            }
+            Op::DeleteAnnotation { .. } => {}
+            Op::AddText {
+                at,
+                text,
+                size,
+                color,
+                ..
+            } => {
+                b.point(*at)?;
+                budget.text(text)?;
+                check_size(*size)?;
+                check_color(*color)?;
+                encodable(text)?;
+            }
+            Op::Cover { rect, color, .. } => {
+                b.rect(*rect)?;
+                check_color(*color)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// O que muda numa página.
+#[derive(Default)]
+struct PageEdit {
+    /// Lista de anotações, se mudou.
+    annots: Option<Vec<Object>>,
+    /// Tamanho da lista bruta do original, lida junto com `annots`.
+    raw_before: usize,
+    /// Balões das anotações removidas: saem da lista no fim, para não
+    /// deslocar os índices das operações seguintes.
+    popups: Vec<ObjectId>,
+    /// Conteúdo acrescentado (texto e coberturas).
+    content: String,
+    /// Recursos da página com a Helvetica do Papeo, e o nome dela neles.
+    font: Option<(Dictionary, String)>,
+}
+
+/// Monta o arquivo editado: original + atualização incremental com as
+/// operações, conferido pelo `hayro`. Lista vazia devolve o original.
+///
+/// `index` das operações sobre anotações é a posição na lista `/Annots`
+/// bruta da página (todas as entradas, balões inclusive), como ela está
+/// depois das operações anteriores da lista: só `DeleteAnnotation` desloca
+/// as posições seguintes. O balão de uma anotação excluída ou trocada sai
+/// no fim.
+pub fn build(doc: &Document, ops: &[Op]) -> Result<Vec<u8>, EditError> {
+    let geometry = doc.page_geometry();
+    let sizes: Vec<(f32, f32)> = geometry.iter().map(|g| g.size).collect();
+    validate_sizes(ops, &sizes)?;
+    let original = doc.bytes();
+    if ops.is_empty() {
+        return Ok(original.to_vec());
+    }
+    let prev = lopdf::Document::load_mem(original).map_err(|_| EditError::Unsupported)?;
+    if prev.trailer.has(b"Encrypt") || prev.encryption_state.is_some() {
+        return Err(EditError::Encrypted);
+    }
+    // Tabela de referência refeita pelo `lopdf`: a atualização sairia sem
+    // `/Prev` e sem os objetos antigos. Fica para a reescrita completa.
+    if prev.xref_recovery.is_some() || prev.xref_start == 0 {
+        return Err(EditError::Unsupported);
+    }
+    // Números de objeto para tudo o que a lista pode criar.
+    let needed = (ops.len() as u32 + geometry.len() as u32).saturating_mul(4) + 16;
+    if prev.max_id.checked_add(needed).is_none() {
+        return Err(EditError::Unsupported);
+    }
+    let pages: Vec<ObjectId> = prev.get_pages().into_values().collect();
+    if pages.len() != geometry.len() {
+        return Err(EditError::Unsupported);
+    }
+    let mut seen = std::collections::HashSet::with_capacity(pages.len());
+    let mut spaces = Vec::with_capacity(pages.len());
+    for (id, g) in pages.iter().zip(&geometry) {
+        // As duas bibliotecas precisam ver a mesma página no mesmo lugar, e
+        // cada página uma vez só.
+        if g.id != Some((id.0, i32::from(id.1))) || !seen.insert(*id) {
+            return Err(EditError::Unsupported);
+        }
+        spaces.push(PageSpace::new(g.to_display).ok_or(EditError::Unsupported)?);
+    }
+
+    let mut inc = IncrementalDocument::create_from(original.to_vec(), prev);
+    let mut edits: BTreeMap<usize, PageEdit> = BTreeMap::new();
+    for op in ops {
+        let page = op.page();
+        let (page_id, space) = (pages[page], &spaces[page]);
+        let edit = edits.entry(page).or_default();
+        match op {
+            Op::AddAnnotation { annotation, .. } => {
+                let id = add_annotation(&mut inc, annotation, space, page_id)?;
+                annots(&inc, page_id, edit).push(id.into());
+            }
+            Op::ReplaceAnnotation {
+                index, annotation, ..
+            } => {
+                check_existing(&inc, page_id, edit, page, *index)?;
+                let id = add_annotation(&mut inc, annotation, space, page_id)?;
+                let old = std::mem::replace(&mut annots(&inc, page_id, edit)[*index], id.into());
+                edit.popups.extend(popup(&inc, &old));
+            }
+            Op::DeleteAnnotation { index, .. } => {
+                check_existing(&inc, page_id, edit, page, *index)?;
+                let old = annots(&inc, page_id, edit).remove(*index);
+                edit.popups.extend(popup(&inc, &old));
+            }
+            Op::AddText {
+                at,
+                text,
+                size,
+                color,
+                ..
+            } => {
+                let key = font_key(&mut inc, page_id, edit)?;
+                add_text(&mut edit.content, &key, space, *at, text, *size, *color);
+            }
+            Op::Cover { rect, color, .. } => add_cover(&mut edit.content, space, *rect, *color),
+        }
+    }
+    let mut expected = Vec::new();
+    for (page, edit) in edits {
+        let before = doc.annotation_count(page).unwrap_or(0);
+        let depth = if edit.content.is_empty() {
+            0
+        } else {
+            doc.unbalanced_saves(page).unwrap_or(0)
+        };
+        let raw_before = edit.raw_before;
+        if let Some(after) = finish_page(&mut inc, pages[page], edit, depth)? {
+            // Variação esperada: a da lista bruta montada.
+            let change = after as i64 - raw_before as i64;
+            expected.push((page, before, change));
+        }
+    }
+    let mut out = Vec::with_capacity(original.len() + 4096);
+    inc.save_to(&mut out)
+        .map_err(|e| EditError::Verify(e.to_string()))?;
+    verify(&out, geometry.len(), &expected)?;
+    Ok(out)
+}
+
+/// Confere que o arquivo montado abre no `hayro` com o mesmo número de
+/// páginas e que cada página editada ganhou ou perdeu as anotações da lista
+/// montada: `(página, contagem do leitor antes, variação da lista bruta)`.
+/// Compara variações porque o leitor pode não contar entradas que não
+/// resolvem (R28).
+pub(crate) fn verify(
+    bytes: &[u8],
+    pages: usize,
+    annots: &[(usize, usize, i64)],
+) -> Result<(), EditError> {
+    let doc = Document::open(bytes.to_vec()).map_err(|e| EditError::Verify(e.to_string()))?;
+    if doc.page_count() != pages {
+        return Err(EditError::Verify(format!(
+            "{} pages instead of {pages}",
+            doc.page_count()
+        )));
+    }
+    for &(page, before, change) in annots {
+        let now = doc.annotation_count(page).unwrap_or(0);
+        if now as i64 - before as i64 != change {
+            return Err(EditError::Verify(format!(
+                "page {page}: {now} annotations, expected {before} {change:+}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Objeto como está agora: o da atualização, se já foi trocado, ou o do
+/// original.
+fn object(inc: &IncrementalDocument, id: ObjectId) -> Option<&Object> {
+    inc.new_document
+        .get_object(id)
+        .ok()
+        .or_else(|| inc.get_prev_documents().get_object(id).ok())
+}
+
+fn resolve<'a>(inc: &'a IncrementalDocument, o: &'a Object) -> Option<&'a Object> {
+    match o {
+        Object::Reference(id) => object(inc, *id),
+        other => Some(other),
+    }
+}
+
+/// Lista de anotações da página (carregada do original na primeira vez).
+fn annots<'a>(
+    inc: &IncrementalDocument,
+    page: ObjectId,
+    edit: &'a mut PageEdit,
+) -> &'a mut Vec<Object> {
+    if edit.annots.is_none() {
+        let list = object(inc, page)
+            .and_then(|p| p.as_dict().ok())
+            .and_then(|d| d.get(b"Annots").ok())
+            .and_then(|a| resolve(inc, a))
+            .and_then(|a| a.as_array().ok())
+            .cloned()
+            .unwrap_or_default();
+        edit.raw_before = list.len();
+        edit.annots = Some(list);
+    }
+    edit.annots.get_or_insert_with(Vec::new)
+}
+
+fn check_existing(
+    inc: &IncrementalDocument,
+    page_id: ObjectId,
+    edit: &mut PageEdit,
+    page: usize,
+    index: usize,
+) -> Result<(), EditError> {
+    let list = annots(inc, page_id, edit);
+    let Some(entry) = list.get(index) else {
+        return Err(EditError::AnnotationOutOfRange { page, index });
+    };
+    let widget = resolve(inc, entry)
+        .and_then(|o| o.as_dict().ok())
+        .and_then(|d| d.get(b"Subtype").ok())
+        .and_then(|s| s.as_name().ok())
+        == Some(b"Widget".as_slice());
+    if widget {
+        return Err(EditError::FormField { page, index });
+    }
+    Ok(())
+}
+
+/// Balão (`/Popup`) de uma anotação.
+fn popup(inc: &IncrementalDocument, annot: &Object) -> Option<ObjectId> {
+    resolve(inc, annot)
+        .and_then(|o| o.as_dict().ok())
+        .and_then(|d| d.get(b"Popup").ok())
+        .and_then(|p| p.as_reference().ok())
+}
+
+/// Acrescenta um objeto sem o pânico do `lopdf` quando os números acabam.
+fn add(inc: &mut IncrementalDocument, o: impl Into<Object>) -> Result<ObjectId, EditError> {
+    inc.new_document
+        .try_add_object(o)
+        .map_err(|_| EditError::Unsupported)
+}
+
+fn add_annotation(
+    inc: &mut IncrementalDocument,
+    a: &Annotation,
+    space: &PageSpace,
+    page: ObjectId,
+) -> Result<ObjectId, EditError> {
+    let (mut dict, ap) = annot::build(a, space)?;
+    let ap_id = add(inc, ap)?;
+    dict.set("AP", dictionary! { "N" => ap_id });
+    dict.set("P", page);
+    let id = add(inc, dict)?;
+    if let Ok(d) = inc.new_document.get_dictionary_mut(id) {
+        d.set(
+            "NM",
+            Object::string_literal(format!("papeo-{}-{}", id.0, id.1)),
+        );
+    }
+    Ok(id)
+}
+
+fn add_text(
+    out: &mut String,
+    key: &str,
+    space: &PageSpace,
+    at: Point,
+    text: &str,
+    size: f32,
+    color: Rgb,
+) {
+    use std::fmt::Write as _;
+    let _ = writeln!(
+        out,
+        "q BT /{key} {} Tf {}",
+        annot::num(size.into()),
+        annot::rgb_fill(color)
+    );
+    for (i, line) in text.split('\n').enumerate() {
+        // `validate` já garantiu que cabe no WinAnsi.
+        let bytes = font::encode(line.trim_end_matches('\r')).unwrap_or_default();
+        let baseline = Point {
+            x: at.x,
+            y: at.y + size * font::ASCENT + i as f32 * size * font::LEADING,
+        };
+        let m = space.upright(space.point(baseline)).0;
+        let _ = writeln!(
+            out,
+            "{} {} {} {} {} {} Tm {} Tj",
+            annot::num(m[0]),
+            annot::num(m[1]),
+            annot::num(m[2]),
+            annot::num(m[3]),
+            annot::num(m[4]),
+            annot::num(m[5]),
+            font::literal(&bytes)
+        );
+    }
+    out.push_str("ET Q\n");
+}
+
+fn add_cover(out: &mut String, space: &PageSpace, r: Rect, color: Rgb) {
+    use std::fmt::Write as _;
+    let pts = [
+        space.point(Point { x: r.x, y: r.y }),
+        space.point(Point {
+            x: r.x + r.w,
+            y: r.y + r.h,
+        }),
+    ];
+    let b = bbox(&pts, 0.0);
+    let _ = writeln!(
+        out,
+        "q {} {} {} {} {} re f Q",
+        annot::rgb_fill(color),
+        annot::num(b[0]),
+        annot::num(b[1]),
+        annot::num(b[2] - b[0]),
+        annot::num(b[3] - b[1])
+    );
+}
+
+/// Recursos da página (direto ou herdado de `/Pages`), como dicionário.
+fn page_resources(inc: &IncrementalDocument, page: ObjectId) -> Dictionary {
+    let mut current = Some(page);
+    let mut guard = 0;
+    while let (Some(id), true) = (current, guard < 64) {
+        guard += 1;
+        let Some(dict) = object(inc, id).and_then(|o| o.as_dict().ok()) else {
+            break;
+        };
+        if let Some(res) = dict
+            .get(b"Resources")
+            .ok()
+            .and_then(|r| resolve(inc, r))
+            .and_then(|r| r.as_dict().ok())
+        {
+            return res.clone();
+        }
+        current = dict.get(b"Parent").and_then(Object::as_reference).ok();
+    }
+    Dictionary::new()
+}
+
+/// Nome da Helvetica do Papeo nos recursos da página (criada na primeira
+/// vez, com um nome que a página ainda não usa).
+fn font_key(
+    inc: &mut IncrementalDocument,
+    page: ObjectId,
+    edit: &mut PageEdit,
+) -> Result<String, EditError> {
+    if let Some((_, key)) = &edit.font {
+        return Ok(key.clone());
+    }
+    let mut res = page_resources(inc, page);
+    let mut fonts = res
+        .get(b"Font")
+        .ok()
+        .and_then(|f| resolve(inc, f))
+        .and_then(|f| f.as_dict().ok())
+        .cloned()
+        .unwrap_or_default();
+    let mut key = FONT_KEY.to_string();
+    let mut n = 1;
+    while fonts.has(key.as_bytes()) {
+        n += 1;
+        key = format!("{FONT_KEY}{n}");
+    }
+    let font_id = add(inc, annot::helvetica())?;
+    fonts.set(key.as_bytes(), font_id);
+    res.set("Font", fonts);
+    edit.font = Some((res, key.clone()));
+    Ok(key)
+}
+
+/// Grava a página editada; devolve o tamanho final da lista de anotações,
+/// se ela mudou. `depth` é quantos `q` o conteúdo original deixa abertos.
+fn finish_page(
+    inc: &mut IncrementalDocument,
+    page: ObjectId,
+    edit: PageEdit,
+    depth: usize,
+) -> Result<Option<usize>, EditError> {
+    let contents = if edit.content.is_empty() {
+        None
+    } else {
+        let old: Vec<Object> = object(inc, page)
+            .and_then(|p| p.as_dict().ok())
+            .and_then(|d| d.get(b"Contents").ok())
+            .map(|c| match c {
+                Object::Reference(id) => match object(inc, *id) {
+                    Some(Object::Array(a)) => a.clone(),
+                    _ => vec![Object::Reference(*id)],
+                },
+                Object::Array(a) => a.clone(),
+                _ => Vec::new(),
+            })
+            .unwrap_or_default();
+        // O conteúdo original fica entre `q` e `Q`, e cada `q` que ele
+        // deixar aberto é fechado: o que ele deixar de transformação ou cor
+        // não afeta o nosso.
+        let open = add(inc, Stream::new(Dictionary::new(), b"q\n".to_vec()))?;
+        let mut ours = "Q\n".repeat(depth + 1).into_bytes();
+        ours.extend_from_slice(edit.content.as_bytes());
+        let mut ours = Stream::new(Dictionary::new(), ours);
+        if ours.content.len() > 1024 {
+            let _ = ours.compress();
+        }
+        let ours = add(inc, ours)?;
+        let mut list = vec![Object::Reference(open)];
+        list.extend(old);
+        list.push(Object::Reference(ours));
+        Some(list)
+    };
+    inc.opt_clone_object_to_new_document(page)
+        .map_err(|_| EditError::Unsupported)?;
+    let dict = inc
+        .new_document
+        .get_dictionary_mut(page)
+        .map_err(|_| EditError::Unsupported)?;
+    let mut count = None;
+    if let Some(mut list) = edit.annots {
+        list.retain(|o| {
+            o.as_reference()
+                .map_or(true, |id| !edit.popups.contains(&id))
+        });
+        count = Some(list.len());
+        if list.is_empty() {
+            dict.remove(b"Annots");
+        } else {
+            dict.set("Annots", list);
+        }
+    }
+    if let Some((res, _)) = edit.font {
+        dict.set("Resources", res);
+    }
+    if let Some(list) = contents {
+        dict.set("Contents", list);
+    }
+    Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_refuses_garbage_and_wrong_page_count() {
+        assert!(matches!(
+            verify(b"%PDF-1.7 lixo", 1, &[]),
+            Err(EditError::Verify(_))
+        ));
+        assert!(matches!(verify(b"nada", 1, &[]), Err(EditError::Verify(_))));
+    }
+}
