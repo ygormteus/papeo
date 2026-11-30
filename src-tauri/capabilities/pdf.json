@@ -27,6 +27,8 @@
     "allow-pdf-annots",
     "allow-pdf-fields",
     "allow-pdf-text-runs",
+    "allow-pdf-insert-from",
+    "allow-pdf-extract",
     "allow-pdf-author",
     "allow-pdf-set-author",
     "allow-pdf-signatures",

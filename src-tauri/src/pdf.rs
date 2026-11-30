@@ -528,6 +528,9 @@ pub(crate) struct EditState {
     stamp: Option<Stamp>,
     /// Título mostrado (com a marca de modificado).
     shown_title: String,
+    /// PDFs que `InsertPages` cita (R25), na ordem do trabalhador: mandados
+    /// de novo quando ele é refeito.
+    sources: Vec<Arc<Vec<u8>>>,
 }
 
 impl EditState {
@@ -761,7 +764,15 @@ fn open_new(app: &AppHandle, path: &Path, canon: PathBuf) -> CmdResult<()> {
     if bytes.len() as u64 > max {
         return Err("pdfTooLarge".into());
     }
-    start(app, bytes, Some(canon.clone()), stamp, None, title_of(path))?;
+    start(
+        app,
+        bytes,
+        Some(canon.clone()),
+        stamp,
+        None,
+        title_of(path),
+        Origin::File,
+    )?;
     // Recentes da tela Documentos (R11).
     crate::docs::touch(app, &canon);
     Ok(())
@@ -779,7 +790,27 @@ pub(crate) fn open_attachment(app: &AppHandle, bytes: Vec<u8>, file_name: &str) 
     }
     let title = title_of(Path::new(file_name));
     let copy = Arc::new(bytes);
-    start(app, copy.to_vec(), None, None, Some(copy), title)
+    start(
+        app,
+        copy.to_vec(),
+        None,
+        None,
+        Some(copy),
+        title,
+        Origin::Attachment,
+    )
+}
+
+/// De onde veio o documento de uma janela nova.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// Arquivo do disco.
+    File,
+    /// Anexo (spec 36 R12): veio da internet.
+    Attachment,
+    /// "Juntar PDFs…" (R26): só na memória, ainda não salvo; `true` se
+    /// algum dos arquivos veio da internet.
+    Merged(bool),
 }
 
 /// Confere o cabeçalho, inicia o trabalhador, abre o PDF nele e cria a
@@ -791,6 +822,7 @@ fn start(
     stamp: Option<Stamp>,
     attachment: Option<Arc<Vec<u8>>>,
     title: String,
+    origin: Origin,
 ) -> CmdResult<()> {
     let head = &bytes[..bytes.len().min(1024)];
     if !head.windows(5).any(|w| w == b"%PDF-") {
@@ -798,7 +830,8 @@ fn start(
     }
     let label = format!("{PREFIX}{}", SEQ.fetch_add(1, Ordering::SeqCst) + 1);
     let worker = Worker::spawn(app, &label)?;
-    let from_internet = attachment.is_some();
+    let from_internet = matches!(origin, Origin::Attachment | Origin::Merged(true));
+    let merged = matches!(origin, Origin::Merged(_));
     let (pages, signed, form) = match worker.call(Request::Open, bytes, REQUEST_TIMEOUT) {
         Ok((
             Response::Meta {
@@ -814,9 +847,17 @@ fn start(
     };
     // Anexo: bloquear (e "Esqueci o PIN") durante a abertura não pode
     // deixar o leitor aparecer depois com os bytes (R12).
-    if attachment.is_some() && locked(app) {
+    if (attachment.is_some() || merged) && locked(app) {
         worker.shutdown();
         return Err("locked".into());
+    }
+    let mut edit = EditState::new(stamp, &title);
+    let mut shown = title.clone();
+    if merged {
+        // Documento novo: fechar sem salvar pergunta (R5).
+        edit.saved = None;
+        shown = format!("{title} •");
+        edit.shown_title = shown.clone();
     }
     docs().get_or_insert_with(HashMap::new).insert(
         label.clone(),
@@ -829,11 +870,11 @@ fn start(
             pages,
             signed,
             form,
-            modified: false,
-            edit: Arc::new(Mutex::new(EditState::new(stamp, &title))),
+            modified: merged,
+            edit: Arc::new(Mutex::new(edit)),
         },
     );
-    if let Err(e) = build_window(app, &label, &title) {
+    if let Err(e) = build_window(app, &label, &shown) {
         let removed = docs().as_mut().and_then(|m| m.remove(&label));
         drop(removed);
         worker.shutdown();
@@ -1632,6 +1673,12 @@ fn live_worker(app: &AppHandle, label: &str, state: &EditState) -> CmdResult<Arc
         fresh.shutdown();
         return Err("crashed".into());
     }
+    for (i, source) in state.sources.iter().enumerate() {
+        if add_source(&fresh, source.to_vec()) != Ok(i) {
+            fresh.shutdown();
+            return Err("crashed".into());
+        }
+    }
     let pages = apply_ops(&fresh, state.applied())?;
     let replaced = match docs().as_mut().and_then(|m| m.get_mut(label)) {
         Some(e) => {
@@ -1675,6 +1722,28 @@ fn apply_ops(worker: &Worker, ops: &[Op]) -> CmdResult<Pages> {
     let payload = serde_json::to_vec(ops).map_err(|_| "badEdit".to_string())?;
     match worker.call(Request::Edit, payload, EDIT_TIMEOUT) {
         Ok((Response::Meta { pages, .. }, _)) => Ok(Arc::new(pages)),
+        Ok((Response::Error { code }, _)) => Err(code),
+        Ok(_) => Err("protocol".into()),
+        Err(code) => Err(code.into()),
+    }
+}
+
+/// Guarda no trabalhador um PDF que `InsertPages` cita; devolve o índice.
+fn add_source(worker: &Worker, bytes: Vec<u8>) -> CmdResult<usize> {
+    match worker.call(Request::AddSource, bytes, REQUEST_TIMEOUT) {
+        Ok((Response::Json, out)) => serde_json::from_slice::<pdf_worker::SourceOut>(&out)
+            .map(|s| s.index)
+            .map_err(|_| "protocol".to_string()),
+        Ok((Response::Error { code }, _)) => Err(code),
+        Ok(_) => Err("protocol".into()),
+        Err(code) => Err(code.into()),
+    }
+}
+
+/// Pedido cuja resposta é um arquivo (`Bytes`).
+fn worker_file(worker: &Worker, request: Request) -> CmdResult<Vec<u8>> {
+    match worker.call(request, Vec::new(), EDIT_TIMEOUT) {
+        Ok((Response::Bytes, bytes)) => Ok(bytes),
         Ok((Response::Error { code }, _)) => Err(code),
         Ok(_) => Err("protocol".into()),
         Err(code) => Err(code.into()),
@@ -1950,10 +2019,44 @@ pub async fn pdf_save_as(webview: Webview, flatten: Option<bool>) -> CmdResult<O
     } else {
         title
     };
-    let dir = path
-        .as_ref()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| crate::downloads::downloads_dir(&app));
+    let Some(dst) = pick_target(&app, &label, title, path.as_deref()).await? else {
+        return Ok(None);
+    };
+    let canon = canonical(&dst);
+    // A cópia achatada não pode ir para o arquivo da própria janela: a
+    // janela continuaria no documento dela e o original se perderia.
+    if flatten && path.as_ref().is_some_and(|p| canonical(p) == canon) {
+        return Err("flattenOwnFile".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        if flatten {
+            save_flat(&app, &label, &dst)
+        } else {
+            save_to(&app, &label, Some(&dst), false)
+        }
+    })
+    .await
+    .map_err(|e| format!("io:{e}"))?
+    .map(Some)
+}
+
+/// Pasta sugerida: a do arquivo da janela ou a de downloads.
+fn suggested_dir(app: &AppHandle, path: Option<&Path>) -> PathBuf {
+    path.and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| crate::downloads::downloads_dir(app))
+}
+
+/// Diálogo "salvar" do sistema para um PDF da janela `label`, com `.pdf`
+/// acrescentado (`exists` se o nome assim já existe) e recusa
+/// (`openElsewhere`) quando outra janela mostra o destino. `None` se a
+/// pessoa cancelar.
+async fn pick_target(
+    app: &AppHandle,
+    label: &str,
+    title: String,
+    path: Option<&Path>,
+) -> CmdResult<Option<PathBuf>> {
+    let dir = suggested_dir(app, path);
     #[cfg(feature = "selftest")]
     let picked = {
         let _ = (&dir, &title);
@@ -1963,7 +2066,7 @@ pub async fn pdf_save_as(webview: Webview, flatten: Option<bool>) -> CmdResult<O
     let picked = {
         use tauri_plugin_dialog::DialogExt;
         let app = app.clone();
-        let label = label.clone();
+        let label = label.to_string();
         tauri::async_runtime::spawn_blocking(move || {
             let mut dialog = app
                 .dialog()
@@ -2004,21 +2107,259 @@ pub async fn pdf_save_as(webview: Webview, flatten: Option<bool>) -> CmdResult<O
     if open_elsewhere {
         return Err("openElsewhere".into());
     }
-    // A cópia achatada não pode ir para o arquivo da própria janela: a
-    // janela continuaria no documento dela e o original se perderia.
-    if flatten && path.as_ref().is_some_and(|p| canonical(p) == canon) {
-        return Err("flattenOwnFile".into());
+    Ok(Some(dst))
+}
+
+/// Teto da soma dos PDFs inseridos numa janela (o trabalhador guarda todos
+/// além do documento e do montado).
+const MAX_SOURCE_BYTES: usize = 256 << 20;
+
+/// Arquivo escolhido no autoteste no lugar do diálogo de "Inserir de outro
+/// PDF" e os de "Juntar PDFs…".
+#[cfg(feature = "selftest")]
+pub(crate) static PICK_TARGETS: Mutex<Option<Vec<PathBuf>>> = Mutex::new(None);
+
+/// Diálogo "abrir" do sistema para um ou vários PDFs, com a janela `parent`
+/// por cima.
+async fn pick_pdfs(app: &AppHandle, parent: &str, many: bool) -> CmdResult<Vec<PathBuf>> {
+    #[cfg(feature = "selftest")]
+    {
+        let _ = (app, parent, many);
+        Ok(lock(&PICK_TARGETS).take().unwrap_or_default())
     }
+    #[cfg(not(feature = "selftest"))]
+    {
+        use tauri_plugin_dialog::DialogExt;
+        let app = app.clone();
+        let parent = parent.to_string();
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut dialog = app
+                .dialog()
+                .file()
+                .add_filter(papeo_core::i18n::tr("Documento PDF"), &["pdf"]);
+            if let Some(w) = app.get_webview_window(&parent) {
+                dialog = dialog.set_parent(&w);
+            }
+            let paths: Vec<PathBuf> = if many {
+                dialog
+                    .blocking_pick_files()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|p| p.into_path().ok())
+                    .collect()
+            } else {
+                dialog
+                    .blocking_pick_file()
+                    .and_then(|p| p.into_path().ok())
+                    .into_iter()
+                    .collect()
+            };
+            paths
+        })
+        .await
+        .map_err(|e| format!("io:{e}"))
+    }
+}
+
+/// Lê um PDF escolhido pela pessoa (até `MAX_BYTES`).
+fn read_pdf(path: &Path) -> CmdResult<Vec<u8>> {
+    if !is_pdf_file(path) {
+        return Err("notPdf".into());
+    }
+    let len = std::fs::metadata(path)
+        .map_err(|e| format!("io:{e}"))?
+        .len();
+    if len > papeo_pdf::MAX_BYTES as u64 {
+        return Err("pdfTooLarge".into());
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("io:{e}"))?;
+    if bytes.len() > papeo_pdf::MAX_BYTES {
+        return Err("pdfTooLarge".into());
+    }
+    Ok(bytes)
+}
+
+/// "Inserir de outro PDF" (R25): diálogo do sistema; todas as páginas do
+/// arquivo escolhido entram a partir da posição `at`. `None` se a pessoa
+/// cancelar.
+#[tauri::command]
+pub async fn pdf_insert_from(webview: Webview, at: usize) -> CmdResult<Option<EditOut>> {
+    let app = webview.app_handle().clone();
+    if locked(&app) {
+        return Err("locked".into());
+    }
+    let label = webview.label().to_string();
+    let Some(path) = pick_pdfs(&app, &label, false).await?.into_iter().next() else {
+        return Ok(None);
+    };
     tauri::async_runtime::spawn_blocking(move || {
-        if flatten {
-            save_flat(&app, &label, &dst)
-        } else {
-            save_to(&app, &label, Some(&dst), false)
-        }
+        let bytes = read_pdf(&path)?;
+        let edit = edit_of(&label)?;
+        let index = {
+            let mut state = lock(&edit);
+            let total: usize = state.sources.iter().map(|s| s.len()).sum();
+            if total + bytes.len() > MAX_SOURCE_BYTES {
+                return Err("sourceTooLarge".to_string());
+            }
+            let worker = live_worker(&app, &label, &state)?;
+            let copy = bytes.clone();
+            let index = with_retry(&app, &label, &state, worker, |w| {
+                add_source(w, copy.clone())
+            })?;
+            if index != state.sources.len() {
+                return Err("protocol".to_string());
+            }
+            state.sources.push(Arc::new(bytes));
+            index
+        };
+        change(
+            &app,
+            &label,
+            Change::Push(Op::InsertPages { at, source: index }),
+        )
+        .map(Some)
     })
     .await
     .map_err(|e| format!("io:{e}"))?
-    .map(Some)
+}
+
+/// "Extrair páginas" (R25): as páginas (posições do documento mostrado) num
+/// PDF novo, pelo diálogo do sistema. A janela continua no documento dela.
+/// Devolve o caminho gravado; `None` se a pessoa cancelar.
+#[tauri::command]
+pub async fn pdf_extract(webview: Webview, pages: Vec<usize>) -> CmdResult<Option<String>> {
+    let app = webview.app_handle().clone();
+    if locked(&app) {
+        return Err("locked".into());
+    }
+    let label = webview.label().to_string();
+    check_pages(&current_pages(&label), &pages)?;
+    let (path, title) = docs()
+        .as_ref()
+        .and_then(|m| m.get(&label))
+        .map(|e| (e.path.clone(), e.title.clone()))
+        .ok_or_else(|| "io:closed".to_string())?;
+    let stem = Path::new(&title)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| title.clone());
+    let suggested = format!("{stem} ({}).pdf", papeo_core::i18n::tr("páginas"));
+    let Some(dst) = pick_target(&app, &label, suggested, path.as_deref()).await? else {
+        return Ok(None);
+    };
+    // Por cima do arquivo da própria janela, as outras páginas se perderiam
+    // (a janela continua no documento dela).
+    if path
+        .as_ref()
+        .is_some_and(|p| canonical(p) == canonical(&dst))
+    {
+        return Err("extractOwnFile".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let edit = edit_of(&label)?;
+        let state = lock(&edit);
+        let worker = live_worker(&app, &label, &state)?;
+        let bytes = with_retry(&app, &label, &state, worker, |w| {
+            worker_file(
+                w,
+                Request::Extract {
+                    pages: pages.clone(),
+                },
+            )
+        })?;
+        if locked(&app) {
+            return Err("locked".into());
+        }
+        let from_internet = docs()
+            .as_ref()
+            .and_then(|m| m.get(&label))
+            .map(|e| e.from_internet)
+            .ok_or_else(|| "io:closed".to_string())?;
+        let mark = from_internet || crate::mailbox::is_marked_downloaded(&dst);
+        write_file(&bytes, &dst).map_err(|e| format!("io:{e}"))?;
+        if mark {
+            crate::mailbox::mark_downloaded(&dst);
+        }
+        let canon = canonical(&dst);
+        crate::docs::touch(&app, &canon);
+        Ok(Some(canon.display().to_string()))
+    })
+    .await
+    .map_err(|e| format!("io:{e}"))?
+}
+
+/// Páginas pedidas pela janela: alguma, todas no documento.
+fn check_pages(pages: &Pages, list: &[usize]) -> CmdResult<()> {
+    if list.is_empty() || list.len() > papeo_pdf::edit::MAX_PAGES {
+        return Err("badEdit".into());
+    }
+    match list.iter().find(|&&p| p >= pages.len()) {
+        Some(_) => Err("pageOutOfRange".into()),
+        None => Ok(()),
+    }
+}
+
+/// Janela principal e tela Documentos: "Juntar PDFs…" (R26). A pessoa
+/// escolhe os arquivos no diálogo do sistema; o resultado abre numa janela
+/// nova, ainda sem arquivo, para ordenar as páginas nas miniaturas e
+/// salvar. Nada acontece se ela cancelar.
+#[tauri::command]
+pub async fn pdf_merge(app: AppHandle) -> CmdResult<()> {
+    if locked(&app) {
+        return Err("locked".into());
+    }
+    let paths = pick_pdfs(&app, crate::state::MAIN_WINDOW, true).await?;
+    if paths.is_empty() {
+        return Ok(());
+    }
+    if paths.len() < 2 {
+        return Err("mergeFew".into());
+    }
+    if paths.len() > pdf_worker::MAX_SOURCES {
+        return Err("mergeMany".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || merge_files(&app, &paths))
+        .await
+        .map_err(|e| format!("io:{e}"))?
+}
+
+/// Junta os arquivos num trabalhador próprio e abre o resultado.
+/// Bloqueante.
+pub(crate) fn merge_files(app: &AppHandle, paths: &[PathBuf]) -> CmdResult<()> {
+    let mut total = 0usize;
+    let mut from_internet = false;
+    let mut files = Vec::with_capacity(paths.len());
+    for path in paths {
+        let bytes = read_pdf(path)?;
+        total += bytes.len();
+        if total > papeo_pdf::MAX_BYTES {
+            return Err("pdfTooLarge".into());
+        }
+        from_internet |= crate::mailbox::is_marked_downloaded(path);
+        files.push(bytes);
+    }
+    let label = format!("{PREFIX}merge-{}", SEQ.fetch_add(1, Ordering::SeqCst) + 1);
+    let worker = Worker::spawn(app, &label)?;
+    let result = (|| {
+        for (i, bytes) in files.into_iter().enumerate() {
+            if add_source(&worker, bytes).map_err(|c| open_error(&c))? != i {
+                return Err("protocol".to_string());
+            }
+        }
+        worker_file(&worker, Request::Merge)
+    })();
+    worker.shutdown();
+    let bytes = result?;
+    let title = format!("{}.pdf", papeo_core::i18n::tr("PDFs juntados"));
+    start(
+        app,
+        bytes.clone(),
+        None,
+        None,
+        Some(Arc::new(bytes)),
+        title,
+        Origin::Merged(from_internet),
+    )
 }
 
 /// A pessoa respondeu "Cancelar" à pergunta (ou o salvar não foi até o

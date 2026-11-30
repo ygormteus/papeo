@@ -100,12 +100,18 @@
     editVerify: tk("A alteração não pôde ser conferida e não foi aplicada."),
     textLocked: tk("Esse texto não pode ser trocado."),
     crashed: tk("O leitor parou durante a alteração. Tente de novo."),
+    notPdf: tk("O arquivo escolhido não é um PDF."),
+    pdfTooLarge: tk("O PDF escolhido passa de 500 MB ou pede memória demais para abrir."),
+    encrypted: tk("O PDF escolhido é protegido por senha."),
+    corrupt: tk("O PDF escolhido está corrompido ou não pôde ser lido."),
+    sourceTooLarge: tk("Os PDFs inseridos nesta janela passam de 256 MB."),
     timeout: tk("A alteração demorou demais. Tente de novo."),
     memory: tk("Faltou memória para aplicar a alteração."),
   };
   const editor = new PdfEditor({
     changed: (e) => {
-      meta = { ...meta, edit: e };
+      // As páginas podem ter mudado (girar, excluir, inserir; R24).
+      meta = { ...meta, edit: e, pages: e.pages };
       failure = null;
     },
     failed: (code) => {
@@ -329,7 +335,24 @@
   });
   const current = $derived(meta.pages.length ? pageAt(layout.tops, scrollTop + viewH / 2) : 0);
 
-  const pageData = createPageData();
+  // Texto e links por versão: depois de uma alteração (inclusive de
+  // páginas) a camada de texto relê.
+  const pageData = $derived.by(() => {
+    void meta.edit.rev;
+    return createPageData();
+  });
+  // Sumário relido a cada versão (excluir e mover páginas mudam os destinos).
+  $effect(() => {
+    void meta.edit.rev;
+    untrack(() => {
+      pdfApi
+        .outline()
+        .then((o) => (outline = o))
+        .catch(() => {});
+      // Resultados da busca de antes apontariam para as páginas velhas.
+      if (search.open && search.hits.length) search.refresh();
+    });
+  });
   const search = new PdfSearch(() => current, reveal);
   const NO_MARKS: { r: PdfRect; cur: boolean }[] = [];
 
@@ -755,11 +778,6 @@
         restored = true;
       })
       .catch(() => (failure = "crashed"));
-    // Sumário: pedido uma vez; a aba só existe se o PDF tiver marcadores.
-    pdfApi
-      .outline()
-      .then((o) => (outline = o))
-      .catch(() => {});
     el.focus();
     return () => {
       dark.removeEventListener("change", onScheme);
@@ -934,6 +952,7 @@
       {thumbUrl}
       {editor}
       rev={meta.edit.rev}
+      onsay={say}
       ongo={(i) => {
         goTo(i + 1);
         scroller?.focus();

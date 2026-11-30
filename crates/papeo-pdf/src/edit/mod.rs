@@ -18,9 +18,11 @@ mod embed;
 mod field;
 mod font;
 mod geom;
+mod pages;
 mod retext;
 mod stamp;
 
+pub use pages::{extract, merge, MAX_PAGES, MAX_SIDE};
 pub use retext::{backgrounds, TextRun, MAX_REPLACE};
 pub use stamp::{MAX_IMAGE_B64, MAX_TYPED};
 
@@ -218,6 +220,38 @@ pub enum Op {
         run: usize,
         text: String,
     },
+    /// Gira as páginas (posições como estão) `quarters` quartos de volta no
+    /// sentido horário, de 1 a 3 (R24).
+    RotatePages {
+        pages: Vec<usize>,
+        quarters: u8,
+    },
+    /// Exclui as páginas; pelo menos uma fica.
+    DeletePages {
+        pages: Vec<usize>,
+    },
+    /// Tira as páginas (na ordem do documento) e põe todas juntas na
+    /// posição `to` da lista que sobra.
+    MovePages {
+        pages: Vec<usize>,
+        to: usize,
+    },
+    /// Cada página ganha uma cópia logo depois dela.
+    DuplicatePages {
+        pages: Vec<usize>,
+    },
+    /// Página em branco de `width` × `height` pontos na posição `at`.
+    InsertBlank {
+        at: usize,
+        width: f32,
+        height: f32,
+    },
+    /// Todas as páginas do documento `source` (lista de documentos que o
+    /// trabalhador recebeu) a partir da posição `at` (R25).
+    InsertPages {
+        at: usize,
+        source: usize,
+    },
 }
 
 impl Op {
@@ -231,7 +265,13 @@ impl Op {
             | Op::Cover { page, .. }
             | Op::Stamp { page, .. }
             | Op::ReplaceText { page, .. } => Some(*page),
-            Op::SetField { .. } => None,
+            Op::SetField { .. }
+            | Op::RotatePages { .. }
+            | Op::DeletePages { .. }
+            | Op::MovePages { .. }
+            | Op::DuplicatePages { .. }
+            | Op::InsertBlank { .. }
+            | Op::InsertPages { .. } => None,
         }
     }
 }
@@ -485,23 +525,57 @@ fn check_annotation(a: &Annotation, b: Bounds, budget: &mut Budget) -> Result<()
 /// Confere a lista inteira antes de tocar no arquivo: páginas, limites da
 /// página, cores, corpos, espessuras, caracteres e orçamentos.
 pub fn validate(doc: &Document, ops: &[Op]) -> Result<(), EditError> {
-    let sizes: Vec<(f32, f32)> = doc.page_geometry().iter().map(|g| g.size).collect();
-    validate_sizes(ops, &sizes)
+    validate_with(doc, &[], ops)
 }
 
-fn validate_sizes(ops: &[Op], sizes: &[(f32, f32)]) -> Result<(), EditError> {
+/// [`validate`] com os documentos que `InsertPages` cita.
+pub fn validate_with(doc: &Document, sources: &[Document], ops: &[Op]) -> Result<(), EditError> {
+    let sizes = page_sizes(doc);
+    if !ops.iter().any(Op::is_page_op) {
+        return validate_sizes(ops, &|_, p| sizes.get(p).copied());
+    }
+    let plan = pages::plan(ops, &sizes, sources)?;
+    let (content, quarters) = split_plan(&plan);
+    validate_planned(&plan, &content, &quarters)
+}
+
+fn page_sizes(doc: &Document) -> Vec<(f32, f32)> {
+    doc.page_geometry().iter().map(|g| g.size).collect()
+}
+
+/// Operações de conteúdo do plano (com a base no lugar da posição) e o giro
+/// de cada uma.
+fn split_plan(plan: &pages::Plan) -> (Vec<Op>, Vec<u8>) {
+    plan.ops.iter().cloned().unzip()
+}
+
+/// Limites de cada operação na página como ela estava (girada) quando a
+/// operação se aplica.
+fn validate_planned(plan: &pages::Plan, content: &[Op], quarters: &[u8]) -> Result<(), EditError> {
+    validate_sizes(content, &|i, p| {
+        plan.sizes
+            .get(p)
+            .map(|s| pages::turned(*s, quarters.get(i).copied().unwrap_or(0)))
+    })
+}
+
+/// `size(i, page)`: tamanho na tela da página `page` para a operação `i`.
+fn validate_sizes(
+    ops: &[Op],
+    size: &dyn Fn(usize, usize) -> Option<(f32, f32)>,
+) -> Result<(), EditError> {
     if ops.len() > MAX_OPS {
         return Err(EditError::Invalid("too many operations"));
     }
     let mut budget = Budget::default();
-    for op in ops {
+    for (i, op) in ops.iter().enumerate() {
         let Some(page) = op.page() else {
             if let Op::SetField { name, value } = op {
                 check_field(name, value, &mut budget)?;
             }
             continue;
         };
-        let Some(&(w, h)) = sizes.get(page) else {
+        let Some((w, h)) = size(i, page) else {
             return Err(EditError::PageOutOfRange(page));
         };
         let b = Bounds { w, h };
@@ -540,7 +614,7 @@ fn validate_sizes(ops: &[Op], sizes: &[(f32, f32)]) -> Result<(), EditError> {
                 }
                 budget.text(text)?;
             }
-            Op::SetField { .. } => {}
+            _ => {}
         }
     }
     Ok(())
@@ -642,10 +716,48 @@ struct PageEdit {
 /// `Document::annotations` lê no resultado: `DeleteAnnotation` tira a
 /// anotação e o balão dela na hora (desloca as posições seguintes);
 /// `ReplaceAnnotation` mantém a posição e passa o balão para a nova.
+///
+/// Com operações de páginas (R24–R27), o arquivo é reescrito por inteiro
+/// (veja `pages`).
 pub fn build(doc: &Document, ops: &[Op]) -> Result<Vec<u8>, EditError> {
-    let geometry = doc.page_geometry();
-    let sizes: Vec<(f32, f32)> = geometry.iter().map(|g| g.size).collect();
-    validate_sizes(ops, &sizes)?;
+    build_with(doc, &[], ops)
+}
+
+/// [`build`] com os documentos que `InsertPages` cita (já abertos pelo
+/// `hayro`).
+pub fn build_with(doc: &Document, sources: &[Document], ops: &[Op]) -> Result<Vec<u8>, EditError> {
+    if !ops.iter().any(Op::is_page_op) {
+        return build_content(doc, ops, &[]);
+    }
+    let plan = pages::plan(ops, &page_sizes(doc), sources)?;
+    let (content, quarters) = split_plan(&plan);
+    validate_planned(&plan, &content, &quarters)?;
+    let combined;
+    let base = if plan.extras.is_empty() {
+        doc
+    } else {
+        combined = reopen(pages::combine(doc, sources, &plan)?)?;
+        &combined
+    };
+    if content.is_empty() {
+        return pages::arrange(base, &plan.order);
+    }
+    let built = reopen(build_content(base, &content, &quarters)?)?;
+    pages::arrange(&built, &plan.order)
+}
+
+fn reopen(bytes: Vec<u8>) -> Result<Document, EditError> {
+    Document::open(bytes).map_err(|e| EditError::Verify(e.to_string()))
+}
+
+/// Montagem incremental das operações de conteúdo e de campo; `quarters[i]`
+/// é o giro (da lista) da página da operação `i` quando ela se aplica.
+fn build_content(doc: &Document, ops: &[Op], quarters: &[u8]) -> Result<Vec<u8>, EditError> {
+    let sizes = page_sizes(doc);
+    let turn = |i: usize| quarters.get(i).copied().unwrap_or(0);
+    validate_sizes(ops, &|i, p| {
+        sizes.get(p).map(|s| pages::turned(*s, turn(i)))
+    })?;
     if ops.is_empty() {
         return Ok(doc.bytes().to_vec());
     }
@@ -676,7 +788,13 @@ pub fn build(doc: &Document, ops: &[Op]) -> Result<Vec<u8>, EditError> {
             }
             continue;
         };
-        let (page_id, space) = (pages[page], &spaces[page]);
+        let space = match turn(i) {
+            0 => spaces[page],
+            q => spaces[page]
+                .turned(sizes[page], q)
+                .ok_or(EditError::Unsupported)?,
+        };
+        let (page_id, space) = (pages[page], &space);
         let edit = edits.entry(page).or_default();
         match op {
             Op::AddAnnotation { annotation, .. } => {
@@ -743,9 +861,8 @@ pub fn build(doc: &Document, ops: &[Op]) -> Result<Vec<u8>, EditError> {
                 edit.content = content;
                 r?;
             }
-            // Montadas juntas, por página, depois do laço.
-            Op::ReplaceText { .. } => {}
-            Op::SetField { .. } => {}
+            // Trocas de texto: montadas juntas, por página, depois do laço.
+            _ => {}
         }
     }
     for (page, edit) in edits.iter_mut() {
@@ -774,6 +891,40 @@ fn replaces_of(ops: &[Op], page: usize) -> Vec<(usize, &str)> {
 /// de `ops` (R21, R22); as outras operações não mudam os trechos. As cores
 /// de fundo ficam para quem chama ([`backgrounds`]).
 pub fn text_runs(doc: &Document, ops: &[Op], page: usize) -> Result<Vec<TextRun>, EditError> {
+    text_runs_with(doc, &[], ops, page)
+}
+
+/// [`text_runs`] com os documentos que `InsertPages` cita; `page` é a
+/// posição depois de todas as operações.
+pub fn text_runs_with(
+    doc: &Document,
+    sources: &[Document],
+    ops: &[Op],
+    page: usize,
+) -> Result<Vec<TextRun>, EditError> {
+    if ops.iter().any(Op::is_page_op) {
+        let plan = pages::plan(ops, &page_sizes(doc), sources)?;
+        let &(b, q) = plan
+            .order
+            .get(page)
+            .ok_or(EditError::PageOutOfRange(page))?;
+        let (content, _) = split_plan(&plan);
+        let combined;
+        let base = if plan.extras.is_empty() {
+            doc
+        } else {
+            combined = reopen(pages::combine(doc, sources, &plan)?)?;
+            &combined
+        };
+        let Start { inc, pages, spaces } = start(base, content.len())?;
+        let space = match q {
+            0 => spaces[b],
+            q => spaces[b]
+                .turned(plan.sizes[b], q)
+                .ok_or(EditError::Unsupported)?,
+        };
+        return retext::runs(&inc, pages[b], &space, &replaces_of(&content, b));
+    }
     if page >= doc.page_count() {
         return Err(EditError::PageOutOfRange(page));
     }

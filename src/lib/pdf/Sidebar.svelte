@@ -1,7 +1,21 @@
 <script lang="ts">
-  import { ChevronRight } from "@lucide/svelte";
+  import { untrack } from "svelte";
+  import {
+    ArrowDown,
+    ArrowUp,
+    ChevronRight,
+    Copy,
+    FileInput,
+    FileOutput,
+    FilePlus2,
+    FileUp,
+    RotateCcw,
+    RotateCw,
+    Trash2,
+  } from "@lucide/svelte";
   import { t } from "../i18n.svelte";
-  import type { PdfOutlineItem } from "../api";
+  import { pdfApi, type PdfOutlineItem } from "../api";
+  import { dropAt, dropTo, isNoop, moved, pick, stepTo } from "./pages";
   import Thumb from "./Thumb.svelte";
   import AnnotList from "./AnnotList.svelte";
   import type { PdfEditor } from "./editor.svelte";
@@ -9,7 +23,7 @@
 
   // Painel lateral (spec 36 R4): miniaturas virtualizadas (só as visíveis no
   // painel pedem imagem) e, se o PDF tiver, o sumário em árvore recolhível.
-  let { pages, rot, current, outline, thumbUrl, ongo, editor, rev, onannot }: {
+  let { pages, rot, current, outline, thumbUrl, ongo, editor, rev, onannot, onsay }: {
     pages: { w: number; h: number }[];
     /** Giro do documento (graus), seguido pelas miniaturas. */
     rot: number;
@@ -24,7 +38,132 @@
     rev: number;
     /** Leva à anotação e a seleciona. */
     onannot: (page: number, index: number) => void;
+    /** Aviso curto na barra (páginas extraídas, erro). */
+    onsay: (text: string) => void;
   } = $props();
+
+  // ---- páginas no modo de edição (spec 37 R24, R25) ----
+
+  /** Páginas escolhidas (posições, em ordem). */
+  let sel = $state<number[]>([]);
+  let anchor = -1;
+  // Fora do modo de edição ou com páginas a menos, a escolha some.
+  $effect(() => {
+    const n = pages.length;
+    const on = editor.on;
+    untrack(() => {
+      if (!on) sel = [];
+      else if (sel.some((p) => p >= n)) sel = sel.filter((p) => p < n);
+    });
+  });
+  /** As escolhidas, ou a página corrente. */
+  const target = $derived(sel.length ? sel : [Math.min(current, Math.max(0, pages.length - 1))]);
+
+  function choose(i: number, e: MouseEvent) {
+    if (editor.on) {
+      const mode = e.shiftKey ? "range" : e.ctrlKey || e.metaKey ? "toggle" : "one";
+      sel = pick(sel, anchor, i, mode);
+      if (mode !== "range") anchor = i;
+    }
+    ongo(i);
+  }
+
+  async function rotatePages(quarters: 1 | 3) {
+    await editor.rotatePages(target, quarters);
+  }
+  async function deletePages() {
+    if (target.length >= pages.length) return;
+    if (await editor.deletePages(target)) sel = [];
+  }
+  async function duplicatePages() {
+    if (await editor.duplicatePages(target)) sel = [];
+  }
+  async function move(to: number, list = target) {
+    if (isNoop(list, to)) return;
+    if (await editor.movePages(list, to)) {
+      sel = moved(list, to);
+      ongo(sel[0]);
+    }
+  }
+  function step(dir: -1 | 1) {
+    const to = stepTo(target, pages.length, dir);
+    if (to !== null) void move(to);
+  }
+  /** Depois da última escolhida (ou da corrente). */
+  const after = $derived(target[target.length - 1] + 1);
+  async function insertBlank() {
+    const near = pages[after - 1] ?? pages[0] ?? { w: 595, h: 842 };
+    if (await editor.insertBlank(after, near.w, near.h)) {
+      sel = [after];
+      ongo(after);
+    }
+  }
+  /** Páginas de outro PDF depois das escolhidas ou, com `before`, antes
+   *  da primeira (R25). */
+  async function insertFrom(before = false) {
+    if (await editor.insertFrom(before ? target[0] : after)) sel = [];
+  }
+  let extracting = false;
+  async function extract() {
+    if (extracting) return;
+    extracting = true;
+    try {
+      const path = await pdfApi.extract(target);
+      if (path) onsay(t("Páginas salvas em {path}", { path }));
+    } catch (e) {
+      onsay(
+        e === "exists"
+          ? t("Já existe um arquivo com esse nome. Escolha outro.")
+          : e === "openElsewhere"
+            ? t("Esse arquivo está aberto em outra janela do Papeo. Feche-a ou escolha outro nome.")
+            : e === "extractOwnFile"
+              ? t("As páginas extraídas precisam de outro nome: este é o arquivo aberto.")
+              : t("Não foi possível extrair as páginas."),
+      );
+    } finally {
+      extracting = false;
+    }
+  }
+
+  /** Arrastar miniaturas para reordenar: começa depois de alguns pixels. */
+  let drag = $state<{ list: number[]; y0: number; active: boolean; drop: number; id: number } | null>(null);
+  /** O clique que termina um arrasto não escolhe página. */
+  let dragged = false;
+  function dragStart(i: number, e: PointerEvent) {
+    if (!editor.on || e.button !== 0 || e.shiftKey || e.ctrlKey || e.metaKey) return;
+    drag = { list: sel.includes(i) ? sel : [i], y0: e.clientY, active: false, drop: i, id: e.pointerId };
+  }
+  function dragMove(e: PointerEvent) {
+    const d = drag;
+    if (!d || e.pointerId !== d.id || !list) return;
+    if (!d.active && Math.abs(e.clientY - d.y0) < 6) return;
+    d.active = true;
+    const box = list.getBoundingClientRect();
+    // Perto da borda, a lista rola.
+    if (e.clientY < box.top + 24) list.scrollTop -= 12;
+    else if (e.clientY > box.bottom - 24) list.scrollTop += 12;
+    listTop = list.scrollTop;
+    d.drop = dropAt(tl.tops, tl.heights, e.clientY - box.top + list.scrollTop);
+  }
+  function dragEnd(e: PointerEvent) {
+    const d = drag;
+    if (!d || e.pointerId !== d.id) return;
+    drag = null;
+    if (!d.active) return;
+    dragged = true;
+    setTimeout(() => (dragged = false), 0);
+    void move(dropTo(d.list, d.drop), d.list);
+  }
+  function onkeys(e: KeyboardEvent) {
+    if (!editor.on) return;
+    if (e.key === "Delete" || e.key === "Backspace") {
+      e.preventDefault();
+      void deletePages();
+    } else if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      e.preventDefault();
+      step(e.key === "ArrowUp" ? -1 : 1);
+    }
+  }
 
   let tab = $state<"thumbs" | "outline" | "annots">("thumbs");
   const active = $derived(tab === "outline" && !outline.length ? "thumbs" : tab);
@@ -89,6 +228,8 @@
   {/each}
 {/snippet}
 
+<svelte:window onpointermove={dragMove} onpointerup={dragEnd} onpointercancel={() => (drag = null)} />
+
 <aside class="side" aria-label={t("Painel lateral")}>
   <div class="tabs" role="tablist">
     <button type="button" role="tab" aria-selected={active === "thumbs"} class:on={active === "thumbs"} onclick={() => (tab = "thumbs")}>
@@ -104,12 +245,81 @@
     </button>
   </div>
   {#if active === "thumbs"}
+    {#if editor.on}
+      <div class="pagebar" role="toolbar" aria-label={t("Páginas")}>
+        <button type="button" title={t("Girar à esquerda")} aria-label={t("Girar à esquerda")} disabled={editor.busy} onclick={() => rotatePages(3)}>
+          <RotateCcw size={15} />
+        </button>
+        <button type="button" title={t("Girar à direita")} aria-label={t("Girar à direita")} disabled={editor.busy} onclick={() => rotatePages(1)}>
+          <RotateCw size={15} />
+        </button>
+        <button
+          type="button"
+          title={t("Mover para cima (Alt+↑)")}
+          aria-label={t("Mover para cima")}
+          disabled={editor.busy || stepTo(target, pages.length, -1) === null}
+          onclick={() => step(-1)}
+        >
+          <ArrowUp size={15} />
+        </button>
+        <button
+          type="button"
+          title={t("Mover para baixo (Alt+↓)")}
+          aria-label={t("Mover para baixo")}
+          disabled={editor.busy || stepTo(target, pages.length, 1) === null}
+          onclick={() => step(1)}
+        >
+          <ArrowDown size={15} />
+        </button>
+        <button type="button" title={t("Duplicar")} aria-label={t("Duplicar")} disabled={editor.busy} onclick={duplicatePages}>
+          <Copy size={15} />
+        </button>
+        <button
+          type="button"
+          title={t("Excluir (Delete)")}
+          aria-label={t("Excluir páginas")}
+          disabled={editor.busy || target.length >= pages.length}
+          onclick={deletePages}
+        >
+          <Trash2 size={15} />
+        </button>
+        <button type="button" title={t("Página em branco depois")} aria-label={t("Página em branco depois")} disabled={editor.busy} onclick={insertBlank}>
+          <FilePlus2 size={15} />
+        </button>
+        <button
+          type="button"
+          title={t("Inserir de outro PDF antes…")}
+          aria-label={t("Inserir de outro PDF antes…")}
+          disabled={editor.busy}
+          onclick={() => insertFrom(true)}
+        >
+          <FileInput size={15} />
+        </button>
+        <button
+          type="button"
+          title={t("Inserir de outro PDF depois…")}
+          aria-label={t("Inserir de outro PDF depois…")}
+          disabled={editor.busy}
+          onclick={() => insertFrom()}
+        >
+          <FileUp size={15} />
+        </button>
+        <button type="button" title={t("Extrair páginas…")} aria-label={t("Extrair páginas…")} onclick={extract}>
+          <FileOutput size={15} />
+        </button>
+      </div>
+      <p class="selinfo" aria-live="polite">
+        {sel.length > 1 ? t("{n} páginas escolhidas", { n: sel.length }) : t("Página {n}", { n: target[0] + 1 })}
+      </p>
+    {/if}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
       class="list"
       bind:this={list}
       bind:clientHeight={listH}
       aria-label={t("Miniaturas das páginas")}
       onscroll={(e) => (listTop = e.currentTarget.scrollTop)}
+      onkeydown={onkeys}
     >
       <div class="space" style:height="{tl.total}px">
         {#each visible as i (i)}
@@ -118,16 +328,23 @@
             type="button"
             class="item"
             class:cur={i === current}
+            class:sel={editor.on && sel.includes(i)}
+            class:lift={drag?.active && drag.list.includes(i)}
             aria-current={i === current ? "page" : undefined}
+            aria-pressed={editor.on ? sel.includes(i) : undefined}
             aria-label={t("Página {n}", { n: i + 1 })}
             style:top="{tl.tops[i]}px"
             style:height="{tl.heights[i]}px"
-            onclick={() => ongo(i)}
+            onclick={(e) => !dragged && choose(i, e)}
+            onpointerdown={(e) => dragStart(i, e)}
           >
             <Thumb url={thumbUrl(i)} w={s.w} h={s.h} iw={s.iw} ih={s.ih} {rot} />
             <span class="num">{i + 1}</span>
           </button>
         {/each}
+        {#if drag?.active}
+          <div class="drop" style:top="{(drag.drop < pages.length ? tl.tops[drag.drop] : tl.total) - 2}px"></div>
+        {/if}
       </div>
     </div>
   {:else if active === "outline"}
@@ -209,6 +426,58 @@
   .num {
     font-variant-numeric: tabular-nums;
     line-height: 18px;
+  }
+  .item.sel {
+    background: var(--accent-soft, var(--bg-hover));
+    color: var(--text);
+  }
+  .item.lift {
+    opacity: 0.5;
+  }
+  .drop {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    height: 3px;
+    border-radius: 2px;
+    background: var(--accent);
+    pointer-events: none;
+  }
+  .pagebar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 6px 6px 2px;
+  }
+  .pagebar button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 26px;
+    padding: 0;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text);
+    cursor: pointer;
+  }
+  .pagebar button:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
+  .pagebar button:disabled {
+    color: var(--text-faint);
+    cursor: default;
+  }
+  .pagebar button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .selinfo {
+    margin: 0;
+    padding: 0 10px 4px;
+    color: var(--text-muted);
+    font-size: 12px;
   }
   .tree {
     padding: 6px 0;

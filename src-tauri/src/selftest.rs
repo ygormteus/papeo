@@ -1183,6 +1183,120 @@ try {{ {body} }} catch (e) {{ r.err = String(e); }}
         labels().is_empty()
     })?;
 
+    // Páginas (spec 37, tarefa 8): girar, duplicar, mover, excluir, em
+    // branco, inserir de outro PDF, extrair e salvar com a reescrita.
+    let sample =
+        papeo_pdf::Document::open(crate::pdf_worker::sample_pdf()).map_err(|e| e.to_string())?;
+    let three = papeo_pdf::edit::merge(&[
+        papeo_pdf::Document::open(crate::pdf_worker::sample_pdf()).map_err(|e| e.to_string())?,
+        papeo_pdf::Document::open(crate::pdf_worker::sample_pdf()).map_err(|e| e.to_string())?,
+        sample,
+    ])
+    .map_err(|e| e.to_string())?;
+    let paginas = dir.join("paginas.pdf");
+    std::fs::write(&paginas, three).map_err(|e| e.to_string())?;
+    let extraido = dir.join("extraido.pdf");
+    let salvo = dir.join("paginas-salvo.pdf");
+    let _ = std::fs::remove_file(&extraido);
+    let _ = std::fs::remove_file(&salvo);
+    *lock(&crate::pdf::PICK_TARGETS) = Some(vec![texto.clone()]);
+    *lock(&crate::pdf::SAVE_AS_TARGET) = Some(extraido.clone());
+    let label = open(&paginas)?;
+    let reply = script(
+        &label,
+        "m",
+        r#"const n = (e) => e.pages.length;
+  r.start = String((await i("pdf_meta")).pages.length);
+  let e = await i("pdf_edit", { op: { op: "rotatePages", pages: [0], quarters: 1 } });
+  r.rot = e.pages[0].w + "x" + e.pages[0].h;
+  e = await i("pdf_edit", { op: { op: "duplicatePages", pages: [1] } }); r.dup = String(n(e));
+  e = await i("pdf_edit", { op: { op: "movePages", pages: [3], to: 0 } }); r.move = String(n(e));
+  e = await i("pdf_edit", { op: { op: "deletePages", pages: [0] } }); r.del = String(n(e));
+  r.all = await err(() => i("pdf_edit", { op: { op: "deletePages", pages: [0, 1, 2] } }));
+  e = await i("pdf_edit", { op: { op: "insertBlank", at: 3, width: 100, height: 150 } }); r.blank = n(e) + ":" + e.pages[3].w;
+  e = await i("pdf_insert_from", { at: 0 }); r.from = String(n(e));
+  r.words = (await i("pdf_text", { page: 0 })).words.map((w) => w.t).includes("Ωμέγα") ? "ok" : "sem texto";
+  r.ext = String(!!(await i("pdf_extract", { pages: [0, 1] })));"#,
+    )?;
+    expect_all(
+        &reply,
+        "páginas",
+        &[
+            r#"\"start\":\"3\""#,
+            r#"\"rot\":\"300x200\""#,
+            r#"\"dup\":\"4\""#,
+            r#"\"move\":\"4\""#,
+            r#"\"del\":\"3\""#,
+            r#"\"all\":\"badEdit\""#,
+            r#"\"blank\":\"4:100\""#,
+            r#"\"from\":\"5\""#,
+            r#"\"words\":\"ok\""#,
+            r#"\"ext\":\"true\""#,
+        ],
+    )?;
+    *lock(&crate::pdf::SAVE_AS_TARGET) = Some(salvo.clone());
+    let reply = script(
+        &label,
+        "m2",
+        r#"const e = await i("pdf_undo"); r.undo = String(e.pages.length);
+  const s = await i("pdf_save_as", {}); r.saved = s.edit.pages.length + ":" + s.edit.modified;"#,
+    )?;
+    expect_all(
+        &reply,
+        "páginas salvas",
+        &[r#"\"undo\":\"4\""#, r#"\"saved\":\"4:false\""#],
+    )?;
+    let count = |p: &std::path::Path| -> Result<usize, String> {
+        let bytes = std::fs::read(p).map_err(|e| e.to_string())?;
+        Ok(papeo_pdf::Document::open(bytes)
+            .map_err(|e| e.to_string())?
+            .page_count())
+    };
+    if count(&extraido)? != 2 || count(&salvo)? != 4 {
+        return Err("pdf: páginas extraídas ou salvas com contagem errada".into());
+    }
+    println!("SELFTEST ok   pdf: páginas giradas, duplicadas, movidas, excluídas, inseridas, extraídas e salvas");
+    let window = app.get_webview_window(&label).ok_or("pdf: janela sumiu")?;
+    window.destroy().map_err(|e| e.to_string())?;
+    wait_for(
+        "janela das páginas fechar",
+        Duration::from_secs(10),
+        || labels().is_empty(),
+    )?;
+
+    // Juntar PDFs (R26): janela nova, sem arquivo e marcada como não salva.
+    crate::pdf::merge_files(app, &[paginas.clone(), texto.clone()])?;
+    let mut label = String::new();
+    wait_for("janela dos PDFs juntados", Duration::from_secs(20), || {
+        label = labels().into_iter().next().unwrap_or_default();
+        !label.is_empty()
+    })?;
+    let reply = script(
+        &label,
+        "n",
+        r#"const m = await i("pdf_meta"); r.merged = m.pages.length + ":" + m.edit.modified + ":" + m.path + ":" + m.title;
+  r.save = await err(() => i("pdf_save", {}));"#,
+    )?;
+    expect_all(
+        &reply,
+        "juntar",
+        &[
+            r#"\"merged\":\"4:true:null:PDFs juntados.pdf\""#,
+            r#"\"save\":\"needsSaveAs\""#,
+        ],
+    )?;
+    if !crate::pdf::modified_labels().contains(&label) {
+        return Err("pdf: PDFs juntados não aparecem como não salvos".into());
+    }
+    println!("SELFTEST ok   pdf: juntar PDFs abre janela nova ainda não salva");
+    let window = app.get_webview_window(&label).ok_or("pdf: janela sumiu")?;
+    window.destroy().map_err(|e| e.to_string())?;
+    wait_for(
+        "janela dos PDFs juntados fechar",
+        Duration::from_secs(10),
+        || labels().is_empty(),
+    )?;
+
     // Queda do trabalhador: a janela é avisada e o pedido seguinte falha.
     let label = open(&crash)?;
     let pid = crate::pdf::worker_pid(&label).ok_or("pdf: janela sem trabalhador")?;

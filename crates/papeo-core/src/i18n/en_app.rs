@@ -15,6 +15,8 @@ pub(super) fn get(pt: &str) -> Option<&'static str> {
             "O PDF passa de 500 MB ou pede memória demais para abrir." => "The PDF is over 500 MB or needs too much memory to open.",
             "O Papeo abre planilhas .xlsx ou .csv e PDFs." => "Papeo opens .xlsx or .csv spreadsheets and PDFs.",
             "Documento PDF" => "PDF document",
+            "páginas" => "pages",
+            "PDFs juntados" => "Merged PDFs",
             "O arquivo é grande demais." => "The file is too large.",
             "O arquivo está corrompido ou não pôde ser lido." => "The file is corrupted or couldn't be read.",
             "O arquivo é protegido por senha." => "The file is password-protected.",

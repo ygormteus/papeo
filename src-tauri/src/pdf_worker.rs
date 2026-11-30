@@ -83,6 +83,26 @@ pub enum Request {
     /// lista aplicada e a cor de fundo em volta de cada um. Resposta:
     /// [`Response::Json`] com `Vec<`[`RunOut`]`>`.
     TextRuns { page: usize },
+    /// Payload: um PDF que `InsertPages` cita pelo índice (spec 37 R25,
+    /// R26), aberto pelo `hayro` antes. Resposta: [`Response::Json`] com
+    /// [`SourceOut`]. Abrir outro documento apaga a lista.
+    AddSource,
+    /// As páginas (posições do documento mostrado) num PDF novo (R25).
+    /// Resposta: [`Response::Bytes`].
+    Extract { pages: Vec<usize> },
+    /// As páginas dos documentos de `AddSource`, na ordem, num PDF só
+    /// (R26). Resposta: [`Response::Bytes`].
+    Merge,
+}
+
+/// Documentos que um trabalhador guarda para `InsertPages`.
+pub const MAX_SOURCES: usize = 64;
+
+/// Documento guardado por `AddSource`: a posição na lista e as páginas.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SourceOut {
+    pub index: usize,
+    pub pages: usize,
 }
 
 /// Um trecho de texto e a cor de fundo em volta (para cobrir, R22).
@@ -412,6 +432,8 @@ pub struct State {
     edited: Option<Document>,
     /// A lista que montou o `edited`.
     ops: Vec<Op>,
+    /// Documentos que `InsertPages` cita (R25, R26).
+    sources: Vec<Document>,
 }
 
 impl State {
@@ -449,7 +471,7 @@ fn apply_edit(state: &mut State, payload: &[u8]) -> (Response, Vec<u8>) {
         state.ops = Vec::new();
         return meta(original);
     }
-    let bytes = match edit::build(original, &ops) {
+    let bytes = match edit::build_with(original, &state.sources, &ops) {
         Ok(bytes) => bytes,
         Err(e) => return error(edit_code(&e)),
     };
@@ -472,7 +494,7 @@ fn text_runs(state: &State, page: usize) -> (Response, Vec<u8>) {
     let (Some(original), Some(shown)) = (state.original.as_ref(), state.shown()) else {
         return error("notOpen");
     };
-    let runs = match papeo_pdf::edit::text_runs(original, &state.ops, page) {
+    let runs = match edit::text_runs_with(original, &state.sources, &state.ops, page) {
         Ok(runs) => runs,
         // Conteúdo que não dá para ler: nada para trocar (cobrir continua).
         Err(EditError::Unsupported) => Vec::new(),
@@ -506,8 +528,7 @@ pub fn handle(state: &mut State, request: Request, payload: Vec<u8>) -> (Respons
                 let reply = meta(&opened);
                 *state = State {
                     original: Some(opened),
-                    edited: None,
-                    ops: Vec::new(),
+                    ..State::default()
                 };
                 reply
             }
@@ -520,13 +541,43 @@ pub fn handle(state: &mut State, request: Request, payload: Vec<u8>) -> (Respons
     if let Request::TextRuns { page } = request {
         return text_runs(state, page);
     }
+    if let Request::AddSource = request {
+        if state.sources.len() >= MAX_SOURCES {
+            return error("badEdit");
+        }
+        return match Document::open(payload) {
+            Ok(doc) => {
+                let out = SourceOut {
+                    index: state.sources.len(),
+                    pages: doc.page_count(),
+                };
+                state.sources.push(doc);
+                json(&out)
+            }
+            Err(e) => error(error_code(&e)),
+        };
+    }
+    if let Request::Merge = request {
+        return match edit::merge(&state.sources) {
+            Ok(bytes) => (Response::Bytes, bytes),
+            Err(e) => error(edit_code(&e)),
+        };
+    }
     let Some(doc) = state.shown() else {
         return error("notOpen");
     };
     match request {
-        Request::Open | Request::Edit | Request::TextRuns { .. } => {
+        Request::Open
+        | Request::Edit
+        | Request::TextRuns { .. }
+        | Request::AddSource
+        | Request::Merge => {
             unreachable!("tratados acima")
         }
+        Request::Extract { pages } => match edit::extract(doc, &pages) {
+            Ok(bytes) => (Response::Bytes, bytes),
+            Err(e) => error(edit_code(&e)),
+        },
         Request::Meta => meta(doc),
         Request::RenderPng { page, scale } => match doc.render_png(page, scale) {
             Ok(png) => (Response::Png, png),
@@ -1137,6 +1188,67 @@ startxref
             );
         }
         assert_eq!(handle(&mut doc, Request::Bytes, vec![]).1, sample_pdf());
+    }
+
+    const OUTRA: &str = "BT /F1 12 Tf 10 100 Td (Outra) Tj ET ";
+
+    #[test]
+    fn sources_insert_extract_and_merge() {
+        let mut doc = State::default();
+        assert_eq!(
+            handle(&mut doc, Request::AddSource, b"lixo".to_vec()).0,
+            Response::Error {
+                code: "notPdf".into()
+            }
+        );
+        let (resp, bytes) = handle(&mut doc, Request::AddSource, many_pages_pdf(OUTRA, 2));
+        assert_eq!(resp, Response::Json);
+        let out: SourceOut = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(out, SourceOut { index: 0, pages: 2 });
+        // Abrir apaga a lista.
+        handle(&mut doc, Request::Open, sample_pdf());
+        let ops = r#"[{"op":"insertPages","at":0,"source":0}]"#;
+        assert_eq!(
+            edit(&mut doc, ops),
+            Response::Error {
+                code: "badEdit".into()
+            }
+        );
+        handle(&mut doc, Request::AddSource, many_pages_pdf(OUTRA, 2));
+        let Response::Meta { pages, .. } = edit(&mut doc, ops) else {
+            panic!("meta");
+        };
+        let n = pages.len();
+        assert!(n > 2);
+        let text: TextOut = json_of(&mut doc, Request::Text { page: 1 });
+        assert!(text.words.iter().any(|w| w.t == "Outra"));
+        // Extrair parte do documento mostrado (com a inserção).
+        let (resp, bytes) = handle(
+            &mut doc,
+            Request::Extract {
+                pages: vec![0, n - 1],
+            },
+            vec![],
+        );
+        assert_eq!(resp, Response::Bytes);
+        assert_eq!(Document::open(bytes).unwrap().page_count(), 2);
+        assert_eq!(
+            handle(&mut doc, Request::Extract { pages: vec![n] }, vec![]).0,
+            Response::Error {
+                code: "pageOutOfRange".into()
+            }
+        );
+        // Juntar usa só a lista (o documento aberto não entra).
+        let mut merge = State::default();
+        assert!(matches!(
+            handle(&mut merge, Request::Merge, vec![]).0,
+            Response::Error { .. }
+        ));
+        handle(&mut merge, Request::AddSource, sample_pdf());
+        handle(&mut merge, Request::AddSource, many_pages_pdf(OUTRA, 2));
+        let (resp, bytes) = handle(&mut merge, Request::Merge, vec![]);
+        assert_eq!(resp, Response::Bytes);
+        assert_eq!(Document::open(bytes).unwrap().page_count(), n);
     }
 
     #[test]

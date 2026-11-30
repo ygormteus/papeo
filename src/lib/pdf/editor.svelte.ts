@@ -242,15 +242,23 @@ export class PdfEditor {
    *  autor), para dois gestos seguidos não abrirem duas perguntas. Com
    *  `wait`, espera a vez em vez de desistir (valor de campo digitado não
    *  se perde). */
-  private async run(prepare: () => Promise<PdfOp | null>, wait = false): Promise<boolean> {
+  private run(prepare: () => Promise<PdfOp | null>, wait = false): Promise<boolean> {
+    return this.exec(async () => {
+      const op = await prepare();
+      return op ? pdfApi.edit(op) : null;
+    }, wait);
+  }
+
+  /** Uma chamada que muda o documento (`null`: nada mudou). */
+  private async exec(call: () => Promise<PdfEdit | null>, wait = false): Promise<boolean> {
     if (this.busy && !wait) return false;
     while (this.busy) await new Promise<void>((wake) => this.waiters.push(wake));
     this.busy = true;
     try {
       if (!(await this.allowed())) return false;
-      const op = await prepare();
-      if (!op) return false;
-      this.changed(await pdfApi.edit(op));
+      const e = await call();
+      if (!e) return false;
+      this.changed(e);
       return true;
     } catch (e) {
       this.hooks.failed(String(e));
@@ -313,6 +321,35 @@ export class PdfEditor {
     const s = this.stamp;
     if (!s) return Promise.resolve(false);
     return this.apply({ op: "stamp", page, rect, color: this.writeColor, mark: s.mark });
+  }
+
+  // ---- páginas (R24, R25) ----
+
+  /** Gira as páginas: 1 quarto de volta no sentido horário, 3 no anti. */
+  rotatePages(pages: number[], quarters: 1 | 3): Promise<boolean> {
+    return this.apply({ op: "rotatePages", pages, quarters });
+  }
+
+  deletePages(pages: number[]): Promise<boolean> {
+    return this.apply({ op: "deletePages", pages });
+  }
+
+  /** Põe as páginas juntas na posição `to` da lista sem elas. */
+  movePages(pages: number[], to: number): Promise<boolean> {
+    return this.apply({ op: "movePages", pages, to });
+  }
+
+  duplicatePages(pages: number[]): Promise<boolean> {
+    return this.apply({ op: "duplicatePages", pages });
+  }
+
+  insertBlank(at: number, width: number, height: number): Promise<boolean> {
+    return this.apply({ op: "insertBlank", at, width, height });
+  }
+
+  /** Páginas de outro PDF (diálogo do sistema) a partir de `at`. */
+  insertFrom(at: number): Promise<boolean> {
+    return this.exec(() => pdfApi.insertFrom(at));
   }
 
   add(page: number, kind: PdfAnnotKind, color = this.color): Promise<boolean> {

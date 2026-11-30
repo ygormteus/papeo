@@ -3,7 +3,7 @@
   // abrir PDFs e a lista de recentes.
   import { onMount } from "svelte";
   import { listen } from "@tauri-apps/api/event";
-  import { FilePlus2, FileText, FolderOpen, Upload } from "@lucide/svelte";
+  import { FilePlus2, FileStack, FileText, FolderOpen, Upload } from "@lucide/svelte";
   import { api, SHEET_ERROR, sheetApi } from "./api";
   import { t } from "./i18n.svelte";
   import RecentDocs from "./RecentDocs.svelte";
@@ -81,6 +81,13 @@
       <span>
         <strong>{t("Abrir PDF…")}</strong>
         <small>{t("Ler, buscar e imprimir no Papeo")}</small>
+      </span>
+    </button>
+    <button class="action card" onclick={() => call(sheetApi.mergePdfs())}>
+      <FileStack size={22} />
+      <span>
+        <strong>{t("Juntar PDFs…")}</strong>
+        <small>{t("Vários arquivos num PDF novo, para ordenar e salvar")}</small>
       </span>
     </button>
   </div>

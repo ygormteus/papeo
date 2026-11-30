@@ -55,11 +55,13 @@
   const TEXT_RETRIES = [500, 1500, 4000];
   $effect(() => {
     const page = index;
+    // Lido aqui: outra versão do documento traz outro `load` e relê.
+    const fetch = load;
     let dead = false;
     let tries = 0;
     let timer: ReturnType<typeof setTimeout>;
     const run = () => {
-      load(page)
+      fetch(page)
         .then((d) => {
           if (!dead) data = d;
         })

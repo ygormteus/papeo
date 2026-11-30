@@ -214,7 +214,7 @@ export function createPdfMock() {
         ? [{ index: 0, subtype: "Stamp", rect: [380, 60, 540, 110], color: { r: 0.8, g: 0, b: 0 }, text: "", author: "Bia", kind: null }]
         : [];
     for (const op of ops.slice(0, cursor)) {
-      if (op.op === "setField" || op.page !== page) continue;
+      if (!("page" in op) || op.page !== page) continue;
       if (op.op === "addAnnotation" || op.op === "replaceAnnotation") {
         const k = op.annotation.kind;
         const a: PdfPageAnnotation = {
@@ -276,19 +276,44 @@ export function createPdfMock() {
     }
     return list;
   };
+  // Arrumação das páginas pela lista (R24): página de origem (-1 em branco
+  // ou de outro PDF), quartos de volta e o tamanho na tela.
+  type Slot = { base: number; q: number; w: number; h: number };
+  const arranged = (): Slot[] => {
+    let cur: Slot[] = pages.map((p, i) => ({ base: i, q: 0, w: p.w, h: p.h }));
+    const turn = (c: Slot, q: number): Slot => (q % 2 ? { ...c, q: (c.q + q) % 4, w: c.h, h: c.w } : { ...c, q: (c.q + q) % 4 });
+    for (const op of ops.slice(0, cursor)) {
+      if (op.op === "rotatePages") cur = cur.map((c, i) => (op.pages.includes(i) ? turn(c, op.quarters) : c));
+      else if (op.op === "deletePages") cur = cur.filter((_, i) => !op.pages.includes(i));
+      else if (op.op === "movePages") {
+        const m = op.pages.map((i) => cur[i]);
+        cur = cur.filter((_, i) => !op.pages.includes(i));
+        cur.splice(op.to, 0, ...m);
+      } else if (op.op === "duplicatePages") cur = cur.flatMap((c, i) => (op.pages.includes(i) ? [c, { ...c }] : [c]));
+      else if (op.op === "insertBlank") cur.splice(op.at, 0, { base: -1, q: 0, w: op.width, h: op.height });
+      else if (op.op === "insertPages") cur.splice(op.at, 0, ...[0, 1].map(() => ({ base: -1, q: 0, w: 595, h: 842 })));
+    }
+    return cur;
+  };
+  const shownPages = () => arranged().map(({ w, h }) => ({ w, h }));
   const editState = (): PdfEdit => ({
     rev,
-    pages,
+    pages: shownPages(),
     canUndo: cursor > 0,
     canRedo: cursor < ops.length,
     modified: saved !== cursor,
   });
+  const EMPTY: MPage = { lines: [], rtl: [], text: { words: [], lines: [] }, links: [] };
+  /** Página na posição `i` da arrumação atual. */
   const page = (i: unknown): MPage => {
-    if (typeof i !== "number" || !Number.isInteger(i) || i < 0 || i >= PAGE_COUNT) throw "pageOutOfRange";
-    let p = cache.get(i);
+    const slots = arranged();
+    if (typeof i !== "number" || !Number.isInteger(i) || i < 0 || i >= slots.length) throw "pageOutOfRange";
+    const b = slots[i].base;
+    if (b < 0) return EMPTY;
+    let p = cache.get(b);
     if (!p) {
-      p = buildPage(i, pages[i].w, pages[i].h);
-      cache.set(i, p);
+      p = buildPage(b, pages[b].w, pages[b].h);
+      cache.set(b, p);
     }
     return p;
   };
@@ -329,7 +354,7 @@ export function createPdfMock() {
         const m: PdfMeta = {
           title: "Documento de teste.pdf",
           path: null,
-          pages,
+          pages: shownPages(),
           lang: "pt",
           position: null,
           signed: false,
@@ -412,6 +437,24 @@ export function createPdfMock() {
           },
         ] satisfies PdfTextRun[];
       }
+      // Páginas (R25, R26): o mock insere duas páginas em branco e só
+      // anuncia o que gravaria.
+      case "pdf_insert_from": {
+        const at = Number(args.at);
+        if (!Number.isInteger(at) || at < 0 || at > arranged().length) throw "pageOutOfRange";
+        ops.splice(cursor);
+        ops.push({ op: "insertPages", at, source: 0 });
+        cursor = ops.length;
+        if (saved !== null && saved > cursor) saved = null;
+        rev++;
+        return editState();
+      }
+      case "pdf_extract":
+        console.info("[mock] pdf_extract", args.pages);
+        return "/Users/voce/Documentos/Documento de teste (páginas).pdf";
+      case "pdf_merge":
+        console.info("[mock] pdf_merge (diálogo)");
+        return undefined;
       case "pdf_signatures":
         return signatures;
       case "pdf_signature_save":

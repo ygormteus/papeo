@@ -1589,6 +1589,11 @@ export const sheetApi = {
   openSheet: (path?: string) => invoke<void>("sheet_open", { path: path ?? null }),
   /** Abre um PDF no leitor (spec 36 R11); sem caminho, pergunta. */
   openPdf: (path?: string) => invoke<void>("pdf_open", { path: path ?? null }),
+  /** "Juntar PDFs…" (spec 37 R26): a pessoa escolhe os arquivos no diálogo
+   *  do sistema; o resultado abre numa janela nova, ainda sem arquivo.
+   *  Erros: `mergeFew`, `mergeMany`, `notPdf`, `pdfTooLarge`, `encrypted`,
+   *  `corrupt`, `editEncrypted`, `editUnsupported`. */
+  mergePdfs: () => invoke<void>("pdf_merge"),
 
   meta: () => invoke<SheetMeta>("sheet_meta"),
   view: (sheet: number, range: SheetRange) => invoke<SheetView>("sheet_view", { sheet, range }),
@@ -1706,7 +1711,19 @@ export type PdfOp =
   | { op: "stamp"; page: number; rect: PdfBox; color: PdfRgb; mark: PdfMark }
   /** Troca o texto do trecho `run` (o `index` de `PdfTextRun`) na mesma
    *  fonte (R21). */
-  | { op: "replaceText"; page: number; run: number; text: string };
+  | { op: "replaceText"; page: number; run: number; text: string }
+  /** Páginas (R24, R25): posições como estão quando a operação se aplica.
+   *  Gira `quarters` quartos de volta no sentido horário (1 a 3). */
+  | { op: "rotatePages"; pages: number[]; quarters: number }
+  /** Pelo menos uma página fica. */
+  | { op: "deletePages"; pages: number[] }
+  /** Tira as páginas e põe todas juntas na posição `to` da lista que sobra. */
+  | { op: "movePages"; pages: number[]; to: number }
+  /** Cada página ganha uma cópia logo depois dela. */
+  | { op: "duplicatePages"; pages: number[] }
+  | { op: "insertBlank"; at: number; width: number; height: number }
+  /** Feita pelo backend em `insertFrom` (o arquivo escolhido no diálogo). */
+  | { op: "insertPages"; at: number; source: number };
 
 /** Um trecho de texto da página (uma linha, na mesma fonte), para trocar
  *  ou cobrir (R21, R22). Coordenadas da tela, em pontos. */
@@ -1883,6 +1900,14 @@ export const pdfApi = {
   fields: (page: number) => invoke<PdfFormField[]>("pdf_fields", { page }),
   /** Trechos de texto da página para trocar ou cobrir (R21, R22). */
   textRuns: (page: number) => invoke<PdfTextRun[]>("pdf_text_runs", { page }),
+  /** "Inserir de outro PDF" (R25): diálogo do sistema; as páginas do arquivo
+   *  entram a partir de `at`. `null` se a pessoa cancelar. Erros: `notPdf`,
+   *  `pdfTooLarge`, `encrypted`, `corrupt`, `sourceTooLarge` e os de `edit`. */
+  insertFrom: (at: number) => invoke<PdfEdit | null>("pdf_insert_from", { at }),
+  /** "Extrair páginas" (R25): diálogo do sistema; devolve o caminho gravado
+   *  ou `null` se a pessoa cancelar. Erros: `exists`, `openElsewhere`,
+   *  `pageOutOfRange`, `locked` e os de `edit`. */
+  extract: (pages: number[]) => invoke<string | null>("pdf_extract", { pages }),
   /** Autor padrão das anotações: `null` se ainda não foi perguntado (R12). */
   author: () => invoke<string | null>("pdf_author"),
   /** Guarda o autor padrão; devolve o nome como ficou (limpo). */

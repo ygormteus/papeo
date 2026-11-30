@@ -40,6 +40,15 @@ export function sheetError(err: unknown): string {
       return t("Este arquivo não é um PDF.");
     case "pdfTooLarge":
       return t("O PDF passa de 500 MB ou pede memória demais para abrir.");
+    case "mergeFew":
+      return t("Escolha pelo menos dois PDFs para juntar.");
+    case "mergeMany":
+      return t("Escolha até 64 PDFs de uma vez.");
+    case "editEncrypted":
+      return t("Um dos PDFs é protegido por senha de permissões e não pode ser juntado.");
+    case "editUnsupported":
+    case "editVerify":
+      return t("Um dos PDFs tem a estrutura fora do padrão e não pode ser juntado.");
     case "notDocument":
       return t("O Papeo abre planilhas .xlsx ou .csv e PDFs.");
     case "notXlsx":

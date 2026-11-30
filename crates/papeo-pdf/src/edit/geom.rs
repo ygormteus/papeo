@@ -53,6 +53,21 @@ impl PageSpace {
         })
     }
 
+    /// A mesma página com `q` quartos de volta a mais no sentido horário;
+    /// `size` é o tamanho na tela antes do giro.
+    pub(crate) fn turned(&self, size: (f32, f32), q: u8) -> Option<PageSpace> {
+        let mut m = self.to_display.0;
+        let (mut w, mut h) = (f64::from(size.0), f64::from(size.1));
+        for _ in 0..q % 4 {
+            // Tela (x, y) → (h - y, x): o canto de cima à esquerda vai para
+            // cima à direita.
+            let [a, b, c, d, e, f] = m;
+            m = [-b, a, -d, c, h - f, e];
+            (w, h) = (h, w);
+        }
+        PageSpace::new(m)
+    }
+
     /// Do PDF para a tela.
     pub(crate) fn display(&self) -> Matrix {
         self.to_display
@@ -110,5 +125,16 @@ mod tests {
         assert_eq!(s.point(Point { x: 10.0, y: 20.0 }), (10.0, 280.0));
         assert_eq!(s.right(), (1.0, 0.0));
         assert_eq!(s.up(), (0.0, 1.0));
+    }
+
+    #[test]
+    fn turned_quarter_moves_top_left_to_top_right() {
+        let s = PageSpace::new([1.0, 0.0, 0.0, -1.0, 0.0, 300.0]).unwrap();
+        let t = s.turned((200.0, 300.0), 1).unwrap();
+        // PDF (0, 300) é o canto de cima à esquerda; girada, a tela tem
+        // 300 x 200 e ele fica em cima à direita.
+        assert_eq!(t.display().apply(0.0, 300.0), (300.0, 0.0));
+        let back = s.turned((200.0, 300.0), 4).unwrap();
+        assert_eq!(back.display(), s.display());
     }
 }

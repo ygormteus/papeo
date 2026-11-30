@@ -1,7 +1,7 @@
 <script lang="ts">
   import { sheetError } from "./sheet/errors";
   import { t, tk } from "./i18n.svelte";
-  import { CirclePlus, FileSpreadsheet, FileText, FolderOpen, House, ListTodo, MessageCircle, NotebookPen, Search, Settings, SquareCheck } from "@lucide/svelte";
+  import { CirclePlus, FileSpreadsheet, FileStack, FileText, FolderOpen, House, ListTodo, MessageCircle, NotebookPen, Search, Settings, SquareCheck } from "@lucide/svelte";
   import Modal from "./Modal.svelte";
   import ServiceAvatar from "./ServiceAvatar.svelte";
   import { searchable, sheetApi, type Contact, type Organizer, type RecentChat, type ServiceView } from "./api";
@@ -38,7 +38,7 @@
     onerror: (message: string) => void;
   } = $props();
 
-  type Kind = "service" | "chat" | "search" | "home" | "add" | "task" | "note" | "tasks" | "setting" | "sheet" | "open-sheet" | "open-pdf";
+  type Kind = "service" | "chat" | "search" | "home" | "add" | "task" | "note" | "tasks" | "setting" | "sheet" | "open-sheet" | "open-pdf" | "merge-pdf";
   type Entry = {
     key: string;
     kind: Kind;
@@ -159,6 +159,7 @@
       { key: "sheet-new", kind: "sheet", group: "Papeo", label: tk("Nova planilha"), run: () => launch(sheetApi.newSheet()) },
       { key: "sheet-open", kind: "open-sheet", group: "Papeo", label: tk("Abrir planilha…"), run: () => launch(sheetApi.openSheet()) },
       { key: "pdf-open", kind: "open-pdf", group: "Papeo", label: tk("Abrir PDF…"), run: () => launch(sheetApi.openPdf()) },
+      { key: "pdf-merge", kind: "merge-pdf", group: "Papeo", label: tk("Juntar PDFs…"), run: () => launch(sheetApi.mergePdfs()) },
     ];
     return [
       ...accounts,
@@ -248,6 +249,8 @@
           <span class="glyph"><FolderOpen size={17} /></span>
         {:else if entry.kind === "open-pdf"}
           <span class="glyph"><FileText size={17} /></span>
+        {:else if entry.kind === "merge-pdf"}
+          <span class="glyph"><FileStack size={17} /></span>
         {:else if entry.kind === "setting"}
           <span class="glyph"><Settings size={17} /></span>
         {:else}

@@ -531,8 +531,61 @@ ou on-line, que leva o documento para fora do computador.
    por trecho, campo aberto ao trocar de ferramenta, Enter repetido, lista
    velha, dependência do efeito) corrigidos com teste; os demais ficaram
    como limites acima.
-8. [ ] Páginas: reescrita completa, miniaturas editáveis, inserir de
+8. [x] Páginas: reescrita completa, miniaturas editáveis, inserir de
    outro PDF, extrair, "Juntar PDFs…" (R24–R27).
+   Feito: operações `rotatePages { pages, quarters }` (1 a 3 quartos no
+   sentido horário), `deletePages` (uma página fica), `movePages { pages,
+   to }` (as páginas juntas na posição `to` da lista sem elas),
+   `duplicatePages` (a cópia logo depois), `insertBlank { at, width,
+   height }` e `insertPages { at, source }`, com as posições como estão
+   quando a operação se aplica, como as outras. `edit::pages` planeja a
+   lista: cada página final é uma base (as do original, depois as
+   acrescentadas) com quartos de volta; as operações de conteúdo passam a
+   dizer a base e o giro daquela hora (coordenadas da tela girada; a
+   conversão usa a página girada como estava), e a cópia recebe as
+   operações que a base já tinha. Montagem: (0) com páginas acrescentadas,
+   um documento combinado pelo `lopdf` (atributos herdados copiados para a
+   página, árvore plana, PDF inserido renumerado inteiro e os campos dele
+   no `/AcroForm`; a cópia ganha as anotações copiadas, balões religados,
+   e os widgets viram mais um widget do mesmo campo, separando o campo
+   fundido no widget); (1) a montagem incremental de sempre; (2) a
+   reescrita completa com a ordem final, `/Rotate` somado, `/Prev` e
+   `/XRefStm` tirados, objetos soltos podados, conferida pelo `hayro`.
+   Limpeza do R27 quando sai página: item do sumário que aponta para ela
+   sai e os filhos sobem; link para ela perde o destino (a anotação fica,
+   sem ação, para as posições da lista não mudarem); destinos nomeados e a
+   ação de abertura que apontam para ela saem; widgets dela saem da árvore
+   de campos (o campo sem widget sai, `/CO` acompanha). Com ordem mudada
+   (excluir, mover, inserir no meio), estrutura de acessibilidade
+   (`/StructTreeRoot`, `/MarkInfo`), artigos e rótulos de página saem.
+   Trabalhador: `AddSource` (documento de origem aberto pelo `hayro`, até
+   64), `Extract { pages }` e `Merge`. App: `pdf_insert_from(at)` (diálogo
+   do sistema; o PDF fica na edição da janela e volta ao trabalhador
+   refeito; até 256 MB por janela, `sourceTooLarge`), `pdf_extract(pages)`
+   (diálogo de salvar; grava as páginas do documento mostrado num PDF
+   novo, com a marca da internet quando a janela tem), `pdf_merge` na
+   `default` e na `docs` (diálogo de vários arquivos; junta num trabalhador
+   próprio e abre o resultado numa janela nova sem arquivo, marcada como
+   não salva, onde a ordem se acerta nas miniaturas e "Salvar" pede
+   "Salvar como"). Interface: no modo de edição, as miniaturas escolhem
+   várias páginas (Ctrl/⌘ alterna, Shift faz o intervalo), arrastam para
+   reordenar (linha de destino; a lista rola perto da borda) e têm a barra
+   girar à esquerda/direita, mover para cima/baixo (Alt+↑/↓), duplicar,
+   excluir (Delete), página em branco depois (do tamanho da anterior),
+   inserir de outro PDF antes ou depois e extrair (recusa gravar por cima
+   do arquivo da própria janela, `extractOwnFile`); sem escolha, valem para a página
+   corrente. A camada de texto, o sumário e a busca são relidos a cada
+   versão. "Juntar PDFs…" na tela Documentos e na paleta. Limites: o PDF
+   inserido vem inteiro (sem escolher páginas), sem o sumário nem os
+   destinos nomeados dele (links por nome param de funcionar); inserir o
+   mesmo PDF duas vezes duplica os campos com o mesmo nome (o valor é
+   compartilhado); a árvore de nomes não recalcula `/Limits`; "Salvar
+   como" sem a proteção (R8) continua fora: PDF cifrado segue recusado com
+   `editEncrypted`. Revisão independente: 0 altos, 1 médio (extrair por cima
+   do próprio arquivo) e 5 baixos (widget fundido com pai copiado como campo
+   irmão, planejador quadrático, cópias sem teto de bytes, inserir só
+   depois, fontes do `/DR` do inserido) corrigidos, com teste onde cabe;
+   números novos acima do maior objeto lido (o `/Size` pode mentir).
 9. [ ] Desempenho e compatibilidade (R30, R31); conferência manual no
    macOS e no Windows.
 
@@ -554,4 +607,5 @@ ou on-line, que leva o documento para fora do computador.
 | R14–R16 | testes `tests/forms.rs` (cada tipo lido com herança e ordem do Tab, página girada, texto/caixa/opção/lista gravados e desenhados, mesmo nome, recusas, achatar igual e com campo sem aparência, `/DR`), `tests/pdf-form.test.mjs`; autoteste: campo preenchido e caixa marcada pela interface, cópia achatada sem campos, recusa no próprio arquivo; conferência visual e por teclado pendente | — | parcial |
 | R21, R22 | `tests/retext.rs` (trechos na posição do leitor, recuo do `TJ` como espaço, troca na fonte embutida com o anterior intacto e o resto do conteúdo, troca repetida, junto de outras operações, recusas `charset`/`fontNotEmbedded`/trecho inexistente/quebra de linha, cor de fundo), testes de unidade do leitor de fluxo, `/ToUnicode`, nomes de glifo, `'` e palavras numa linha, `tests/pdf-retext.test.mjs`; autoteste: troca pela webview, recusa, cobrir e escrever por cima; conferência visual pendente | — | parcial |
 | R23 | `Cover` em `tests/edit.rs`; ferramenta "Apagar área" com aviso na barra; autoteste cobre pelo comando; conferência visual pendente | — | parcial |
-| R24–R27, R29–R31 | não verificado | — | — |
+| R24–R27 | `tests/pages.rs` (girar e texto na tela girada, excluir com sumário, links, destinos e nome limpos, primeira página excluída, mover, duplicar com as alterações anteriores, em branco e de outro PDF, extrair e juntar com links do inserido, trechos de texto pela posição, widgets da cópia no mesmo campo e campo da página excluída fora, campos do PDF inserido), testes de unidade do planejador e do giro, `sources_insert_extract_and_merge` no trabalhador, `tests/pdf-pages.test.mjs`; autoteste: girar, duplicar, mover, excluir (recusa sem página), em branco, inserir de outro PDF, extrair, desfazer e "Salvar como" pela webview, e juntar abrindo janela não salva; miniaturas sem conferência visual e por teclado | — | parcial |
+| R29–R31 | não verificado | — | — |
