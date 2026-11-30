@@ -1,7 +1,7 @@
 # 37 — Editor de PDF
 
-- **Estado:** aprovada (Ygor, 2026-11-30)
-- **Versão:** —
+- **Estado:** implementada (aprovada pelo Ygor em 2026-11-30; conferência manual da tarefa 9 pendente)
+- **Versão:** 0.21.0
 - **Relacionadas:** 05 (bloqueio), 06 (arquivos e anexos), 20 (idioma),
   35 (planilhas: salvar, pergunta ao fechar, desfazer), 36 (leitor de PDF)
 
