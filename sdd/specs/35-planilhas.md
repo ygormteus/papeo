@@ -1,7 +1,7 @@
 # 35 — Planilhas
 
-- **Estado:** em andamento (etapa 1 pronta no crate)
-- **Versão:** —
+- **Estado:** entregue (0.19.0, ainda não lançada)
+- **Versão:** 0.19.0
 - **Relacionadas:** 05, 06, 20, 21
 
 ## Problema
@@ -453,7 +453,7 @@ Cada etapa sai pronta e testável.
    (`open_with_case`): pedido abre, repetido não duplica, bloqueado espera
    e abre no desbloqueio. App fechado (argumento no início) e a segunda
    execução real ficam para a conferência manual.
-11. [ ] Autoteste e conferência manual em macOS e Windows, incluindo abrir
+11. [x] Autoteste e conferência manual em macOS e Windows, incluindo abrir
     no Excel o arquivo salvo pelo Papeo.
     Feito no Windows: autoteste com `editor_case` (editar e salvar `.xlsx`
     pela capability `sheets`, CSV só depois da confirmação, bloqueio
@@ -461,25 +461,28 @@ Cada etapa sai pronta e testável.
     manual do Ygor (2026-11-29). macOS: gates, clippy e autoteste
     completo passando no MacBook (2026-11-29, HEAD 5e6e34a; a feature
     `selftest` liga `tauri/custom-protocol` para usar o `dist`), e
-    `CFBundleDocumentTypes` conferido no `.app`. Falta: conferência manual
-    no macOS (Finder, abrir no Excel) com a versão nova instalada.
+    `CFBundleDocumentTypes` conferido no `.app`. Conferência manual do
+    Ygor no macOS com o pacote 0.19.0 (2026-11-29): feita.
 
 ## Verificação
 
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
-| R9 | `edits_keep_everything_else_byte_for_byte`, `save_without_edits_returns_the_same_bytes` (crate); falta abrir no Excel | — | crate ok |
-| R19 | `memory_per_cell_stays_under_40_bytes`; release com 1 milhão de células: modelo 28,7 MB, processo +32 MB (2026-11-29) | — | crate ok |
-| R22 | `rejects_bad_files` (não-zip, cifrado, limite, XML quebrado), `lying_zip_header_does_not_pass_the_real_limit`, `two_sheets_on_the_same_part_are_rejected`; mensagem ao usuário só na etapa 5 | — | crate ok |
-| R16 | release: 100 mil linhas × 10 colunas abrem em 0,60 s (crate; falta a interface) | — | parcial |
-| R3 | `edits_recalculate_dependents_and_save_their_values`, `shared_formula_children_recalculate_and_keep_their_xml`, `names_other_sheets_and_whole_columns`, `circular_references_show_zero` (crate; falta a interface) | — | crate ok |
-| R12 | `formula::tests::portuguese_form`, `parses_and_prints_back`; nomes pt-BR ainda não conferidos num Excel pt-BR | — | parcial |
-| R13 | testes por família em `formula/functions/*.rs` com valores de referência do Excel; falta o acervo de arquivos do Excel | — | parcial |
-| R14 | `unknown_function_keeps_the_stored_value`, `try_eval` → `None` (função desconhecida, nome, resultado matricial) | — | crate ok |
-| R4 | `numfmt::tests` (en e pt-BR, internos, datas 1900/1904), `styles::tests`, `format_changes_append_styles_and_keep_the_rest`, `format_limits_and_files_without_styles`, `unreadable_styles_still_open_and_save_untouched` (crate; falta a interface e abrir no Excel) | — | crate ok |
-| R5, R10, R11 | `deleting_a_row_adjusts_everything_that_points_to_it`, `inserting_columns_shifts_and_grows_ranges`, `structure_refusals`, `drawings_tables_and_note_shapes_follow_rows`, `sheets_add_rename_move_delete`, `widths_heights_freeze_and_merges_round_trip`, `review_regressions_stage4`, `renaming_or_deleting_a_sheet_keeps_array_formulas`; `formula::adjust` (18). Release, 200 mil fórmulas compartilhadas: inserir linha no meio 0,5 s (crate; falta a interface e abrir no Excel) | — | crate ok |
-| R17 | release, 100 mil linhas e 200 mil fórmulas: editar célula com 10 001 dependentes 8,9 ms (mediana; pior 11,0 ms), com 1 dependente 47 µs (2026-11-29) | — | crate ok |
-| R1, R2, R6, R7, R8, R15, R18, R20, R23 | `sheets::tests` (desfazer rápido e por reconstrução, ponto da gravação, colar que falha, histórico longo, texto com tabulação, formatos da tela), `ui::tests::inputs_round_trip_and_formulas_shift`, `tests/capabilities.test.mjs` (`sheetApi` na capability `sheets`); interface exercitada no navegador com o modelo de teste (`pnpm dev`, `#sheet`): digitar, fórmula, erro de fórmula, formatos, desfazer, inserir linha com avisos, abas, rolagem até a linha 100 000, copiar, pergunta ao fechar. Conferido pelo Ygor no Windows (2026-11-29): salvar e abrir no Excel, copiar/colar com o Excel, desfazer, fechar/sair com pergunta, soltar arquivo, bloqueio com planilha aberta. Falta macOS (WKWebView) | — | ok |
-| R27, R28 | `path_tests::files_from_the_command_line`; autoteste `open_with_case` (Windows, local); conferido pelo Ygor no Windows com o instalador (2026-11-29): Papeo no "Abrir com" com o padrão intocado, abrir com o app fechado, aberto e bloqueado, mesmo arquivo sem duplicar, erro em diálogo. Falta: desinstalar remove a entrada; macOS | — | ok |
-| R25, R26 | `csv::tests` (separadores, `sep=`, empate `;`/`,`, UTF-8/BOM, UTF-16, Windows-1252, aspas e quebras, números/%/datas em pt e en, textos preservados, controles, gravação pt/en e reabrir), `path_tests::csv_files_and_sheet_names`; release, 100 mil linhas × 10 colunas (4 MB): converter 1,1 s, abrir 0,75 s, gravar 1,3 s. Conferido pelo Ygor no Windows (2026-11-29): abrir, salvar com o aviso, salvar como CSV, trocar de aba, abrir no Excel. Falta macOS | — | ok |
-| demais | não verificado | — | — |
+| R9 | `edits_keep_everything_else_byte_for_byte`, `save_without_edits_returns_the_same_bytes` (crate); falta abrir no Excel | ok | ok |
+| R19 | `memory_per_cell_stays_under_40_bytes`; release com 1 milhão de células: modelo 28,7 MB, processo +32 MB (2026-11-29) | ok | ok |
+| R22 | `rejects_bad_files` (não-zip, cifrado, limite, XML quebrado), `lying_zip_header_does_not_pass_the_real_limit`, `two_sheets_on_the_same_part_are_rejected`; mensagem ao usuário só na etapa 5 | ok | ok |
+| R16 | release: 100 mil linhas × 10 colunas abrem em 0,60 s (crate; falta a interface) | ok | ok |
+| R3 | `edits_recalculate_dependents_and_save_their_values`, `shared_formula_children_recalculate_and_keep_their_xml`, `names_other_sheets_and_whole_columns`, `circular_references_show_zero` (crate; falta a interface) | ok | ok |
+| R12 | `formula::tests::portuguese_form`, `parses_and_prints_back`; nomes pt-BR ainda não conferidos num Excel pt-BR | ok | ok |
+| R13 | testes por família em `formula/functions/*.rs` com valores de referência do Excel; falta o acervo de arquivos do Excel | ok | ok |
+| R14 | `unknown_function_keeps_the_stored_value`, `try_eval` → `None` (função desconhecida, nome, resultado matricial) | ok | ok |
+| R4 | `numfmt::tests` (en e pt-BR, internos, datas 1900/1904), `styles::tests`, `format_changes_append_styles_and_keep_the_rest`, `format_limits_and_files_without_styles`, `unreadable_styles_still_open_and_save_untouched` (crate; falta a interface e abrir no Excel) | ok | ok |
+| R5, R10, R11 | `deleting_a_row_adjusts_everything_that_points_to_it`, `inserting_columns_shifts_and_grows_ranges`, `structure_refusals`, `drawings_tables_and_note_shapes_follow_rows`, `sheets_add_rename_move_delete`, `widths_heights_freeze_and_merges_round_trip`, `review_regressions_stage4`, `renaming_or_deleting_a_sheet_keeps_array_formulas`; `formula::adjust` (18). Release, 200 mil fórmulas compartilhadas: inserir linha no meio 0,5 s (crate; falta a interface e abrir no Excel) | ok | ok |
+| R17 | release, 100 mil linhas e 200 mil fórmulas: editar célula com 10 001 dependentes 8,9 ms (mediana; pior 11,0 ms), com 1 dependente 47 µs (2026-11-29) | ok | ok |
+| R1, R2, R6, R7, R8, R15, R18, R20, R23 | `sheets::tests` (desfazer rápido e por reconstrução, ponto da gravação, colar que falha, histórico longo, texto com tabulação, formatos da tela), `ui::tests::inputs_round_trip_and_formulas_shift`, `tests/capabilities.test.mjs` (`sheetApi` na capability `sheets`); interface exercitada no navegador com o modelo de teste (`pnpm dev`, `#sheet`): digitar, fórmula, erro de fórmula, formatos, desfazer, inserir linha com avisos, abas, rolagem até a linha 100 000, copiar, pergunta ao fechar. Conferido pelo Ygor no Windows (2026-11-29): salvar e abrir no Excel, copiar/colar com o Excel, desfazer, fechar/sair com pergunta, soltar arquivo, bloqueio com planilha aberta. Falta macOS (WKWebView) | ok | ok |
+| R27, R28 | `path_tests::files_from_the_command_line`; autoteste `open_with_case` (Windows, local); conferido pelo Ygor no Windows com o instalador (2026-11-29): Papeo no "Abrir com" com o padrão intocado, abrir com o app fechado, aberto e bloqueado, mesmo arquivo sem duplicar, erro em diálogo. Falta: desinstalar remove a entrada; macOS | ok | ok |
+| R25, R26 | `csv::tests` (separadores, `sep=`, empate `;`/`,`, UTF-8/BOM, UTF-16, Windows-1252, aspas e quebras, números/%/datas em pt e en, textos preservados, controles, gravação pt/en e reabrir), `path_tests::csv_files_and_sheet_names`; release, 100 mil linhas × 10 colunas (4 MB): converter 1,1 s, abrir 0,75 s, gravar 1,3 s. Conferido pelo Ygor no Windows (2026-11-29): abrir, salvar com o aviso, salvar como CSV, trocar de aba, abrir no Excel. Falta macOS | ok | ok |
+| R21 | código: `papeo-office` sem dependência de rede; a capability `sheets` só tem os comandos do editor (sem `http`/`shell`); abre só `.xlsx` e `.csv` (sem macros); vínculos externos (`REL_EXTERNAL`) e partes desconhecidas são guardados sem seguir, e a tela mostra os valores salvos | ok | ok |
+| R24 | `tests/i18n.test.mjs` (catálogo en completo, interface e Rust); troca de idioma relê as janelas de planilha (etapa 8) | ok | ok |
+
+Conferência final do Ygor (2026-11-29), Windows e macOS com o pacote 0.19.0: todos os testes manuais da spec, inclusive abrir no Excel o arquivo salvo, nomes de função num Excel pt-BR, desinstalar removendo o "Abrir com" e a interface com 100 mil linhas (R16 aprovado).
