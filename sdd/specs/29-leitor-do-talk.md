@@ -71,6 +71,7 @@ Papeo, como já existe para o e-mail (IMAP).
 - **R14.** Reação que falha volta só a reação daquela mensagem.
 - **R15.** Arquivo baixado do Talk vai aos pedaços para um temporário (teto de 200 MB) e só então ao destino. O envio lê o arquivo do disco aos pedaços (sem carregá-lo na memória), com `Content-Length` medido e `If-None-Match: *` (nunca sobrescreve); cada tentativa de nome reabre o arquivo do início. Arquivo que cresce ou encolhe depois de medido interrompe o envio com erro (nada truncado, nada além do limite de 100 MB); o último pedaço só sai depois de conferir o fim do arquivo, então o servidor nunca recebe o corpo completo de um arquivo que cresceu. Download e medida usam disco assíncrono (o executor não para).
 - **R16.** Anexar envia para a conversa de quando a pessoa pediu: trocar de conversa com o seletor aberto cancela. Mensagens que chegam com a janela sem foco são marcadas como lidas quando ela volta ao foco.
+- **R17.** Clicar na citação de uma resposta deve rolar até a mensagem respondida e destacá-la; se ela ainda não está carregada, carregar as anteriores até achá-la (no máximo 20 blocos de 50) e avisar quando não a encontrar.
 
 ## Design
 
@@ -133,3 +134,4 @@ Papeo, como já existe para o e-mail (IMAP).
 | R13–R15 | `TalkReader.sendDraft`/`listen`/`react`; `talk::file`/`stream_to` | não verificado no app | — |
 | R15 (envio) | testes `upload_sends_exactly_the_measured_bytes`, `upload_body_goes_with_content_length` (pedido real a servidor local: `Content-Length`, sem `chunked`, corpo idêntico) | ok (teste) | — |
 | R16 | `TalkReader.attach`, foco da janela | não verificado no app | — |
+| R17 | `TalkReader.jumpTo`; `pnpm check`/`pnpm test` | não verificado no app | — |
