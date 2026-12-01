@@ -260,6 +260,8 @@ const en: Record<string, string> = {
   "Reagir": "React",
   "Conversa só para leitura.": "Read-only conversation.",
   "Cancelar a resposta": "Cancel reply",
+  "Ir para a mensagem respondida": "Go to the replied message",
+  "A mensagem respondida não está disponível.": "The replied message is not available.",
   "Mencionar": "Mention",
   "Enviar arquivo": "Send file",
   "Escreva uma mensagem": "Write a message",

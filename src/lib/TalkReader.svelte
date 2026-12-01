@@ -19,6 +19,7 @@
     Star,
     X,
   } from "@lucide/svelte";
+  import { tick } from "svelte";
   import { open as pickFile } from "@tauri-apps/plugin-dialog";
   import { locale, t } from "./i18n.svelte";
   import {
@@ -270,13 +271,20 @@
     }
   }
 
-  /** Anteriores ao rolar até o topo (mantém a posição). */
-  async function loadOlder() {
-    if (!token || !more || olderBusy || !first) return;
+  /** Anteriores ao rolar até o topo (mantém a posição). Pedidos simultâneos
+   * esperam o mesmo carregamento. */
+  let olderTask: Promise<void> | null = null;
+  function loadOlder(): Promise<void> {
+    if (!token || !more || !first) return Promise.resolve();
+    olderTask ??= fetchOlder(token).finally(() => (olderTask = null));
+    return olderTask;
+  }
+
+  async function fetchOlder(room: string) {
     const seq = chatSeq;
     olderBusy = true;
     try {
-      const chunk = await api.talkMessages(service.id, token, first);
+      const chunk = await api.talkMessages(service.id, room, first);
       if (seq !== chatSeq) return;
       const height = scroller?.scrollHeight ?? 0;
       const have = new Set(messages.map((m) => m.id));
@@ -290,6 +298,39 @@
       ontoast(errorMessage(err));
     } finally {
       olderBusy = false;
+    }
+  }
+
+  // Clicar na citação leva à mensagem respondida, carregando as anteriores
+  // até ela (no máximo 20 blocos) quando ainda não está na tela.
+  let flashId = $state<number | null>(null);
+  let flashTimer: ReturnType<typeof setTimeout> | undefined;
+  let jumping = false;
+  async function jumpTo(id: number) {
+    if (jumping) return;
+    const seq = chatSeq;
+    jumping = true;
+    try {
+      for (let n = 0; n < 20 && more && first > id && !messages.some((m) => m.id === id); n++) {
+        const before = first;
+        await loadOlder();
+        if (seq !== chatSeq || first === before) break;
+      }
+      if (seq !== chatSeq) return;
+      await tick();
+      // Depois do ajuste de posição que o carregamento agenda no quadro seguinte.
+      await new Promise((r) => requestAnimationFrame(r));
+      const el = scroller?.querySelector<HTMLElement>(`[data-msg="${id}"]`);
+      if (!el) {
+        ontoast(t("A mensagem respondida não está disponível."));
+        return;
+      }
+      el.scrollIntoView({ block: "center", behavior: "smooth" });
+      flashId = id;
+      clearTimeout(flashTimer);
+      flashTimer = setTimeout(() => (flashId = null), 1600);
+    } finally {
+      jumping = false;
     }
   }
 
@@ -710,11 +751,11 @@
               {#if m.system}
                 <div class="system">{m.text} · {time(m.time)}</div>
               {:else}
-                <div class="msg" class:own={m.own} class:first={h.author}>
+                <div class="msg" class:own={m.own} class:first={h.author} class:flash={flashId === m.id} data-msg={m.id}>
                   {#if h.author}<span class="author">{m.author}</span>{/if}
                   <div class="bubble">
                     {#if m.parent}
-                      <div class="quote"><strong>{m.parent.author}</strong> {m.parent.text}</div>
+                      <button class="quote" onclick={() => jumpTo(m.parent!.id)} title={t("Ir para a mensagem respondida")}><strong>{m.parent.author}</strong> {m.parent.text}</button>
                     {/if}
                     {#each m.files as f (f.id)}
                       {#if f.preview && f.mime.startsWith("image/")}
@@ -1111,6 +1152,10 @@
     background: var(--primary);
     color: var(--primary-text);
   }
+  .msg.flash .bubble {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
   .msg.own .bubble a,
   .msg.own .mention {
     color: inherit;
@@ -1128,6 +1173,14 @@
     opacity: 0.65;
   }
   .quote {
+    font: inherit;
+    color: inherit;
+    text-align: start;
+    background: transparent;
+    border-top: 0;
+    border-right: 0;
+    border-bottom: 0;
+    cursor: pointer;
     padding: 4px 8px;
     border-left: 3px solid currentColor;
     border-radius: 4px;
@@ -1139,6 +1192,9 @@
     -webkit-line-clamp: 3;
     line-clamp: 3;
     -webkit-box-orient: vertical;
+  }
+  .quote:hover {
+    opacity: 1;
   }
   .image {
     padding: 0;
