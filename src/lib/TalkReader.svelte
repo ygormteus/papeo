@@ -328,7 +328,7 @@
       el.scrollIntoView({ block: "center", behavior: "smooth" });
       flashId = id;
       clearTimeout(flashTimer);
-      flashTimer = setTimeout(() => (flashId = null), 1600);
+      flashTimer = setTimeout(() => (flashId = null), 2500);
     } finally {
       jumping = false;
     }

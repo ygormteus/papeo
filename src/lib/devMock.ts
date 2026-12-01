@@ -554,17 +554,36 @@ export function installDevMock() {
           { token: "equipe01", name: "Equipe", kind: 2, unread: 2, mention: true, favorite: true, activity: Date.now() / 1000, last: { author: "Bia", text: "Subi o relatório", own: false }, lastId: 3, readOnly: false, hasCall: false, avatarVersion: "" },
           { token: "carlos01", name: "Carlos Lima", kind: 1, unread: 0, mention: false, favorite: false, activity: Date.now() / 1000 - 3600, last: { author: "Você", text: "Combinado", own: true }, lastId: 9, readOnly: false, hasCall: false, avatarVersion: "" },
         ];
-      case "talk_messages":
+      case "talk_messages": {
+        // Dois blocos: a última mensagem cita a "Bom dia, @Bia" do bloco
+        // anterior, para exercitar o clique na citação (spec 29 R17).
+        const now = Date.now() / 1000;
+        const filler = (from: number, to: number) =>
+          Array.from({ length: to - from + 1 }, (_, k) => ({
+            id: from + k, author: k % 2 ? "Você" : "Bia", authorId: k % 2 ? "eu" : "bia", own: k % 2 === 1,
+            time: now - 900 + (from + k) * 4, text: `Mensagem ${from + k}`, system: false, files: [], parent: null, reactions: [], replyable: true,
+          }));
+        if (args.before)
+          return {
+            messages: [
+              { id: 1, author: "Bia", authorId: "bia", own: false, time: now - 900, text: "Bom dia!", system: false, files: [], parent: null, reactions: [{ emoji: "👍", count: 1, mine: true }], replyable: true },
+              { id: 2, author: "Você", authorId: "eu", own: true, time: now - 896, text: "Bom dia, @Bia", system: false, files: [], parent: null, reactions: [], replyable: true },
+              ...filler(3, 49),
+            ],
+            last: 49,
+            first: 1,
+            more: false,
+          };
         return {
           messages: [
-            { id: 1, author: "Bia", authorId: "bia", own: false, time: Date.now() / 1000 - 600, text: "Bom dia!", system: false, files: [], parent: null, reactions: [{ emoji: "👍", count: 1, mine: true }], replyable: true },
-            { id: 2, author: "Você", authorId: "eu", own: true, time: Date.now() / 1000 - 300, text: "Bom dia, @Bia", system: false, files: [], parent: null, reactions: [], replyable: true },
-            { id: 3, author: "Bia", authorId: "bia", own: false, time: Date.now() / 1000 - 60, text: "Subi o relatório", system: false, files: [{ id: "77", name: "relatorio.pdf", path: "Talk/relatorio.pdf", mime: "application/pdf", size: 120000, preview: false }], parent: { id: 2, author: "Você", text: "Bom dia, @Bia" }, reactions: [], replyable: true },
+            ...filler(50, 98),
+            { id: 99, author: "Bia", authorId: "bia", own: false, time: now - 60, text: "Subi o relatório", system: false, files: [{ id: "77", name: "relatorio.pdf", path: "Talk/relatorio.pdf", mime: "application/pdf", size: 120000, preview: false }], parent: { id: 2, author: "Você", text: "Bom dia, @Bia" }, reactions: [], replyable: true },
           ],
-          last: 3,
-          first: 1,
-          more: false,
+          last: 99,
+          first: 50,
+          more: true,
         };
+      }
       case "talk_wait":
         return new Promise((r) =>
           setTimeout(() => r({ messages: [], last: Number(args.after), first: Number(args.after), more: false }), 30000),
