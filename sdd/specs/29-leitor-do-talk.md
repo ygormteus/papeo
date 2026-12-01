@@ -134,4 +134,4 @@ Papeo, como já existe para o e-mail (IMAP).
 | R13–R15 | `TalkReader.sendDraft`/`listen`/`react`; `talk::file`/`stream_to` | não verificado no app | — |
 | R15 (envio) | testes `upload_sends_exactly_the_measured_bytes`, `upload_body_goes_with_content_length` (pedido real a servidor local: `Content-Length`, sem `chunked`, corpo idêntico) | ok (teste) | — |
 | R16 | `TalkReader.attach`, foco da janela | não verificado no app | — |
-| R17 | `TalkReader.jumpTo`; `pnpm check`/`pnpm test` | não verificado no app | — |
+| R17 | `TalkReader.jumpTo`; navegador com `devMock` (`?demo&abrir=svc-f`): citação fora do bloco carregado busca o anterior, rola e destaca; já carregada rola direto; Enter no foco; temas claro e escuro, 700 e 1280 px | não verificado (servidor real) | — |
