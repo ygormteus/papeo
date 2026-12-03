@@ -1,6 +1,6 @@
 # 46 — PDF protegido por senha
 
-- **Estado:** em andamento
+- **Estado:** implementada (conferência no app nativo pendente)
 - **Versão:** —
 - **Relacionadas:** 05 (bloqueio), 06 (anexos), 20 (idioma), 36 (leitor de
   PDF), 37 (editor de PDF)
@@ -189,6 +189,24 @@ decisão anotada no item.
   que o `lopdf` 0.47 não regrava a proteção de algum algoritmo, aceita-se
   suportar só alguns na gravação (R12) e recusar "Salvar" nos demais?
   Recomendado: sim, com "Salvar como" funcionando em todos.
+  Resultado do spike: não foi preciso; os quatro algoritmos mantêm a
+  proteção ao gravar (`work/spike-pdf-senha/RESULTADOS.md`).
+- [x] **Fontes protegidas de "Inserir" e "Juntar" (decisão nova, tomada na
+  implementação; R20).** Inserir as páginas de um PDF aberto só com a senha
+  de abertura copiaria o conteúdo que o autor restringiu. Decidido: a fonte
+  precisa permitir copiar e montar páginas (ou ser liberada com a senha de
+  dono, digitada no mesmo pedido); senão `permCopy`/`permAssemble` com o
+  motivo. O resultado de "Juntar" abre sem proteção (R20) e a proteção se
+  escolhe no "Salvar como".
+- [x] **Histórico depois de "Salvar como" com outra proteção (decisão nova;
+  R19).** Trocar a proteção refaz o trabalhador com o arquivo novo e a
+  senha nova; o desfazer volta a começar ali (as operações antigas eram
+  sobre o arquivo de antes).
+- [x] **Copiar sem permissão (decisão nova; R8).** A camada de texto continua
+  servindo à busca; sem "copiar" ela deixa de selecionar e o copiar/recortar
+  é bloqueado na janela (com o motivo), salvo durante a marcação de texto do
+  editor quando "anotar" é permitido. Imprimir é recusado também no backend
+  (`pdf_print`).
 
 ## Design
 
@@ -281,12 +299,16 @@ decisão anotada no item.
   R9) continua guardando caminho, página e zoom, nunca senha;
   `Settings` e `signatures.bin` não mudam; nada entra no backup nem na
   sincronização. Arquivos antigos não são afetados.
-- **Interface:** `src/lib/Pdf.svelte` (estado `needsPassword`, mensagens em
-  `EDIT_ERRORS`, que já traz `editEncrypted` e `encrypted`; o
-  `editEncrypted` sai), novo `src/lib/pdf/PasswordPrompt.svelte` (abertura e
-  "Desbloquear permissões…"), `src/lib/pdf/ProtectDialog.svelte` (R15–R17) e
-  os desativados do R8 em `EditBar.svelte`, `TextLayer.svelte` e na
-  impressão (`PrintView.svelte`). Textos novos com `tk`/`t` em
+- **Interface:** `src/lib/Pdf.svelte` (`meta.locked` pede a senha antes de
+  mostrar; mensagens `perm*`, `ownerRequired`, `encryptedUnsupported` em
+  `EDIT_ERRORS`; o `editEncrypted` saiu), `src/lib/PasswordAsk.svelte` com o
+  estado em `src/lib/pdfPassword.svelte.ts` (um pedido por vez: abertura,
+  "Desbloquear permissões…", fonte de "Inserir" e arquivos de "Juntar",
+  este em `src/lib/pdfMerge.ts` para a janela principal e a camada da tela
+  Documentos), `src/lib/pdf/ProtectDialog.svelte` (R15–R18, R21),
+  `src/lib/pdf/protection.ts` (permissão por ferramenta e motivos) e os
+  desativados do R8 em `EditBar.svelte`, `Sidebar.svelte`, `FormLayer`
+  (inerte), na impressão e na camada de texto (`.nocopy`). Textos novos com `tk`/`t` em
   `src/lib/i18n/en/pdf.ts`. A senha vai da webview local ao backend por
   comando; strings de JavaScript não podem ser zeradas (limite aceito, a
   janela do leitor só carrega interface local).
@@ -323,46 +345,49 @@ decisão anotada no item.
    incremental re-cifrada, reescrita com `encrypt`, nova proteção AES-256;
    registrar quais combinações funcionam (decide R11, R12, R16) — evidência:
    `RESULTADOS.md` e decisão do Ygor.
-2. [ ] `papeo-pdf`: `open_with_password`, `Protection`, erros novos (R1–R3,
+2. [x] `papeo-pdf`: `open_with_password`, `Protection`, erros novos (R1–R3,
    R6, R7) — testes `opens_with_user_password_for_each_algorithm`,
    `wrong_password_is_reported`, `unsupported_filter_is_not_corrupt`,
    `latin1_and_utf8_passwords`; fixtures novas em `tests/fixtures/`.
-3. [ ] Trabalhador e `pdf.rs`: `Unlock`, janela bloqueada, senha em memória,
+3. [x] Trabalhador e `pdf.rs`: `Unlock`, janela bloqueada, senha em memória,
    refazer o trabalhador (R1–R4, R22–R26) — testes de unidade do quadro
    (`Debug` sem senha), autoteste: abre com senha, errada e certa, queda do
    trabalhador depois de desbloquear, bloqueio do app.
-4. [ ] Permissões do PDF no leitor e no editor (R5, R8, R9) — testes
+4. [x] Permissões do PDF no leitor e no editor (R5, R8, R9) — testes
    `permissions_map_to_tools`, `owner_password_unlocks_everything`; autoteste
    `pdf_meta.protection`.
-5. [ ] Editar e salvar mantendo a proteção (R10–R14, R21) — testes em
+5. [x] Editar e salvar mantendo a proteção (R10–R14, R21) — testes em
    `tests/edit.rs`: incremental num AES-128 e AES-256 com prefixo intacto e
    releitura com a senha; reescrita de páginas; recusa com motivo quando a
    proteção não pode ser mantida; fixture assinada e cifrada.
-6. [ ] "Salvar como" com proteção nova, extrair, achatar, inserir e juntar
+6. [x] "Salvar como" com proteção nova, extrair, achatar, inserir e juntar
    (R15–R20) — testes `tests/protect.rs`: AES-256 R6, permissões gravadas em
    `/P`, abre só com a senha; "sem proteção" exige dono; `qpdf --check` e
-   `--requires-password` nos arquivos gerados (`tests/compat.rs`).
-7. [ ] Interface: `PasswordPrompt`, `ProtectDialog`, desativados, i18n pt/en,
+   `--requires-password` nos arquivos gerados (`tests/compat.rs`). O
+   `qpdf` não está nesta máquina: os gerados são conferidos relendo com o
+   `hayro` e o `lopdf` nos testes; `qpdf --check` fica para a conferência
+   manual (tarefa 8).
+7. [x] Interface: `PasswordPrompt`, `ProtectDialog`, desativados, i18n pt/en,
    teclado e temas (R27) — `pnpm check`, `pnpm build`, `pnpm test` (testes
    `.mjs` de `src/lib/pdf/`) e matriz visual no mock do navegador.
-8. [ ] Compatibilidade (R28) e arquitetura §12 atualizada; conferência
-   manual no macOS e no Windows.
+8. [ ] Compatibilidade (R28) e arquitetura §12 atualizada (feito);
+   conferência manual no macOS e no Windows, nos quatro leitores, pendente.
 
 ## Verificação
 
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
-| R1–R4 | autoteste e `tests/pdf.rs` (senha certa, errada, cancelar) | — | — |
-| R5 | teste `owner-password.pdf` abre sem senha | — | — |
-| R6, R7 | testes por algoritmo e por codificação da senha | — | — |
-| R8, R9 | testes de mapeamento de permissões; autoteste da interface | — | — |
-| R10, R11, R13 | testes `tests/edit.rs` (incremental, reescrita, releitura) | — | — |
-| R12 | teste da recusa com motivo | — | — |
-| R14 | autoteste com anexo cifrado | — | — |
-| R15–R20 | testes `tests/protect.rs`; conferência no qpdf | — | — |
-| R21 | teste com fixture assinada e cifrada | — | — |
-| R22, R23 | `Debug` sem senha; busca no disco e nos logs do autoteste | — | — |
-| R24, R26 | autoteste (bloqueio, queda do trabalhador) | — | — |
-| R25 | medida da abertura de AES-256 R6 com prazo | — | — |
-| R27 | `pnpm check`; matriz visual (pt/en, claro/escuro, teclado) | — | — |
-| R28 | conferência manual nos quatro leitores | — | — |
+| R1–R4 | testes `opens_with_user_password_for_each_algorithm`, `wrong_password_is_reported` (`papeo-pdf`), `locked_pdf_waits_for_the_password_and_keeps_it` (trabalhador); autoteste novo (página recusada antes da senha, `wrongPassword`, senha certa) escrito e compilado com `--features selftest`, não executado; navegador (mock `?senha`, 1280×800 e 390×844, claro e escuro): campo com foco, "Senha incorreta." sem fechar, Enter confirma, documento só depois da senha | — | autoteste não executado |
+| R5 | teste `owner_only_pdf_opens_without_asking`; `edits_the_owner_password_fixture_keeping_its_protection` | — | — |
+| R6, R7 | testes `opens_with_user_password_for_each_algorithm`, `unsupported_filter_is_not_corrupt`, `latin1_and_utf8_passwords` | — | — |
+| R8, R9 | testes `permissions_map_to_tools`, `owner_password_unlocks_everything`; autoteste (`permModify`, `notOwner`, dono libera a edição) não executado; navegador: ferramentas desativadas com o motivo no `title`, texto sem seleção, "Desbloquear permissões…" libera tudo | — | autoteste não executado |
+| R10, R11, R13 | testes `incremental_keeps_the_prefix_and_reopens_with_the_password`, `page_rewrite_keeps_both_passwords_and_permissions`, `extract_and_flatten_keep_the_protection` | — | — |
+| R12 | teste `refuses_to_save_when_the_protection_cannot_be_kept` | — | — |
+| R14 | mesmo caminho do anexo comum (spec 37 R7) com a janela bloqueada; não testado com anexo cifrado | — | não verificado |
+| R15–R20 | testes `new_protection_is_aes256_revision_6_with_the_permissions`, `new_protection_needs_an_owner_password_to_restrict`, `removing_or_changing_the_protection_needs_the_owner`, `upgrade_keeps_both_passwords_with_aes256`, `insert_and_merge_take_encrypted_sources`, `merge_drops_the_protection_only_when_the_sources_allow_it`; navegador: diálogo de proteção (manter, sem proteção com confirmação, nova com senhas repetidas, permissões, aviso de não recuperação e de senha curta), senha da fonte de "Inserir" (errada e certa); `qpdf` ausente nesta máquina | — | `qpdf --check` pendente |
+| R21 | teste `signed_and_encrypted_keeps_the_signed_revision`; aviso no diálogo de proteção | — | — |
+| R22, R23 | teste `debug_of_a_request_never_shows_the_password`; `Password` com `Debug` redigido e `Zeroizing`; nenhum campo persistido novo | — | busca nos logs do autoteste pendente |
+| R24, R26 | evento `pdf-locked` a todas as webviews apaga o digitado; comandos recusam com `locked`; autoteste da queda depois de desbloquear (o trabalhador refeito usa a senha guardada) não executado | — | autoteste não executado |
+| R25 | `Unlock` roda no trabalhador com o prazo e o teto dele; spike: abertura AES-256 R6 ~0,3–0,4 s em depuração | — | — |
+| R27 | `pnpm check`, `pnpm test` (catálogo pt/en); navegador: Enter, Esc, setas nos rádios, foco no campo, 1280×800 e 390×844, claro e escuro | — | não verificado no app |
+| R28 | conferência manual nos quatro leitores | — | não verificado |

@@ -1299,6 +1299,76 @@ try {{ {body} }} catch (e) {{ r.err = String(e); }}
         || labels().is_empty(),
     )?;
 
+    // PDF com senha (spec 46): nada do documento antes da senha; a errada é
+    // recusada; o `/P` vale até a senha de dono; o trabalhador refeito
+    // depois de uma queda usa a senha guardada na memória.
+    let protected = dir.join("protegido.pdf");
+    std::fs::write(&protected, crate::pdf_worker::protected_pdf()).map_err(|e| e.to_string())?;
+    let label = open(&protected)?;
+    let page = format!("/{label}/0/1.png");
+    if crate::pdf::serve(&label, &page).status() == 200 {
+        return Err("pdf com senha: página servida antes da senha".into());
+    }
+    let reply = script(
+        &label,
+        "senha1",
+        r#"r.locked = String((await i("pdf_meta")).locked);
+  r.wrong = await err(() => i("pdf_unlock", { password: "errada" }));
+  await i("pdf_unlock", { password: "abrir" });
+  const m = await i("pdf_meta"); const p = m.protection;
+  r.after = m.locked + ":" + m.pages.length + ":" + p.algorithm + ":" + p.owner + ":" + p.permissions.print + ":" + p.permissions.modify;
+  r.perm = await err(() => i("pdf_edit", { op: c(0, 10) }));
+  r.notOwner = await err(() => i("pdf_unlock_owner", { password: "abrir" }));
+  await i("pdf_unlock_owner", { password: "dono" });
+  r.edit = String((await i("pdf_edit", { op: c(0, 10) })).modified);"#,
+    )?;
+    expect_all(
+        &reply,
+        "PDF com senha",
+        &[
+            r#"\"locked\":\"true\""#,
+            r#"\"wrong\":\"wrongPassword\""#,
+            r#"\"after\":\"false:1:aes-256:false:true:false\""#,
+            r#"\"perm\":\"permModify\""#,
+            r#"\"notOwner\":\"notOwner\""#,
+            r#"\"edit\":\"true\""#,
+        ],
+    )?;
+    if crate::pdf::serve(&label, &page).status() != 200 {
+        return Err("pdf com senha: página não veio depois da senha".into());
+    }
+    let old = crate::pdf::worker_pid(&label).ok_or("pdf com senha: sem trabalhador")?;
+    if !alive(old, true) {
+        return Err("pdf com senha: não consegui derrubar o trabalhador".into());
+    }
+    wait_for("trabalhador cair", Duration::from_secs(10), || {
+        !alive(old, false)
+    })?;
+    let reply = script(
+        &label,
+        "senha2",
+        r#"const e = await i("pdf_edit", { op: c(0, 80) }); r.respawn = e.modified + ":" + e.canUndo;"#,
+    )?;
+    expect_all(
+        &reply,
+        "PDF com senha refeito",
+        &[r#"\"respawn\":\"true:true\""#],
+    )?;
+    if let Some(w) = crate::pdf::windows(app)
+        .into_iter()
+        .find(|w| w.label() == label)
+    {
+        let _ = w.destroy();
+    }
+    wait_for(
+        "janela do PDF com senha fechar",
+        Duration::from_secs(10),
+        || !labels().contains(&label),
+    )?;
+    println!(
+        "SELFTEST ok   pdf: senha de abertura, permissões, senha de dono e trabalhador refeito"
+    );
+
     // Queda do trabalhador: a janela é avisada e o pedido seguinte falha.
     let label = open(&crash)?;
     let pid = crate::pdf::worker_pid(&label).ok_or("pdf: janela sem trabalhador")?;
