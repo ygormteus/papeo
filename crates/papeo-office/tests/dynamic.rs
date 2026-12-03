@@ -60,7 +60,7 @@ fn book(sheet_data: &str, metadata: Option<&str>, after: &str) -> Vec<u8> {
             ),
         ),
     ];
-    all.extend(parts.drain(..));
+    all.append(&mut parts);
     let mut w = ZipWriter::new(Cursor::new(Vec::new()));
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     for (name, content) in &all {
