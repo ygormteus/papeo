@@ -44,6 +44,15 @@ Como escrever e o ciclo de cada uma: [`../README.md`](../README.md). Modelo:
 | 37 | [Editor de PDF](37-editor-de-pdf.md) | implementada (0.21.0) |
 | 38 | [E-mail fiel e vários rascunhos](38-email-fiel-e-varios-rascunhos.md) | implementada (0.22.0) |
 | 39 | [Carregamento sob demanda da interface](39-carregamento-sob-demanda.md) | implementada |
+| 40 | [Não lidas por pasta e conversas agrupadas](40-nao-lidas-por-pasta-e-conversas.md) | aprovada |
+| 41 | [Envio agendado de e-mail](41-envio-agendado.md) | aprovada |
+| 42 | [Ler e-mail sem rede](42-email-sem-rede.md) | aprovada |
+| 43 | [Resposta rápida no Talk, Slack e Teams](43-resposta-rapida-talk-slack-teams.md) | aprovada |
+| 44 | [Tela dividida em cima/embaixo e com três painéis](44-tela-dividida-vertical-e-tres-paineis.md) | aprovada |
+| 45 | [Matrizes dinâmicas nas planilhas](45-matrizes-dinamicas.md) | aprovada |
+| 46 | [PDF protegido por senha](46-pdf-protegido-por-senha.md) | aprovada |
+| 47 | [Busca global](47-busca-global.md) | aprovada |
+| 48 | [Copiar diagnóstico](48-copiar-diagnostico.md) | aprovada |
 
 Nas tabelas de verificação, "não verificado" é dívida conhecida: o
 requisito existe no código, mas ninguém o viu funcionar naquela
