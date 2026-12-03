@@ -2,7 +2,7 @@
 //! novas) e a forma da tela (no idioma do Papeo, R12). Sem o `=` inicial.
 
 use super::ast::{AreaKind, Coord, Expr, Reference, UnOp};
-use super::locale::{is_known_function, needs_xlfn, Locale};
+use super::locale::{file_prefix, is_known_function, Locale};
 use crate::write::number_xml;
 use crate::xml::col_name;
 
@@ -43,11 +43,21 @@ fn print(e: &Expr, loc: Locale, file: bool, out: &mut String) {
         }
         Expr::Name(n) => out.push_str(n),
         Expr::Call { name, args } => {
+            // `A2#` na tela; o arquivo guarda `_xlfn.ANCHORARRAY(A2)` (spec 45, R5).
+            if !file && name == "ANCHORARRAY" {
+                if let [r @ Expr::Ref {
+                    r: Reference::Cell(_),
+                    ..
+                }] = args.as_slice()
+                {
+                    print(r, loc, file, out);
+                    out.push('#');
+                    return;
+                }
+            }
             if is_known_function(name) {
                 if file {
-                    if needs_xlfn(name) {
-                        out.push_str("_xlfn.");
-                    }
+                    out.push_str(file_prefix(name));
                     out.push_str(name);
                 } else {
                     out.push_str(loc.function_from_en(name).unwrap_or(name));

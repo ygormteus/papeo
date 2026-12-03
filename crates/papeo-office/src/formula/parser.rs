@@ -268,6 +268,23 @@ impl<'a> Parser<'a> {
 
     fn postfix(&mut self) -> Result<Expr, ParseError> {
         let mut e = self.primary()?;
+        // `A2#`: toda a área derramada de A2 (spec 45, R5). Só logo depois de
+        // uma referência de célula; vira `ANCHORARRAY(A2)`, como no arquivo.
+        if matches!(
+            e,
+            Expr::Ref {
+                r: Reference::Cell(_),
+                ..
+            }
+        ) && self.peek() == Some('#')
+        {
+            self.i += 1;
+            self.grow(self.h + 1)?;
+            e = Expr::Call {
+                name: "ANCHORARRAY".into(),
+                args: vec![e],
+            };
+        }
         loop {
             self.ws();
             if !self.eat("%") {

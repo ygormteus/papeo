@@ -207,7 +207,18 @@ impl Workbook {
         x.external_links = wb_rels.iter().any(|r| r.kind.ends_with(REL_EXTERNAL));
         for s in &self.sheets {
             let xml = pkg.read(&s.part)?;
-            x.arrays.push(array_refs(&xml)?);
+            // Só matriz antiga (Ctrl+Shift+Enter); a dinâmica se ajusta (R20).
+            let legacy = array_refs(&xml)?
+                .into_iter()
+                .filter(|a| {
+                    s.grid
+                        .cell(a.0, a.1)
+                        .filter(|c| c.kind() == Kind::Formula)
+                        .and_then(|c| s.grid.formulas.get(c.payload as usize))
+                        .is_some_and(|f| f.kind() == FormulaKind::Array)
+                })
+                .collect();
+            x.arrays.push(legacy);
             x.ext.push(has_extensions(&xml));
             let rels_part = rels_name(&s.part);
             let rels = if pkg.has(&rels_part) {
@@ -325,8 +336,42 @@ impl Workbook {
 
         let rewrites = self.formulas_to_rewrite(&op, sheet, Some((axis, at, n, delete)));
 
-        // Grade e edições da aba.
+        // Áreas derramadas: a origem excluída leva a área junto; as outras
+        // andam (e o recálculo abaixo derrama de novo; spec 45, R20).
         let s = &mut self.sheets[sheet];
+        let spills = std::mem::take(&mut s.grid.spills);
+        let mut orphans = Vec::new();
+        for (&(r1, c1), &(r2, c2)) in &spills {
+            let origin = match axis {
+                Axis::Rows => adjust_index(r1, axis, &op),
+                Axis::Cols => adjust_index(c1, axis, &op),
+            };
+            match (origin, shift_area(&(r1, c1, r2, c2), axis, &op)) {
+                (Some(_), Some(a)) => {
+                    s.grid.spills.insert((a.0, a.1), (a.2, a.3));
+                }
+                _ => {
+                    for r in r1..=r2 {
+                        for c in c1..=c2 {
+                            if (r, c) != (r1, c1) {
+                                orphans.push((r, c));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (r, c) in orphans {
+            let style = s.grid.cell(r, c).map_or(0, |x| x.style);
+            if style == 0 {
+                s.grid.remove(r, c);
+            } else {
+                s.grid.put(r, Cell::new(c as u16, style, Kind::Empty, 0));
+            }
+            s.edits.insert((r, c), Edit::new(Input::Clear, style));
+        }
+
+        // Grade e edições da aba.
         match axis {
             Axis::Rows => s.grid.shift_rows(at, n, delete),
             Axis::Cols => s.grid.shift_cols(at, n, delete),
@@ -454,7 +499,9 @@ impl Workbook {
                             }
                             continue;
                         }
-                        FormulaKind::Normal => {
+                        // Origem dinâmica: fórmula comum que se ajusta e derrama
+                        // de novo (spec 45, R20).
+                        FormulaKind::Normal | FormulaKind::Dynamic => {
                             let t = grid.formula_text.get(f.text);
                             match adjust_text(t, home, op) {
                                 Ok(Some(new)) => Some(new),
@@ -525,7 +572,11 @@ impl Workbook {
         };
         let old = s.grid.formulas.get(cell.payload as usize).copied();
         let t = s.grid.formula_text.try_push(&text).ok_or(Error::TooLarge)?;
-        let mut f = Formula::new(t, FormulaKind::Normal);
+        let kind = match old.map(|o| o.kind()) {
+            Some(FormulaKind::Dynamic) => FormulaKind::Dynamic,
+            _ => FormulaKind::Normal,
+        };
+        let mut f = Formula::new(t, kind);
         if let Some(o) = old {
             f.set_value(o.value_kind(), o.value);
         }

@@ -4,6 +4,7 @@
   let {
     reference,
     text,
+    readonly = "",
     editing,
     error,
     onfocusbar,
@@ -16,6 +17,9 @@
     reference: string;
     /** Texto do editor (ou o da célula ativa, quando não há edição). */
     text: string;
+    /** Célula derramada: a fórmula é a da origem (esta referência), só
+     *  para ler (spec 45, R13). */
+    readonly?: string;
     editing: boolean;
     error: string;
     /** O foco entrou na barra: começa a editar a célula ativa. */
@@ -85,15 +89,18 @@
   <textarea
     class="formula"
     class:error={!!error}
+    class:readonly={!!readonly}
     rows="1"
     wrap="off"
     value={text}
+    readonly={!!readonly}
+    title={readonly ? t("Fórmula da matriz dinâmica em {celula} (somente leitura)", { celula: readonly }) : undefined}
     oninput={(e) => oninput(e.currentTarget.value)}
     onfocus={() => {
       if (!editing) onfocusbar();
     }}
     onkeydown={key}
-    aria-label={t("Barra de fórmulas")}
+    aria-label={readonly ? t("Fórmula da matriz dinâmica em {celula} (somente leitura)", { celula: readonly }) : t("Barra de fórmulas")}
     aria-invalid={!!error}
     spellcheck="false"
     autocomplete="off"
@@ -157,5 +164,11 @@
 
   .formula.error {
     border-color: var(--danger);
+  }
+
+  .formula.readonly {
+    color: var(--text-faint);
+    background: var(--bg-subtle);
+    cursor: default;
   }
 </style>

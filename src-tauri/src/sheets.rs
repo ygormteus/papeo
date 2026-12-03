@@ -10,7 +10,8 @@ use crate::state::{AppState, MAIN_WINDOW};
 use papeo_core::i18n::{tr, trf};
 use papeo_office::{
     blank_xlsx, csv_to_xlsx, offset_formula, parse_input, Blocked, CellValue, Error, FormatChange,
-    HAlign, Input, Locale, StructureWarning, VAlign, Workbook, MAX_CSV_BYTES, MAX_UNCOMPRESSED,
+    HAlign, Input, Locale, SpillWhy, StructureWarning, VAlign, Workbook, MAX_CSV_BYTES,
+    MAX_UNCOMPRESSED,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -110,6 +111,7 @@ fn code(e: &Error) -> String {
             Blocked::DataAtEdge => "blocked.edge",
             Blocked::Merge => "blocked.merge",
             Blocked::LastSheet => "blocked.lastSheet",
+            Blocked::Spill => "blocked.spill",
         }
         .into(),
         Error::BadSheetName => "badName".into(),
@@ -366,7 +368,15 @@ impl Doc {
     fn previous(&self, sheet: usize, cells: &[(u32, u32)]) -> Option<Cells> {
         cells
             .iter()
-            .map(|&(r, c)| self.wb.input_of(sheet, r, c).map(|i| (sheet, r, c, i)))
+            .map(|&(r, c)| {
+                // Célula derramada volta vazia: a origem restaurada derrama
+                // de novo (spec 45, R12).
+                let input = match self.wb.spill_origin(sheet, r, c) {
+                    Some(_) => Some(Input::Clear),
+                    None => self.wb.input_of(sheet, r, c),
+                };
+                input.map(|i| (sheet, r, c, i))
+            })
             .collect()
     }
 
@@ -1122,6 +1132,38 @@ struct CellOut {
     circular: bool,
     #[serde(skip_serializing_if = "is_false")]
     formula: bool,
+    /// `#SPILL!`: o que impede a área (spec 45, R6, R8): `[linha, coluna]`
+    /// da célula (0-based) com o tipo `cell` ou `merge`, ou `edge`/`size`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spill: Option<SpillOut>,
+}
+
+#[derive(Serialize)]
+struct SpillOut {
+    why: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<[u32; 2]>,
+}
+
+fn spill_out(w: SpillWhy) -> SpillOut {
+    match w {
+        SpillWhy::Cell(r, c) => SpillOut {
+            why: "cell",
+            at: Some([r - 1, c - 1]),
+        },
+        SpillWhy::Merge(r, c) => SpillOut {
+            why: "merge",
+            at: Some([r - 1, c - 1]),
+        },
+        SpillWhy::Edge => SpillOut {
+            why: "edge",
+            at: None,
+        },
+        SpillWhy::Size => SpillOut {
+            why: "size",
+            at: None,
+        },
+    }
 }
 
 #[derive(Serialize)]
@@ -1144,6 +1186,10 @@ pub struct ViewOut {
     cols: Vec<ColW>,
     rows: Vec<RowH>,
     merges: Vec<[u32; 4]>,
+    /// Áreas derramadas que cruzam a vista (0-based, origem no canto
+    /// superior esquerdo; spec 45, R13). As outras células delas são só
+    /// de leitura.
+    spills: Vec<[u32; 4]>,
     freeze: Option<[u32; 2]>,
     default_col_width: f64,
     default_row_height: f64,
@@ -1518,8 +1564,17 @@ pub async fn sheet_view(webview: Webview, sheet: usize, range: [u32; 4]) -> CmdR
                 uncalc: v.uncalculated,
                 circular: v.circular,
                 formula: v.formula.is_some(),
+                spill: v
+                    .formula
+                    .and_then(|_| wb.spill_blocked(sheet, r, c))
+                    .map(spill_out),
             });
         }
+        let spills = wb
+            .spills_in(sheet, r1..=r2, c1..=c2)
+            .into_iter()
+            .map(|(a, b, c, d)| [a - 1, b - 1, c - 1, d - 1])
+            .collect();
         let layout = wb.sheet_layout(sheet);
         let mut cols = Vec::new();
         let mut rows = Vec::new();
@@ -1560,6 +1615,7 @@ pub async fn sheet_view(webview: Webview, sheet: usize, range: [u32; 4]) -> CmdR
             cols,
             rows,
             merges,
+            spills,
             freeze,
             default_col_width: dw,
             default_row_height: dh,
@@ -1602,9 +1658,12 @@ pub async fn sheet_clear(webview: Webview, sheet: usize, range: [u32; 4]) -> Cmd
     run(&webview, move |s| {
         let sheet = s.sheet(sheet)?;
         let (r1, c1, r2, c2) = check_range(range)?;
+        // Células derramadas não se apagam sozinhas: saem com a origem (spec
+        // 45, R11, R12).
         let puts: Vec<Put> =
             s.wb.cells_in(sheet, r1..=r2, c1..=c2)
                 .into_iter()
+                .filter(|(r, c, _)| s.wb.spill_origin(sheet, *r, *c).is_none())
                 .filter(|(_, _, v)| v.formula.is_some() || v.value != CellValue::Empty)
                 .map(|(r, c, _)| Put {
                     r,
@@ -1832,6 +1891,13 @@ pub async fn sheet_copy(webview: Webview, sheet: usize, range: [u32; 4]) -> CmdR
                 .shown(sheet, r, c, s.loc)
                 .map(|sh| sh.text)
                 .unwrap_or_default();
+            // Derramada com a origem na cópia: a fórmula colada derrama de
+            // novo; o texto (TSV) leva o valor mostrado (spec 45, R21).
+            let inside = |(or, oc): (u32, u32)| (r1..=r2).contains(&or) && (c1..=c2).contains(&oc);
+            if wb.spill_origin(sheet, r, c).is_some_and(inside) {
+                texts.insert((r, c), text);
+                continue;
+            }
             let mut cell = ClipCell {
                 r: r - r1,
                 c: c - c1,
@@ -2202,6 +2268,56 @@ mod tests {
         assert!(d.modified());
         assert_eq!(d.bases.len(), 1);
         assert!(!d.redo().unwrap());
+    }
+
+    /// Spec 45, R11 e R12: derramada recusa; apagar a origem e desfazer e
+    /// refazer restauram a fórmula e a área.
+    #[test]
+    fn spilled_area_follows_undo_and_redo() {
+        let bytes = blank_xlsx("Planilha1");
+        let wb = Workbook::open(bytes.clone()).unwrap();
+        let mut d = Doc::new(wb, Locale::PtBr, bytes);
+        d.puts(0, put(1, 1, Input::Formula("_xlfn.SEQUENCE(3)".into())))
+            .unwrap();
+        fn shown(d: &Doc, r: u32) -> Option<f64> {
+            match d.wb.cell(0, r, 1).map(|v| v.value) {
+                Some(CellValue::Number(n)) => Some(n),
+                _ => None,
+            }
+        }
+        assert_eq!(shown(&d, 3), Some(3.0));
+        assert_eq!(
+            d.puts(0, put(2, 1, Input::Number(9.0))),
+            Err("blocked.spill".to_string())
+        );
+        assert_eq!(shown(&d, 2), Some(2.0));
+        d.puts(0, put(1, 1, Input::Clear)).unwrap();
+        assert_eq!(shown(&d, 3), None);
+        assert!(d.undo().unwrap());
+        assert_eq!(shown(&d, 3), Some(3.0));
+        assert!(d.redo().unwrap());
+        assert_eq!(shown(&d, 2), None);
+        // Colar por cima da origem e da área (a área sai antes) e desfazer.
+        assert!(d.undo().unwrap());
+        let puts = vec![
+            Put {
+                r: 1,
+                c: 1,
+                input: Input::Number(7.0),
+                format: None,
+            },
+            Put {
+                r: 2,
+                c: 1,
+                input: Input::Clear,
+                format: None,
+            },
+        ];
+        d.puts(0, puts).unwrap();
+        assert_eq!(shown(&d, 3), None);
+        assert!(d.undo().unwrap());
+        assert_eq!(shown(&d, 2), Some(2.0));
+        assert_eq!(shown(&d, 3), Some(3.0));
     }
 
     #[test]

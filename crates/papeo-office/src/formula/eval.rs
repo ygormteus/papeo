@@ -88,6 +88,11 @@ pub trait Context {
     fn now(&self) -> f64;
     /// Número aleatório em [0, 1).
     fn random(&self) -> f64;
+    /// Área derramada da célula de origem (spec 45, `A2#`); `None`: a célula
+    /// não derrama.
+    fn spill(&self, _sheet: usize, _row: u32, _col: u32) -> Option<Range> {
+        None
+    }
 }
 
 /// Argumento de função: valor ou referência (para funções que precisam
@@ -165,6 +170,48 @@ impl<'c> Eval<'c> {
             v
         };
         (!self.unsupported).then_some(v)
+    }
+
+    /// Avalia a fórmula de uma célula que pode derramar (spec 45, R1): o
+    /// resultado maior que 1×1 volta como matriz, com vazios como 0 (como
+    /// o Excel mostra). `None`: não calculada (R14).
+    pub fn formula_spill(&mut self, e: &Expr) -> Option<Value> {
+        let v = self.eval(e);
+        let v = match v {
+            Value::Array(a) if a.data.len() == 1 => a.data[0].clone(),
+            Value::Array(a) => {
+                if a.data
+                    .iter()
+                    .any(|x| matches!(x, Value::Empty | Value::Array(_)))
+                {
+                    let data = a
+                        .data
+                        .iter()
+                        .map(|x| match x {
+                            Value::Empty => Value::Number(0.0),
+                            Value::Array(_) => Value::Error(ErrorKind::Value),
+                            x => x.clone(),
+                        })
+                        .collect();
+                    Value::Array(Rc::new(Array::new(a.rows, a.cols, data)))
+                } else {
+                    Value::Array(a)
+                }
+            }
+            v => v,
+        };
+        let v = if matches!(v, Value::Empty) {
+            Value::Number(0.0)
+        } else {
+            v
+        };
+        (!self.unsupported).then_some(v)
+    }
+
+    /// A chamada em avaliação é a expressão inteira da fórmula (o resultado
+    /// vai para a célula, não para outra função).
+    pub fn is_top(&self) -> bool {
+        self.level <= 1
     }
 
     /// Marca a fórmula como não calculada e devolve um erro qualquer.

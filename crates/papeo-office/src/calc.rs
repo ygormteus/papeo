@@ -9,16 +9,47 @@
 //! - Os resultados ficam numa camada à parte (`values`); o valor gravado pelo
 //!   Excel continua na grade e volta a valer quando a fórmula não pode ser
 //!   calculada pelo Papeo (R14).
+//! - Matriz dinâmica (spec 45): resultado maior que 1×1 derrama nas células
+//!   à direita e abaixo da origem, se estiverem livres; senão `#SPILL!`. As
+//!   células escritas ficam numa camada (`overlay`) até o fim do recálculo;
+//!   o `Workbook` então as grava na grade (`take_spill_writes`).
 
 use std::cell::Cell as StdCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::ControlFlow;
 use std::rc::Rc;
 
 use crate::formula::eval::place;
 use crate::formula::functions::is_volatile;
-use crate::formula::{parse, Context, ErrorKind, Eval, Expr, Locale, Range, Value};
+use crate::formula::{parse, Array, Context, ErrorKind, Eval, Expr, Locale, Range, Value};
 use crate::grid::{Arena, Cell, FormulaKind, Grid, Kind};
+use crate::sheet_layout::Area;
+use crate::xml::{MAX_COL, MAX_ROW};
+
+/// Maior área derramada (spec 45, R8): acima dela, `#SPILL!`.
+pub(crate) const MAX_SPILL_CELLS: u64 = 1_000_000;
+
+/// Por que uma fórmula está em `#SPILL!` (R6, R8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpillWhy {
+    /// Célula ocupada (valor, texto, fórmula ou área de outra origem).
+    Cell(u32, u32),
+    /// Célula mesclada no caminho.
+    Merge(u32, u32),
+    /// A área passaria da última linha ou coluna da aba.
+    Edge,
+    /// Mais de 1 milhão de células.
+    Size,
+}
+
+/// O que o recálculo derramou e a grade ainda não tem.
+#[derive(Default)]
+pub(crate) struct SpillWrites {
+    /// Células da área (fora a origem) com o valor novo; vazio apaga.
+    pub cells: Vec<(CellId, Value)>,
+    /// Origens cuja área mudou: área nova (`None`: deixou de derramar).
+    pub areas: Vec<(CellId, Option<Range>)>,
+}
 
 /// (aba, linha, coluna).
 pub(crate) type CellId = (usize, u32, u32);
@@ -28,6 +59,8 @@ pub(crate) struct Book<'a> {
     pub names: Vec<&'a str>,
     pub grids: Vec<&'a Grid>,
     pub shared: &'a Arena,
+    /// Células mescladas de cada aba (bloqueiam a área derramada, R6).
+    pub merges: Vec<&'a [Area]>,
 }
 
 impl Book<'_> {
@@ -137,6 +170,29 @@ impl DepIndex {
         tail.dedup();
         out.extend(tail);
     }
+
+    /// Fórmulas que leem alguma célula do retângulo (área derramada).
+    fn query_range(&self, r: &Range, out: &mut Vec<CellId>) {
+        let start = out.len();
+        let hits = |x: &Range| {
+            x.sheet == r.sheet && x.r1 <= r.r2 && x.r2 >= r.r1 && x.c1 <= r.c2 && x.c2 >= r.c1
+        };
+        for (map, shift) in [(&self.fine, FINE), (&self.coarse, COARSE)] {
+            let (b1, b2, k1, k2, _) = buckets(r, shift);
+            for b in b1..=b2 {
+                for k in k1..=k2 {
+                    if let Some(v) = map.get(&(r.sheet, b, k)) {
+                        out.extend(v.iter().filter(|(x, _)| hits(x)).map(|x| x.1));
+                    }
+                }
+            }
+        }
+        out.extend(self.big.iter().filter(|(x, _)| hits(x)).map(|x| x.1));
+        let mut tail = out.split_off(start);
+        tail.sort_unstable();
+        tail.dedup();
+        out.extend(tail);
+    }
 }
 
 // ---- Motor ----
@@ -170,6 +226,17 @@ pub(crate) struct Calc {
     pub uncalculated: HashSet<CellId>,
     /// Fórmulas em referência circular.
     pub circular: HashSet<CellId>,
+    /// Origens em `#SPILL!`: área pretendida e o motivo (R6–R8). A área
+    /// pretendida também é dependência (liberar uma célula recalcula, R7).
+    pub blocked: HashMap<CellId, (Range, SpillWhy)>,
+    /// Células derramadas neste recálculo, por aba (`Empty`: apagada).
+    overlay: Vec<BTreeMap<(u32, u32), Value>>,
+    /// Áreas que mudaram neste recálculo (origem → área nova).
+    area_delta: HashMap<CellId, Option<Range>>,
+    /// Células da camada que mudaram nesta passada.
+    spill_changed: Vec<CellId>,
+    /// Áreas de antes cujos leitores já entraram nesta passada.
+    queried: Vec<Range>,
     used: Vec<Option<Range>>,
     seed: StdCell<u64>,
 }
@@ -197,6 +264,11 @@ impl Calc {
             values: HashMap::new(),
             uncalculated: HashSet::new(),
             circular: HashSet::new(),
+            blocked: HashMap::new(),
+            overlay: vec![BTreeMap::new(); n],
+            area_delta: HashMap::new(),
+            spill_changed: Vec::new(),
+            queried: Vec::new(),
             used: vec![None; n],
             seed: StdCell::new(seed),
         };
@@ -254,7 +326,9 @@ impl Calc {
         let f = grid.formulas.get(cell.payload as usize)?;
         let (text, mrow, mcol) = match f.kind() {
             FormulaKind::Array => return None,
-            FormulaKind::Normal | FormulaKind::Shared { master: true, .. } => (f.text, row, col),
+            FormulaKind::Normal
+            | FormulaKind::Dynamic
+            | FormulaKind::Shared { master: true, .. } => (f.text, row, col),
             FormulaKind::Shared { si, master: false } => {
                 let &(mr, mc, t) = self.masters.get(s)?.get(&si)?;
                 (t, mr, mc)
@@ -319,6 +393,7 @@ impl Calc {
         self.values.remove(&id);
         self.uncalculated.remove(&id);
         self.circular.remove(&id);
+        self.blocked.remove(&id);
     }
 
     /// Teto de `collect` (árvore e nomes somados).
@@ -407,8 +482,30 @@ impl Calc {
             .map(|d| d.expr.clone())
     }
 
-    /// Recalcula o que depende das células mudadas (e as voláteis).
+    /// Recalcula o que depende das células mudadas (e as voláteis). Áreas
+    /// derramadas que cresceram para células novas pedem outra passada para
+    /// quem lê essas células (R10); o limite de passadas corta laços.
     pub fn recalc(&mut self, book: &Book, changed: &[CellId]) {
+        let mut next = changed.to_vec();
+        for _ in 0..8 {
+            self.spill_changed.clear();
+            self.queried.clear();
+            self.recalc_pass(book, &next);
+            let queried = std::mem::take(&mut self.queried);
+            next = std::mem::take(&mut self.spill_changed)
+                .into_iter()
+                .filter(|&(s, r, c)| !queried.iter().any(|q| q.contains(s, r, c)))
+                .collect();
+            if next.is_empty() {
+                break;
+            }
+        }
+        self.queried.clear();
+        self.spill_changed.clear();
+    }
+
+    /// Uma passada do recálculo incremental.
+    fn recalc_pass(&mut self, book: &Book, changed: &[CellId]) {
         let mut dirty: HashSet<CellId> = HashSet::new();
         let mut order_hint: Vec<CellId> = Vec::new();
         let mut edges: HashMap<CellId, Vec<CellId>> = HashMap::new();
@@ -428,6 +525,28 @@ impl Calc {
             }
             found.clear();
             self.index.query(c, &mut found);
+            // Origem com área: quem lê a área depende dela (R10).
+            if let Some(area) = self.area(book, c) {
+                self.index.query_range(&area, &mut found);
+                self.queried.push(area);
+                found.extend(
+                    self.blocked
+                        .iter()
+                        .filter(|(o, (want, _))| **o != c && intersects(want, &area))
+                        .map(|(o, _)| *o),
+                );
+            }
+            // Célula no caminho de uma área bloqueada: a origem tenta de novo (R7).
+            if !self.blocked.is_empty() {
+                found.extend(
+                    self.blocked
+                        .iter()
+                        .filter(|(o, (want, _))| **o != c && want.contains(c.0, c.1, c.2))
+                        .map(|(o, _)| *o),
+                );
+            }
+            found.sort_unstable();
+            found.dedup();
             if found.is_empty() {
                 continue;
             }
@@ -572,6 +691,9 @@ impl Calc {
             self.stale.insert(id);
             return false;
         };
+        // Só fórmula dinâmica derrama: a fórmula comum do arquivo segue a
+        // interseção implícita do Excel e fica não calculada (R14).
+        let spills = is_dynamic(book, id);
         let (result, tainted, waiting) = {
             let ctx = Ctx {
                 book,
@@ -580,16 +702,28 @@ impl Calc {
                 tainted: StdCell::new(false),
                 waiting: StdCell::new(false),
             };
-            let r = Eval::new(&ctx, id.0, id.1, id.2)
-                .with_offset(dr, dc)
-                .formula(&ast);
+            let mut ev = Eval::new(&ctx, id.0, id.1, id.2).with_offset(dr, dc);
+            let r = if spills {
+                ev.formula_spill(&ast)
+            } else {
+                ev.formula(&ast)
+            };
             (r, ctx.tainted.get(), ctx.waiting.get())
         };
         if waiting && self.dynamic.contains(&id) {
             return true;
         }
         match result {
+            Some(Value::Array(a)) if !tainted => {
+                self.uncalculated.remove(&id);
+                self.stale.remove(&id);
+                self.spill(book, id, &a);
+            }
             Some(v) if !tainted => {
+                if spills {
+                    self.unspill(book, id);
+                    self.blocked.remove(&id);
+                }
                 self.values.insert(id, v);
                 self.uncalculated.remove(&id);
                 self.stale.remove(&id);
@@ -603,9 +737,196 @@ impl Calc {
         false
     }
 
+    /// Área derramada atual da origem (a deste recálculo ou a da grade).
+    pub fn area(&self, book: &Book, (s, r, c): CellId) -> Option<Range> {
+        if let Some(a) = self.area_delta.get(&(s, r, c)) {
+            return *a;
+        }
+        let &(r2, c2) = book.grids.get(s)?.spills.get(&(r, c))?;
+        Some(Range {
+            sheet: s,
+            r1: r,
+            c1: c,
+            r2,
+            c2,
+        })
+    }
+
+    /// Valor de uma célula na camada ou na grade (para a reserva da área).
+    /// Fórmula sempre ocupa, mesmo vazia.
+    fn occupant(&self, book: &Book, (s, r, c): CellId) -> Option<Value> {
+        if let Some(v) = self.overlay.get(s).and_then(|o| o.get(&(r, c))) {
+            return Some(v.clone());
+        }
+        let cell = book.cell((s, r, c))?;
+        Some(match cell.kind() {
+            Kind::Formula => Value::Bool(true),
+            _ => book.stored(s, cell),
+        })
+    }
+
+    /// Escreve na camada se o valor mudou.
+    fn put_overlay(&mut self, book: &Book, id: CellId, v: Value) {
+        let cur = self.occupant(book, id).unwrap_or(Value::Empty);
+        if same_value(&cur, &v) {
+            return;
+        }
+        self.touch(id);
+        self.overlay[id.0].insert((id.1, id.2), v);
+        self.spill_changed.push(id);
+    }
+
+    /// Esvazia a área atual da origem (deixou de derramar ou ficou em
+    /// `#SPILL!`).
+    fn unspill(&mut self, book: &Book, id: CellId) {
+        let Some(old) = self.area(book, id) else {
+            return;
+        };
+        for r in old.r1..=old.r2 {
+            for c in old.c1..=old.c2 {
+                if (r, c) != (id.1, id.2) {
+                    self.put_overlay(book, (id.0, r, c), Value::Empty);
+                }
+            }
+        }
+        self.area_delta.insert(id, None);
+    }
+
+    /// Primeira célula que impede a área `want` da origem `id` (R6, R8, R9).
+    fn obstacle(&self, book: &Book, id: CellId, want: &Range) -> Option<SpillWhy> {
+        let mine = self.area(book, id);
+        let free = |r: u32, c: u32, v: &Value| {
+            (r, c) == (id.1, id.2)
+                || matches!(v, Value::Empty)
+                || mine.is_some_and(|m| m.contains(id.0, r, c))
+        };
+        let mut first: Option<(u32, u32)> = None;
+        if let Some(grid) = book.grids.get(id.0) {
+            let start = grid.rows.partition_point(|x| x.r < want.r1);
+            'rows: for row in grid.rows[start..].iter().take_while(|x| x.r <= want.r2) {
+                let from = row.cells.partition_point(|c| u32::from(c.col) < want.c1);
+                for cell in row.cells[from..]
+                    .iter()
+                    .take_while(|c| u32::from(c.col) <= want.c2)
+                {
+                    let col = u32::from(cell.col);
+                    let v = self
+                        .occupant(book, (id.0, row.r, col))
+                        .unwrap_or(Value::Empty);
+                    if !free(row.r, col, &v) {
+                        first = Some((row.r, col));
+                        break 'rows;
+                    }
+                }
+            }
+        }
+        if let Some(o) = self.overlay.get(id.0) {
+            let hit = o
+                .range((want.r1, 0)..=(want.r2, u32::MAX))
+                .find(|(&(r, c), v)| (want.c1..=want.c2).contains(&c) && !free(r, c, v));
+            if let Some((&k, _)) = hit {
+                if first.is_none_or(|f| k < f) {
+                    first = Some(k);
+                }
+            }
+        }
+        if let Some((r, c)) = first {
+            return Some(SpillWhy::Cell(r, c));
+        }
+        let merges = book.merges.get(id.0).copied().unwrap_or(&[]);
+        merges
+            .iter()
+            .filter(|m| m.0 <= want.r2 && m.2 >= want.r1 && m.1 <= want.c2 && m.3 >= want.c1)
+            .map(|m| (m.0.max(want.r1), m.1.max(want.c1)))
+            .min()
+            .map(|(r, c)| SpillWhy::Merge(r, c))
+    }
+
+    /// Reserva a área para a matriz e a escreve na camada; sem lugar, a
+    /// origem mostra `#SPILL!` (R1, R6–R9).
+    fn spill(&mut self, book: &Book, id: CellId, a: &Array) {
+        let (s, row, col) = id;
+        let (rows, cols) = (a.rows as u64, a.cols as u64);
+        let mut want = Range::cell(s, row, col);
+        let why = if u64::from(row) + rows - 1 > u64::from(MAX_ROW)
+            || u64::from(col) + cols - 1 > u64::from(MAX_COL)
+        {
+            Some(SpillWhy::Edge)
+        } else if rows * cols > MAX_SPILL_CELLS {
+            Some(SpillWhy::Size)
+        } else {
+            want.r2 = row + rows as u32 - 1;
+            want.c2 = col + cols as u32 - 1;
+            // A fórmula que lê a própria área é circular (como no Excel).
+            let reads_itself = self.precedents.get(&id).is_some_and(|p| {
+                p.iter().any(|x| {
+                    intersects(x, &want)
+                        && !(x.r1 == x.r2 && x.c1 == x.c2 && (x.r1, x.c1) == (row, col))
+                })
+            });
+            if reads_itself {
+                self.unspill(book, id);
+                self.blocked.remove(&id);
+                self.circular.insert(id);
+                self.values.insert(id, Value::Number(0.0));
+                return;
+            }
+            self.obstacle(book, id, &want)
+        };
+        if let Some(why) = why {
+            self.unspill(book, id);
+            self.blocked.insert(id, (want, why));
+            self.values.insert(id, Value::Error(ErrorKind::Spill));
+            return;
+        }
+        self.blocked.remove(&id);
+        let old = self.area(book, id);
+        // Células que saíram da área ficam vazias (R10).
+        if let Some(old) = old.filter(|o| *o != want) {
+            for r in old.r1..=old.r2 {
+                for c in old.c1..=old.c2 {
+                    if !want.contains(s, r, c) {
+                        self.put_overlay(book, (s, r, c), Value::Empty);
+                    }
+                }
+            }
+        }
+        for i in 0..a.rows {
+            for j in 0..a.cols {
+                if (i, j) == (0, 0) {
+                    continue;
+                }
+                let at = (s, row + i as u32, col + j as u32);
+                self.put_overlay(book, at, a.get(i, j).clone());
+            }
+        }
+        if old != Some(want) {
+            self.area_delta.insert(id, Some(want));
+        }
+        self.values.insert(id, a.get(0, 0).clone());
+    }
+
+    /// Entrega o que o recálculo derramou e limpa a camada.
+    pub fn take_spill_writes(&mut self) -> SpillWrites {
+        let mut w = SpillWrites::default();
+        for (s, o) in self.overlay.iter_mut().enumerate() {
+            w.cells.extend(
+                std::mem::take(o)
+                    .into_iter()
+                    .map(|((r, c), v)| ((s, r, c), v)),
+            );
+        }
+        w.areas = self.area_delta.drain().collect();
+        w.areas.sort_by_key(|a| a.0);
+        w
+    }
+
     /// Valor atual da célula: o calculado pelo Papeo ou o guardado.
     pub fn value(&self, book: &Book, id: CellId) -> Value {
         if let Some(v) = self.values.get(&id) {
+            return v.clone();
+        }
+        if let Some(v) = self.overlay.get(id.0).and_then(|o| o.get(&(id.1, id.2))) {
             return v.clone();
         }
         match book.cell(id) {
@@ -621,6 +942,29 @@ impl Calc {
         let days = secs / 86_400.0 + f64::from(self.utc_offset_minutes) / 1_440.0;
         // 1970-01-01 é a série 25569 (sistema 1900) ou 24107 (sistema 1904).
         days + if self.date1904 { 24_107.0 } else { 25_569.0 }
+    }
+}
+
+/// Fórmula dinâmica (derrama): a do Excel 365 ou a digitada no Papeo.
+fn is_dynamic(book: &Book, id: CellId) -> bool {
+    let Some(grid) = book.grids.get(id.0) else {
+        return false;
+    };
+    grid.cell(id.1, id.2)
+        .filter(|c| c.kind() == Kind::Formula)
+        .and_then(|c| grid.formulas.get(c.payload as usize))
+        .is_some_and(|f| f.kind() == FormulaKind::Dynamic)
+}
+
+fn intersects(a: &Range, b: &Range) -> bool {
+    a.sheet == b.sheet && a.r1 <= b.r2 && a.r2 >= b.r1 && a.c1 <= b.c2 && a.c2 >= b.c1
+}
+
+/// Mesmo valor (número bit a bit).
+fn same_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => x.to_bits() == y.to_bits(),
+        _ => a == b,
     }
 }
 
@@ -725,6 +1069,62 @@ impl Ctx<'_> {
     }
 }
 
+impl Ctx<'_> {
+    /// `for_each` com as células derramadas neste recálculo por cima da
+    /// grade, na mesma ordem (linha a linha).
+    fn for_each_merged(
+        &self,
+        grid: &Grid,
+        r: Range,
+        extra: &[((u32, u32), &Value)],
+        f: &mut dyn FnMut(u32, u32, Value) -> ControlFlow<()>,
+    ) {
+        let mut k = 0usize;
+        let mut emit = |row: u32, col: u32, v: Value| -> ControlFlow<()> {
+            if matches!(v, Value::Empty) {
+                return ControlFlow::Continue(());
+            }
+            f(row, col, v)
+        };
+        let first = grid.rows.partition_point(|x| x.r < r.r1);
+        for row in grid.rows[first..].iter().take_while(|x| x.r <= r.r2) {
+            let start = row.cells.partition_point(|c| u32::from(c.col) < r.c1);
+            for cell in row.cells[start..]
+                .iter()
+                .take_while(|c| u32::from(c.col) <= r.c2)
+            {
+                let at = (row.r, u32::from(cell.col));
+                while k < extra.len() && extra[k].0 < at {
+                    let ((er, ec), v) = extra[k];
+                    k += 1;
+                    if emit(er, ec, v.clone()).is_break() {
+                        return;
+                    }
+                }
+                let id = (r.sheet, at.0, at.1);
+                self.check(id);
+                let v = if k < extra.len() && extra[k].0 == at {
+                    k += 1;
+                    extra[k - 1].1.clone()
+                } else {
+                    match self.calc.values.get(&id) {
+                        Some(v) => v.clone(),
+                        None => self.book.stored(r.sheet, cell),
+                    }
+                };
+                if emit(at.0, at.1, v).is_break() {
+                    return;
+                }
+            }
+        }
+        for &((er, ec), v) in &extra[k..] {
+            if emit(er, ec, v.clone()).is_break() {
+                return;
+            }
+        }
+    }
+}
+
 impl Context for Ctx<'_> {
     fn locale(&self) -> Locale {
         self.calc.locale
@@ -747,6 +1147,18 @@ impl Context for Ctx<'_> {
         let Some(grid) = self.book.grids.get(r.sheet) else {
             return;
         };
+        let extra: Vec<((u32, u32), &Value)> = match self.calc.overlay.get(r.sheet) {
+            Some(o) if !o.is_empty() => o
+                .range((r.r1, 0)..=(r.r2, u32::MAX))
+                .filter(|((_, c), _)| (r.c1..=r.c2).contains(c))
+                .map(|(k, v)| (*k, v))
+                .collect(),
+            _ => Vec::new(),
+        };
+        if !extra.is_empty() {
+            self.for_each_merged(grid, r, &extra, f);
+            return;
+        }
         let first = grid.rows.partition_point(|x| x.r < r.r1);
         for row in grid.rows[first..].iter().take_while(|x| x.r <= r.r2) {
             let start = row.cells.partition_point(|c| u32::from(c.col) < r.c1);
@@ -772,6 +1184,17 @@ impl Context for Ctx<'_> {
 
     fn used(&self, sheet: usize) -> Option<Range> {
         self.calc.used.get(sheet).copied().flatten()
+    }
+
+    fn spill(&self, sheet: usize, row: u32, col: u32) -> Option<Range> {
+        let id = (sheet, row, col);
+        self.check(id);
+        if let Some(a) = self.calc.area(self.book, id) {
+            return Some(a);
+        }
+        // Fórmula dinâmica com resultado de uma célula: a área é ela mesma.
+        (is_dynamic(self.book, id) && !self.calc.blocked.contains_key(&id))
+            .then_some(Range::cell(sheet, row, col))
     }
 
     fn name(&self, name: &str, sheet: usize) -> Option<Rc<Expr>> {

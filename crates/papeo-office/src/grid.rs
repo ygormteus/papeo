@@ -2,6 +2,8 @@
 //! 1 milhão de células). Uma célula ocupa 16 bytes; fórmula e valor guardado
 //! ficam numa tabela à parte; textos numa arena só.
 
+use std::collections::BTreeMap;
+
 /// Textos concatenados num buffer único, indexados por (início, tamanho).
 #[derive(Default)]
 pub(crate) struct Arena {
@@ -111,6 +113,10 @@ pub enum FormulaKind {
     },
     /// Fórmula de matriz (`t="array"`), só na célula do canto.
     Array,
+    /// Fórmula de matriz dinâmica do Excel 365 (`t="array"` com `cm` ligado
+    /// ao metadado `XLDAPR`; spec 45, R14): calculada e derramada pelo
+    /// Papeo como uma fórmula comum.
+    Dynamic,
 }
 
 /// Fórmula com o valor que o arquivo guardou para ela. 24 bytes.
@@ -127,6 +133,7 @@ const F_NORMAL: u8 = 0;
 const F_SHARED: u8 = 1;
 const F_SHARED_MASTER: u8 = 2;
 const F_ARRAY: u8 = 3;
+const F_DYNAMIC: u8 = 4;
 
 impl Formula {
     pub fn new(text: u32, kind: FormulaKind) -> Formula {
@@ -135,6 +142,7 @@ impl Formula {
             FormulaKind::Shared { si, master: false } => (F_SHARED, si),
             FormulaKind::Shared { si, master: true } => (F_SHARED_MASTER, si),
             FormulaKind::Array => (F_ARRAY, 0),
+            FormulaKind::Dynamic => (F_DYNAMIC, 0),
         };
         Formula {
             value: 0,
@@ -156,8 +164,17 @@ impl Formula {
                 master: true,
             },
             F_ARRAY => FormulaKind::Array,
+            F_DYNAMIC => FormulaKind::Dynamic,
             _ => FormulaKind::Normal,
         }
+    }
+
+    /// Troca o tipo mantendo texto e valor (matriz do arquivo reconhecida
+    /// como dinâmica).
+    pub fn set_kind(&mut self, kind: FormulaKind) {
+        let f = Formula::new(self.text, kind);
+        self.fkind = f.fkind;
+        self.si = f.si;
     }
 
     pub fn value_kind(&self) -> Kind {
@@ -191,9 +208,24 @@ pub(crate) struct Grid {
     pub formulas: Vec<Formula>,
     pub formula_text: Arena,
     pub texts: Arena,
+    /// Áreas derramadas (spec 45): origem (linha, coluna) → canto inferior
+    /// direito. As células da área, fora a origem, guardam só o valor.
+    pub spills: BTreeMap<(u32, u32), (u32, u32)>,
 }
 
 impl Grid {
+    /// Origem da área derramada que contém a célula (a própria origem
+    /// também conta).
+    pub fn spill_owner(&self, row: u32, col: u32) -> Option<(u32, u32)> {
+        if self.spills.is_empty() {
+            return None;
+        }
+        self.spills
+            .range(..=(row, u32::MAX))
+            .find(|(&(r1, c1), &(r2, c2))| r1 <= row && row <= r2 && c1 <= col && col <= c2)
+            .map(|(&o, _)| o)
+    }
+
     pub fn cell(&self, row: u32, col: u32) -> Option<&Cell> {
         let i = self.rows.binary_search_by_key(&row, |r| r.r).ok()?;
         let cells = &self.rows[i].cells;

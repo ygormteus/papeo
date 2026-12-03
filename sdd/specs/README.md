@@ -49,7 +49,7 @@ Como escrever e o ciclo de cada uma: [`../README.md`](../README.md). Modelo:
 | 42 | [Ler e-mail sem rede](42-email-sem-rede.md) | aprovada |
 | 43 | [Resposta rápida no Talk, Slack e Teams](43-resposta-rapida-talk-slack-teams.md) | implementada (conferência no app nativo pendente; Slack e Teams desligados até a medição) |
 | 44 | [Tela dividida em cima/embaixo e com três painéis](44-tela-dividida-vertical-e-tres-paineis.md) | implementada (conferência no app nativo pendente) |
-| 45 | [Matrizes dinâmicas nas planilhas](45-matrizes-dinamicas.md) | aprovada |
+| 45 | [Matrizes dinâmicas nas planilhas](45-matrizes-dinamicas.md) | implementada (conferência no Excel e no app nativo pendente) |
 | 46 | [PDF protegido por senha](46-pdf-protegido-por-senha.md) | aprovada |
 | 47 | [Busca global](47-busca-global.md) | implementada (conferência no app nativo pendente) |
 | 48 | [Copiar diagnóstico](48-copiar-diagnostico.md) | implementada (conferência no app nativo pendente) |

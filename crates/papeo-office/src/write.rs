@@ -31,6 +31,11 @@ pub(crate) struct Edit {
     /// Só o formato muda (`s`); o conteúdo da célula sai como está (ou com
     /// o valor novo, se `revalue`).
     pub restyle: bool,
+    /// Célula derramada lógica ou erro (spec 45): só o valor, sem fórmula.
+    pub plain: Option<OutValue>,
+    /// Fórmula gravada como matriz dinâmica: (`cm`, `ref`). Sem `cm`, sai
+    /// como matriz antiga (spec 45, R15).
+    pub array: Option<(Option<u32>, String)>,
 }
 
 impl Edit {
@@ -41,26 +46,31 @@ impl Edit {
             value: None,
             revalue: false,
             restyle: false,
+            plain: None,
+            array: None,
         }
     }
 
     pub fn restyle(style: u32) -> Edit {
         Edit {
-            input: Input::Clear,
-            style,
-            value: None,
-            revalue: false,
             restyle: true,
+            ..Edit::new(Input::Clear, style)
         }
     }
 
     pub fn revalue(value: OutValue) -> Edit {
         Edit {
-            input: Input::Clear,
-            style: 0,
             value: Some(value),
             revalue: true,
-            restyle: false,
+            ..Edit::new(Input::Clear, 0)
+        }
+    }
+
+    /// Valor lógico ou erro sem fórmula (célula derramada).
+    pub fn plain(value: OutValue, style: u32) -> Edit {
+        Edit {
+            plain: Some(value),
+            ..Edit::new(Input::Clear, style)
         }
     }
 }
@@ -129,7 +139,7 @@ pub(crate) fn number_xml(n: f64) -> String {
 
 /// A edição escreve algo no arquivo? (Limpar célula sem formato não escreve.)
 pub(crate) fn writes_cell(edit: &Edit) -> bool {
-    !edit.revalue && (!matches!(edit.input, Input::Clear) || edit.style > 0)
+    !edit.revalue && (!matches!(edit.input, Input::Clear) || edit.style > 0 || edit.plain.is_some())
 }
 
 fn cell_xml(p: &str, row: u32, col: u32, edit: &Edit) -> String {
@@ -143,6 +153,10 @@ fn cell_xml(p: &str, row: u32, col: u32, edit: &Edit) -> String {
     } else {
         String::new()
     };
+    if let Some(v) = &edit.plain {
+        let (t, v) = v.parts();
+        return format!("<{p}c r=\"{r}\"{s}{t}><{p}v>{v}</{p}v></{p}c>");
+    }
     match &edit.input {
         Input::Number(n) => format!("<{p}c r=\"{r}\"{s}><{p}v>{}</{p}v></{p}c>", number_xml(*n)),
         Input::Text(t) => format!(
@@ -151,6 +165,17 @@ fn cell_xml(p: &str, row: u32, col: u32, edit: &Edit) -> String {
         ),
         Input::Formula(f) => {
             let f = f.strip_prefix('=').unwrap_or(f);
+            if let Some((cm, area)) = &edit.array {
+                let cm = cm.map(|n| format!(" cm=\"{n}\"")).unwrap_or_default();
+                let fx = format!("<{p}f t=\"array\" ref=\"{area}\">{}</{p}f>", escape(f));
+                return match &edit.value {
+                    Some(v) => {
+                        let (t, v) = v.parts();
+                        format!("<{p}c r=\"{r}\"{s}{t}{cm}>{fx}<{p}v>{v}</{p}v></{p}c>")
+                    }
+                    None => format!("<{p}c r=\"{r}\"{s}{cm}>{fx}</{p}c>"),
+                };
+            }
             match &edit.value {
                 Some(v) => {
                     let (t, v) = v.parts();
@@ -212,9 +237,12 @@ fn emit_new_rows(out: &mut String, p: &str, pending: &mut Pending, before: u32) 
 /// Copia o XML da aba trocando só as células editadas e inserindo as novas
 /// na ordem. Fora delas os bytes saem iguais, exceto `dimension` e o
 /// `spans` das linhas que recebem célula.
+/// `refs`: `ref` atual das matrizes dinâmicas (spec 45, R15); só o atributo
+/// muda, e só onde difere.
 pub(crate) fn splice_sheet(
     xml: &[u8],
     edits: &BTreeMap<(u32, u32), Edit>,
+    refs: &BTreeMap<(u32, u32), String>,
 ) -> Result<Vec<u8>, Error> {
     let mut out: Vec<u8> = Vec::with_capacity(xml.len() + edits.len() * 64);
     let mut rd = Reader::from_reader(xml);
@@ -332,6 +360,9 @@ pub(crate) fn splice_sheet(
                         if edit.restyle {
                             cell = restyle_cell(&cell, edit.style)?;
                         }
+                        if let Some(area) = refs.get(&(r, c)) {
+                            cell = set_array_ref(&cell, area)?;
+                        }
                         text.push_str(&cell);
                         copied = cell_end;
                     } else {
@@ -339,6 +370,11 @@ pub(crate) fn splice_sheet(
                         skipping = !empty;
                         copied = end;
                     }
+                } else if let Some(area) = refs.get(&(row, col)).filter(|_| !empty) {
+                    let cell_end = skip_to_cell_end(&mut rd)?;
+                    let cell = String::from_utf8_lossy(&xml[start..cell_end]);
+                    text.push_str(&set_array_ref(&cell, area)?);
+                    copied = cell_end;
                 } else {
                     copied = start;
                 }
@@ -544,6 +580,38 @@ fn insert_calc_pr(xml: &[u8], at: usize, p: &str) -> Vec<u8> {
     v.extend_from_slice(format!("<{p}calcPr fullCalcOnLoad=\"1\"/>").as_bytes());
     v.extend_from_slice(&xml[at..]);
     v
+}
+
+/// Troca o `ref` do `<f t="array">` da célula (área derramada atual). Sem
+/// matriz ou com o mesmo `ref`, a célula sai igual.
+fn set_array_ref(cell: &str, area: &str) -> Result<String, Error> {
+    let mut rd = Reader::from_reader(cell.as_bytes());
+    loop {
+        let start = rd.buffer_position() as usize;
+        let ev = rd.read_event().map_err(corrupt)?;
+        let end = rd.buffer_position() as usize;
+        match ev {
+            Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == "f" => {
+                if attr(&e, "t").as_deref() != Some("array")
+                    || attr(&e, "ref").as_deref() == Some(area)
+                {
+                    return Ok(cell.to_string());
+                }
+                let empty = cell.as_bytes()[..end].ends_with(b"/>");
+                let mut open = String::from_utf8_lossy(&open_tag_without(&e, "ref")).into_owned();
+                open.truncate(open.len() - 1);
+                let mut out = String::with_capacity(cell.len() + 16);
+                out.push_str(&cell[..start]);
+                out.push_str(&open);
+                out.push_str(&format!(" ref=\"{}\"", escape(area)));
+                out.push_str(if empty { "/>" } else { ">" });
+                out.push_str(&cell[end..]);
+                return Ok(out);
+            }
+            Event::Eof => return Ok(cell.to_string()),
+            _ => {}
+        }
+    }
 }
 
 /// Abertura da tag sem o atributo `skip`; os outros valores saem crus, já

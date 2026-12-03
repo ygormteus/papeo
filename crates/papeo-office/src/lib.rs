@@ -29,7 +29,7 @@ pub use grid::{CellValue, FormulaKind};
 pub use sheet_layout::Area;
 pub use ui::{blank_xlsx, offset_formula, parse_input, Shown, Typed};
 pub use workbook::{
-    CellStyle, CellView, FormatChange, HAlign, Input, StructureWarning, VAlign, Workbook,
+    CellStyle, CellView, FormatChange, HAlign, Input, SpillWhy, StructureWarning, VAlign, Workbook,
     MAX_CELLS, MAX_FORMAT_CELLS, MAX_FORMULA_CHARS, MAX_TEXT_CHARS, MAX_UNCOMPRESSED,
 };
 pub use xml::{col_name, parse_ref};

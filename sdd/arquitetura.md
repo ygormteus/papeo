@@ -213,9 +213,25 @@ deve calcular numa thread com pilha explícita de 8 MB
 (`std::thread::Builder::stack_size`), nunca na thread principal. A célula mestre de uma fórmula
 compartilhada do Excel ainda não pode ser editada
 (`Error::SharedFormulaMaster`; desfazer a fórmula compartilhada fica com a
-etapa 4, que já reescreve fórmulas). Fórmulas de matriz (`t="array"`),
-resultados com mais de uma célula, referências externas, 3D e estruturadas
-ficam com o valor gravado (R14).
+etapa 4, que já reescreve fórmulas). Fórmulas de matriz antigas
+(`t="array"` sem `cm`), referências externas, 3D e estruturadas ficam com
+o valor gravado (R14).
+
+Matrizes dinâmicas (spec 45): fórmula digitada no Papeo e fórmula do
+arquivo com `cm` ligado ao `XLDAPR` de `xl/metadata.xml` são
+`FormulaKind::Dynamic`; resultado maior que 1×1 "derrama" para a direita e
+para baixo. O registro das áreas fica em `Grid.spills` (origem → canto);
+`calc.rs` calcula com uma camada provisória e devolve as escritas
+(`take_spill_writes`), que `Workbook::apply_spills` grava como edições de
+valor. Área ocupada, mesclada, fora da aba ou acima de 1 milhão de células
+dá `#SPILL!` com o motivo (`SpillWhy`). Célula derramada é só leitura
+(`Blocked::Spill`). `A2#` é `ANCHORARRAY(A2)` no AST e no arquivo. Na
+gravação, a origem sai com `cm`, `<f t="array" ref>` do tamanho atual e as
+células da área só com valor; o `metadata.xml` é criado (parte, `Override`
+`…sheetMetadata+xml` e relação `…/sheetMetadata`) se faltar; se existir sem
+`XLDAPR`, a fórmula nova sai como matriz antiga, sem tocar no metadado.
+Metadado, `cm` ou `ref` inconsistente mantém a célula como matriz antiga,
+com os bytes originais.
 
 ### 4.2 Interface (`src/`)
 
@@ -723,6 +739,11 @@ qualquer domínio: a tela de visitante (`#body-login`) marca
   `src/lib/splitLayout.ts` (interface): mudar um exige mudar o outro
   (`tests/split-layout.test.mjs` e os testes de `state.rs` usam os mesmos
   números).
+- Planilhas (`sheetApi`): `sheet_view` devolve `spills` (áreas derramadas
+  `[r1, c1, r2, c2]` que cruzam a vista) e, por célula, `spill`
+  (`{ why: "cell" | "merge" | "edge" | "size", at? }`) no `#SPILL!`; o
+  erro `blocked.spill` recusa editar célula derramada (spec 45). Formato
+  `.xlsx` gravado: `cm`, `ref` e `xl/metadata.xml` das matrizes dinâmicas.
 - Leitor de PDF: `pdf.rs` (registro e esquema `papeo-pdf`), `pdf_worker.rs`
   (quadros app↔trabalhador; os dois lados vêm do mesmo executável) e a CSP
   (`img-src` com `papeo-pdf:`/`http://papeo-pdf.localhost`).

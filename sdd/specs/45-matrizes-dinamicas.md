@@ -1,6 +1,6 @@
 # 45 — Matrizes dinâmicas nas planilhas
 
-- **Estado:** aprovada
+- **Estado:** implementada (conferência no Excel e no app nativo pendente)
 - **Versão:** —
 - **Relacionadas:** 35 (planilhas), 20 (idiomas)
 
@@ -146,6 +146,10 @@ decisão anotada no item.
   ler e escrever `@` e `SINGLE` sem mudar o texto, e calcular como valor
   único (primeiro elemento da linha ou coluna da célula), em R1 como
   extensão. Se ficar caro, deixar para a etapa seguinte e tratar como R18.
+  **Na implementação (2026-12-02):** ficou para a etapa seguinte. Fórmula
+  com `@` não é aceita na digitação e, vinda do arquivo, segue R18 (valor
+  gravado, texto preservado); `_xlfn.SINGLE` é função desconhecida e segue
+  R18 também.
 - [x] **Criar `metadata.xml` num arquivo que não tem?** Sem ele o Excel
   abre a fórmula como matriz antiga, com chaves, que não cresce.
   Recomendação: criar (R15), mas só entregar depois de abrir os arquivos
@@ -153,6 +157,17 @@ decisão anotada no item.
   e a área derramada. Se isso não puder ser confirmado, gravar fórmula
   nova como matriz antiga (`t="array"` sem `cm`, com o `ref` exato) e
   avisar a limitação ao entregar.
+  **Na implementação (2026-12-02):** sem Excel disponível para conferir,
+  o `metadata.xml` criado é o mínimo que o próprio Excel e o XlsxWriter
+  gravam (um `metadataType` `XLDAPR`, um `futureMetadata` com
+  `fDynamic="1"`, um `cellMetadata`), com o `Override` do tipo
+  `…sheetMetadata+xml` e a relação `…/relationships/sheetMetadata`. Se o
+  arquivo já tem `metadata.xml` **sem** `XLDAPR` (só tipos de dados, por
+  exemplo), o Papeo não mexe nele e grava a fórmula nova como matriz
+  antiga (`t="array"` sem `cm`, `ref` exato): acrescentar entradas a um
+  metadado alheio sem conferência no Excel é o risco que a regra "na
+  dúvida, bytes originais" evita. Abrir no Excel os arquivos gerados fica
+  pendente (Verificação).
 - [x] **Limite de células da área.** Recomendação: 1 milhão de células
   (o mesmo de spec 35, R19), acima disso `#DESPEJAR!`. O Excel só limita
   pela aba; o limite protege a memória.
@@ -311,67 +326,122 @@ decisão anotada no item.
   pt-BR (ver Perguntas) no acervo da spec 35; (3) ida e volta: abrir,
   editar um dado, salvar, reabrir, comparar célula a célula e partes
   intactas byte a byte.
+- **Como ficou (desvios do desenho acima, 2026-12-02):**
+  - `A2#` não ganhou variante própria no AST: o analisador o lê como
+    `Expr::Call { name: "ANCHORARRAY", args: [A2] }`, a forma do arquivo, e
+    o impressor da tela escreve `A2#`. Assim `adjust.rs` (inserir/excluir),
+    `offset` e o índice de dependências tratam a referência sem código
+    novo (R5, R20). Só referência de célula aceita `#`.
+  - `FUNCTIONS` (`locale.rs`) passou a ter o prefixo do arquivo
+    (`NONE`, `XLFN`, `XLWS`) no lugar do booleano; `function_to_en` tira
+    os prefixos repetidos e aceita os nomes em português sem acento quando
+    não há ambiguidade.
+  - Quais fórmulas derramam: as dinâmicas do arquivo (`cm` → `XLDAPR`) e
+    toda fórmula digitada no Papeo (`FormulaKind::Dynamic`, bit novo em
+    `fkind`, sem crescer `Formula`). Fórmula comum vinda do arquivo
+    continua com interseção implícita, como o Excel a gravou.
+  - O registro das áreas fica na própria aba (`Grid.spills`, origem →
+    canto oposto); durante o recálculo o motor usa uma camada provisória
+    (`overlay`) e, no fim, `Workbook::apply_spills` grava os valores nas
+    células e nas edições. O recálculo repete (até 8 passadas) quando uma
+    área cresce sobre células que outras fórmulas leem.
+  - Fórmula nova sai do arquivo em forma dinâmica (`cm`, `t="array"`,
+    `ref`) quando tem área, está em `#DESPEJAR!` ou chama uma das funções
+    de matriz (`may_spill`); as outras ficam fórmula comum.
+  - `SEQUENCE` com 0 linhas ou colunas dá `#CALC!` e com negativo `#VALOR!`
+    (o que o Excel 365 faz); resultado acima de 1 milhão de células dá
+    `#DESPEJAR!` sem alocar. `SORT` põe vazios por último. `A2#` sobre
+    origem dinâmica de resultado 1×1 vale a própria célula; sobre célula
+    sem fórmula dinâmica, `#REF!`. A origem que lê a própria área é
+    referência circular (vale 0).
+  - Na interface, a recusa de edição (R11) e a barra só de leitura (R13)
+    ficam em `Sheet.svelte`/`FormulaBar.svelte`; `Grid.svelte` só mostra
+    a dica (motivo do `#DESPEJAR!` ou "parte da matriz dinâmica de A1").
+    O motivo chega por célula em `CellOut.spill` (`why`, `at`) e as áreas
+    por `ViewOut.spills`; sem comando novo.
 
 ## Tarefas
 
-1. [ ] Respostas das Perguntas e arquivo de referência do Excel (R14–R17).
-2. [ ] Tabela de nomes e prefixos em `locale.rs` (`_xlfn._xlws.`,
-   acentos, `ANCHORARRAY`) (R16, R17) — teste: ida e volta pt/en/arquivo
-   de cada nome, com e sem acento e prefixos.
-3. [ ] `Expr::SpillRef` no analisador, impressor e `adjust.rs` (R5, R20) —
-   teste: `A2#` ↔ `_xlfn.ANCHORARRAY(A2)`; deslocamento ao inserir
-   linhas.
-4. [ ] `functions/dynarray.rs`: `SEQUENCE`, `UNIQUE`, `SORT`, `SORTBY`,
-   `FILTER` (R2, R3, R4) — testes de unidade com os casos do Excel
-   (opcionais, erros, `#CALC!`).
-5. [ ] Reserva e escrita da área em `calc.rs`, `#DESPEJAR!` e motivo
-   (R1, R6, R7, R8, R9) — testes: área livre, ocupada, liberada depois,
-   fora da aba, duas origens.
-6. [ ] Recálculo incremental e dependentes de área e de `#` (R10) —
-   testes: dado muda, área cresce e encolhe, fórmula que lê a área e
-   `A2#` acompanham; tempo em release (R22).
-7. [ ] `Workbook::set`/`clear`/desfazer com área (R11, R12) — testes:
-   editar célula derramada recusa; apagar origem limpa; undo/redo.
-8. [ ] Leitura de `cm` e `metadata.xml` e R18/R19 (R14, R18, R19) —
-   testes: arquivo montado e arquivo real; metadado inconsistente
-   mantém bytes.
-9. [ ] Gravação de `ref`, área e `metadata.xml` (R15) — testes: ida e
-   volta; partes e células não tocadas iguais byte a byte; arquivo sem
-   metadado ganha o dele; confere no Excel (manual).
-10. [ ] Estrutura e colar (R20, R21, R24) — testes: inserir/excluir
-    linhas na área, copiar origem e área, salvar `.csv`.
-11. [ ] Interface e frases (R13, R23) — teste: `pnpm test` do
-    `mock.ts`/`errors.ts`; conferência manual do contorno, barra de
-    fórmula e avisos em pt e en, tema claro e escuro.
-12. [ ] Atualizar `arquitetura.md` (§4 planilhas, §12 contrato do
-    `sheetApi`), spec 35 (fora do escopo → remetendo a esta) e o
-    índice, e preencher a Verificação.
+1. [x] Respostas das Perguntas (R14–R17). O arquivo de referência do Excel
+   não existe ainda; os testes usam arquivos montados com `metadata.xml`,
+   `cm` e `_xlfn.`/`_xlws.` (pendente: arquivo real, ver Verificação).
+2. [x] Tabela de nomes e prefixos em `locale.rs` (`_xlfn._xlws.`,
+   acentos, `ANCHORARRAY`) (R16, R17) — teste:
+   `locale::tests::dynamic_array_names_round_trip`.
+3. [x] `A2#` no analisador e no impressor (como `ANCHORARRAY`, ver Design)
+   (R5, R20) — testes: `formula::tests::spill_reference_round_trips`,
+   `tests/dynamic.rs::anchor_reference_shifts_with_rows`.
+4. [x] `functions/dynarray.rs`: `SEQUENCE`, `UNIQUE`, `SORT`, `SORTBY`,
+   `FILTER` (R2, R3, R4) — testes `dynarray::tests::{sequence_forms,
+   filter_forms, unique_forms, sort_forms, sort_by_forms,
+   portuguese_names_evaluate}`.
+5. [x] Reserva e escrita da área em `calc.rs`, `#DESPEJAR!` e motivo
+   (R1, R6, R7, R8, R9) — testes `free_area_receives_the_result`,
+   `occupied_area_shows_spill_and_frees_later`,
+   `merged_cells_block_the_area`,
+   `area_past_the_sheet_or_too_big_shows_spill`,
+   `two_origins_keep_the_older_one_stable`.
+6. [x] Recálculo incremental e dependentes de área e de `#` (R10) —
+   testes `area_grows_shrinks_and_readers_follow`,
+   `anchor_without_area_is_ref_error`,
+   `origin_reading_its_own_area_is_circular`; tempo em release
+   `hundred_thousand_rows_recalculate_fast` (R22).
+7. [x] `Workbook::set`/`clear`/desfazer com área (R11, R12) — testes
+   `spilled_cells_are_read_only_and_origin_controls_the_area`,
+   `sheets::tests::spilled_area_follows_undo_and_redo` (app).
+8. [x] Leitura de `cm` e `metadata.xml` e R18/R19 (R14, R18, R19) —
+   testes `excel_dynamic_formula_opens_read_only_and_recalculates`,
+   `unsupported_dynamic_function_keeps_values_and_area`,
+   `inconsistent_metadata_keeps_the_original_cell` (arquivos montados;
+   arquivo real pendente).
+9. [x] Gravação de `ref`, área e `metadata.xml` (R15) — testes
+   `new_dynamic_formula_creates_metadata_and_round_trips`,
+   `scalar_formulas_stay_plain_and_spill_errors_stay_dynamic`,
+   `metadata_without_dynamic_type_falls_back_to_legacy_array`. Conferir
+   no Excel: pendente.
+10. [x] Estrutura e colar (R20, R21, R24) — testes
+    `inserting_and_deleting_rows_respills`,
+    `anchor_reference_shifts_with_rows`,
+    `copy_inputs_and_csv_use_shown_values`.
+11. [x] Interface e frases (R13, R23) — `tests/sheet-spill.test.mjs`
+    (`pnpm test`), `tests/i18n.test.mjs`; conferência no navegador com o
+    `mock.ts` (`?spill`).
+12. [x] `arquitetura.md` (§4.1.1, §12), spec 35 (fora do escopo → esta),
+    índice e Verificação.
 
 ## Verificação
 
+Testes de `papeo-office` em `crates/papeo-office/tests/dynamic.rs`, salvo
+indicação. Navegador = `pnpm vite --port 1433`,
+`http://localhost:1433/?spill#sheet` (simulação do `mock.ts`, só
+`SEQUÊNCIA`), 1280×800 e 390×844, claro e escuro, teclado, em 2026-12-02.
+Abrir o arquivo gravado num Excel 365 de verdade: **não verificado** em
+todas as linhas (sem Excel nesta máquina). App nativo (`pnpm tauri dev`):
+não verificado.
+
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
-| R1 |  |  |  |
-| R2 |  |  |  |
-| R3 |  |  |  |
-| R4 |  |  |  |
-| R5 |  |  |  |
-| R6 |  |  |  |
-| R7 |  |  |  |
-| R8 |  |  |  |
-| R9 |  |  |  |
-| R10 |  |  |  |
-| R11 |  |  |  |
-| R12 |  |  |  |
-| R13 |  |  |  |
-| R14 |  |  |  |
-| R15 |  |  |  |
-| R16 |  |  |  |
-| R17 |  |  |  |
-| R18 |  |  |  |
-| R19 |  |  |  |
-| R20 |  |  |  |
-| R21 |  |  |  |
-| R22 |  |  |  |
-| R23 |  |  |  |
-| R24 |  |  |  |
+| R1 | `free_area_receives_the_result`; navegador: `=SEQUÊNCIA(5;2)` em A1 preenche A1:B5 | não verificado | testes ok; navegador ok; app nativo não verificado |
+| R2 | `dynarray::tests::{sequence_forms, filter_forms, unique_forms, sort_forms, sort_by_forms}` (todos os opcionais) | não verificado | testes ok; comparação com Excel real não verificada |
+| R3 | `dynarray::tests::filter_forms` (`#CALC!` sem `se_vazio`, valor dele com) | não verificado | testes ok |
+| R4 | `filter_forms` (formas incompatíveis → `#VALUE!`), `sequence_forms` (0 → `#CALC!`, negativo → `#VALUE!`) | não verificado | testes ok |
+| R5 | `formula::tests::spill_reference_round_trips`, `area_grows_shrinks_and_readers_follow`, `anchor_without_area_is_ref_error` | não verificado | testes ok |
+| R6 | `occupied_area_shows_spill_and_frees_later`, `merged_cells_block_the_area`; navegador: D1 `#SPILL!` com marca e aviso "Dynamic array has no room: cell D3 isn't empty." | não verificado | testes ok; navegador ok |
+| R7 | `occupied_area_shows_spill_and_frees_later` (esvaziar a célula derrama sem editar a fórmula) | não verificado | testes ok |
+| R8 | `area_past_the_sheet_or_too_big_shows_spill` | não verificado | testes ok |
+| R9 | `two_origins_keep_the_older_one_stable` | não verificado | testes ok |
+| R10 | `area_grows_shrinks_and_readers_follow` | não verificado | testes ok |
+| R11 | `spilled_cells_are_read_only_and_origin_controls_the_area`; navegador: digitar e Delete em A2 recusam com "…edit the formula in A1." | não verificado | testes ok; navegador ok |
+| R12 | `spilled_cells_are_read_only_and_origin_controls_the_area`, `sheets::tests::spilled_area_follows_undo_and_redo` | não verificado | testes ok |
+| R13 | navegador: A2 mostra `=SEQUÊNCIA(5;2)` só leitura (`aria-label` "Dynamic array formula in A1 (read-only)") e contorno tracejado em A1:B5, claro e escuro, 1280 e 390 px; `tests/sheet-spill.test.mjs` | não verificado | navegador ok; app nativo não verificado |
+| R14 | `excel_dynamic_formula_opens_read_only_and_recalculates` (arquivo montado) | não verificado | teste ok; arquivo real do Excel não verificado |
+| R15 | `new_dynamic_formula_creates_metadata_and_round_trips` (cria `metadata.xml`, `Override` e relação; reabre e compara; partes intactas), `metadata_without_dynamic_type_falls_back_to_legacy_array` | não verificado | testes ok; abrir no Excel **não verificado** |
+| R16 | `locale::tests::dynamic_array_names_round_trip`, `spill_reference_round_trips` | não verificado | testes ok |
+| R17 | `dynamic_array_names_round_trip` (com e sem acento), `dynarray::tests::portuguese_names_evaluate` | não verificado | testes ok; nomes em português de memória, sem Excel pt-BR |
+| R18 | `unsupported_dynamic_function_keeps_values_and_area` | não verificado | teste ok |
+| R19 | `inconsistent_metadata_keeps_the_original_cell` (bytes da célula iguais) | não verificado | teste ok |
+| R20 | `inserting_and_deleting_rows_respills`, `anchor_reference_shifts_with_rows` | não verificado | testes ok |
+| R21 | `copy_inputs_and_csv_use_shown_values`; `sheets.rs` (`sheet_copy` não leva células derramadas como fórmula) | não verificado | testes ok |
+| R22 | `hundred_thousand_rows_recalculate_fast` (release, `--ignored`): FILTER 128,0 ms, SORT 76,0 ms, UNIQUE 38,1 ms por edição em 100 mil linhas | não verificado | ok (< 200 ms; máquina do desenvolvimento) |
+| R23 | `src/lib/i18n/en/sheet.ts` (8 frases), `tests/i18n.test.mjs`; navegador em inglês | não verificado | testes ok; navegador ok em inglês; português não conferido no navegador |
+| R24 | `copy_inputs_and_csv_use_shown_values` (CSV com os valores da área) | não verificado | teste ok |

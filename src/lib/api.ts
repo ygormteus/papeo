@@ -1572,6 +1572,9 @@ export interface SheetCell {
   uncalc?: boolean;
   circular?: boolean;
   formula?: boolean;
+  /** `#DESPEJAR!`: o que impede a matriz dinâmica (spec 45, R6, R8). `at`:
+   *  célula ocupada ou mesclada [linha, coluna]. */
+  spill?: { why: "cell" | "merge" | "edge" | "size"; at?: [number, number] };
 }
 
 export interface SheetView {
@@ -1583,6 +1586,9 @@ export interface SheetView {
   rows: { r: number; h: number }[];
   /** Mesclas que tocam o trecho: [r1, c1, r2, c2]. */
   merges: [number, number, number, number][];
+  /** Áreas derramadas que tocam o trecho: [r1, c1, r2, c2], origem no canto
+   *  superior esquerdo; as outras células são só de leitura (spec 45). */
+  spills: [number, number, number, number][];
   /** Linhas e colunas congeladas. */
   freeze: [number, number] | null;
   /** Largura padrão em caracteres e altura padrão em pontos. */
