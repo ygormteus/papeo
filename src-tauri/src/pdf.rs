@@ -364,6 +364,9 @@ impl Worker {
             }
         };
         self.kill();
+        if first != "closed" {
+            crate::diag::record(papeo_core::diagnostic::Area::Pdf, "pdf-worker-failed");
+        }
         if first != "closed" && self.app.get_webview_window(&self.label).is_some() {
             let _ = self.app.emit_to(&self.label, WORKER_FAILED, first);
         }

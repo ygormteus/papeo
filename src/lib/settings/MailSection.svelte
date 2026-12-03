@@ -4,6 +4,7 @@
   import type { Run } from "./types";
   import { Mail } from "@lucide/svelte";
   import SignatureDialog from "../SignatureDialog.svelte";
+  import Switch from "../Switch.svelte";
 
   let { snap, run }: { snap: Snapshot; run: Run } = $props();
   const settings = $derived(snap.settings);
@@ -50,6 +51,19 @@
       <option value="tab">{t("Em abas no leitor")}</option>
       <option value="window">{t("Em janela separada")}</option>
     </select>
+  </div>
+  <div class="row">
+    <div class="text">
+      <span class="label">{t("Buscar e-mails no servidor pela busca global")}</span>
+      <span class="hint">
+        {t("Com 3 letras ou mais, a busca global (Ctrl/Cmd+Shift+F) pergunta à Caixa de Entrada e aos Enviados de cada conta. O texto vai só ao servidor da própria conta. Desligado, ela procura só nas listas guardadas neste computador.")}
+      </span>
+    </div>
+    <Switch
+      checked={settings.mailGlobalSearch}
+      label={t("Buscar e-mails no servidor pela busca global")}
+      onchange={(v) => run(api.setPreferences({ mailGlobalSearch: v }))}
+    />
   </div>
   <div class="row signatures">
     <div class="text">

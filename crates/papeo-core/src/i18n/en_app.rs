@@ -266,6 +266,12 @@ pub(super) fn get(pt: &str) -> Option<&'static str> {
             "Não deu para listar as senhas guardadas: {erro}" => "Couldn't list the saved passwords: {erro}",
             "A conta mudou durante o download. Tente de novo." => "The account changed during the download. Try again.",
             "Não deu para ler os dados da sincronização neste computador; reabra o Papeo." => "Couldn't read the sync data on this computer; reopen Papeo.",
+            "O relatório é grande demais para salvar." => "The report is too large to save.",
+            "Já existe um arquivo com esse nome." => "A file with that name already exists.",
+            "Não foi possível salvar o arquivo." => "Couldn't save the file.",
+            "Texto" => "Text",
+            "O leitor de e-mail desta conta está desligado." => "This account's mail reader is off.",
+            "Busca global…" => "Global search…",
         _ => return None,
     })
 }

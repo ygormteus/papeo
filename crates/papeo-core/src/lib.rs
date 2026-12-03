@@ -3,6 +3,7 @@
 //! para ser testado em qualquer máquina.
 
 pub mod address_book;
+pub mod diagnostic;
 pub mod i18n;
 pub mod mail;
 pub mod mail_cache;

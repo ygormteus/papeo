@@ -8,6 +8,7 @@
 //! Nunca segura o lock do estado durante a rede nem ao publicar.
 
 use crate::state::{now_secs, publish, AppState, UpdateStatus};
+use papeo_core::diagnostic::{Area, ErrorCode, UpdateCheck};
 use papeo_core::i18n::{tr, trf};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
@@ -66,7 +67,16 @@ pub async fn check(app: &AppHandle) -> Result<(), String> {
     if !begin(app, UpdateStatus::Checking) {
         return Ok(());
     }
-    match find(app).await {
+    let found = find(app).await;
+    // Resultado da última consulta (spec 48 R11, R12), só na memória.
+    crate::diag::update_checked(match &found {
+        Ok(_) => UpdateCheck::Ok,
+        Err(_) => {
+            crate::diag::record(Area::Updater, "update-check-failed");
+            UpdateCheck::Failed(ErrorCode::UpdateCheckFailed)
+        }
+    });
+    match found {
         Ok(Some(update)) => set(
             app,
             UpdateStatus::Available {
@@ -182,6 +192,7 @@ pub async fn install(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
     let fail = |message: String| {
+        crate::diag::record(Area::Updater, "update-install-failed");
         set(
             app,
             UpdateStatus::Failed {

@@ -41,6 +41,7 @@
   const talkReader = lazy(() => import("./lib/TalkReader.svelte"));
   const settingsPage = lazy(() => import("./lib/Settings.svelte"));
   const whatsNewDialog = lazy(() => import("./lib/WhatsNew.svelte"));
+  const diagnosticDialog = lazy(() => import("./lib/DiagnosticDialog.svelte"));
   import {
     EMPTY_ORGANIZER,
     EMPTY_SNAPSHOT,
@@ -120,6 +121,10 @@
 
   let addOpen = $state(false);
   let paletteOpen = $state(false);
+  /** Paleta aberta pela busca global (Ctrl/Cmd+Shift+F, spec 47): modo "tudo". */
+  let paletteEverything = $state(false);
+  /** Pré-visualização do diagnóstico aberta pela paleta (spec 48). */
+  let diagnosticOpen = $state(false);
   let confirmRemove = $state<ServiceView | null>(null);
   let confirmClear = $state<ServiceView | null>(null);
   let customizing = $state<ServiceView | null>(null);
@@ -129,7 +134,7 @@
   // Servidor e usuário já informados ao adicionar a conta.
   let mailStart = $state<{ host: string; user: string } | null>(null);
   // Clique num aviso de e-mail de conta com o leitor: assunto a procurar.
-  let mailReveal = $state<{ id: string; query: string; uid?: number | null; validity?: number | null; n: number } | null>(null);
+  let mailReveal = $state<{ id: string; query: string; uid?: number | null; validity?: number | null; folder?: string | null; n: number } | null>(null);
   let talkReveal = $state<{ id: string; token: string; n: number } | null>(null);
   const mailing = $derived(snap.services.find((s) => s.id === mailingId) ?? null);
   let restoring = $state<{
@@ -313,6 +318,7 @@
   const modalOpen = $derived(
     addOpen ||
       paletteOpen ||
+      diagnosticOpen ||
       !!confirmRemove ||
       !!confirmClear ||
       !!customizing ||
@@ -326,7 +332,7 @@
     // Ao bloquear, fecha tudo o que estava aberto por cima.
     if (locked) {
       menu = null;
-      addOpen = paletteOpen = false;
+      addOpen = paletteOpen = diagnosticOpen = false;
       confirmRemove = confirmClear = customizing = null;
       mailingId = null;
       restoring = null;
@@ -644,9 +650,19 @@
     addOpen = true;
   }
 
+  // Diálogo aberto por uma tela (Configurações, por exemplo) fora das
+  // variáveis acima: atalhos e comandos também esperam ele fechar.
+  const dialogOpen = () => !!document.querySelector("dialog[open]");
+
   function handleCommand(cmd: string) {
-    if (modalOpen || snap.locked) return;
-    if (cmd === "search") paletteOpen = true;
+    if (modalOpen || snap.locked || dialogOpen()) return;
+    if (cmd === "search") {
+      paletteEverything = false;
+      paletteOpen = true;
+    } else if (cmd === "search-all") {
+      paletteEverything = true;
+      paletteOpen = true;
+    }
     else if (cmd === "settings") openSettings();
     else if (cmd === "tasks") openTasks();
     else if (cmd === "panel") {
@@ -664,7 +680,7 @@
 
   function keydown(e: KeyboardEvent) {
     const mod = e.metaKey || e.ctrlKey;
-    if (!mod || e.altKey || modalOpen || snap.locked) return;
+    if (!mod || e.altKey || modalOpen || snap.locked || dialogOpen()) return;
     const key = e.key.toLowerCase();
     const commands: Record<string, string> = {
       k: "search",
@@ -673,7 +689,10 @@
       "+": "zoom:in",
       "-": "zoom:out",
     };
-    if (e.shiftKey && key === "n") {
+    if (e.shiftKey && key === "f") {
+      e.preventDefault();
+      handleCommand("search-all");
+    } else if (e.shiftKey && key === "n") {
       e.preventDefault();
       handleCommand("panel");
     } else if (e.shiftKey && (e.code === "Digit0" || key === ")")) {
@@ -706,6 +725,7 @@
     // nada para fechar) e mostra o erro. Abrir de novo tenta outra vez.
     onLazyError((err) => {
       addOpen = false;
+      diagnosticOpen = false;
       customizing = null;
       mailingId = null;
       mailStart = null;
@@ -838,7 +858,7 @@
       lockable={snap.settings.lock.enabled && snap.lockAvailable}
       onlock={lockApp}
       ontogglesidebar={toggleSidebar}
-      onsearch={() => (paletteOpen = true)}
+      onsearch={() => handleCommand("search")}
       ontheme={cycleTheme}
       onreload={() => active && run(api.reload(active.id))}
       onhibernate={() => active && run(api.hibernate(active.id))}
@@ -1046,6 +1066,7 @@
 
 {#if paletteOpen}
   <CommandPalette
+    everything={paletteEverything}
     services={snap.services}
     recent={snap.recent}
     onclose={() => (paletteOpen = false)}
@@ -1057,7 +1078,20 @@
     ontasks={openTasks}
     oncontact={taskActions.open}
     onsetting={openSettings}
+    onmail={(h) => {
+      paletteOpen = false;
+      // Abre o leitor na mensagem, com a pasta e a geração dela (spec 47 R13).
+      run(api.mailReveal(h.serviceId, h.folder, h.message.uid, h.validity, h.message.subject));
+    }}
+    ondiagnostic={() => {
+      paletteOpen = false;
+      diagnosticOpen = true;
+    }}
   />
+{/if}
+
+{#if diagnosticOpen && !snap.locked}
+  <diagnosticDialog.component onclose={() => (diagnosticOpen = false)} />
 {/if}
 
 {#if confirmRemove}

@@ -151,6 +151,7 @@ voz do WhatsApp).
 | `secrets.rs` | Senhas IMAP: arquivo 0600 (macOS) ou Gerenciador de Credenciais (Windows) |
 | `sync.rs`, `organizer.rs` | Sincronização das tarefas pelo Drive; tarefas, lembretes e anotações |
 | `updater.rs` | Consulta e instalação de versões (`tauri-plugin-updater`) |
+| `diag.rs` | Copiar diagnóstico (spec 48): erros recentes só na memória (área, código fixo e horário; 30 no máximo, recomeça ao abrir), resultado da última consulta de atualização, `diagnostic_report` (copia campos do estado sob o lock, solta antes de medir memória, tema e versão do WebView; monta e varre em `papeo_core::diagnostic`) e `diagnostic_save` (varre de novo e grava `.txt` escolhido no diálogo). Pontos de registro: `updater.rs`, `mail.rs`, `talk.rs`, `pdf.rs`, `sync.rs`. Mutex próprio, nunca junto de outro lock |
 | `webcrypto.rs` | Chave mestra do WebCrypto do WebKit em arquivo (macOS 15+), sem pedir senha a cada versão |
 | `docs.rs` | Documentos recentes (spec 35 R30, R31): `recent-docs.json`, comandos `docs_*`, evento `papeo://docs`; camada `docs-<n>` sobre a área de conteúdo na tela Documentos, com o soltar de arquivos nativo (posicionada por `apply_layout`) |
 | `sheets.rs` | Planilhas (spec 35): janela `sheet-<n>` por documento; o `Workbook` (`papeo-office`) vive numa thread própria por documento, que executa as tarefas dos comandos em ordem; registro com lock próprio; desfazer/refazer (conteúdo anterior ou reconstrução a partir da última gravação), copiar/colar, salvar por temporário e troca, pergunta ao fechar ou sair, janelas escondidas no bloqueio; `.csv` aberto pela conversão do crate e gravado pela extensão do caminho: `sheet_save(sheet, csvOk)`/`sheet_save_as(sheet)` recebem a aba ativa e, num `.csv` ainda não confirmado na janela, falham com `csvConfirm` guardando o caminho para o salvar confirmado (R26) |
@@ -164,6 +165,7 @@ voz do WhatsApp).
 | `service.rs` | `Service`, `ServiceKind`, ids e sessões, validação (nome, cor, emoji, zoom, URL, user-agent), `unique_name` |
 | `settings.rs` | `Settings` e regras: `should_notify`, não perturbe, horário silencioso, modos e expediente |
 | `probes.rs` | Diagnóstico dos sites: pontos de apoio por tipo, ausência há 10 min, se a resposta rápida continua oferecida |
+| `diagnostic.rs` | Relatório de diagnóstico (spec 48): `ReportInput` (lista fechada, copiada campo a campo; nunca serializa `Settings`/`Service`), `build` (`papeo-diagnostico 1`, `chave=valor` ASCII igual nos dois idiomas, até 50 contas e 16 KB), `scrub` (identidade da pessoa e das contas, e-mail, URL, `servidor:porta`, IPv4/IPv6, caminhos, `svc-<hex>` → `[removido]`), `ErrorCode` (códigos fixos; outro texto vira `unknown`) e `ErrorRing` |
 | `store.rs` | `services.json` (versão, carga tolerante, `.corrompido`) e backup |
 | `organizer.rs` | Tarefas, repetição, contatos e anotações, apagados por 90 dias |
 | `sync.rs` | Argon2id + XChaCha20-Poly1305, junção por registro |
@@ -239,7 +241,13 @@ Configurações, Tarefas, Documentos e os diálogos maiores vêm por
 o app ocioso. `MailReader` se divide em `src/lib/mail/` e `Settings` em
 `src/lib/settings/` (uma seção por arquivo). Também há
 módulos TypeScript puros (`when.ts`, `tasks.ts`, `quickReplies.ts`,
-`notes.ts`, `settingsIndex.ts`), testados em `tests/`.
+`notes.ts`, `settingsIndex.ts`, `globalSearch.ts` da busca global da
+spec 47), testados em `tests/`. A paleta (`CommandPalette.svelte`) abre
+pelo ⌘K e, em modo "tudo", pelo Ctrl/Cmd+Shift+F (menu nativo
+`go:search-all` no macOS): grupos E-mail (lista guardada na hora, servidor
+depois de 400 ms), Talk (salas já pedidas uma vez por `talk_rooms`),
+Documentos (`docs_recent`), Tarefas e Anotações; nada é buscado nas
+webviews `svc-*` e os resultados ficam só na memória da paleta.
 
 `api.ts` é a única porta para o backend: um envoltório `invoke` por
 comando, os tipos do `Snapshot` e as assinaturas de eventos.
@@ -292,7 +300,9 @@ expediente, hibernar fora do modo, moldura da conta, modo de diagnóstico e
 espera para desfazer o envio de e-mail (`mail_undo_secs`: 0, 5, 10 ou 20),
 onde o leitor abre o editor (`mail_compose`: `tab` padrão ou `window`;
 spec 38),
-resumo ao sair do silêncio (`silence_summary`), tempo de uso
+resumo ao sair do silêncio (`silence_summary`), busca global no servidor
+de e-mail (`mail_global_search`, padrão ligado; arquivo antigo lê ligado;
+spec 47), tempo de uso
 (`usage_tracking`, padrão desligado e deste computador: restaurar backup não
 muda; spec 33), cartões do Início (`home_order` e `home_hidden`: ids em
 texto de `HOME_CARDS`; desconhecidos e repetidos saem no `sanitized`;
@@ -341,13 +351,13 @@ aceito e documentado nas notas da versão.
 
 ### 7.1 Comandos e ACL
 
-Os 154 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
+Os 192 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
 `generate_handler!` (`lib.rs`). As duas listas são mantidas à mão. Cada
 janela só chama o que sua capability libera:
 
 | Capability | Webviews | Comandos |
 |---|---|---|
-| `default` | `ui`, `rd-*` (leitor em janela separada, spec 32), `mc-*` (editor de e-mail em janela, spec 38: `mail_compose_start`, `mail_compose_dirty` e `mail_compose_close` agem só na janela que chama) | quase todos os da interface |
+| `default` | `ui`, `rd-*` (leitor em janela separada, spec 32), `mc-*` (editor de e-mail em janela, spec 38: `mail_compose_start`, `mail_compose_dirty` e `mail_compose_close` agem só na janela que chama) | quase todos os da interface; `diagnostic_report` e `diagnostic_save` (spec 48) só aqui, recusados com o app bloqueado; `mail_search_global` (spec 47: `UID SEARCH` na Caixa de Entrada e nos Enviados, até 5 por pasta, no máximo 2 ao mesmo tempo, só com o vigia da conta conectado, sem gravar lista nem endereços) e `mail_reveal` (abre o leitor na mensagem achada: emite `papeo://mail-reveal` com a pasta) |
 | `popover` | `popover` | `get_state`, `send_reply`, `show_app`, `hide_popover`, `set_dnd`, `lock_now`, `get_organizer`, `set_task_done`, `show_task`, `reply_later` |
 | `services` | `svc-*` (remoto `http(s)://*`) | **só** `service_notify` e `service_status` |
 | `preview` | `preview-bar` | `preview_state`, `preview_open_browser`, `preview_close` |
@@ -372,7 +382,7 @@ certa, em `api.ts` e em `devMock.ts`.
 | `papeo://command` | ação pedida pelo menu, pela bandeja ou por uma notificação (ir para, buscar…) |
 | `papeo://download` | andamento de download |
 | `papeo://sync` | estado da sincronização |
-| `papeo://mail-reveal` | abrir um e-mail no leitor a partir de um aviso (`uid` e `validity` da Caixa de Entrada em que o vigia o viu) |
+| `papeo://mail-reveal` | abrir um e-mail no leitor a partir de um aviso (`uid` e `validity` da Caixa de Entrada em que o vigia o viu) ou da busca global (`mail_reveal`, spec 47: também `folder`, a pasta em que foi achado; geração diferente procura pelo assunto) |
 | `papeo://mail-send` | fim de um envio em espera: enviado, ou o erro com o e-mail de volta |
 | `papeo://mail-outbox` | a espera de envios da conta mudou (`{id}`): as janelas da conta releem `mail_send_waiting` |
 | `papeo://talk-login` | fim do Login Flow v2 do Talk (`{id, ok, error}`) |
@@ -641,6 +651,7 @@ oculta).
 | Sincronização | Cifra de ponta a ponta (Argon2id + XChaCha20-Poly1305) com frase-senha; o Google só vê blobs cifrados |
 | Atualização adulterada | Pacotes assinados e conferidos pelo plugin; instalação só com clique; Actions fixadas por SHA; atestação de origem |
 | Login OAuth interceptado | PKCE S256 + `state`, retorno só em `localhost` |
+| Diagnóstico colado em suporte vazando dados (spec 48) | Lista fechada de campos (`ReportInput`), erros só como códigos fixos e varredura final (identidade, endereços, caminhos); pré-visualização antes de copiar; nada vai ao disco sem "Salvar em arquivo…"; só a capability `default` |
 | PDF malformado ou hostil | Lido e desenhado num processo separado sem webview nem comandos, com teto de memória e prazo; queda fecha só aquele leitor com aviso; sem JavaScript nem rede; imagens só para a janela dona e sem cache em disco; links só `http`/`https`/`mailto` |
 
 Riscos aceitos: qualquer página aberta dentro da webview de uma conta pode

@@ -1,12 +1,36 @@
 <script lang="ts">
+  import { onMount, untrack } from "svelte";
   import { sheetError } from "./sheet/errors";
   import { t, tk } from "./i18n.svelte";
-  import { CirclePlus, FileSpreadsheet, FileStack, FileText, FolderOpen, House, ListTodo, MessageCircle, NotebookPen, Search, Settings, SquareCheck } from "@lucide/svelte";
+  import { Activity, ChevronDown, CirclePlus, FileSpreadsheet, FileStack, FileText, FolderOpen, House, Info, ListTodo, Mail, MessageCircle, MessagesSquare, NotebookPen, Search, Settings, SquareCheck } from "@lucide/svelte";
   import Modal from "./Modal.svelte";
   import ServiceAvatar from "./ServiceAvatar.svelte";
-  import { searchable, sheetApi, type Contact, type Organizer, type RecentChat, type ServiceView } from "./api";
+  import {
+    api,
+    searchable,
+    sheetApi,
+    type Contact,
+    type MailCache,
+    type Organizer,
+    type RecentChat,
+    type RecentDoc,
+    type ServiceView,
+    type TalkRoom,
+  } from "./api";
   import { contactLabel, contactOf, whenLabel } from "./tasks";
   import { TAB_LABEL, searchSettings, type SettingsTarget } from "./settingsIndex";
+  import {
+    SERVER_DELAY_MS,
+    clipQuery,
+    docMatches,
+    limitGroup,
+    mailFromCache,
+    mergeMail,
+    talkMatches,
+    taskQueue,
+    wantsServer,
+    type MailHit,
+  } from "./globalSearch";
 
   let {
     services,
@@ -20,6 +44,9 @@
     ontasks,
     oncontact,
     onsetting,
+    ondiagnostic,
+    onmail,
+    everything = false,
   }: {
     services: ServiceView[];
     recent: RecentChat[];
@@ -27,6 +54,10 @@
     ontasks: () => void;
     /** Abre as Configurações na aba e na opção indicadas. */
     onsetting: (target?: SettingsTarget) => void;
+    /** Abre a pré-visualização do diagnóstico (spec 48). */
+    ondiagnostic: () => void;
+    /** Abre o leitor da conta numa mensagem achada (spec 47 R13). */
+    onmail: (hit: MailHit) => void;
     /** Abre a conversa do contato com o painel. */
     oncontact: (contact: Contact) => void;
     onclose: () => void;
@@ -36,9 +67,14 @@
     onchat: (serviceId: string, query: string, exact: boolean) => void;
     /** Motivo de uma abertura que falhou (a paleta já fechou). */
     onerror: (message: string) => void;
+    /** Busca global (Ctrl/Cmd+Shift+F, spec 47): e-mail, Talk, documentos,
+     *  tarefas e anotações primeiro. */
+    everything?: boolean;
   } = $props();
 
-  type Kind = "service" | "chat" | "search" | "home" | "add" | "task" | "note" | "tasks" | "setting" | "sheet" | "open-sheet" | "open-pdf" | "merge-pdf";
+  type Kind =
+    | "service" | "chat" | "search" | "home" | "add" | "task" | "note" | "tasks" | "setting" | "sheet"
+    | "open-sheet" | "open-pdf" | "merge-pdf" | "diagnostic" | "mail" | "talk" | "doc" | "more" | "info";
   type Entry = {
     key: string;
     kind: Kind;
@@ -46,15 +82,149 @@
     label: string;
     detail?: string;
     service?: ServiceView;
+    /** Linha de aviso (erro ou andamento de um grupo): não é escolhível. */
+    info?: boolean;
     run: () => void;
   };
 
   let query = $state("");
   let index = $state(0);
+  /** Grupos abertos por "ver mais" (R3). */
+  let expanded = $state<Record<string, boolean>>({});
 
   const normalize = (s: string) =>
     s.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
   const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+  // Fontes da busca global (spec 47). Tudo fica só na memória desta janela
+  // e some ao fechar (R17); nada é buscado nas páginas dos sites (R7).
+  const mailAccounts = $derived(services.filter((s) => s.mail && s.reader));
+  const talkAccounts = $derived(services.filter((s) => s.kind === "nextcloud"));
+  const talkReady = (s: ServiceView) => s.reader && s.mailStatus?.state === "ok";
+  let caches = $state<Record<string, MailCache>>({});
+  let docs = $state<RecentDoc[] | null>(null);
+  let docsFailed = $state(false);
+  let rooms = $state<Record<string, TalkRoom[] | "error">>({});
+  /** Resultado do servidor por conta, da busca atual. */
+  let server = $state<Record<string, MailHit[]>>({});
+  /** Situação da busca no servidor por conta: `pending`, `error` ou o `state` do backend. */
+  let serverState = $state<Record<string, string>>({});
+
+  const queue = taskQueue();
+  /** Geração da busca no servidor: resposta de uma busca antiga é ignorada (R10). */
+  let generation = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  onMount(() => {
+    // Sem rede: listas guardadas e documentos recentes (R5, R6, R8).
+    for (const s of untrack(() => mailAccounts)) {
+      api.mailCached(s.id).then(
+        (c) => {
+          caches[s.id] = c;
+        },
+        () => {},
+      );
+    }
+    api.recentDocs().then((d) => (docs = d), () => (docsFailed = true));
+    // Talk: a lista de salas uma vez, só das contas com o leitor conectado
+    // (R14, R16); não acorda o site.
+    for (const s of untrack(() => talkAccounts).filter(talkReady)) {
+      api.talkRooms(s.id).then(
+        (r) => {
+          rooms[s.id] = r;
+        },
+        () => {
+          rooms[s.id] = "error";
+        },
+      );
+    }
+    return () => {
+      // Sair da busca cancela o que não começou (R12).
+      generation++;
+      queue.cancel();
+      clearTimeout(timer);
+    };
+  });
+
+  function searchServer(raw: string) {
+    const mine = ++generation;
+    queue.cancel();
+    server = {};
+    serverState = {};
+    if (!wantsServer(raw)) return;
+    const q = clipQuery(raw);
+    for (const s of mailAccounts) {
+      serverState[s.id] = "pending";
+      queue.push(() =>
+        api.mailSearchGlobal(s.id, q).then(
+          (r) => {
+            if (mine !== generation) return;
+            serverState[s.id] = r.state;
+            server[s.id] = r.hits.map((h) => ({ serviceId: s.id, folder: h.folder, validity: h.validity, message: h.message, source: "server" as const }));
+          },
+          () => {
+            if (mine === generation) serverState[s.id] = "error";
+          },
+        ),
+      );
+    }
+  }
+
+  // A cada tecla: a busca anterior no servidor deixa de valer; a nova sai
+  // depois de 400 ms sem digitar, com 3 letras ou mais (R9, R10).
+  $effect(() => {
+    const raw = query;
+    untrack(() => {
+      clearTimeout(timer);
+      timer = undefined;
+      generation++;
+      queue.cancel();
+      server = {};
+      serverState = {};
+      expanded = {};
+      if (wantsServer(raw)) {
+        timer = setTimeout(() => {
+          timer = undefined;
+          searchServer(raw);
+        }, SERVER_DELAY_MS);
+      }
+    });
+  });
+
+  /** Linhas de um grupo: até 5 e "ver mais" (R3). */
+  function limited(group: string, items: Entry[]): Entry[] {
+    const { shown, more } = limitGroup(items, !!expanded[group]);
+    if (!more) return shown;
+    return [
+      ...shown,
+      {
+        key: `more-${group}`,
+        kind: "more",
+        group,
+        label: t("Ver mais ({n})", { n: more }),
+        run: () => {
+          expanded[group] = true;
+        },
+      },
+    ];
+  }
+
+  const info = (group: string, key: string, label: string): Entry => ({
+    key: `info-${key}`,
+    kind: "info",
+    group,
+    label,
+    info: true,
+    run: () => {},
+  });
+
+
+  function openDoc(d: RecentDoc) {
+    onclose();
+    // Arquivo que sumiu: o mesmo aviso dos recentes (R6).
+    if (!d.exists) return onerror(t("Não encontrado: {pasta}", { pasta: d.dir }));
+    (d.kind === "pdf" ? sheetApi.openPdf(d.path) : sheetApi.openSheet(d.path)).catch((e) => onerror(sheetError(e)));
+  }
 
   const entries = $derived.by<Entry[]>(() => {
     const raw = query.trim();
@@ -102,44 +272,144 @@
         }))
       : [];
 
+    // E-mail (R8–R11): lista guardada na hora, servidor depois; um aviso por
+    // conta que não pôde buscar, sem tirar os resultados das outras (R20).
+    const mailGroup = tk("E-mail");
+    const mail: Entry[] = [];
+    if (raw) {
+      const local = mailAccounts.flatMap((s) => (caches[s.id] ? mailFromCache(s.id, caches[s.id], raw) : []));
+      const remote = Object.values(server).flat();
+      const hits = mergeMail(local, remote);
+      mail.push(
+        ...limited(
+          mailGroup,
+          hits.map((h) => {
+            const service = byId.get(h.serviceId);
+            const who = h.message.from.name || h.message.from.email;
+            return {
+              key: `mail-${h.serviceId}-${h.folder}-${h.message.uid}`,
+              kind: "mail" as const,
+              group: mailGroup,
+              label: h.message.subject || t("(sem assunto)"),
+              detail: [service?.name, who].filter(Boolean).join(" · "),
+              run: () => onmail(h),
+            };
+          }),
+        ),
+      );
+      for (const s of mailAccounts) {
+        const state = serverState[s.id];
+        const note =
+          state === "offline" || state === "connecting"
+            ? t("{conta}: sem conexão", { conta: s.name })
+            : state === "auth"
+              ? t("{conta}: senha recusada", { conta: s.name })
+              : state === "noPassword"
+                ? t("{conta}: falta a senha neste computador", { conta: s.name })
+                : state === "error"
+                  ? t("{conta}: a busca no servidor falhou", { conta: s.name })
+                  : null;
+        if (note) mail.push(info(mailGroup, `mail-${s.id}`, note));
+      }
+      if (Object.values(serverState).includes("pending")) mail.push(info(mailGroup, "mail-pending", t("Buscando no servidor…")));
+    }
+
+    // Talk (R14–R16): salas e última mensagem.
+    const talkGroup = tk("Talk");
+    const talk: Entry[] = [];
+    if (raw) {
+      const found = talkAccounts.flatMap((s) => {
+        const list = rooms[s.id];
+        return Array.isArray(list) ? talkMatches(list, raw).map((r) => ({ s, r })) : [];
+      });
+      talk.push(
+        ...limited(
+          talkGroup,
+          found.map(({ s, r }) => ({
+            key: `talk-${s.id}-${r.token}`,
+            kind: "talk" as const,
+            group: talkGroup,
+            label: r.name,
+            detail: [s.name, r.last ? clip(r.last.text, 36) : ""].filter(Boolean).join(" · "),
+            // Mesmo caminho do aviso (`papeo://talk-reveal`, R15).
+            run: () => onchat(s.id, `talk:${r.token}`, false),
+          })),
+        ),
+      );
+      for (const s of talkAccounts) {
+        const note = !s.reader
+          ? t("{conta}: o leitor do Talk está desligado", { conta: s.name })
+          : !talkReady(s)
+            ? t("{conta}: sem conexão", { conta: s.name })
+            : rooms[s.id] === "error"
+              ? t("{conta}: não deu para buscar as conversas", { conta: s.name })
+              : null;
+        if (note) talk.push(info(talkGroup, `talk-${s.id}`, note));
+      }
+    }
+
+    // Documentos recentes (R6).
+    const docsGroup = tk("Documentos");
+    const docEntries: Entry[] = [];
+    if (raw) {
+      docEntries.push(
+        ...limited(
+          docsGroup,
+          docMatches(docs ?? [], raw).map((d) => ({
+            key: `doc-${d.path}`,
+            kind: "doc" as const,
+            group: docsGroup,
+            label: d.name,
+            detail: d.exists ? d.dir : t("Não encontrado: {pasta}", { pasta: d.dir }),
+            run: () => openDoc(d),
+          })),
+        ),
+      );
+      if (docsFailed) docEntries.push(info(docsGroup, "docs", t("Não deu para ler os documentos recentes.")));
+    }
+
     // Tarefas e anotações (busca no texto; "#cliente" acha anotações
     // marcadas assim).
     const now = new Date();
     const live = (c: Contact) => services.some((s) => s.id === c.serviceId);
     const tasks: Entry[] = raw
-      ? org.tasks
-          .filter((k) => has(k.text))
-          .sort((a, b) => Number(a.done) - Number(b.done))
-          .slice(0, 5)
-          .map((k) => {
-            const c = contactOf(org, k);
-            const when = k.done ? t("feita") : whenLabel(k, now);
-            const who = c ? contactLabel(c, services.find((s) => s.id === c.serviceId)?.name) : "";
-            return {
-              key: `task-${k.id}`,
-              kind: "task",
-              group: tk("Tarefas"),
-              label: clip(k.text, 60),
-              detail: [when, who].filter(Boolean).join(" · "),
-              run: () => (c && live(c) ? oncontact(c) : ontasks()),
-            };
-          })
+      ? limited(
+          tk("Tarefas"),
+          org.tasks
+            .filter((k) => has(k.text))
+            .sort((a, b) => Number(a.done) - Number(b.done))
+            .map((k) => {
+              const c = contactOf(org, k);
+              const when = k.done ? t("feita") : whenLabel(k, now);
+              const who = c ? contactLabel(c, services.find((s) => s.id === c.serviceId)?.name) : "";
+              return {
+                key: `task-${k.id}`,
+                kind: "task" as const,
+                group: tk("Tarefas"),
+                label: clip(k.text, 60),
+                detail: [when, who].filter(Boolean).join(" · "),
+                run: () => (c && live(c) ? oncontact(c) : ontasks()),
+              };
+            }),
+        )
       : [];
     const notes: Entry[] = raw
-      ? org.contacts
-          .filter((c) => c.note && has(c.note, c.chat))
-          .slice(0, 5)
-          .map((c) => {
-            const line = c.note.split("\n").find((l) => normalize(l).includes(q)) ?? c.note.split("\n")[0];
-            return {
-              key: `note-${c.id}`,
-              kind: "note",
-              group: tk("Anotações"),
-              label: contactLabel(c, services.find((s) => s.id === c.serviceId)?.name),
-              detail: clip(line.trim(), 44),
-              run: () => (live(c) ? oncontact(c) : ontasks()),
-            };
-          })
+      ? limited(
+          tk("Anotações"),
+          org.contacts
+            .filter((c) => c.note && has(c.note, c.chat))
+            .map((c) => {
+              const line = c.note.split("\n").find((l) => normalize(l).includes(q)) ?? c.note.split("\n")[0];
+              return {
+                key: `note-${c.id}`,
+                kind: "note" as const,
+                group: tk("Anotações"),
+                label: contactLabel(c, services.find((s) => s.id === c.serviceId)?.name),
+                detail: clip(line.trim(), 44),
+                run: () => (live(c) ? oncontact(c) : ontasks()),
+              };
+            }),
+        )
       : [];
 
     const settings: Entry[] = searchSettings(raw, 5, t).map((e) => ({
@@ -160,21 +430,27 @@
       { key: "sheet-open", kind: "open-sheet", group: "Papeo", label: tk("Abrir planilha…"), run: () => launch(sheetApi.openSheet()) },
       { key: "pdf-open", kind: "open-pdf", group: "Papeo", label: tk("Abrir PDF…"), run: () => launch(sheetApi.openPdf()) },
       { key: "pdf-merge", kind: "merge-pdf", group: "Papeo", label: tk("Juntar PDFs…"), run: () => launch(sheetApi.mergePdfs()) },
+      { key: "diagnostic", kind: "diagnostic", group: "Papeo", label: tk("Copiar diagnóstico"), run: ondiagnostic },
     ];
-    return [
-      ...accounts,
-      ...chats,
-      ...tasks,
-      ...notes,
-      ...settings,
-      ...searches,
-      ...extras.filter((e) => has(e.label, t(e.label))).map((e) => ({ ...e, label: t(e.label) })),
-    ];
+    // Grupos da busca global na ordem do R3.
+    const found = [...mail, ...talk, ...docEntries, ...tasks, ...notes];
+    const papeo = extras.filter((e) => has(e.label, t(e.label))).map((e) => ({ ...e, label: t(e.label) }));
+    return everything
+      ? [...found, ...accounts, ...chats, ...settings, ...searches, ...papeo]
+      : [...accounts, ...chats, ...found, ...settings, ...searches, ...papeo];
   });
 
   $effect(() => {
     query;
     index = 0;
+  });
+
+  // O primeiro escolhível (o topo pode ser um aviso).
+  $effect(() => {
+    if (entries[index]?.info) {
+      const first = entries.findIndex((e) => !e.info);
+      if (first >= 0) index = first;
+    }
   });
 
   /** Abre a janela do documento e fecha a paleta; o motivo de uma falha vai
@@ -188,22 +464,38 @@
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       const n = entries.length;
-      if (n) index = (index + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
+      if (!entries.some((x) => !x.info)) return;
+      // Percorre os grupos pulando os avisos (R4).
+      let i = index;
+      do i = (i + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
+      while (entries[i].info);
+      index = i;
     } else if (e.key === "Enter") {
       e.preventDefault();
-      entries[index]?.run();
+      const entry = entries[index];
+      if (entry && !entry.info) entry.run();
+      else if (timer && wantsServer(query)) {
+        // Sem item a abrir: Enter não espera os 400 ms.
+        clearTimeout(timer);
+        timer = undefined;
+        searchServer(query);
+      }
     }
   }
 </script>
 
-<Modal {onclose} label={t("Buscar")} width={560} top>
+<Modal {onclose} label={everything ? t("Busca global") : t("Buscar")} width={560} top>
   <div class="search">
     <Search size={18} />
     <!-- svelte-ignore a11y_autofocus -->
     <input
       bind:value={query}
       onkeydown={keydown}
-      placeholder={t("Conta, contato, tarefa, anotação ou configuração…")}
+      placeholder={everything
+        ? t("Buscar em e-mails, Talk, documentos, tarefas e anotações…")
+        : t("Conta, contato, tarefa, anotação ou configuração…")}
+      aria-label={everything ? t("Busca global") : t("Buscar")}
+      maxlength={200}
       autofocus
       autocomplete="off"
       autocorrect="off"
@@ -212,7 +504,7 @@
       role="combobox"
       aria-expanded="true"
       aria-controls="palette-list"
-      aria-activedescendant={entries[index] ? `palette-${entries[index].key}` : undefined}
+      aria-activedescendant={entries[index] && !entries[index].info ? `palette-${index}` : undefined}
     />
   </div>
   <ul id="palette-list" role="listbox" aria-label={t("Resultados")}>
@@ -220,53 +512,71 @@
       {#if i === 0 || entries[i - 1].group !== entry.group}
         <li class="group" role="presentation">{t(entry.group)}</li>
       {/if}
-      <li
-        id="palette-{entry.key}"
-        role="option"
-        aria-selected={i === index}
-        class:selected={i === index}
-        onclick={entry.run}
-        onkeydown={() => {}}
-        onmousemove={() => (index = i)}
-      >
-        {#if entry.kind === "service" && entry.service}
-          <ServiceAvatar service={entry.service} size={22} dimmed={!entry.service.loaded} />
-        {:else if entry.kind === "chat"}
-          <span class="glyph"><MessageCircle size={17} /></span>
-        {:else if entry.kind === "search"}
-          <span class="glyph"><Search size={17} /></span>
-        {:else if entry.kind === "home"}
-          <span class="glyph"><House size={17} /></span>
-        {:else if entry.kind === "task"}
-          <span class="glyph"><SquareCheck size={17} /></span>
-        {:else if entry.kind === "note"}
-          <span class="glyph"><NotebookPen size={17} /></span>
-        {:else if entry.kind === "tasks"}
-          <span class="glyph"><ListTodo size={17} /></span>
-        {:else if entry.kind === "sheet"}
-          <span class="glyph"><FileSpreadsheet size={17} /></span>
-        {:else if entry.kind === "open-sheet"}
-          <span class="glyph"><FolderOpen size={17} /></span>
-        {:else if entry.kind === "open-pdf"}
-          <span class="glyph"><FileText size={17} /></span>
-        {:else if entry.kind === "merge-pdf"}
-          <span class="glyph"><FileStack size={17} /></span>
-        {:else if entry.kind === "setting"}
-          <span class="glyph"><Settings size={17} /></span>
-        {:else}
-          <span class="glyph"><CirclePlus size={17} /></span>
-        {/if}
-        <span class="label">{entry.label}</span>
-        {#if entry.detail}<span class="detail">{entry.detail}</span>{/if}
-      </li>
+      {#if entry.info}
+        <li class="info" role="presentation">
+          <span class="glyph"><Info size={16} /></span>
+          <span class="label">{entry.label}</span>
+        </li>
+      {:else}
+        <li
+          id="palette-{i}"
+          role="option"
+          aria-selected={i === index}
+          class:selected={i === index}
+          onclick={entry.run}
+          onkeydown={() => {}}
+          onmousemove={() => (index = i)}
+        >
+          {#if entry.kind === "service" && entry.service}
+            <ServiceAvatar service={entry.service} size={22} dimmed={!entry.service.loaded} />
+          {:else if entry.kind === "chat"}
+            <span class="glyph"><MessageCircle size={17} /></span>
+          {:else if entry.kind === "search"}
+            <span class="glyph"><Search size={17} /></span>
+          {:else if entry.kind === "home"}
+            <span class="glyph"><House size={17} /></span>
+          {:else if entry.kind === "task"}
+            <span class="glyph"><SquareCheck size={17} /></span>
+          {:else if entry.kind === "note"}
+            <span class="glyph"><NotebookPen size={17} /></span>
+          {:else if entry.kind === "tasks"}
+            <span class="glyph"><ListTodo size={17} /></span>
+          {:else if entry.kind === "sheet"}
+            <span class="glyph"><FileSpreadsheet size={17} /></span>
+          {:else if entry.kind === "open-sheet"}
+            <span class="glyph"><FolderOpen size={17} /></span>
+          {:else if entry.kind === "open-pdf" || entry.kind === "doc"}
+            <span class="glyph"><FileText size={17} /></span>
+          {:else if entry.kind === "merge-pdf"}
+            <span class="glyph"><FileStack size={17} /></span>
+          {:else if entry.kind === "diagnostic"}
+            <span class="glyph"><Activity size={17} /></span>
+          {:else if entry.kind === "mail"}
+            <span class="glyph"><Mail size={17} /></span>
+          {:else if entry.kind === "talk"}
+            <span class="glyph"><MessagesSquare size={17} /></span>
+          {:else if entry.kind === "more"}
+            <span class="glyph"><ChevronDown size={17} /></span>
+          {:else if entry.kind === "setting"}
+            <span class="glyph"><Settings size={17} /></span>
+          {:else}
+            <span class="glyph"><CirclePlus size={17} /></span>
+          {/if}
+          <span class="label">{entry.label}</span>
+          {#if entry.detail}<span class="detail">{entry.detail}</span>{/if}
+        </li>
+      {/if}
     {:else}
       <li class="none" role="presentation">{t("Nada encontrado.")}</li>
     {/each}
   </ul>
-  {#if !query.trim() && services.some(searchable)}
+  {#if !query.trim() && everything}
+    <p class="tip">{t("Procura nas listas guardadas e, com 3 letras ou mais, na Caixa de Entrada e nos Enviados de cada conta de e-mail.")}</p>
+  {:else if !query.trim() && services.some(searchable)}
     <p class="tip">{t("Digite um nome para procurar contatos e grupos no WhatsApp ou no Telegram.")}</p>
   {/if}
 </Modal>
+
 
 <style>
   .search {
@@ -356,5 +666,17 @@
     justify-content: center;
     color: var(--text-muted);
     cursor: default;
+  }
+
+  .info {
+    height: auto;
+    min-height: 34px;
+    font-size: 13px;
+    color: var(--text-muted);
+    cursor: default;
+  }
+
+  .info .label {
+    white-space: normal;
   }
 </style>

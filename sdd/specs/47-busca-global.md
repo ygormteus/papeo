@@ -1,6 +1,6 @@
 # 47 — Busca global
 
-- **Estado:** aprovada
+- **Estado:** implementada (conferência no app nativo pendente)
 - **Versão:** —
 - **Relacionadas:** 07 (tarefas e anotações), 09 (leitor), 25 (contatos),
   27 (lista guardada), 29 (Talk), 34 (Início), 36 (documentos recentes)
@@ -99,7 +99,10 @@ Respondidas pelo Ygor em 2026-12-02: valem as recomendações, salvo
 decisão anotada no item.
 
 - [x] Atalho: Ctrl/Cmd+Shift+F separado ou só estender o ⌘K? Recomendado:
-  os dois, abrindo a mesma janela (o novo já em modo "tudo").
+  os dois, abrindo a mesma janela (o novo já em modo "tudo"). Na
+  implementação, "modo tudo" põe os grupos da busca global antes das
+  contas e muda o texto do campo; o ⌘K tem os mesmos grupos depois das
+  contas e conversas recentes.
 - [x] Pastas de e-mail buscadas: só Caixa de Entrada e Enviados?
   Recomendado: sim; cada pasta é um `SELECT` e custo de rede por conta.
 - [x] Buscar o texto das mensagens do Talk? Recomendado: não na primeira
@@ -138,9 +141,9 @@ decisão anotada no item.
   `reveal`); Talk por `papeo://talk-reveal` (`onTalkReveal`); documento
   pelo caminho já usado por `RecentDocs.svelte`/`sheetApi`.
   Mudança de contrato: o `mail-reveal` hoje nasce do aviso de e-mail novo;
-  o comando novo `mail_reveal(id, folder, uid, validity)` leva também a
-  pasta (a confirmar se `reveal` aceita pasta; hoje só `uid` e
-  `validity`).
+  o comando novo `mail_reveal(id, folder, uid, validity, subject)` leva
+  também a pasta e o assunto (confirmado: `MailReader` passou a aceitar
+  `folder` no `reveal`; sem ele, continua a Caixa de Entrada).
 - **Dados persistidos:** só `Settings.mail_global_search` (`bool`, padrão
   `true`; arquivo antigo lê `true`; entra no backup e na sincronização como
   as outras preferências; `set_preferences` aceita). Nada mais em disco
@@ -151,10 +154,14 @@ decisão anotada no item.
   já existem. Atualizar `sdd/arquitetura.md` (§7.1).
 - **Concorrência:** a busca IMAP usa a conexão do leitor da conta
   (`with_reader`) em `spawn_blocking` (`blocking` em `mailbox.rs`), sem
-  `AppState::lock()` durante a espera; semáforo de 2 buscas (R12). Nenhum
-  `add_child`, webview ou bandeja é tocado. Uma busca longa não deve
-  bloquear o leitor aberto: a busca espera a conexão em vez de forçá-la (a
-  confirmar o comportamento de `with_reader` sob uso).
+  `AppState::lock()` durante a espera; semáforo de 2 buscas (R12) no
+  backend (`Mutex` + `Condvar` próprios) e fila de 2 na paleta, que
+  descarta o que não começou ao fechar. Nenhum `add_child`, webview ou
+  bandeja é tocado. `with_reader` usa a conexão do leitor da conta e espera
+  o lock dela (a busca espera o leitor aberto terminar e vice-versa); se o
+  leitor ainda não foi aberto ou a conexão caiu, abre a do leitor (um login
+  IMAP), só com o vigia da conta em `ok`. A situação da conta vem do vigia (`MailLive.status`): só
+  `ok` busca; as outras voltam sem rede (R11).
 - **Segurança e privacidade:** sites `svc-*` não recebem o comando nem o
   texto (R7, R18). O texto digitado vai só ao servidor da conta. A busca
   global não muda sinalizadores (`BODY.PEEK` já é usado pelas listas);
@@ -166,42 +173,42 @@ decisão anotada no item.
 
 ## Tarefas
 
-1. [ ] `globalSearch.ts` puro: normalizar, agrupar, deduplicar, limites
+1. [x] `globalSearch.ts` puro: normalizar, agrupar, deduplicar, limites
    (R3, R5, R10) — teste: `globalSearch.test.mjs`.
-2. [ ] Preferência `mail_global_search` (R19) — teste:
+2. [x] Preferência `mail_global_search` (R19) — teste:
    `mail_global_search_defaults_to_true` (arquivo antigo).
-3. [ ] `mail_search_global` com limite de concorrência e sem gravar nada
+3. [x] `mail_search_global` com limite de concorrência e sem gravar nada
    (R9, R11, R12, R17) — teste: servidor IMAP falso do núcleo (2 pastas,
    limite 5; conta sem conexão não tenta reconectar).
-4. [ ] `mail_reveal` e abertura por geração (R13) — teste: geração
+4. [x] `mail_reveal` e abertura por geração (R13) — teste: geração
    diferente cai na busca por assunto.
-5. [ ] Interface: atalho, modo "tudo", grupos, erro por grupo, teclado
+5. [x] Interface: atalho, modo "tudo", grupos, erro por grupo, teclado
    (R1–R4, R8, R14–R16, R20) — teste: `pnpm dev` (`?demo`), claro/escuro,
    390×844 e 1280×800, teclado.
-6. [ ] Documentos e Talk (R6, R14, R15) — teste: mock e `globalSearch.test.mjs`.
-7. [ ] Catálogo en e arquitetura (§7.1) — teste: teste de chaves existente.
+6. [x] Documentos e Talk (R6, R14, R15) — teste: mock e `globalSearch.test.mjs`.
+7. [x] Catálogo en e arquitetura (§7.1) — teste: teste de chaves existente.
 
 ## Verificação
 
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
-| R1 | — | — | — |
-| R2 | — | — | — |
-| R3 | — | — | — |
-| R4 | — | — | — |
-| R5 | — | — | — |
-| R6 | — | — | — |
-| R7 | — | — | — |
-| R8 | — | — | — |
-| R9 | — | — | — |
-| R10 | — | — | — |
-| R11 | — | — | — |
-| R12 | — | — | — |
-| R13 | — | — | — |
-| R14 | — | — | — |
-| R15 | — | — | — |
-| R16 | — | — | — |
-| R17 | — | — | — |
-| R18 | — | — | — |
-| R19 | — | — | — |
-| R20 | — | — | — |
+| R1 | mock `?demo` (2026-12-02): Ctrl+Shift+F abre "Busca global" com o campo focado; ⌘K continua; menu `go:search-all` (macOS) por leitura | não verificado | não verificado (app nativo) |
+| R2 | leitura: `keydown`/`handleCommand` recusam com `snap.locked`; o efeito do bloqueio fecha a paleta; comandos com `ensure_unlocked` | não verificado | não verificado |
+| R3 | `tests/global-search.test.mjs` (ordem, limite 5); mock: grupos E-mail → Talk → Documentos → Tarefas, "Ver mais (5)" abre 10 | — | — |
+| R4 | mock: setas pulam avisos e passam entre grupos, Enter abre, Esc fecha; `role="option"` com nome | não verificado | não verificado |
+| R5 | `global-search.test.mjs` (sem acento, sem caixa) | — | — |
+| R6 | `global-search.test.mjs`; mock: documento ausente mostra "Não encontrado: {pasta}" | não verificado | não verificado |
+| R7 | leitura: nenhuma chamada às webviews `svc-*`; Talk e e-mail pelos comandos do leitor | — | — |
+| R8 | `global-search.test.mjs` (`mailFromCache`); mock: resultados antes do servidor | — | — |
+| R9 | `global_search_takes_five_newest_per_folder` (servidor IMAP falso, 2 pastas, limite 5); `mergeMail` sem duplicar | não verificado | não verificado |
+| R10 | `global-search.test.mjs` (corte em 200); geração na paleta ignora resposta antiga (leitura) | — | — |
+| R11 | leitura de `global_state`: só `MailStatus::Ok` busca, sem reconectar; aviso por conta na paleta | não verificado | não verificado |
+| R12 | `global-search.test.mjs` (fila de 2, cancelar); semáforo `GlobalSlot` no backend (leitura) | — | — |
+| R13 | mock: Enter num e-mail abre o leitor na mensagem ("Proposta revisada (7)"); geração diferente cai no assunto pelo caminho existente do `reveal` (teste automático não escrito) | não verificado | não verificado |
+| R14 | `global-search.test.mjs` (`talkMatches`); mock: sala achada pela última mensagem | não verificado | não verificado |
+| R15 | leitura: abre por `open_chat` com `talk:<token>` → `papeo://talk-reveal` | não verificado | não verificado |
+| R16 | leitura: aviso "o leitor do Talk está desligado" / "sem conexão" por conta | — | — |
+| R17 | leitura: `search_global` não chama `mail_cache::put_list` nem `address_book::note`; estado só na paleta | — | — |
+| R18 | leitura: texto vai só por `with_reader` da conta e `talk_rooms` (sem texto) | — | — |
+| R19 | `mail_global_search_defaults_to_true`; interruptor em Geral → E-mail; backend devolve `off` sem rede | não verificado | não verificado |
+| R20 | leitura: erro/estado por conta vira aviso no grupo, os outros grupos continuam | — | — |

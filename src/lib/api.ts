@@ -110,17 +110,11 @@ export const PROBE_STATE_LABEL: Record<ProbeState, string> = {
 /** A página da conta perdeu um ponto de apoio há tempo demais. */
 export const hasBrokenProbe = (s: ServiceView) => !!s.probes?.some((p) => p.state === "broken");
 
-/** Relatório do diagnóstico sem nomes de contas, conversas ou endereços. */
-export function probeReport(version: string, services: ServiceView[]): string {
-  const lines = [t("Papeo {versao} — diagnóstico dos sites", { versao: version })];
-  services
-    .filter((s) => s.probes?.length)
-    .forEach((s, i) => {
-      lines.push("", t("{tipo} (conta {n})", { tipo: t(KIND_META[s.kind].label), n: i + 1 }));
-      for (const p of s.probes!) lines.push(`- ${t(PROBE_LABEL[p.probe])}: ${t(PROBE_STATE_LABEL[p.state])}`);
-    });
-  if (lines.length === 1) lines.push("", t("Nenhuma conta aberta com pontos verificáveis."));
-  return lines.join("\n");
+/** Relatório de diagnóstico já varrido (spec 48). */
+export interface DiagnosticReport {
+  text: string;
+  /** Trechos trocados por `[removido]`. */
+  removed: number;
 }
 
 export interface MailAccount {
@@ -358,6 +352,8 @@ export interface Settings {
   silenceSummary: boolean;
   /** Tempo de uso por conta (spec 33). */
   usageTracking: boolean;
+  /** Busca global pede ao servidor de e-mail (spec 47 R19). */
+  mailGlobalSearch: boolean;
   /** Ordem dos cartões do Início (spec 34; ids de `homeCards.ts`). */
   homeOrder: string[];
   /** Cartões do Início escondidos (spec 34). */
@@ -540,6 +536,7 @@ export const EMPTY_SNAPSHOT: Snapshot = {
     mailCompose: "tab",
     silenceSummary: true,
     usageTracking: false,
+    mailGlobalSearch: true,
     homeOrder: [],
     homeHidden: [],
     language: "system",
@@ -600,6 +597,12 @@ export const api = {
   ) => invoke<MailPage>("mail_list", { id, folder, skip, query, filter, validity }),
   /** Pastas e mais novas guardadas no disco da última vez (spec 27). */
   mailCached: (id: string) => invoke<MailCache>("mail_cached", { id }),
+  /** Busca global (spec 47): até 5 da Caixa de Entrada e dos Enviados, sem gravar nada. */
+  mailSearchGlobal: (id: string, query: string) =>
+    invoke<MailGlobalSearch>("mail_search_global", { id, query }),
+  /** Abre o leitor da conta na mensagem (spec 47 R13); outra geração procura pelo assunto. */
+  mailReveal: (id: string, folder: string, uid: number, validity: MailValidity, subject: string) =>
+    invoke<Snapshot>("mail_reveal", { id, folder, uid, validity, subject }),
   /** Abre a mensagem (e a marca como lida). */
   /** `size`: o da lista; e-mail grande abre sem baixar os anexos (spec 28). */
   /** Toda ação por UID leva a geração (`validity`) da lista ou mensagem
@@ -762,6 +765,7 @@ export const api = {
         | "mailCompose"
         | "silenceSummary"
         | "usageTracking"
+        | "mailGlobalSearch"
         | "homeOrder"
         | "homeHidden"
         | "language"
@@ -788,6 +792,10 @@ export const api = {
   getMemory: () => invoke<MemoryReport>("get_memory"),
   getUsage: () => invoke<UsageView>("get_usage"),
   clearUsage: () => invoke<void>("clear_usage"),
+  /** Relatório de diagnóstico para a pré-visualização (spec 48). */
+  diagnosticReport: () => invoke<DiagnosticReport>("diagnostic_report"),
+  /** Grava o texto mostrado num .txt escolhido no diálogo; `false` se cancelou. */
+  diagnosticSave: (text: string) => invoke<boolean>("diagnostic_save", { text }),
   /** Abre no navegador padrão (plugin opener; só http/https). */
   openUrl: (url: string) => invoke<void>("plugin:opener|open_url", { url }),
   exportConfig: (path: string) => invoke<void>("export_config", { path }),
@@ -959,6 +967,12 @@ export interface MailPage {
   validity?: MailValidity;
 }
 
+/** Busca global de uma conta (spec 47). `state` diz por que não buscou. */
+export interface MailGlobalSearch {
+  state: "ok" | "connecting" | "offline" | "auth" | "noPassword" | "off" | "noReader";
+  hits: { folder: string; role: "inbox" | "sent"; validity: MailValidity; message: MailSummary }[];
+}
+
 export interface MailCache {
   folders: MailFolder[];
   /** A pasta usada mais recentemente primeiro. */
@@ -1101,7 +1115,7 @@ export function onMailOutbox(cb: (id: string) => void): Promise<UnlistenFn> {
 export function onMailReveal(
   cb: (r: { id: string; query: string; uid?: number | null; validity?: number | null }) => void,
 ): Promise<UnlistenFn> {
-  return listen<{ id: string; query: string; uid?: number | null; validity?: number | null }>("papeo://mail-reveal", (e) => cb(e.payload));
+  return listen<{ id: string; query: string; uid?: number | null; validity?: number | null; folder?: string | null }>("papeo://mail-reveal", (e) => cb(e.payload));
 }
 
 export function onTalkLogin(cb: (r: { id: string; ok: boolean; error?: string | null }) => void): Promise<UnlistenFn> {

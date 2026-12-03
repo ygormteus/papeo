@@ -420,6 +420,7 @@ fn run(app: &AppHandle, id: &str, options: Options, saved: &Saved, control: &Arc
                 }
             }
             Err(ImapError::Auth(_)) => {
+                crate::diag::record(papeo_core::diagnostic::Area::Mail, "imap-auth");
                 set_status(app, id, control.generation, MailStatus::Auth);
                 if !warned {
                     warned = true;
@@ -433,6 +434,7 @@ fn run(app: &AppHandle, id: &str, options: Options, saved: &Saved, control: &Arc
                 }
             }
             Err(err) => {
+                crate::diag::record(papeo_core::diagnostic::Area::Mail, "imap-offline");
                 set_status(
                     app,
                     id,

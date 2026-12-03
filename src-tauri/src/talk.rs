@@ -1383,10 +1383,12 @@ fn watch(app: &AppHandle, id: &str, c: &Creds, generation: u64, stop: &AtomicBoo
             }
             Err(Fail::Auth) => {
                 // Senha de app revogada: para até conectar de novo.
+                crate::diag::record(papeo_core::diagnostic::Area::Talk, "talk-auth");
                 set_live(app, id, generation, Some(MailStatus::Auth), None);
                 return;
             }
             Err(Fail::Other(detail)) => {
+                crate::diag::record(papeo_core::diagnostic::Area::Talk, "talk-offline");
                 set_live(
                     app,
                     id,

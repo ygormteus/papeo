@@ -154,6 +154,19 @@ const en: Record<string, string> = {
   "No servidor da sua empresa": "On your company's server",
   "cloud.suaempresa.com.br": "cloud.yourcompany.com",
   "O endereço do seu Nextcloud (o mesmo que você abre no navegador). O Papeo abre direto no Talk.": "Your Nextcloud address (the one you open in the browser). Papeo opens Talk directly.",
+  "Ver mais ({n})": "Show more ({n})",
+  "{conta}: sem conexão": "{conta}: offline",
+  "{conta}: senha recusada": "{conta}: password rejected",
+  "{conta}: falta a senha neste computador": "{conta}: password missing on this computer",
+  "{conta}: a busca no servidor falhou": "{conta}: the server search failed",
+  "Buscando no servidor…": "Searching the server…",
+  "Talk": "Talk",
+  "{conta}: o leitor do Talk está desligado": "{conta}: the Talk reader is off",
+  "{conta}: não deu para buscar as conversas": "{conta}: couldn't search the conversations",
+  "Não deu para ler os documentos recentes.": "Couldn't read the recent documents.",
+  "Busca global": "Global search",
+  "Buscar em e-mails, Talk, documentos, tarefas e anotações…": "Search emails, Talk, documents, tasks and notes…",
+  "Procura nas listas guardadas e, com 3 letras ou mais, na Caixa de Entrada e nos Enviados de cada conta de e-mail.": "Searches the saved lists and, with 3 letters or more, the Inbox and Sent folders of each email account.",
 };
 
 export default en;

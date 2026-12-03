@@ -525,7 +525,33 @@ export function installDevMock() {
         return { messages: all.slice(skip, skip + 50), total: all.length, validity: gen(args.folder) };
       }
       case "mail_cached":
-        return { folders: [], lists: [] };
+        // Lista guardada (spec 27): as 50 mais novas da Caixa de Entrada.
+        return {
+          folders: mailbox.folders,
+          lists: [{ path: "INBOX", total: mailbox.messages("INBOX").length, messages: mailbox.messages("INBOX").slice(0, 50), validity: gen("INBOX") }],
+        };
+      case "mail_search_global": {
+        // Busca global (spec 47): demora um pouco, como o servidor; `?alertas`
+        // simula a conta de e-mail sem conexão.
+        if (locked) throw "Desbloqueie o Papeo primeiro.";
+        const s = find();
+        if (!s.mail || !s.reader) return { state: "noReader", hits: [] };
+        if (!settings.mailGlobalSearch) return { state: "off", hits: [] };
+        if (params.has("alertas") && s.kind === "email") return { state: "offline", hits: [] };
+        const q = String(args.query ?? "").toLowerCase();
+        const hits = mailbox
+          .messages("INBOX")
+          .filter((m) => `${m.subject} ${m.from.name} ${m.preview}`.toLowerCase().includes(q))
+          .slice(0, 5)
+          .map((message) => ({ folder: "INBOX", role: "inbox", validity: gen("INBOX"), message }));
+        return new Promise((r) => setTimeout(() => r({ state: "ok", hits }), 600));
+      }
+      case "mail_reveal": {
+        const s = find();
+        active = s.id;
+        void emit("papeo://mail-reveal", { id: s.id, query: args.subject, uid: args.uid, validity: args.validity, folder: args.folder });
+        return snap();
+      }
       case "mail_open":
         checkGen(args);
         return mailbox.open(String(args.folder), Number(args.uid));
@@ -847,6 +873,54 @@ export function installDevMock() {
         return null;
       case "preview_state":
         return { url: "https://example.com/artigo", title: "Um artigo de exemplo" };
+      case "diagnostic_report": {
+        // Exemplo do formato (spec 48): só códigos, números e sim/não.
+        if (locked) throw "Desbloqueie o Papeo primeiro.";
+        const accounts = services.flatMap((s, i) => [
+          `conta${i + 1}.tipo=${s.kind}`,
+          `conta${i + 1}.carregada=${s.loaded ? "sim" : "nao"}`,
+          `conta${i + 1}.estado=${s.loaded ? "ok" : "sleeping"}`,
+          `conta${i + 1}.notificacoes=${s.notifications ? "sim" : "nao"}`,
+        ]);
+        const text = [
+          "papeo-diagnostico 1",
+          "",
+          "[app]",
+          `versao=${appVersion}`,
+          "build=desenvolvimento",
+          "aberto_min=12",
+          "",
+          "[sistema]",
+          "so=windows",
+          "so_versao=11 (26200)",
+          "arquitetura=x86_64",
+          "webview=webview2 131.0.2903.112",
+          "idioma=pt",
+          "aparencia=claro",
+          "",
+          "[config]",
+          "fechar_para_bandeja=sim",
+          "bloqueio=nao",
+          "",
+          "[contas]",
+          `total=${services.length}`,
+          ...accounts,
+          "",
+          "[atualizacoes]",
+          "ultima=nunca",
+          "nova_versao=nao",
+          "",
+          "[erros]",
+          "total=1",
+          "erro1=mail imap-offline ha_min:3",
+          "exemplo=[removido]",
+          "",
+        ].join("\n");
+        return { text, removed: 1 };
+      }
+      case "diagnostic_save":
+        if (locked) throw "Desbloqueie o Papeo primeiro.";
+        return true;
       case "get_usage": {
         if (locked) throw "Desbloqueie o Papeo primeiro.";
         const shown = (rows: UsageView["today"]) => rows.filter((r) => services.some((s) => s.id === r.id));
