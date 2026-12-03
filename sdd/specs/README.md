@@ -52,7 +52,7 @@ Como escrever e o ciclo de cada uma: [`../README.md`](../README.md). Modelo:
 | 45 | [Matrizes dinâmicas nas planilhas](45-matrizes-dinamicas.md) | aprovada |
 | 46 | [PDF protegido por senha](46-pdf-protegido-por-senha.md) | aprovada |
 | 47 | [Busca global](47-busca-global.md) | aprovada |
-| 48 | [Copiar diagnóstico](48-copiar-diagnostico.md) | aprovada |
+| 48 | [Copiar diagnóstico](48-copiar-diagnostico.md) | implementada (conferência no app nativo pendente) |
 
 Nas tabelas de verificação, "não verificado" é dívida conhecida: o
 requisito existe no código, mas ninguém o viu funcionar naquela

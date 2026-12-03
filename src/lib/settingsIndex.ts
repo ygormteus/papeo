@@ -73,6 +73,7 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     label: "Modo de diagnóstico",
     keywords: "diagnóstico site mudou quebrado problema resposta rápida não funciona seletores",
   },
+  { tab: "sistema", label: "Copiar diagnóstico", keywords: "relatório suporte problema bug erro versão sistema enviar" },
   { tab: "arquivos", label: "Pasta dos arquivos baixados", keywords: "downloads pasta salvar" },
   { tab: "arquivos", label: "Autor das anotações", keywords: "pdf anotação comentário nome autor documentos" },
   { tab: "dados", label: "Sincronização", keywords: "google drive nuvem outro computador sync" },

@@ -1,6 +1,6 @@
 # 48 — Copiar diagnóstico
 
-- **Estado:** aprovada
+- **Estado:** implementada (conferência no app nativo pendente)
 - **Versão:** —
 - **Relacionadas:** 05 (bloqueio e privacidade), 10 (atualizações), 14
   (diagnóstico dos sites), 20 (idioma)
@@ -183,19 +183,25 @@ decisão anotada no item.
     &Identity) -> (String, usize)` (R15), `ErrorCode` (lista fechada, R16).
     Sem dependência nova: a varredura de padrões é escrita à mão (não há
     `regex` no workspace).
-  - `src-tauri/src/diag.rs` (novo): buffer em memória (`Mutex` próprio,
-    `VecDeque` de 30) com `record(area, code)`; coleta o `ReportInput` do
+  - `src-tauri/src/diag.rs` (novo): buffer em memória (`Mutex` próprio
+    sobre `papeo_core::diagnostic::ErrorRing`, `VecDeque` de 30; o anel
+    ficou no núcleo para os testes `ring_keeps_30_newest` e
+    `record_never_stores_text` rodarem com `cargo test -p papeo-core`) com
+    `record(area, code)`; coleta o `ReportInput` do
     estado (cópia de campos sob o lock do estado, que é solto antes de
     medir memória ou chamar o sistema), a versão do WebView
     (a API do Tauri não a expõe: no Windows, `webview2-com`
     `GetAvailableCoreWebView2BrowserVersionString`, como `memory.rs` já usa o
-    WebView2; no macOS, a versão do WebKit pelo sistema; a confirmar na tarefa 2), a do sistema (`sysinfo::System`), e monta
+    WebView2; no macOS, a versão do WebKit pelo sistema; confirmado na
+    tarefa 2: `tauri::webview_version()` faz as duas coisas, sem dependência
+    nova), a do sistema (`sysinfo::System`), e monta
     a `Identity` (nome do usuário e do computador, pasta pessoal e todos os
     nomes, `id`s, endereços e servidores das contas) só para a varredura do
     R15, sem guardá-la.
   - Pontos de registro (R12), com códigos fixos: `updater.rs` (consulta
-    falhou), `mail.rs` (mudança para `Offline`/`Auth`), `pdf.rs`
-    (`worker.fail`), `sync.rs` (falha de sincronização). Podem crescer
+    falhou, instalação falhou), `mail.rs` (mudança para `Offline`/`Auth`),
+    `talk.rs` (idem no Talk), `pdf.rs` (`worker.fail`), `sync.rs` (falha
+    de sincronização). Podem crescer
     depois, sempre por código.
   - `updater.rs`: guardar em memória o resultado da última consulta (R11).
   - Interface: `src/lib/DiagnosticDialog.svelte` (usa `Modal.svelte`),
@@ -234,32 +240,32 @@ decisão anotada no item.
 
 ## Tarefas
 
-1. [ ] `papeo_core::diagnostic`: `ReportInput`, `build`, `scrub`,
+1. [x] `papeo_core::diagnostic`: `ReportInput`, `build`, `scrub`,
    `ErrorCode` (R6–R16, R20) — testes `report_has_only_listed_fields`
    (canários em todos os campos de `Settings` e `Service`),
    `scrub_removes_email_url_host_ip_path_and_user`,
    `unknown_error_code_becomes_unknown`, `report_stays_under_16_kb`.
-2. [ ] `diag.rs` e pontos de registro, resultado da última consulta de
+2. [x] `diag.rs` e pontos de registro, resultado da última consulta de
    atualização (R11, R12, R16, R18) — testes `ring_keeps_30_newest`,
    `record_never_stores_text`.
-3. [ ] Comandos `diagnostic_report` e `diagnostic_save`, ACL e bloqueio
+3. [x] Comandos `diagnostic_report` e `diagnostic_save`, ACL e bloqueio
    (R3, R4, R17, R19) — autoteste: bloqueado recusa, a janela de site não
    alcança, o relatório gerado não contém os canários do autoteste.
-4. [ ] Interface: `DiagnosticDialog`, botão, paleta, i18n pt/en, teclado
+4. [x] Interface: `DiagnosticDialog`, botão, paleta, i18n pt/en, teclado
    (R1, R2, R5, R21) — `pnpm check`, `pnpm build`, `pnpm test` e matriz
    visual no mock (1280×800 e 390×844, claro e escuro, pt e en).
-5. [ ] Atualizar spec 14 e `sdd/arquitetura.md` (§12 comandos) e remover
+5. [x] Atualizar spec 14 e `sdd/arquitetura.md` (§12 comandos) e remover
    `probeReport`.
 
 ## Verificação
 
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
-| R1, R2, R5, R21 | `pnpm check`; matriz visual no mock | — | — |
-| R3, R4 | autoteste (cópia e arquivo iguais ao texto mostrado) | — | — |
-| R6–R12 | testes de `diagnostic.rs` e conferência manual do texto no app | — | — |
-| R13–R15 | testes de canário em `diagnostic.rs` e no autoteste | — | — |
-| R16, R18 | testes de `diag.rs` | — | — |
-| R17 | leitura do código e autoteste (sem rede, sem escrita) | — | — |
-| R19 | autoteste do bloqueio | — | — |
-| R20 | teste de tamanho e medida de tempo com 20 contas | — | — |
+| R1, R2, R5, R21 | `pnpm check` (0); mock `?demo` no navegador (2026-12-02): botão em Sistema → Diagnóstico dos sites e item "Copiar diagnóstico" na paleta; pré-visualização com foco inicial em "Copiar", textarea só leitura e rolável, "1 trecho removido", Esc fecha; 1280×800 escuro e 390×844 claro; interface em inglês no mock (pt pelo teste de catálogo) | não verificado | não verificado (app nativo) |
+| R3, R4 | mock: Enter em "Copiar" mostra "Copiado" (cópia de `report.text`); "Salvar em arquivo…" grava o texto recebido depois de nova varredura (leitura de `diag.rs`); autoteste não escrito | não verificado | não verificado |
+| R6–R12 | `cargo test -p papeo-core diagnostic` (9 testes, 0); conferência do texto no app nativo pendente | não verificado | não verificado |
+| R13–R15 | `report_has_only_listed_fields`, `scrub_removes_email_url_host_ip_path_and_user`, `config_never_carries_free_text`, `vocabulary_covers_report` (canários em `Settings` e `Service`) | — | — |
+| R16, R18 | `ring_keeps_30_newest`, `record_never_stores_text`, `unknown_error_code_becomes_unknown`; buffer só em `static` de `diag.rs` | — | — |
+| R17 | leitura do código: `diagnostic_report` só lê estado, `memory::report`, `webview_version`, `sysinfo` e tema; nenhuma escrita, rede, recarga ou mudança de configuração | — | — |
+| R19 | `ensure_unlocked` nos dois comandos (e de novo antes de gravar); diálogos fecham com `snap.locked`; autoteste do bloqueio não escrito | não verificado | não verificado |
+| R20 | `report_stays_under_16_kb` (80 contas → 50 no máximo, `omitidas`); tempo com 20 contas não medido no app | não verificado | não verificado |

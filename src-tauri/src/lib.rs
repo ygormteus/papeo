@@ -6,6 +6,7 @@ mod attachment;
 mod commands;
 mod compose_window;
 mod detach;
+mod diag;
 mod docs;
 mod downloads;
 mod drive;
@@ -501,6 +502,7 @@ pub fn run() {
             Some(vec![HIDDEN_ARG]),
         ))
         .setup(|app| {
+            diag::init();
             let handle = app.handle();
             // Autoteste: tudo numa pasta temporária, nada dos dados reais.
             #[cfg(feature = "selftest")]
@@ -783,6 +785,8 @@ pub fn run() {
             pdf::pdf_signature_save,
             pdf::pdf_signature_delete,
             docs::docs_recent,
+            diag::diagnostic_report,
+            diag::diagnostic_save,
             docs::docs_forget,
             docs::docs_clear,
             docs::docs_reveal,

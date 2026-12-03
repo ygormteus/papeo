@@ -110,17 +110,11 @@ export const PROBE_STATE_LABEL: Record<ProbeState, string> = {
 /** A página da conta perdeu um ponto de apoio há tempo demais. */
 export const hasBrokenProbe = (s: ServiceView) => !!s.probes?.some((p) => p.state === "broken");
 
-/** Relatório do diagnóstico sem nomes de contas, conversas ou endereços. */
-export function probeReport(version: string, services: ServiceView[]): string {
-  const lines = [t("Papeo {versao} — diagnóstico dos sites", { versao: version })];
-  services
-    .filter((s) => s.probes?.length)
-    .forEach((s, i) => {
-      lines.push("", t("{tipo} (conta {n})", { tipo: t(KIND_META[s.kind].label), n: i + 1 }));
-      for (const p of s.probes!) lines.push(`- ${t(PROBE_LABEL[p.probe])}: ${t(PROBE_STATE_LABEL[p.state])}`);
-    });
-  if (lines.length === 1) lines.push("", t("Nenhuma conta aberta com pontos verificáveis."));
-  return lines.join("\n");
+/** Relatório de diagnóstico já varrido (spec 48). */
+export interface DiagnosticReport {
+  text: string;
+  /** Trechos trocados por `[removido]`. */
+  removed: number;
 }
 
 export interface MailAccount {
@@ -788,6 +782,10 @@ export const api = {
   getMemory: () => invoke<MemoryReport>("get_memory"),
   getUsage: () => invoke<UsageView>("get_usage"),
   clearUsage: () => invoke<void>("clear_usage"),
+  /** Relatório de diagnóstico para a pré-visualização (spec 48). */
+  diagnosticReport: () => invoke<DiagnosticReport>("diagnostic_report"),
+  /** Grava o texto mostrado num .txt escolhido no diálogo; `false` se cancelou. */
+  diagnosticSave: (text: string) => invoke<boolean>("diagnostic_save", { text }),
   /** Abre no navegador padrão (plugin opener; só http/https). */
   openUrl: (url: string) => invoke<void>("plugin:opener|open_url", { url }),
   exportConfig: (path: string) => invoke<void>("export_config", { path }),

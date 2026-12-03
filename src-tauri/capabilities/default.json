@@ -70,6 +70,8 @@
     "allow-mail-unsent-taken",
     "allow-dismiss-silence-summary",
     "allow-get-usage",
+    "allow-diagnostic-report",
+    "allow-diagnostic-save",
     "allow-clear-usage",
     "allow-set-mail-signature",
     "allow-mail-show-site",

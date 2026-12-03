@@ -1,7 +1,7 @@
 <script lang="ts">
   import { sheetError } from "./sheet/errors";
   import { t, tk } from "./i18n.svelte";
-  import { CirclePlus, FileSpreadsheet, FileStack, FileText, FolderOpen, House, ListTodo, MessageCircle, NotebookPen, Search, Settings, SquareCheck } from "@lucide/svelte";
+  import { Activity, CirclePlus, FileSpreadsheet, FileStack, FileText, FolderOpen, House, ListTodo, MessageCircle, NotebookPen, Search, Settings, SquareCheck } from "@lucide/svelte";
   import Modal from "./Modal.svelte";
   import ServiceAvatar from "./ServiceAvatar.svelte";
   import { searchable, sheetApi, type Contact, type Organizer, type RecentChat, type ServiceView } from "./api";
@@ -20,6 +20,7 @@
     ontasks,
     oncontact,
     onsetting,
+    ondiagnostic,
   }: {
     services: ServiceView[];
     recent: RecentChat[];
@@ -27,6 +28,8 @@
     ontasks: () => void;
     /** Abre as Configurações na aba e na opção indicadas. */
     onsetting: (target?: SettingsTarget) => void;
+    /** Abre a pré-visualização do diagnóstico (spec 48). */
+    ondiagnostic: () => void;
     /** Abre a conversa do contato com o painel. */
     oncontact: (contact: Contact) => void;
     onclose: () => void;
@@ -38,7 +41,7 @@
     onerror: (message: string) => void;
   } = $props();
 
-  type Kind = "service" | "chat" | "search" | "home" | "add" | "task" | "note" | "tasks" | "setting" | "sheet" | "open-sheet" | "open-pdf" | "merge-pdf";
+  type Kind = "service" | "chat" | "search" | "home" | "add" | "task" | "note" | "tasks" | "setting" | "sheet" | "open-sheet" | "open-pdf" | "merge-pdf" | "diagnostic";
   type Entry = {
     key: string;
     kind: Kind;
@@ -160,6 +163,7 @@
       { key: "sheet-open", kind: "open-sheet", group: "Papeo", label: tk("Abrir planilha…"), run: () => launch(sheetApi.openSheet()) },
       { key: "pdf-open", kind: "open-pdf", group: "Papeo", label: tk("Abrir PDF…"), run: () => launch(sheetApi.openPdf()) },
       { key: "pdf-merge", kind: "merge-pdf", group: "Papeo", label: tk("Juntar PDFs…"), run: () => launch(sheetApi.mergePdfs()) },
+      { key: "diagnostic", kind: "diagnostic", group: "Papeo", label: tk("Copiar diagnóstico"), run: ondiagnostic },
     ];
     return [
       ...accounts,
@@ -251,6 +255,8 @@
           <span class="glyph"><FileText size={17} /></span>
         {:else if entry.kind === "merge-pdf"}
           <span class="glyph"><FileStack size={17} /></span>
+        {:else if entry.kind === "diagnostic"}
+          <span class="glyph"><Activity size={17} /></span>
         {:else if entry.kind === "setting"}
           <span class="glyph"><Settings size={17} /></span>
         {:else}

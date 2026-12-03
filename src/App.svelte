@@ -41,6 +41,7 @@
   const talkReader = lazy(() => import("./lib/TalkReader.svelte"));
   const settingsPage = lazy(() => import("./lib/Settings.svelte"));
   const whatsNewDialog = lazy(() => import("./lib/WhatsNew.svelte"));
+  const diagnosticDialog = lazy(() => import("./lib/DiagnosticDialog.svelte"));
   import {
     EMPTY_ORGANIZER,
     EMPTY_SNAPSHOT,
@@ -120,6 +121,8 @@
 
   let addOpen = $state(false);
   let paletteOpen = $state(false);
+  /** Pré-visualização do diagnóstico aberta pela paleta (spec 48). */
+  let diagnosticOpen = $state(false);
   let confirmRemove = $state<ServiceView | null>(null);
   let confirmClear = $state<ServiceView | null>(null);
   let customizing = $state<ServiceView | null>(null);
@@ -313,6 +316,7 @@
   const modalOpen = $derived(
     addOpen ||
       paletteOpen ||
+      diagnosticOpen ||
       !!confirmRemove ||
       !!confirmClear ||
       !!customizing ||
@@ -326,7 +330,7 @@
     // Ao bloquear, fecha tudo o que estava aberto por cima.
     if (locked) {
       menu = null;
-      addOpen = paletteOpen = false;
+      addOpen = paletteOpen = diagnosticOpen = false;
       confirmRemove = confirmClear = customizing = null;
       mailingId = null;
       restoring = null;
@@ -706,6 +710,7 @@
     // nada para fechar) e mostra o erro. Abrir de novo tenta outra vez.
     onLazyError((err) => {
       addOpen = false;
+      diagnosticOpen = false;
       customizing = null;
       mailingId = null;
       mailStart = null;
@@ -1057,7 +1062,15 @@
     ontasks={openTasks}
     oncontact={taskActions.open}
     onsetting={openSettings}
+    ondiagnostic={() => {
+      paletteOpen = false;
+      diagnosticOpen = true;
+    }}
   />
+{/if}
+
+{#if diagnosticOpen && !snap.locked}
+  <diagnosticDialog.component onclose={() => (diagnosticOpen = false)} />
 {/if}
 
 {#if confirmRemove}

@@ -151,6 +151,7 @@ voz do WhatsApp).
 | `secrets.rs` | Senhas IMAP: arquivo 0600 (macOS) ou Gerenciador de Credenciais (Windows) |
 | `sync.rs`, `organizer.rs` | Sincronização das tarefas pelo Drive; tarefas, lembretes e anotações |
 | `updater.rs` | Consulta e instalação de versões (`tauri-plugin-updater`) |
+| `diag.rs` | Copiar diagnóstico (spec 48): erros recentes só na memória (área, código fixo e horário; 30 no máximo, recomeça ao abrir), resultado da última consulta de atualização, `diagnostic_report` (copia campos do estado sob o lock, solta antes de medir memória, tema e versão do WebView; monta e varre em `papeo_core::diagnostic`) e `diagnostic_save` (varre de novo e grava `.txt` escolhido no diálogo). Pontos de registro: `updater.rs`, `mail.rs`, `talk.rs`, `pdf.rs`, `sync.rs`. Mutex próprio, nunca junto de outro lock |
 | `webcrypto.rs` | Chave mestra do WebCrypto do WebKit em arquivo (macOS 15+), sem pedir senha a cada versão |
 | `docs.rs` | Documentos recentes (spec 35 R30, R31): `recent-docs.json`, comandos `docs_*`, evento `papeo://docs`; camada `docs-<n>` sobre a área de conteúdo na tela Documentos, com o soltar de arquivos nativo (posicionada por `apply_layout`) |
 | `sheets.rs` | Planilhas (spec 35): janela `sheet-<n>` por documento; o `Workbook` (`papeo-office`) vive numa thread própria por documento, que executa as tarefas dos comandos em ordem; registro com lock próprio; desfazer/refazer (conteúdo anterior ou reconstrução a partir da última gravação), copiar/colar, salvar por temporário e troca, pergunta ao fechar ou sair, janelas escondidas no bloqueio; `.csv` aberto pela conversão do crate e gravado pela extensão do caminho: `sheet_save(sheet, csvOk)`/`sheet_save_as(sheet)` recebem a aba ativa e, num `.csv` ainda não confirmado na janela, falham com `csvConfirm` guardando o caminho para o salvar confirmado (R26) |
@@ -164,6 +165,7 @@ voz do WhatsApp).
 | `service.rs` | `Service`, `ServiceKind`, ids e sessões, validação (nome, cor, emoji, zoom, URL, user-agent), `unique_name` |
 | `settings.rs` | `Settings` e regras: `should_notify`, não perturbe, horário silencioso, modos e expediente |
 | `probes.rs` | Diagnóstico dos sites: pontos de apoio por tipo, ausência há 10 min, se a resposta rápida continua oferecida |
+| `diagnostic.rs` | Relatório de diagnóstico (spec 48): `ReportInput` (lista fechada, copiada campo a campo; nunca serializa `Settings`/`Service`), `build` (`papeo-diagnostico 1`, `chave=valor` ASCII igual nos dois idiomas, até 50 contas e 16 KB), `scrub` (identidade da pessoa e das contas, e-mail, URL, `servidor:porta`, IPv4/IPv6, caminhos, `svc-<hex>` → `[removido]`), `ErrorCode` (códigos fixos; outro texto vira `unknown`) e `ErrorRing` |
 | `store.rs` | `services.json` (versão, carga tolerante, `.corrompido`) e backup |
 | `organizer.rs` | Tarefas, repetição, contatos e anotações, apagados por 90 dias |
 | `sync.rs` | Argon2id + XChaCha20-Poly1305, junção por registro |
@@ -341,13 +343,13 @@ aceito e documentado nas notas da versão.
 
 ### 7.1 Comandos e ACL
 
-Os 154 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
+Os 190 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
 `generate_handler!` (`lib.rs`). As duas listas são mantidas à mão. Cada
 janela só chama o que sua capability libera:
 
 | Capability | Webviews | Comandos |
 |---|---|---|
-| `default` | `ui`, `rd-*` (leitor em janela separada, spec 32), `mc-*` (editor de e-mail em janela, spec 38: `mail_compose_start`, `mail_compose_dirty` e `mail_compose_close` agem só na janela que chama) | quase todos os da interface |
+| `default` | `ui`, `rd-*` (leitor em janela separada, spec 32), `mc-*` (editor de e-mail em janela, spec 38: `mail_compose_start`, `mail_compose_dirty` e `mail_compose_close` agem só na janela que chama) | quase todos os da interface; `diagnostic_report` e `diagnostic_save` (spec 48) só aqui, recusados com o app bloqueado |
 | `popover` | `popover` | `get_state`, `send_reply`, `show_app`, `hide_popover`, `set_dnd`, `lock_now`, `get_organizer`, `set_task_done`, `show_task`, `reply_later` |
 | `services` | `svc-*` (remoto `http(s)://*`) | **só** `service_notify` e `service_status` |
 | `preview` | `preview-bar` | `preview_state`, `preview_open_browser`, `preview_close` |
@@ -641,6 +643,7 @@ oculta).
 | Sincronização | Cifra de ponta a ponta (Argon2id + XChaCha20-Poly1305) com frase-senha; o Google só vê blobs cifrados |
 | Atualização adulterada | Pacotes assinados e conferidos pelo plugin; instalação só com clique; Actions fixadas por SHA; atestação de origem |
 | Login OAuth interceptado | PKCE S256 + `state`, retorno só em `localhost` |
+| Diagnóstico colado em suporte vazando dados (spec 48) | Lista fechada de campos (`ReportInput`), erros só como códigos fixos e varredura final (identidade, endereços, caminhos); pré-visualização antes de copiar; nada vai ao disco sem "Salvar em arquivo…"; só a capability `default` |
 | PDF malformado ou hostil | Lido e desenhado num processo separado sem webview nem comandos, com teto de memória e prazo; queda fecha só aquele leitor com aviso; sem JavaScript nem rede; imagens só para a janela dona e sem cache em disco; links só `http`/`https`/`mailto` |
 
 Riscos aceitos: qualquer página aberta dentro da webview de uma conta pode

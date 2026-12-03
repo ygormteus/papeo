@@ -847,6 +847,54 @@ export function installDevMock() {
         return null;
       case "preview_state":
         return { url: "https://example.com/artigo", title: "Um artigo de exemplo" };
+      case "diagnostic_report": {
+        // Exemplo do formato (spec 48): só códigos, números e sim/não.
+        if (locked) throw "Desbloqueie o Papeo primeiro.";
+        const accounts = services.flatMap((s, i) => [
+          `conta${i + 1}.tipo=${s.kind}`,
+          `conta${i + 1}.carregada=${s.loaded ? "sim" : "nao"}`,
+          `conta${i + 1}.estado=${s.loaded ? "ok" : "sleeping"}`,
+          `conta${i + 1}.notificacoes=${s.notifications ? "sim" : "nao"}`,
+        ]);
+        const text = [
+          "papeo-diagnostico 1",
+          "",
+          "[app]",
+          `versao=${appVersion}`,
+          "build=desenvolvimento",
+          "aberto_min=12",
+          "",
+          "[sistema]",
+          "so=windows",
+          "so_versao=11 (26200)",
+          "arquitetura=x86_64",
+          "webview=webview2 131.0.2903.112",
+          "idioma=pt",
+          "aparencia=claro",
+          "",
+          "[config]",
+          "fechar_para_bandeja=sim",
+          "bloqueio=nao",
+          "",
+          "[contas]",
+          `total=${services.length}`,
+          ...accounts,
+          "",
+          "[atualizacoes]",
+          "ultima=nunca",
+          "nova_versao=nao",
+          "",
+          "[erros]",
+          "total=1",
+          "erro1=mail imap-offline ha_min:3",
+          "exemplo=[removido]",
+          "",
+        ].join("\n");
+        return { text, removed: 1 };
+      }
+      case "diagnostic_save":
+        if (locked) throw "Desbloqueie o Papeo primeiro.";
+        return true;
       case "get_usage": {
         if (locked) throw "Desbloqueie o Papeo primeiro.";
         const shown = (rows: UsageView["today"]) => rows.filter((r) => services.some((s) => s.id === r.id));

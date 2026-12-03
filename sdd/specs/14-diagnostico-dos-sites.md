@@ -51,8 +51,9 @@ problema só aparece quando alguém repara e reclama.
 - **R4.** O Papeo deve mostrar em Configurações → Sistema → Diagnóstico dos
   sites uma tabela por conta carregada com cada ponto (encontrado /
   ausente / ausente há 10 min ou mais / não avaliado) e um botão "Copiar
-  relatório". O relatório não leva nome de conversa, assunto, endereço nem
-  nome da conta (só tipo de site, pontos e a versão do Papeo).
+  diagnóstico" (desde a [spec 48](48-copiar-diagnostico.md), no lugar do
+  "Copiar relatório"): o relatório geral leva também os pontos de cada
+  conta, e nunca nome de conversa, assunto, endereço nem nome da conta.
 - **R5.** Onde o "modo de diagnóstico" estiver ligado (desligado por
   padrão), quando a conta visível tiver um ponto ausente há 10 min ou mais,
   a barra do topo deve mostrar um aviso discreto que abre o diagnóstico.
@@ -107,7 +108,7 @@ problema só aparece quando alguém repara e reclama.
   `set_preferences` (`diagnostics`). Entra no backup como as outras
   preferências.
 - **Interface:** seção "Diagnóstico dos sites" na aba Sistema de
-  `Settings.svelte` (interruptor, tabela, Copiar relatório); aviso na
+  `Settings.svelte` (interruptor, tabela, Copiar diagnóstico da spec 48); aviso na
   `Topbar` com o modo ligado; `api.ts` (tipos) e `devMock.ts`
   (`?diagnostico`).
 - **Contratos:** formato do `service_status` (shim e `notify.rs`),

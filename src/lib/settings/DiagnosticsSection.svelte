@@ -1,25 +1,18 @@
 <script lang="ts">
   import { t } from "../i18n.svelte";
-  import { KIND_META, PROBE_LABEL, PROBE_STATE_LABEL, api, probeReport, type Snapshot } from "../api";
+  import { KIND_META, PROBE_LABEL, PROBE_STATE_LABEL, api, type Snapshot } from "../api";
   import type { Run } from "./types";
   import { Activity } from "@lucide/svelte";
   import Switch from "../Switch.svelte";
+  import DiagnosticDialog from "../DiagnosticDialog.svelte";
 
   let { snap, run }: { snap: Snapshot; run: Run } = $props();
   const settings = $derived(snap.settings);
 
   // Diagnóstico dos sites (spec 14): contas abertas com pontos relatados.
   const probed = $derived(snap.services.filter((s) => s.loaded && s.probes?.length));
-  let copied = $state(false);
-  async function copyReport() {
-    try {
-      await navigator.clipboard.writeText(probeReport(snap.appVersion, snap.services));
-      copied = true;
-      setTimeout(() => (copied = false), 4000);
-    } catch (e) {
-      run(Promise.reject(e));
-    }
-  }
+  // Copiar diagnóstico (spec 48): a pré-visualização abre por cima.
+  let diagnosticOpen = $state(false);
 </script>
 
 <section class="card sset" aria-labelledby="s-diagnostics">
@@ -56,13 +49,18 @@
   {/if}
   <div class="row">
     <div class="text">
-      <span class="hint" role="status">
-        {copied ? t("Relatório copiado. Ele não leva nomes de contas nem de conversas.") : t("Para relatar um problema: o relatório não leva nomes de contas nem de conversas.")}
+      <span class="label">{t("Copiar diagnóstico")}</span>
+      <span class="hint">
+        {t("Para relatar um problema: versão, sistema, preferências e o estado de cada conta, sem nomes, endereços nem caminhos. Você confere o texto antes de copiar.")}
       </span>
     </div>
-    <button class="btn" onclick={copyReport}>{t("Copiar relatório")}</button>
+    <button class="btn" onclick={() => (diagnosticOpen = true)}>{t("Copiar diagnóstico")}</button>
   </div>
 </section>
+
+{#if diagnosticOpen && !snap.locked}
+  <DiagnosticDialog onclose={() => (diagnosticOpen = false)} />
+{/if}
 
 <style>
   .probes ul {

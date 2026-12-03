@@ -413,6 +413,9 @@ async fn round(app: &AppHandle) -> Result<(), String> {
     *lock(&rt.last_try) = Some(Instant::now());
     emit(app);
     let result = run_inner(app).await.map_err(friendly);
+    if result.is_err() {
+        crate::diag::record(papeo_core::diagnostic::Area::Sync, "sync-failed");
+    }
     rt.running.store(false, Ordering::SeqCst);
     *lock(&rt.error) = result.as_ref().err().cloned();
     emit(app);
