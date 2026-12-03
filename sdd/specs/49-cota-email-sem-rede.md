@@ -1,7 +1,7 @@
 # 49 — Espaço do e-mail sem rede
 
 - **Estado:** implementada (aprovada pelo Ygor em 2026-12-03; R10 alterado na revisão e aprovado pelo Ygor em 2026-12-03; conferência no app nativo pendente)
-- **Versão:** —
+- **Versão:** 0.24.0
 - **Relacionadas:** 42 (ler e-mail sem rede; substitui R3, R4 e R5 dela),
   09 (e-mail), 11 (persistência), 05 (bloqueio e privacidade)
 
