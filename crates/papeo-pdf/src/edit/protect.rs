@@ -42,7 +42,7 @@ pub enum Protect {
 /// protegido pede `from` liberado como dono (R18).
 pub fn apply(from: &Document, bytes: Vec<u8>, protect: &Protect) -> Result<Vec<u8>, EditError> {
     let protected = from.protection().is_some();
-    let owner = from.protection().map_or(true, |p| p.owner);
+    let owner = from.protection().is_none_or(|p| p.owner);
     match protect {
         Protect::Keep => Ok(bytes),
         Protect::None if !protected => Ok(bytes),

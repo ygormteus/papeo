@@ -185,7 +185,7 @@ impl Document {
 
     /// A ação é permitida pelo `/P` (sem proteção, tudo é; spec 46 R8).
     pub fn allows(&self, perm: Perm) -> bool {
-        self.protection.as_ref().map_or(true, |p| p.allows(perm))
+        self.protection.as_ref().is_none_or(|p| p.allows(perm))
     }
 
     /// Senha com que foi aberto (vazia: sem senha).

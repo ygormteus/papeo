@@ -695,10 +695,13 @@ pub fn sync_lock(app: &AppHandle) {
     if HIDDEN.swap(locked, Ordering::SeqCst) == locked {
         return;
     }
+    if locked {
+        // Campos de senha apagados antes de esconder (spec 46 R24): nas
+        // janelas do leitor e no pedido do "Juntar PDFs…" da principal.
+        let _ = app.emit(LOCKED, ());
+    }
     for w in windows(app) {
         if locked {
-            // Campos de senha apagados antes de esconder (spec 46 R24).
-            let _ = app.emit_to(w.label(), LOCKED, ());
             let _ = w.hide();
         } else {
             let _ = w.show();

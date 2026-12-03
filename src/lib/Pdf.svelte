@@ -2,9 +2,10 @@
   import { onMount, tick, untrack } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-  import { Minus, Plus, RotateCw, MoveHorizontal, Maximize, PanelLeft, Search, Printer, Download, Pencil } from "@lucide/svelte";
+  import { Minus, Plus, RotateCw, MoveHorizontal, Maximize, PanelLeft, Search, Printer, Download, Pencil, KeyRound } from "@lucide/svelte";
   import {
     PDF_ASK_CLOSE,
+    PDF_LOCKED,
     PDF_WORKER_FAILED,
     isMac,
     isWindows,
@@ -17,6 +18,7 @@
     type PdfRect,
     type PdfRgb,
     type PdfSaved,
+    type PdfProtect,
   } from "./api";
   import { setLang, t, tk } from "./i18n.svelte";
   import Page from "./pdf/Page.svelte";
@@ -32,6 +34,10 @@
   import SignDialog from "./pdf/SignDialog.svelte";
   import { PdfEditor, isMarkup } from "./pdf/editor.svelte";
   import { mergeLineRects, rectBox, translate, unboxPoint } from "./pdf/annot";
+  import PasswordAsk from "./PasswordAsk.svelte";
+  import { passwordAsk } from "./pdfPassword.svelte";
+  import ProtectDialog from "./pdf/ProtectDialog.svelte";
+  import { PERM_REASON, can, permOfCode } from "./pdf/protection";
 
   // Janela de um PDF (spec 36, tarefas 2 e 3): rolagem contínua virtual. Só as
   // páginas a ±1 tela da área visível existem no DOM (e têm imagem, texto
@@ -47,6 +53,8 @@
     form: false,
     attachment: false,
     edit: { rev: 0, pages: [], canUndo: false, canRedo: false, modified: false },
+    locked: false,
+    protection: null,
   });
   let zoom = $state(1);
   let rot = $state(0);
@@ -90,7 +98,8 @@
   const NO_FIELDS: PdfFormField[] = [];
 
   const EDIT_ERRORS: Record<string, string> = {
-    editEncrypted: tk("Este PDF é protegido por senha de permissões e ainda não pode ser alterado."),
+    ownerRequired: tk("Mudar a proteção pede a senha de dono (Desbloquear permissões…)."),
+    sourceWrongPassword: tk("Senha incorreta."),
     editUnsupported: tk("O Papeo não consegue alterar este PDF: a estrutura do arquivo está fora do padrão."),
     charset: tk("O texto tem caracteres que o Papeo ainda não grava em PDF."),
     annotOutOfRange: tk("A anotação mudou enquanto você editava. Tente de novo."),
@@ -102,7 +111,7 @@
     crashed: tk("O leitor parou durante a alteração. Tente de novo."),
     notPdf: tk("O arquivo escolhido não é um PDF."),
     pdfTooLarge: tk("O PDF escolhido passa de 500 MB ou pede memória demais para abrir."),
-    encrypted: tk("O PDF escolhido é protegido por senha."),
+    encryptedUnsupported: tk("O PDF escolhido usa uma proteção por senha que o Papeo não abre."),
     corrupt: tk("O PDF escolhido está corrompido ou não pôde ser lido."),
     sourceTooLarge: tk("Os PDFs inseridos nesta janela passam de 256 MB."),
     timeout: tk("A alteração demorou demais. Tente de novo."),
@@ -115,7 +124,7 @@
       failure = null;
     },
     failed: (code) => {
-      if (code !== "locked") say(t(EDIT_ERRORS[code] ?? tk("Não foi possível aplicar a alteração.")));
+      if (code !== "locked") say(editError(code));
     },
     confirmSigned: () => new Promise((done) => (ask = { kind: "signed", done: (ok) => ((ask = null), done(ok)) })),
     askAuthor: () =>
@@ -123,7 +132,118 @@
         ask = { kind: "author", name: "", done: (v) => ((ask = null), done(v)) };
         void tick().then(() => authorField?.focus());
       }),
+    sourcePassword: (check) =>
+      passwordAsk.ask({
+        title: t("PDF protegido"),
+        message: t("O PDF escolhido pede uma senha para abrir."),
+        label: t("Senha"),
+        confirm: t("Inserir"),
+        check: async (password) => {
+          const code = await check(password);
+          return code ? editError(code) : null;
+        },
+      }),
   });
+  /** Mensagem de um erro de alteração (inclusive as permissões, spec 46 R8). */
+  function editError(code: string): string {
+    const perm = permOfCode(code);
+    if (perm) return t(PERM_REASON[perm]);
+    return t(EDIT_ERRORS[code] ?? tk("Não foi possível aplicar a alteração."));
+  }
+
+  // ---- senha (spec 46) ----
+
+  /** O que o `/P` deixa (sem proteção ou como dono, tudo). */
+  const canPrint = $derived(can(meta.protection, "print"));
+  const canCopy = $derived(can(meta.protection, "copy"));
+  /** Proteção da cópia em andamento (R15). */
+  let protecting = $state<{ title: string; done: (p: PdfProtect | null) => void } | null>(null);
+  /** Pergunta a proteção da cópia; `null` se a pessoa cancelar. */
+  function chooseProtect(title: string): Promise<PdfProtect | null> {
+    return new Promise((done) => {
+      protecting = {
+        title,
+        done: (p) => {
+          protecting = null;
+          done(p);
+          if (!p) scroller?.focus();
+        },
+      };
+    });
+  }
+  function unlockError(e: unknown): string {
+    return e === "wrongPassword"
+      ? t("Senha incorreta.")
+      : e === "notOwner"
+        ? t("Essa é a senha de abertura, não a de dono.")
+        : e === "encryptedUnsupported"
+          ? t("Este PDF usa uma proteção por senha que o Papeo não abre.")
+          : e === "locked"
+            ? t("Desbloqueie o Papeo para continuar.")
+            : e === "timeout"
+              ? t("O leitor demorou demais. Tente de novo.")
+              : t("O leitor parou. Tente de novo.");
+  }
+  /** Janela bloqueada (R1–R4): pede a senha de abertura; cancelar fecha. */
+  async function unlock(): Promise<boolean> {
+    const ok = await passwordAsk.ask({
+      title: t("PDF protegido"),
+      message: t("“{name}” pede uma senha para abrir.", { name: meta.title }),
+      label: t("Senha"),
+      confirm: t("Abrir"),
+      check: async (password) => {
+        try {
+          await pdfApi.unlock(password);
+          return null;
+        } catch (e) {
+          return unlockError(e);
+        }
+      },
+    });
+    if (!ok) await pdfApi.close(true).catch(() => {});
+    return ok;
+  }
+  /** "Desbloquear permissões…" (R9): a senha de dono libera tudo. */
+  async function unlockOwner() {
+    const ok = await passwordAsk.ask({
+      title: t("Desbloquear permissões"),
+      message: t("A senha de dono libera imprimir, copiar e editar este PDF."),
+      label: t("Senha de dono"),
+      confirm: t("Desbloquear"),
+      check: async (password) => {
+        try {
+          await pdfApi.unlockOwner(password);
+          return null;
+        } catch (e) {
+          return unlockError(e);
+        }
+      },
+    });
+    if (!ok) {
+      scroller?.focus();
+      return;
+    }
+    await refreshProtection();
+    say(t("Permissões liberadas."));
+    scroller?.focus();
+  }
+  /** A proteção pode ter mudado (dono, "Salvar como"). */
+  async function refreshProtection() {
+    try {
+      const m = await pdfApi.meta();
+      meta = { ...meta, protection: m.protection };
+    } catch {
+      // A janela segue com o que tinha.
+    }
+  }
+  /** Sem "copiar" (R8): nada sai da camada de texto. */
+  function blockCopy(e: ClipboardEvent) {
+    if (canCopy) return;
+    const target = e.target instanceof Element ? e.target : null;
+    if (target?.closest("input, textarea")) return;
+    e.preventDefault();
+    say(t(PERM_REASON.copy));
+  }
 
   $effect(() => {
     editor.signed = meta.signed;
@@ -232,7 +352,8 @@
   /** Alteração ou gravação passando de 1 s: aviso de andamento (R30). */
   let slow = $state("");
   $effect(() => {
-    const what = savingEdit ? tk("Salvando o PDF…") : editor.busy ? tk("Aplicando a alteração…") : "";
+    // Com a pergunta da proteção aberta, ainda não está gravando.
+    const what = savingEdit && !protecting ? tk("Salvando o PDF…") : editor.busy ? tk("Aplicando a alteração…") : "";
     slow = "";
     if (!what) return;
     const timer = setTimeout(() => (slow = t(what)), 1000);
@@ -252,7 +373,13 @@
             ? t("A cópia achatada precisa de outro nome: este é o arquivo aberto.")
           : e === "locked"
             ? t("Desbloqueie o Papeo para salvar.")
-            : t("Não foi possível salvar o PDF."),
+            : e === "ownerRequired"
+              ? t("Mudar a proteção pede a senha de dono (Desbloquear permissões…).")
+              : e === "editUnsupported"
+                ? t("O Papeo não consegue gravar este PDF mantendo a proteção. Use \"Salvar como\".")
+                : permOfCode(String(e))
+                  ? t(PERM_REASON[permOfCode(String(e))!])
+                  : t("Não foi possível salvar o PDF."),
     );
   }
   /** Salva no próprio arquivo; `true` se gravou. */
@@ -280,9 +407,13 @@
     savingEdit = true;
     await settleFields();
     try {
-      const r = await pdfApi.saveAs();
+      const protect = await chooseProtect(t("Salvar como"));
+      if (!protect) return false;
+      const r = await pdfApi.saveAs(false, protect);
       if (!r) return false;
       afterSave(r);
+      // A proteção escolhida passa a ser a do documento (R19).
+      if (protect.mode !== "keep") await refreshProtection();
       return true;
     } catch (e) {
       saveError(e);
@@ -298,7 +429,9 @@
     savingEdit = true;
     await settleFields();
     try {
-      const r = await pdfApi.saveAs(true);
+      const protect = await chooseProtect(t("Salvar como achatado"));
+      if (!protect) return;
+      const r = await pdfApi.saveAs(true, protect);
       if (r) say(t("Cópia com o formulário achatado salva."));
     } catch (e) {
       saveError(e);
@@ -437,6 +570,10 @@
   }
   function askPrint() {
     if (printing || !meta.pages.length || failure) return;
+    if (!canPrint) {
+      say(t(PERM_REASON.print));
+      return;
+    }
     if (meta.pages.length > PRINT_WARN) printAsk = true;
     else startPrint();
   }
@@ -471,8 +608,8 @@
         if (gen === printGen && !printing) printUrls = [];
       };
       for (const ev of PRINT_DONE_EVENTS) window.addEventListener(ev, done, true);
-    } catch {
-      say(t("Não foi possível preparar a impressão."));
+    } catch (e) {
+      say(e === "permPrint" ? t(PERM_REASON.print) : t("Não foi possível preparar a impressão."));
       printUrls = [];
     }
   }
@@ -594,7 +731,7 @@
 
   function onkeydown(e: KeyboardEvent) {
     // O diálogo de assinatura cuida das próprias teclas (Esc fecha).
-    if (signing) return;
+    if (signing || protecting || passwordAsk.current || meta.locked) return;
     const mod = isMac ? e.metaKey : e.ctrlKey;
     const key = e.key;
     if (mod && key.toLowerCase() === "w") {
@@ -693,7 +830,7 @@
     }
     const target = e.target instanceof Element ? e.target : null;
     // Ctrl/⌘+A seleciona só o texto das páginas (nos campos, o nativo).
-    if (mod && key.toLowerCase() === "a" && !target?.closest("input, textarea") && inner) {
+    if (mod && key.toLowerCase() === "a" && !target?.closest("input, textarea") && inner && canCopy) {
       e.preventDefault();
       getSelection()?.selectAllChildren(inner);
       return;
@@ -772,11 +909,20 @@
     listen<string>(PDF_WORKER_FAILED, (e) => (failure = e.payload || "crashed")).then((fn) => (unlisten = fn));
     let unlistenClose: (() => void) | undefined;
     listen(PDF_ASK_CLOSE, () => (ask = { kind: "close" })).then((fn) => (unlistenClose = fn));
+    let unlistenLocked: (() => void) | undefined;
+    listen(PDF_LOCKED, () => passwordAsk.clear()).then((fn) => (unlistenLocked = fn));
     pdfApi
       .meta()
       .then(async (m) => {
         setLang(m.lang);
         meta = m;
+        if (m.locked) {
+          // Senha de abertura (R1): nada do documento antes dela.
+          if (!(await unlock())) return;
+          m = await pdfApi.meta();
+          meta = m;
+          scroller?.focus();
+        }
         const pos = m.position;
         if (pos && pos.page < m.pages.length) {
           // Volta onde a pessoa parou (R9).
@@ -795,6 +941,7 @@
       dppx?.removeEventListener("change", onDpr);
       unlisten?.();
       unlistenClose?.();
+      unlistenLocked?.();
     };
   });
 </script>
@@ -807,7 +954,7 @@
 />
 
 <div class="pdf">
-  <div class="bar" role="toolbar" aria-label={t("Ferramentas do leitor de PDF")}>
+  <div class="bar" role="toolbar" aria-label={t("Ferramentas do leitor de PDF")} inert={meta.locked}>
     <button
       aria-label={t("Painel lateral")}
       title={t("Painel lateral")}
@@ -819,6 +966,16 @@
     </button>
     <span class="name" title={meta.path ?? meta.title}>{meta.title}{meta.edit.modified ? " •" : ""}</span>
     <span class="grow"></span>
+    {#if meta.protection && !meta.protection.owner}
+      <button
+        aria-label={t("Desbloquear permissões…")}
+        title={t("Desbloquear permissões…")}
+        data-action="unlock-owner"
+        onclick={() => void unlockOwner()}
+      >
+        <KeyRound size={16} />
+      </button>
+    {/if}
     <button
       aria-label={t("Editar")}
       title={t("Editar (Ctrl/⌘+E)")}
@@ -838,7 +995,12 @@
     >
       <Search size={16} />
     </button>
-    <button aria-label={t("Imprimir")} title={t("Imprimir")} onclick={askPrint} disabled={printing}>
+    <button
+      aria-label={t("Imprimir")}
+      title={canPrint ? t("Imprimir") : t(PERM_REASON.print)}
+      onclick={askPrint}
+      disabled={printing || !canPrint}
+    >
       <Printer size={16} />
     </button>
     <button aria-label={t("Salvar uma cópia")} title={t("Salvar uma cópia")} onclick={() => void saveCopy()}>
@@ -878,6 +1040,7 @@
       {editor}
       edit={meta.edit}
       form={meta.form}
+      protection={meta.protection}
       onsave={() => void saveEdits()}
       onflatten={() => void saveFlat()}
       onsign={() => (signing = true)}
@@ -964,6 +1127,8 @@
       {editor}
       rev={meta.edit.rev}
       onsay={say}
+      protection={meta.protection}
+      onprotect={chooseProtect}
       ongo={(i, keepFocus) => {
         goTo(i + 1);
         if (!keepFocus) scroller?.focus();
@@ -978,6 +1143,9 @@
   {/if}
   <div
     class="scroller"
+    class:nocopy={!canCopy && !(editor.on && isMarkup(editor.tool))}
+    oncopy={blockCopy}
+    oncut={blockCopy}
     bind:this={scroller}
     tabindex="-1"
     role="document"
@@ -1010,7 +1178,7 @@
                   {zoom}
                   {editor}
                   fields={editor.fields.get(i)?.list ?? NO_FIELDS}
-                  inert={editor.on && editor.tool !== "select"}
+                  inert={(editor.on && editor.tool !== "select") || !can(meta.protection, "fill")}
                 />
               {/if}
               {#if editor.on}
@@ -1037,6 +1205,18 @@
       editor.tool = "stamp";
       editor.selected = null;
     }}
+  />
+{/if}
+
+<PasswordAsk />
+{#if protecting}
+  {@const pr = protecting}
+  <ProtectDialog
+    title={pr.title}
+    protection={meta.protection}
+    signed={meta.signed}
+    onconfirm={(p) => pr.done(p)}
+    oncancel={() => pr.done(null)}
   />
 {/if}
 
@@ -1173,6 +1353,10 @@
     display: flex;
     flex: 1;
     min-height: 0;
+  }
+  .scroller.nocopy :global(.text) {
+    user-select: none;
+    -webkit-user-select: none;
   }
   .scroller {
     flex: 1;
