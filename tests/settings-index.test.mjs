@@ -1,16 +1,21 @@
 // Confere o índice da busca nas Configurações (`src/lib/settingsIndex.ts`):
 // cada rótulo precisa existir na tela, senão a busca leva a uma linha que
 // sumiu. `pnpm test`.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 
 const { SETTINGS_INDEX, searchSettings } = await import("../src/lib/settingsIndex.ts");
 
 const failures = [];
 const check = (ok, msg) => ok || failures.push(msg);
 
-const source = ["Settings", "SyncSettings", "QuickReplies"]
-  .map((f) => readFileSync(new URL(`../src/lib/${f}.svelte`, import.meta.url), "utf8"))
-  .join("\n");
+const sectionDir = new URL("../src/lib/settings/", import.meta.url);
+const files = [
+  ...["Settings", "SyncSettings", "QuickReplies"].map((f) => new URL(`../src/lib/${f}.svelte`, import.meta.url)),
+  ...readdirSync(sectionDir)
+    .filter((f) => f.endsWith(".svelte"))
+    .map((f) => new URL(f, sectionDir)),
+];
+const source = files.map((f) => readFileSync(f, "utf8")).join("\n");
 
 for (const e of SETTINGS_INDEX) {
   // Texto puro ou `{t("Rótulo")}` (interface traduzida).

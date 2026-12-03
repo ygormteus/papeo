@@ -1,0 +1,410 @@
+<script lang="ts">
+  import {
+    Archive,
+    ArrowLeft,
+    Ban,
+    Download,
+    Flag,
+    Forward,
+    FolderInput,
+    Image,
+    Inbox,
+    MailOpen,
+    MailX,
+    Paperclip,
+    Reply,
+    ReplyAll,
+    Trash2,
+  } from "@lucide/svelte";
+  import { locale, t } from "../i18n.svelte";
+  import AddressList from "../AddressList.svelte";
+  import { api, type MailAddr, type MailMessage, type MailRole } from "../api";
+  import { addr } from "./compose";
+  import { pieces, size, who } from "./format";
+
+  let {
+    message,
+    role,
+    hasArchive,
+    hasJunk,
+    permanent,
+    confirmDelete,
+    hasPicked,
+    viewing,
+    savingAll,
+    showImages = $bindable(),
+    trusted,
+    onclose,
+    onreply,
+    onforward,
+    onmove,
+    onremove,
+    onchoosemove,
+    onmarkunread,
+    ontoggleflag,
+    oncompose,
+    oncopied,
+    onunsubscribe,
+    onsaveall,
+    onopenattachment,
+    onsaveattachment,
+    ontrust,
+    onshortcut,
+  }: {
+    message: MailMessage;
+    /** Papel da pasta aberta. */
+    role: MailRole | null | undefined;
+    hasArchive: boolean;
+    hasJunk: boolean;
+    permanent: boolean;
+    confirmDelete: boolean;
+    /** Há mensagens escolhidas na lista (a confirmação é da barra delas). */
+    hasPicked: boolean;
+    /** Índice do anexo abrindo (`null`: nenhum). */
+    viewing: number | null;
+    savingAll: boolean;
+    showImages: boolean;
+    trusted: (email: string | undefined) => boolean;
+    onclose: () => void;
+    onreply: (all: boolean) => void;
+    onforward: () => void;
+    onmove: (uid: number, target: string, done: string) => void;
+    onremove: (uid: number) => void;
+    onchoosemove: (e: MouseEvent, uid: number) => void;
+    onmarkunread: () => void;
+    ontoggleflag: (uid: number) => void;
+    /** Escritor para o endereço `to` (já formatado). */
+    oncompose: (to: string) => void;
+    oncopied: (email: string) => void;
+    onunsubscribe: (target: string) => void;
+    onsaveall: () => void;
+    onopenattachment: (index: number) => void;
+    onsaveattachment: (index: number) => void;
+    ontrust: (email: string, on: boolean) => void;
+    /** Atalhos de teclado valem com o foco no corpo do e-mail também. */
+    onshortcut: (e: KeyboardEvent) => void;
+  } = $props();
+
+  let frame: HTMLIFrameElement | undefined = $state();
+
+  const m = $derived(message);
+  const compose = (a: MailAddr) => oncompose(addr(a));
+
+  // ---- Corpo do e-mail (HTML isolado num quadro sem scripts)
+
+  // `overflow-wrap: break-word`, não `anywhere`: `anywhere` encolhe as
+  // colunas das tabelas e quebra palavras no meio. `.papeo-body` leva o
+  // fundo e o estilo do `<body>` do e-mail (spec 38).
+  const srcdoc = $derived.by(() => {
+    if (!message.html) return "";
+    const img = showImages ? "data: https: http:" : "data:";
+    const csp = `default-src 'none'; img-src ${img}; style-src 'unsafe-inline'${showImages ? " https:" : ""}; font-src data:${showImages ? " https:" : ""}`;
+    return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank"><style>html,body{margin:0;background:#fff;color:#1f2328;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;overflow-wrap:break-word}html{height:100%}body{padding:16px;min-height:100%;box-sizing:border-box}body:has(>.papeo-body){padding:0}.papeo-body{padding:16px;min-height:100%;box-sizing:border-box}img{max-width:100%;height:auto}table{max-width:100%}pre{white-space:pre-wrap}</style></head><body>${message.html}</body></html>`;
+  });
+
+  function link(href: string | null) {
+    if (!href) return;
+    if (/^mailto:/i.test(href)) {
+      const to = decodeURIComponent(href.slice(7).split("?")[0] ?? "");
+      oncompose(to);
+    } else if (/^https?:/i.test(href)) {
+      void api.openUrl(href);
+    }
+  }
+
+  function frameLoaded() {
+    const doc = frame?.contentDocument;
+    if (!doc) return;
+    // Links abrem no navegador (ou no escritor, se mailto:); nada navega aqui.
+    doc.addEventListener("click", (e) => {
+      const a = (e.target as Element | null)?.closest?.("a");
+      if (!a) return;
+      e.preventDefault();
+      link(a.getAttribute("href"));
+    });
+    doc.addEventListener("submit", (e) => e.preventDefault());
+    // Atalhos valem com o foco no corpo do e-mail também.
+    doc.addEventListener("keydown", (e) => onshortcut(e));
+  }
+</script>
+
+<div class="toolbar">
+  <button class="icon-btn ghost back" onclick={onclose} aria-label={t("Voltar à lista")}><ArrowLeft size={17} /></button>
+  <button class="btn" onclick={() => onreply(false)}><Reply size={15} /> {t("Responder")}</button>
+  <button class="icon-btn" onclick={() => onreply(true)} title={t("Responder a todos")} aria-label={t("Responder a todos")}><ReplyAll size={16} /></button>
+  <button class="icon-btn" onclick={() => onforward()} title={t("Encaminhar")} aria-label={t("Encaminhar")}><Forward size={16} /></button>
+  <span class="sep"></span>
+  {#if hasArchive && role !== "archive" && role !== "all"}
+    <button class="icon-btn" onclick={() => onmove(m.uid, "role:archive", t("Arquivada."))} title={t("Arquivar")} aria-label={t("Arquivar")}><Archive size={16} /></button>
+  {/if}
+  {#if role === "junk"}
+    <button class="icon-btn" onclick={() => onmove(m.uid, "role:inbox", t("Movida para a Caixa de Entrada."))} title={t("Não é spam")} aria-label={t("Não é spam")}><Inbox size={16} /></button>
+  {:else if hasJunk}
+    <button class="icon-btn" onclick={() => onmove(m.uid, "role:junk", t("Movida para o Spam."))} title={t("Spam")} aria-label={t("Marcar como spam")}><Ban size={16} /></button>
+  {/if}
+  <button
+    class="icon-btn"
+    class:danger={confirmDelete}
+    onclick={() => onremove(m.uid)}
+    title={permanent ? (confirmDelete ? t("Clique de novo para excluir de vez") : t("Excluir de vez")) : t("Excluir")}
+    aria-label={permanent ? t("Excluir de vez") : t("Excluir")}
+  >
+    <Trash2 size={16} />
+  </button>
+  {#if confirmDelete && !hasPicked}<span class="confirm">{t("Clique de novo para excluir de vez")}</span>{/if}
+  <button class="icon-btn" onclick={(e) => onchoosemove(e, m.uid)} title={t("Mover para…")} aria-label={t("Mover para…")}><FolderInput size={16} /></button>
+  <button class="icon-btn" onclick={() => onmarkunread()} title={t("Marcar como não lida")} aria-label={t("Marcar como não lida")}><MailOpen size={16} /></button>
+  <button
+    class="icon-btn"
+    class:pressed={m.flagged}
+    onclick={() => ontoggleflag(m.uid)}
+    title={t("Estrela")}
+    aria-label={t("Estrela")}
+    aria-pressed={m.flagged}
+  >
+    <Flag size={16} />
+  </button>
+</div>
+<div class="scroll">
+  <header class="head">
+    <h2>{m.subject || t("(sem assunto)")}</h2>
+    <div class="meta">
+      <span class="from">
+        {#if m.from.length}
+          <AddressList list={m.from} full oncompose={compose} {oncopied} />
+        {:else}<strong>{who(m.from[0])}</strong>{/if}
+      </span>
+      <span class="date">{m.date ? new Date(m.date * 1000).toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" }) : ""}</span>
+    </div>
+    {#if m.unsubscribe}
+      <button class="link-btn unsubscribe" onclick={() => onunsubscribe(m.unsubscribe!)} title={m.unsubscribe}>
+        <MailX size={13} /> {t("Descadastrar desta lista")}
+      </button>
+    {/if}
+    {#key m.uid}
+      {#if m.to.length}<AddressList label={t("Para:")} list={m.to} oncompose={compose} {oncopied} />{/if}
+      {#if m.cc.length}<AddressList label={t("Cc:")} list={m.cc} oncompose={compose} {oncopied} />{/if}
+    {/key}
+  </header>
+  {#if m.attachments.length > 1}
+    <div class="all-attachments">
+      <span>{t("{n} anexos", { n: m.attachments.length })}</span>
+      <button class="link-btn" onclick={() => onsaveall()} disabled={savingAll}>
+        <Download size={13} />
+        {t("Baixar todos")}
+      </button>
+    </div>
+  {/if}
+  {#if m.attachments.length}
+    <ul class="attachments">
+      {#each m.attachments as a (a.index)}
+        <li class="attachment" class:busy={viewing === a.index}>
+          <button class="open" onclick={() => onopenattachment(a.index)} title={t("Abrir {nome}", { nome: a.name })}>
+            <Paperclip size={14} />
+            <span class="name">{a.name}</span>
+            <span class="size">{size(a.size)}</span>
+          </button>
+          <button
+            class="save"
+            onclick={() => onsaveattachment(a.index)}
+            title={t("Salvar em Downloads")}
+            aria-label={t("Salvar {nome} em Downloads", { nome: a.name })}
+          >
+            <Download size={14} />
+          </button>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+  {#if m.html}
+    {@const sender = m.from[0]?.email}
+    {#if m.hasRemote && !showImages}
+      <div class="images">
+        <Image size={15} /> {t("Imagens de fora bloqueadas (protegem você de rastreamento).")}
+        <button class="link-btn" onclick={() => (showImages = true)}>{t("Mostrar imagens")}</button>
+        {#if sender}
+          <button class="link-btn" onclick={() => ontrust(sender, true)}>{t("Sempre mostrar de {endereco}", { endereco: sender })}</button>
+        {/if}
+      </div>
+    {:else if m.hasRemote && sender && trusted(sender)}
+      <div class="images">
+        <Image size={15} /> {t("Imagens de {endereco} sempre aparecem.", { endereco: sender })}
+        <button class="link-btn" onclick={() => ontrust(sender, false)}>{t("Parar de mostrar")}</button>
+      </div>
+    {/if}
+    {#key srcdoc}
+      <iframe
+        bind:this={frame}
+        class="body-frame"
+        title={t("Conteúdo do e-mail")}
+        sandbox="allow-same-origin"
+        {srcdoc}
+        onload={frameLoaded}
+      ></iframe>
+    {/key}
+  {:else}
+    <div class="text">
+      {#each pieces(m.text) as p, i (i)}{#if p.url}<a href={p.url} onclick={(e) => { e.preventDefault(); link(p.url!); }}>{p.text}</a>{:else}{p.text}{/if}{/each}
+    </div>
+  {/if}
+</div>
+
+<style>
+  .toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .toolbar .back {
+    display: none;
+  }
+  .sep {
+    flex: 1;
+  }
+  .confirm {
+    font-size: 12px;
+    color: var(--danger);
+  }
+  .icon-btn.danger {
+    color: var(--danger);
+    border-color: var(--danger);
+  }
+  .icon-btn.pressed {
+    color: #e3a008;
+  }
+  .scroll {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+  }
+  .head {
+    padding: 16px 20px 10px;
+  }
+  .head h2 {
+    margin: 0 0 10px;
+    font-size: 18px;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+  }
+  .meta {
+    display: flex;
+    gap: 10px;
+    justify-content: space-between;
+    align-items: baseline;
+    flex-wrap: wrap;
+    font-size: 13.5px;
+  }
+  .head .from {
+    min-width: 0;
+  }
+  .date {
+    font-size: 12px;
+    color: var(--text-faint);
+    white-space: nowrap;
+  }
+  .unsubscribe {
+    margin-top: 4px;
+  }
+  .all-attachments {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 20px 6px;
+    color: var(--text-muted);
+    font-size: 12.5px;
+  }
+  .all-attachments .link-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12.5px;
+  }
+  .attachments {
+    list-style: none;
+    margin: 0;
+    padding: 0 20px 10px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .attachment {
+    display: flex;
+    align-items: stretch;
+    max-width: 320px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-subtle);
+    overflow: hidden;
+  }
+  .attachment.busy {
+    opacity: 0.6;
+  }
+  .attachment button {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    border: 0;
+    background: none;
+    color: var(--text);
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+  .attachment .open {
+    min-width: 0;
+    padding: 5px 9px;
+  }
+  .attachment .save {
+    padding: 5px 8px;
+    border-left: 1px solid var(--border);
+    color: var(--text-muted);
+  }
+  .attachment button:hover {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+  .attachment .name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .attachment .size {
+    color: var(--text-faint);
+  }
+  .images {
+    margin: 0 20px 10px;
+    padding: 8px 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    border-radius: var(--radius-sm);
+    background: var(--bg-subtle);
+    color: var(--text-muted);
+    font-size: 12.5px;
+  }
+  .body-frame {
+    flex: 1;
+    min-height: 360px;
+    width: 100%;
+    border: 0;
+    border-top: 1px solid var(--border);
+    background: #fff;
+  }
+  .text {
+    padding: 4px 20px 24px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: 14px;
+    line-height: 1.55;
+  }
+  @media (max-width: 700px) {
+    .toolbar .back {
+      display: inline-flex;
+    }
+  }
+</style>
