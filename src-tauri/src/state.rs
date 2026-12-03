@@ -1259,7 +1259,7 @@ pub fn status_of(inner: &Inner, id: &str, loaded: bool) -> ServiceStatus {
     // Só o serviço visível, com a janela em foco, é julgado: os ocultos têm
     // timers desacelerados pelo sistema e dariam falso alarme.
     let visible = !inner.locked
-        && ((inner.in_main(id) && inner.window_focused && !inner.overlay)
+        && ((inner.shown_in_main(id) && inner.window_focused && !inner.overlay)
             || inner.detached_focus.as_deref() == Some(id));
     let since = health.last_beat.unwrap_or(health.created);
     if visible

@@ -378,7 +378,7 @@ pub fn restart(app: &AppHandle, id: &str) -> Result<bool, String> {
         }
         let service = inner.service(id)?.clone();
         // Na janela principal (a separada recebe a webview pelo `adopt`).
-        let shown = inner.in_main(id) && !inner.overlay && !inner.locked;
+        let shown = inner.shown_in_main(id) && !inner.overlay && !inner.locked;
         // A página nova volta a informar o contador (ou o título).
         inner.page_unread.remove(id);
         inner.last_reload.insert(id.to_owned(), Instant::now());

@@ -126,7 +126,11 @@ pub fn deliver(
             && inner.config.settings.notification_preview != NotificationPreview::Hidden;
         let target = crate::notifications::Target {
             service_id: id.clone(),
-            reply: inner.can_reply(&id) && shows_chat,
+            // Conta que responde pela API (Talk): só o aviso do vigia, com a
+            // sala certa; aviso do site não escolhe sala (spec 43, R3).
+            reply: inner.can_reply(&id)
+                && shows_chat
+                && (!service_kind.replies_by_api() || api_open.is_some()),
             // "Lembrar em 1 h": conversa de mensageiro ou assunto de e-mail.
             later: (service.kind.can_chat() || service.kind.is_email()) && shows_chat,
             chat: (!open.is_empty()).then_some(open),
