@@ -7,12 +7,19 @@
 //! de uma sessão anterior continuam no disco até lá. Sobra nunca é enviada
 //! sozinha.
 //!
+//! O arquivo é cifrado (spec 16, R14) com uma chave própria do cofre
+//! (`vault_key`); fora da cifra ficam só a conta e a hora, para a limpeza e
+//! o `forget` não dependerem do cofre. Sem a chave (cofre fora do ar), o
+//! envio segue só na memória (R15).
+//!
 //! Locks: o mapa da fila tem `Mutex` próprio e nunca é pego junto com o do
 //! estado.
 
 use crate::mailbox::{self, Draft};
 use crate::state::{AppState, UI_WEBVIEW};
+use crate::vault_key::{self, KeySource};
 use papeo_core::i18n::{tr, trf};
+use papeo_core::sync::{Sealed, SyncKey};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -27,6 +34,61 @@ pub const EVENT: &str = "papeo://mail-send";
 pub const CHANGED: &str = "papeo://mail-outbox";
 /// Sobra de envio mais antiga que isto é apagada ao abrir o app.
 const KEEP_SECS: u64 = 30 * 24 * 60 * 60;
+/// Nome da chave da fila no cofre.
+const KEY_ID: &str = "mail-outbox";
+/// Dados associados da cifra (mais o id do arquivo, a conta e a hora).
+const AAD: &str = "papeo/mail-outbox/v1";
+
+/// Como fica no disco (R14): só a conta e a hora fora da cifra.
+#[derive(Serialize, Deserialize)]
+struct Envelope {
+    v: u8,
+    account: String,
+    created: u64,
+    sealed: Sealed,
+}
+
+/// Um arquivo da fila, antes de abrir.
+enum Disk {
+    /// Cifrado (o formato atual).
+    Sealed(Envelope),
+    /// Em texto, da versão anterior (R16): regravar cifrado.
+    Plain(Box<Held>),
+    /// Envelope de outra versão (futura): não abre, mas sai por idade e por
+    /// conta como os outros.
+    Unknown { account: String, created: u64 },
+}
+
+impl Disk {
+    fn parse(bytes: &[u8]) -> Option<Disk> {
+        if let Ok(env) = serde_json::from_slice::<Envelope>(bytes) {
+            return Some(if env.v == 1 {
+                Disk::Sealed(env)
+            } else {
+                Disk::Unknown {
+                    account: env.account,
+                    created: env.created,
+                }
+            });
+        }
+        serde_json::from_slice::<Held>(bytes)
+            .ok()
+            .map(|h| Disk::Plain(Box::new(h)))
+    }
+
+    /// Conta e hora, sem a chave.
+    fn head(&self) -> (&str, u64) {
+        match self {
+            Disk::Sealed(env) => (&env.account, env.created),
+            Disk::Plain(held) => (&held.account, held.created),
+            Disk::Unknown { account, created } => (account, *created),
+        }
+    }
+}
+
+fn aad(hold: &str, account: &str, created: u64) -> String {
+    format!("{AAD}/{hold}/{account}/{created}")
+}
 
 /// Como fica no arquivo.
 #[derive(Serialize, Deserialize)]
@@ -79,6 +141,10 @@ struct Queue {
 
 pub struct Outbox {
     dir: PathBuf,
+    /// De onde vem a chave.
+    source: KeySource,
+    /// A chave, depois de lida do cofre.
+    key: Mutex<Option<SyncKey>>,
     queue: Mutex<Queue>,
 }
 
@@ -136,9 +202,58 @@ fn path_of(dir: &Path, hold: &str) -> PathBuf {
     dir.join(format!("{hold}.json"))
 }
 
-fn write(dir: &Path, hold: &str, held: &Held) -> Result<(), String> {
-    let body = serde_json::to_vec(held).map_err(|e| e.to_string())?;
+/// Grava cifrado. Sem a chave (R15), não grava nada: o envio fica só na
+/// memória.
+fn write(dir: &Path, key: Option<&SyncKey>, hold: &str, held: &Held) -> Result<(), String> {
+    let Some(key) = key else {
+        return Ok(());
+    };
+    let plain = zeroize::Zeroizing::new(serde_json::to_vec(held).map_err(|e| e.to_string())?);
+    let env = Envelope {
+        v: 1,
+        account: held.account.clone(),
+        created: held.created,
+        sealed: papeo_core::sync::seal(key, &aad(hold, &held.account, held.created), &plain)?,
+    };
+    let body = serde_json::to_vec(&env).map_err(|e| e.to_string())?;
     crate::secrets::write_private(&path_of(dir, hold), &body)
+}
+
+/// Abre um arquivo cifrado. `None`: outra chave, estragado ou trocado.
+fn open_env(env: &Envelope, hold: &str, key: &SyncKey) -> Option<Held> {
+    let plain = zeroize::Zeroizing::new(
+        papeo_core::sync::open(key, &aad(hold, &env.account, env.created), &env.sealed).ok()?,
+    );
+    let held: Held = serde_json::from_slice(&plain).ok()?;
+    (held.account == env.account).then_some(held)
+}
+
+/// A chave da fila (lida do cofre uma vez; `create`: cria se não existe).
+/// `Err`: o cofre não respondeu. O lock da chave fica preso durante a
+/// consulta ao cofre: um `forget_all` no meio não deixa na memória a chave
+/// que ele apagou. Nunca com o lock da fila nem o do estado.
+fn key_of(app: &AppHandle, outbox: &Outbox, create: bool) -> Result<Option<SyncKey>, String> {
+    let mut slot = outbox.key.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(key) = slot.clone() {
+        return Ok(Some(key));
+    }
+    let key = vault_key::get(app, &outbox.source, create)?;
+    slot.clone_from(&key);
+    Ok(key)
+}
+
+/// Tira a chave da memória e, com o mesmo lock, do cofre (`delete`, R17).
+fn drop_key(
+    outbox: &Outbox,
+    delete: impl FnOnce(&KeySource) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut slot = outbox.key.lock().unwrap_or_else(|e| e.into_inner());
+    *slot = None;
+    delete(&outbox.source)
+}
+
+fn cached_key(outbox: &Outbox) -> Option<SyncKey> {
+    outbox.key.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// Grava só se `live` (conferido sob o lock da fila, que fica preso durante
@@ -147,6 +262,7 @@ fn write(dir: &Path, hold: &str, held: &Held) -> Result<(), String> {
 /// gravou porque a entrada saiu da fila.
 fn write_live(
     outbox: &Outbox,
+    key: Option<&SyncKey>,
     hold: &str,
     held: &Held,
     live: impl FnOnce(&Queue) -> bool,
@@ -155,11 +271,27 @@ fn write_live(
     if !live(&queue) {
         return Ok(false);
     }
-    write(&outbox.dir, hold, held).map(|()| true)
+    write(&outbox.dir, key, hold, held).map(|()| true)
 }
 
-fn read(path: &Path) -> Option<Held> {
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+/// Lê e abre um arquivo da fila. `None`: não abre (sem a chave, outra
+/// chave, estragado, outro formato).
+fn read(path: &Path, hold: &str, key: Option<&SyncKey>) -> Option<Held> {
+    match Disk::parse(&std::fs::read(path).ok()?)? {
+        Disk::Plain(held) => Some(*held),
+        Disk::Sealed(env) => open_env(&env, hold, key?),
+        Disk::Unknown { .. } => None,
+    }
+}
+
+/// Há algum arquivo da versão anterior (em texto) na pasta?
+fn has_plain(dir: &Path) -> bool {
+    entries(dir).iter().any(|(_, path)| {
+        std::fs::read(path)
+            .ok()
+            .and_then(|b| Disk::parse(&b))
+            .is_some_and(|d| matches!(d, Disk::Plain(_)))
+    })
 }
 
 /// Arquivos da fila: (id, caminho).
@@ -180,16 +312,39 @@ fn entries(dir: &Path) -> Vec<(String, PathBuf)> {
 /// conta: a configuração pode ter vindo dos padrões de recuperação
 /// (`services.json` ilegível) e não dizer quais contas existem; as de uma
 /// conta removida saem em `forget`, quando há certeza. Uma falha de leitura
-/// do arquivo (preso, sem permissão) também nunca apaga.
-fn prune(dir: &Path, now: u64) {
-    for (_, path) in entries(dir) {
-        let keep = match std::fs::read(&path) {
-            Err(_) => true,
-            Ok(bytes) => serde_json::from_slice::<Held>(&bytes)
-                .is_ok_and(|h| now.saturating_sub(h.created) < KEEP_SECS),
+/// do arquivo (preso, sem permissão) também nunca apaga. Com a chave, o
+/// arquivo em texto da versão anterior é regravado cifrado e o cifrado que
+/// não abre com ela sai (R16); sem a chave, ficam como estão.
+fn prune(dir: &Path, now: u64, key: Option<&SyncKey>) {
+    for (hold, path) in entries(dir) {
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
         };
-        if !keep {
+        let Some(disk) = Disk::parse(&bytes) else {
             let _ = std::fs::remove_file(&path);
+            continue;
+        };
+        let (_, created) = disk.head();
+        if now.saturating_sub(created) >= KEEP_SECS {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        let Some(key) = key else {
+            continue;
+        };
+        match &disk {
+            Disk::Plain(held) => {
+                // Regrava por cima (troca atômica do `write_private`).
+                if let Err(err) = write(dir, Some(key), &hold, held) {
+                    eprintln!("papeo: não deu para cifrar um e-mail não enviado: {err}");
+                }
+            }
+            Disk::Sealed(env) => {
+                if open_env(env, &hold, key).is_none() {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+            Disk::Unknown { .. } => {}
         }
     }
     // Gravação interrompida pelo meio (`write_private`).
@@ -203,12 +358,22 @@ fn prune(dir: &Path, now: u64) {
 }
 
 pub fn init(app: &AppHandle, local_data: &Path) {
-    let dir = local_data.join("outbox");
-    prune(&dir, now());
-    app.manage(Outbox {
-        dir,
+    let outbox = Outbox {
+        dir: local_data.join("outbox"),
+        source: KeySource::Vault(KEY_ID),
+        key: Mutex::new(None),
         queue: Mutex::new(Queue::default()),
-    });
+    };
+    // A chave só é criada se houver o que migrar (R16).
+    let key = match key_of(app, &outbox, has_plain(&outbox.dir)) {
+        Ok(key) => key,
+        Err(err) => {
+            eprintln!("papeo: chave da fila de envio indisponível: {err}");
+            None
+        }
+    };
+    prune(&outbox.dir, now(), key.as_ref());
+    app.manage(outbox);
 }
 
 /// Conta removida ou com os dados apagados: tira da espera os envios dela
@@ -237,7 +402,9 @@ pub fn forget_all(app: &AppHandle) -> Result<(), String> {
     for account in accounts {
         changed(app, &account);
     }
-    result
+    // A chave sai também (R17).
+    let key = drop_key(&outbox, |source| vault_key::delete(app, source));
+    result.and(key)
 }
 
 /// `only`: só a conta; `None`: tudo. Devolve as contas cuja espera mudou.
@@ -278,9 +445,8 @@ fn forget_in(outbox: &Outbox, only: Option<&str>) -> (Vec<String>, Result<(), St
             for (hold, path) in entries(&outbox.dir) {
                 let mine = cancelled.contains(&hold)
                     || match std::fs::read(&path) {
-                        Ok(bytes) => {
-                            serde_json::from_slice::<Held>(&bytes).is_ok_and(|h| h.account == id)
-                        }
+                        // A conta fica fora da cifra: não precisa do cofre.
+                        Ok(bytes) => Disk::parse(&bytes).is_some_and(|d| d.head().0 == id),
                         // Sem ler, não dá para saber de quem é; sem
                         // certeza, falha.
                         Err(err) => {
@@ -380,6 +546,14 @@ pub fn hold(app: &AppHandle, id: String, draft: Draft) -> Result<Hold, String> {
         .mail_undo_secs;
     let outbox = outbox(app)?;
     let hold_id = new_id();
+    // Sem a chave, segue só na memória (R15). Fora do lock da fila.
+    let key = match key_of(app, &outbox, true) {
+        Ok(key) => key,
+        Err(err) => {
+            eprintln!("papeo: chave da fila de envio indisponível: {err}");
+            None
+        }
+    };
     // Na fila antes do arquivo: `unsent` nunca vê o arquivo como sobra.
     let from = enqueue(
         &outbox,
@@ -409,7 +583,7 @@ pub fn hold(app: &AppHandle, id: String, draft: Draft) -> Result<Hold, String> {
     };
     // Só se ainda na espera: um `forget` no meio (conta removida, "Esqueci
     // o PIN") não ganha um arquivo depois de apagar a fila.
-    match write_live(&outbox, &hold_id, &held, |q| {
+    match write_live(&outbox, key.as_ref(), &hold_id, &held, |q| {
         q.waiting.contains_key(&hold_id)
     }) {
         Ok(true) => {}
@@ -459,6 +633,9 @@ async fn fire(app: AppHandle, hold_id: String) {
     };
     changed(&app, &id);
     let dir = outbox.dir.clone();
+    // A mesma de `hold` (sem ela, nada no disco); "Esqueci o PIN" no meio
+    // tira a chave e a entrada.
+    let key = cached_key(&outbox);
     let live = |q: &Queue| q.sending.contains_key(&hold_id);
     let held = |sending: bool, error: Option<String>| Held {
         account: id.clone(),
@@ -471,7 +648,7 @@ async fn fire(app: AppHandle, hold_id: String) {
     let result = if fingerprint(&app, &id).as_deref() != Some(from.as_str()) {
         Err(tr("A conta de e-mail mudou durante a espera. Confira antes de enviar.").to_owned())
     } else {
-        match write_live(&outbox, &hold_id, &held(true, None), live) {
+        match write_live(&outbox, key.as_ref(), &hold_id, &held(true, None), live) {
             // Sem a marca, um fechamento no meio do envio viraria "não
             // enviado".
             Err(err) => Err(trf(
@@ -498,8 +675,14 @@ async fn fire(app: AppHandle, hold_id: String) {
             // conta tenha saído do IMAP na espera (`forget`): aí o e-mail
             // não volta a ser gravado.
             let kept = fingerprint(&app, &id).is_some()
-                && write_live(&outbox, &hold_id, &held(false, Some(error.clone())), live)
-                    .unwrap_or(false);
+                && write_live(
+                    &outbox,
+                    key.as_ref(),
+                    &hold_id,
+                    &held(false, Some(error.clone())),
+                    live,
+                )
+                .unwrap_or(false);
             if !kept {
                 let _ = std::fs::remove_file(path_of(&dir, &hold_id));
             }
@@ -602,13 +785,16 @@ fn busy(outbox: &Outbox) -> HashSet<String> {
 /// com falha ou de uma sessão anterior). Continuam no disco até `taken`.
 pub fn unsent(app: &AppHandle, id: &str) -> Result<Vec<Unsent>, String> {
     let outbox = outbox(app)?;
+    // Sem a chave, os cifrados não aparecem (ficam para quando o cofre
+    // voltar); os em texto da versão anterior aparecem.
+    let key = key_of(app, &outbox, false).ok().flatten();
     let busy = busy(&outbox);
     let mut found: Vec<(u64, Unsent)> = Vec::new();
     for (hold, path) in entries(&outbox.dir) {
         if busy.contains(&hold) {
             continue;
         }
-        let Some(held) = read(&path) else {
+        let Some(held) = read(&path, &hold, key.as_ref()) else {
             continue;
         };
         if held.account != id {
@@ -651,6 +837,19 @@ mod tests {
         .unwrap()
     }
 
+    fn k() -> SyncKey {
+        SyncKey::from_bytes([7; 32])
+    }
+
+    fn test_outbox(dir: PathBuf) -> Outbox {
+        Outbox {
+            dir,
+            source: KeySource::Memory(Mutex::new(None)),
+            key: Mutex::new(Some(k())),
+            queue: Mutex::new(Queue::default()),
+        }
+    }
+
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("papeo-outbox-{name}-{}", new_id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -678,8 +877,8 @@ mod tests {
             error: Some("falhou".into()),
             from: "a@x.com@imap.x.com:993".into(),
         };
-        write(&dir, &id, &held).unwrap();
-        let back = read(&path_of(&dir, &id)).unwrap();
+        write(&dir, Some(&k()), &id, &held).unwrap();
+        let back = read(&path_of(&dir, &id), &id, Some(&k())).unwrap();
         assert_eq!(back.account, "svc-1");
         assert_eq!(back.draft.subject, "Olá");
         assert_eq!(back.draft.attachments[0].data, "b2k=");
@@ -712,7 +911,7 @@ mod tests {
                 error: None,
                 from: String::new(),
             };
-            write(&dir, &id, &held).unwrap();
+            write(&dir, Some(&k()), &id, &held).unwrap();
             id
         };
         let fresh = put("svc-1", now - 60);
@@ -721,7 +920,7 @@ mod tests {
         let broken = new_id();
         std::fs::write(path_of(&dir, &broken), b"{").unwrap();
         std::fs::write(dir.join("x.tmp-papeo"), b"").unwrap();
-        prune(&dir, now);
+        prune(&dir, now, Some(&k()));
         let left: HashSet<String> = entries(&dir).into_iter().map(|(id, _)| id).collect();
         assert!(left.contains(&fresh));
         assert!(!left.contains(&old));
@@ -758,10 +957,7 @@ mod tests {
     #[test]
     fn forget_between_check_and_enqueue_is_not_undone() {
         let dir = temp_dir("hold-race");
-        let outbox = Outbox {
-            dir: dir.clone(),
-            queue: Mutex::new(Queue::default()),
-        };
+        let outbox = test_outbox(dir.clone());
         let mut configured = true;
         let mut checks = 0;
         let hold = new_id();
@@ -788,7 +984,7 @@ mod tests {
         assert_eq!(checks, 2);
         assert!(outbox.queue.lock().unwrap().waiting.is_empty());
         let live = |q: &Queue| q.waiting.contains_key(&hold);
-        assert!(!write_live(&outbox, &hold, &held("svc-a"), live).unwrap());
+        assert!(!write_live(&outbox, Some(&k()), &hold, &held("svc-a"), live).unwrap());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
 
         // Sem `forget` no meio: entra na primeira.
@@ -813,10 +1009,7 @@ mod tests {
     #[test]
     fn forget_all_clears_everything_and_late_writes_are_dropped() {
         let dir = temp_dir("forget-all");
-        let outbox = Outbox {
-            dir: dir.clone(),
-            queue: Mutex::new(Queue::default()),
-        };
+        let outbox = test_outbox(dir.clone());
         // Na espera (conta A), enviando agora (conta B), sobra de conta
         // removida (órfã), arquivo ilegível e gravação interrompida.
         let (wait_id, send_id, orphan_id, broken_id) = (new_id(), new_id(), new_id(), new_id());
@@ -825,9 +1018,9 @@ mod tests {
             q.waiting.insert(wait_id.clone(), waiting("svc-a"));
             q.sending.insert(send_id.clone(), "svc-b".into());
         }
-        write(&dir, &wait_id, &held("svc-a")).unwrap();
-        write(&dir, &send_id, &held("svc-b")).unwrap();
-        write(&dir, &orphan_id, &held("svc-removida")).unwrap();
+        write(&dir, Some(&k()), &wait_id, &held("svc-a")).unwrap();
+        write(&dir, Some(&k()), &send_id, &held("svc-b")).unwrap();
+        write(&dir, Some(&k()), &orphan_id, &held("svc-removida")).unwrap();
         std::fs::write(path_of(&dir, &broken_id), b"{").unwrap();
         std::fs::write(dir.join("y.tmp-papeo"), b"pela metade").unwrap();
 
@@ -843,9 +1036,9 @@ mod tests {
         // O envio que estava no SMTP termina depois: a marca de erro (ou de
         // "enviando") não é gravada; o agendamento atrasado também não.
         let live_send = |q: &Queue| q.sending.contains_key(&send_id);
-        assert!(!write_live(&outbox, &send_id, &held("svc-b"), live_send).unwrap());
+        assert!(!write_live(&outbox, Some(&k()), &send_id, &held("svc-b"), live_send).unwrap());
         let live_wait = |q: &Queue| q.waiting.contains_key(&wait_id);
-        assert!(!write_live(&outbox, &wait_id, &held("svc-a"), live_wait).unwrap());
+        assert!(!write_live(&outbox, Some(&k()), &wait_id, &held("svc-a"), live_wait).unwrap());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -855,33 +1048,30 @@ mod tests {
     #[test]
     fn forget_one_account_keeps_the_others() {
         let dir = temp_dir("forget-one");
-        let outbox = Outbox {
-            dir: dir.clone(),
-            queue: Mutex::new(Queue::default()),
-        };
+        let outbox = test_outbox(dir.clone());
         let (mine, other, mine_sending) = (new_id(), new_id(), new_id());
         {
             let mut q = outbox.queue.lock().unwrap();
             q.waiting.insert(other.clone(), waiting("svc-b"));
             q.sending.insert(mine_sending.clone(), "svc-a".into());
         }
-        write(&dir, &mine, &held("svc-a")).unwrap();
-        write(&dir, &other, &held("svc-b")).unwrap();
-        write(&dir, &mine_sending, &held("svc-a")).unwrap();
+        write(&dir, Some(&k()), &mine, &held("svc-a")).unwrap();
+        write(&dir, Some(&k()), &other, &held("svc-b")).unwrap();
+        write(&dir, Some(&k()), &mine_sending, &held("svc-a")).unwrap();
         let (_, result) = forget_in(&outbox, Some("svc-a"));
         result.unwrap();
         let left: HashSet<String> = entries(&dir).into_iter().map(|(id, _)| id).collect();
         assert_eq!(left, HashSet::from([other.clone()]));
         assert!(outbox.queue.lock().unwrap().sending.is_empty());
         let live = |q: &Queue| q.waiting.contains_key(&other);
-        assert!(write_live(&outbox, &other, &held("svc-b"), live).unwrap());
+        assert!(write_live(&outbox, Some(&k()), &other, &held("svc-b"), live).unwrap());
         #[cfg(unix)]
         {
             // Ilegível (sem permissão): `forget` de uma conta não sabe de
             // quem é e avisa; o de tudo apaga sem ler.
             use std::os::unix::fs::PermissionsExt;
             let locked = new_id();
-            write(&dir, &locked, &held("svc-a")).unwrap();
+            write(&dir, Some(&k()), &locked, &held("svc-a")).unwrap();
             let path = path_of(&dir, &locked);
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
             let readable = std::fs::read(&path).is_ok(); // root lê tudo
@@ -890,6 +1080,219 @@ mod tests {
             let (_, result) = forget_in(&outbox, None);
             result.unwrap();
             assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn secret_draft() -> Draft {
+        serde_json::from_value(serde_json::json!({
+            "to": ["destino@segredo.example"],
+            "subject": "assunto-sigiloso",
+            "body": "corpo-sigiloso",
+            "attachments": [{"name": "anexo-sigiloso.txt", "mime": "text/plain", "data": "Y29udGV1ZG8tc2lnaWxvc28="}],
+        }))
+        .unwrap()
+    }
+
+    fn secret_held(account: &str) -> Held {
+        Held {
+            draft: secret_draft(),
+            ..held(account)
+        }
+    }
+
+    fn assert_no_plain_text(bytes: &[u8]) {
+        let text = String::from_utf8_lossy(bytes);
+        for word in [
+            "destino@segredo",
+            "assunto-sigiloso",
+            "corpo-sigiloso",
+            "anexo-sigiloso",
+            "Y29udGV1ZG8tc2lnaWxvc28",
+        ] {
+            assert!(!text.contains(word), "{word} em texto no arquivo");
+        }
+    }
+
+    /// R14: nada do e-mail em texto no arquivo; abre de volta com a chave.
+    #[test]
+    fn sealed_file_hides_the_draft() {
+        let dir = temp_dir("sealed");
+        let id = new_id();
+        write(&dir, Some(&k()), &id, &secret_held("svc-a")).unwrap();
+        let bytes = std::fs::read(path_of(&dir, &id)).unwrap();
+        assert_no_plain_text(&bytes);
+        assert!(matches!(Disk::parse(&bytes), Some(Disk::Sealed(_))));
+        let back = read(&path_of(&dir, &id), &id, Some(&k())).unwrap();
+        assert_eq!(back.draft.subject, "assunto-sigiloso");
+        assert_eq!(back.draft.body, "corpo-sigiloso");
+        // Sem a chave ou com outra, não abre.
+        assert!(read(&path_of(&dir, &id), &id, None).is_none());
+        let other = SyncKey::from_bytes([8; 32]);
+        assert!(read(&path_of(&dir, &id), &id, Some(&other)).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R14: a conta, a hora e o nome do arquivo ficam ligados à cifra.
+    #[test]
+    fn sealed_file_is_bound_to_account_and_id() {
+        let dir = temp_dir("bound");
+        let id = new_id();
+        write(&dir, Some(&k()), &id, &secret_held("svc-a")).unwrap();
+        let bytes = std::fs::read(path_of(&dir, &id)).unwrap();
+        // Outro nome de arquivo.
+        let moved = new_id();
+        std::fs::write(path_of(&dir, &moved), &bytes).unwrap();
+        assert!(read(&path_of(&dir, &moved), &moved, Some(&k())).is_none());
+        // Outra conta ou outra hora no envelope.
+        let mut env: Envelope = serde_json::from_slice(&bytes).unwrap();
+        env.account = "svc-b".into();
+        std::fs::write(path_of(&dir, &id), serde_json::to_vec(&env).unwrap()).unwrap();
+        assert!(read(&path_of(&dir, &id), &id, Some(&k())).is_none());
+        let mut env: Envelope = serde_json::from_slice(&bytes).unwrap();
+        env.created += 1;
+        std::fs::write(path_of(&dir, &id), serde_json::to_vec(&env).unwrap()).unwrap();
+        assert!(read(&path_of(&dir, &id), &id, Some(&k())).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R15: sem a chave, nada vai ao disco e a gravação não falha.
+    #[test]
+    fn no_key_keeps_nothing_on_disk() {
+        let dir = temp_dir("nokey");
+        let outbox = test_outbox(dir.clone());
+        let id = new_id();
+        outbox
+            .queue
+            .lock()
+            .unwrap()
+            .waiting
+            .insert(id.clone(), waiting("svc-a"));
+        let live = |q: &Queue| q.waiting.contains_key(&id);
+        assert!(write_live(&outbox, None, &id, &secret_held("svc-a"), live).unwrap());
+        write(&dir, None, &id, &secret_held("svc-a")).unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn write_plain(dir: &Path, id: &str, held: &Held) {
+        let body = serde_json::to_vec(held).unwrap();
+        crate::secrets::write_private(&path_of(dir, id), &body).unwrap();
+    }
+
+    /// R16: o arquivo em texto da versão anterior é regravado cifrado ao
+    /// abrir e continua legível.
+    #[test]
+    fn prune_migrates_plain_files() {
+        let dir = temp_dir("migrate");
+        let id = new_id();
+        write_plain(&dir, &id, &secret_held("svc-a"));
+        assert!(has_plain(&dir));
+        prune(&dir, now(), Some(&k()));
+        assert!(!has_plain(&dir));
+        let bytes = std::fs::read(path_of(&dir, &id)).unwrap();
+        assert_no_plain_text(&bytes);
+        let back = read(&path_of(&dir, &id), &id, Some(&k())).unwrap();
+        assert_eq!(back.account, "svc-a");
+        assert_eq!(back.draft.subject, "assunto-sigiloso");
+        assert!(!dir.join(format!("{id}.tmp-papeo")).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R16: sem a chave, o texto fica para a próxima abertura e o cifrado
+    /// não é apagado; com outra chave, o cifrado que não abre sai. A
+    /// limpeza de 30 dias vale sem a chave.
+    #[test]
+    fn prune_keeps_plain_without_key() {
+        let dir = temp_dir("prune-nokey");
+        let plain = new_id();
+        write_plain(&dir, &plain, &secret_held("svc-a"));
+        let sealed = new_id();
+        write(&dir, Some(&k()), &sealed, &held("svc-a")).unwrap();
+        let old = new_id();
+        let mut aged = held("svc-a");
+        aged.created = now() - KEEP_SECS - 1;
+        write(&dir, Some(&k()), &old, &aged).unwrap();
+        let future = new_id();
+        std::fs::write(
+            path_of(&dir, &future),
+            format!(
+                r#"{{"v":2,"account":"svc-a","created":{},"sealed":{{"nonce":"","data":""}}}}"#,
+                now()
+            ),
+        )
+        .unwrap();
+        // De outra versão e com mais de 30 dias: sai mesmo sem abrir.
+        let future_old = new_id();
+        std::fs::write(
+            path_of(&dir, &future_old),
+            br#"{"v":2,"account":"svc-a","created":0,"sealed":{"nonce":"","data":""}}"#,
+        )
+        .unwrap();
+        prune(&dir, now(), None);
+        let left: HashSet<String> = entries(&dir).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(
+            left,
+            HashSet::from([plain.clone(), sealed.clone(), future.clone()])
+        );
+        assert!(has_plain(&dir));
+        let other = SyncKey::from_bytes([8; 32]);
+        prune(&dir, now(), Some(&other));
+        let left: HashSet<String> = entries(&dir).into_iter().map(|(id, _)| id).collect();
+        // O cifrado com a chave antiga não abre mais: sai; o texto vira
+        // cifrado com a atual; o de outra versão fica.
+        assert_eq!(left, HashSet::from([plain.clone(), future.clone()]));
+        assert!(read(&path_of(&dir, &plain), &plain, Some(&other)).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// B3 da revisão: arquivo de outra versão sai com o `forget` da conta.
+    #[test]
+    fn forget_reaches_other_versions_and_plain_files() {
+        let dir = temp_dir("forget-versions");
+        let outbox = test_outbox(dir.clone());
+        let (future, plain, other) = (new_id(), new_id(), new_id());
+        std::fs::write(
+            path_of(&dir, &future),
+            br#"{"v":2,"account":"svc-a","created":1,"sealed":{"nonce":"","data":""}}"#,
+        )
+        .unwrap();
+        write_plain(&dir, &plain, &held("svc-a"));
+        write(&dir, Some(&k()), &other, &held("svc-b")).unwrap();
+        // Sem a chave na memória: a conta está fora da cifra.
+        *outbox.key.lock().unwrap() = None;
+        forget_in(&outbox, Some("svc-a")).1.unwrap();
+        let left: HashSet<String> = entries(&dir).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(left, HashSet::from([other]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R17 e B1/B2 da revisão: "Esqueci o PIN" tira a chave da memória e
+    /// do cofre; a leitura seguinte não acha chave nenhuma.
+    #[test]
+    fn forget_all_drops_the_key() {
+        let dir = temp_dir("drop-key");
+        let outbox = Outbox {
+            source: KeySource::Memory(Mutex::new(Some([7; 32]))),
+            ..test_outbox(dir.clone())
+        };
+        let mut deleted = false;
+        drop_key(&outbox, |source| {
+            deleted = true;
+            match source {
+                KeySource::Memory(mem) => {
+                    *mem.lock().unwrap() = None;
+                    Ok(())
+                }
+                KeySource::Vault(_) => unreachable!(),
+            }
+        })
+        .unwrap();
+        assert!(deleted);
+        assert!(cached_key(&outbox).is_none());
+        match &outbox.source {
+            KeySource::Memory(mem) => assert!(mem.lock().unwrap().is_none()),
+            KeySource::Vault(_) => unreachable!(),
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
