@@ -42,6 +42,11 @@ pub fn rebuild(app: &AppHandle) -> tauri::Result<()> {
         .item(&item("go:reload", tr("Recarregar serviço"), "CmdOrCtrl+R")?)
         .item(&item("go:search", tr("Buscar serviço…"), "CmdOrCtrl+K")?)
         .item(&item(
+            "go:search-all",
+            tr("Busca global…"),
+            "CmdOrCtrl+Shift+F",
+        )?)
+        .item(&item(
             "go:panel",
             tr("Tarefas e anotações do contato"),
             "CmdOrCtrl+Shift+N",
@@ -108,6 +113,10 @@ fn handle(app: &AppHandle, id: &str) {
         }
         "go:search" => {
             let _ = app.emit_to(UI_WEBVIEW, COMMAND_EVENT, "search");
+        }
+        // Busca global (spec 47 R1): a mesma janela, já em modo "tudo".
+        "go:search-all" => {
+            let _ = app.emit_to(UI_WEBVIEW, COMMAND_EVENT, "search-all");
         }
         "go:panel" => {
             let _ = app.emit_to(UI_WEBVIEW, COMMAND_EVENT, "panel");

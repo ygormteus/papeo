@@ -121,6 +121,8 @@
 
   let addOpen = $state(false);
   let paletteOpen = $state(false);
+  /** Paleta aberta pela busca global (Ctrl/Cmd+Shift+F, spec 47): modo "tudo". */
+  let paletteEverything = $state(false);
   /** Pré-visualização do diagnóstico aberta pela paleta (spec 48). */
   let diagnosticOpen = $state(false);
   let confirmRemove = $state<ServiceView | null>(null);
@@ -132,7 +134,7 @@
   // Servidor e usuário já informados ao adicionar a conta.
   let mailStart = $state<{ host: string; user: string } | null>(null);
   // Clique num aviso de e-mail de conta com o leitor: assunto a procurar.
-  let mailReveal = $state<{ id: string; query: string; uid?: number | null; validity?: number | null; n: number } | null>(null);
+  let mailReveal = $state<{ id: string; query: string; uid?: number | null; validity?: number | null; folder?: string | null; n: number } | null>(null);
   let talkReveal = $state<{ id: string; token: string; n: number } | null>(null);
   const mailing = $derived(snap.services.find((s) => s.id === mailingId) ?? null);
   let restoring = $state<{
@@ -650,7 +652,13 @@
 
   function handleCommand(cmd: string) {
     if (modalOpen || snap.locked) return;
-    if (cmd === "search") paletteOpen = true;
+    if (cmd === "search") {
+      paletteEverything = false;
+      paletteOpen = true;
+    } else if (cmd === "search-all") {
+      paletteEverything = true;
+      paletteOpen = true;
+    }
     else if (cmd === "settings") openSettings();
     else if (cmd === "tasks") openTasks();
     else if (cmd === "panel") {
@@ -677,7 +685,10 @@
       "+": "zoom:in",
       "-": "zoom:out",
     };
-    if (e.shiftKey && key === "n") {
+    if (e.shiftKey && key === "f") {
+      e.preventDefault();
+      handleCommand("search-all");
+    } else if (e.shiftKey && key === "n") {
       e.preventDefault();
       handleCommand("panel");
     } else if (e.shiftKey && (e.code === "Digit0" || key === ")")) {
@@ -843,7 +854,7 @@
       lockable={snap.settings.lock.enabled && snap.lockAvailable}
       onlock={lockApp}
       ontogglesidebar={toggleSidebar}
-      onsearch={() => (paletteOpen = true)}
+      onsearch={() => handleCommand("search")}
       ontheme={cycleTheme}
       onreload={() => active && run(api.reload(active.id))}
       onhibernate={() => active && run(api.hibernate(active.id))}
@@ -1051,6 +1062,7 @@
 
 {#if paletteOpen}
   <CommandPalette
+    everything={paletteEverything}
     services={snap.services}
     recent={snap.recent}
     onclose={() => (paletteOpen = false)}
@@ -1062,6 +1074,11 @@
     ontasks={openTasks}
     oncontact={taskActions.open}
     onsetting={openSettings}
+    onmail={(h) => {
+      paletteOpen = false;
+      // Abre o leitor na mensagem, com a pasta e a geração dela (spec 47 R13).
+      run(api.mailReveal(h.serviceId, h.folder, h.message.uid, h.validity, h.message.subject));
+    }}
     ondiagnostic={() => {
       paletteOpen = false;
       diagnosticOpen = true;

@@ -525,7 +525,33 @@ export function installDevMock() {
         return { messages: all.slice(skip, skip + 50), total: all.length, validity: gen(args.folder) };
       }
       case "mail_cached":
-        return { folders: [], lists: [] };
+        // Lista guardada (spec 27): as 50 mais novas da Caixa de Entrada.
+        return {
+          folders: mailbox.folders,
+          lists: [{ path: "INBOX", total: mailbox.messages("INBOX").length, messages: mailbox.messages("INBOX").slice(0, 50), validity: gen("INBOX") }],
+        };
+      case "mail_search_global": {
+        // Busca global (spec 47): demora um pouco, como o servidor; `?alertas`
+        // simula a conta de e-mail sem conexão.
+        if (locked) throw "Desbloqueie o Papeo primeiro.";
+        const s = find();
+        if (!s.mail || !s.reader) return { state: "noReader", hits: [] };
+        if (!settings.mailGlobalSearch) return { state: "off", hits: [] };
+        if (params.has("alertas") && s.kind === "email") return { state: "offline", hits: [] };
+        const q = String(args.query ?? "").toLowerCase();
+        const hits = mailbox
+          .messages("INBOX")
+          .filter((m) => `${m.subject} ${m.from.name} ${m.preview}`.toLowerCase().includes(q))
+          .slice(0, 5)
+          .map((message) => ({ folder: "INBOX", role: "inbox", validity: gen("INBOX"), message }));
+        return new Promise((r) => setTimeout(() => r({ state: "ok", hits }), 600));
+      }
+      case "mail_reveal": {
+        const s = find();
+        active = s.id;
+        void emit("papeo://mail-reveal", { id: s.id, query: args.subject, uid: args.uid, validity: args.validity, folder: args.folder });
+        return snap();
+      }
       case "mail_open":
         checkGen(args);
         return mailbox.open(String(args.folder), Number(args.uid));

@@ -100,6 +100,15 @@ pub struct Settings {
     /// Autor das anotações de PDF (spec 37 R12). `None`: ainda não
     /// perguntado; vazio: a pessoa preferiu não assinar.
     pub annotation_author: Option<String>,
+    /// Busca global (spec 47 R19): pede ao servidor de e-mail de cada conta a
+    /// busca da Caixa de Entrada e dos Enviados. Desligada, só a lista
+    /// guardada e as fontes locais. Arquivo antigo (sem o campo): ligada.
+    #[serde(default = "enabled")]
+    pub mail_global_search: bool,
+}
+
+fn enabled() -> bool {
+    true
 }
 
 /// Tamanho máximo do autor das anotações, em caracteres.
@@ -459,6 +468,7 @@ impl Default for Settings {
             home_hidden: Vec::new(),
             language: crate::i18n::Language::System,
             annotation_author: None,
+            mail_global_search: true,
         }
     }
 }
@@ -569,6 +579,19 @@ pub fn should_notify(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn mail_global_search_defaults_to_true() {
+        // Arquivo de antes da spec 47, sem o campo.
+        let old: Settings = serde_json::from_str(r#"{"closeToTray":false}"#).unwrap();
+        assert!(old.mail_global_search);
+        assert!(Settings::legacy().mail_global_search);
+        let off: Settings = serde_json::from_str(r#"{"mailGlobalSearch":false}"#).unwrap();
+        assert!(!off.mail_global_search);
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+        assert!(!back.mail_global_search);
+    }
+
     use super::*;
     use crate::service::ServiceKind;
 

@@ -352,6 +352,8 @@ export interface Settings {
   silenceSummary: boolean;
   /** Tempo de uso por conta (spec 33). */
   usageTracking: boolean;
+  /** Busca global pede ao servidor de e-mail (spec 47 R19). */
+  mailGlobalSearch: boolean;
   /** Ordem dos cartões do Início (spec 34; ids de `homeCards.ts`). */
   homeOrder: string[];
   /** Cartões do Início escondidos (spec 34). */
@@ -534,6 +536,7 @@ export const EMPTY_SNAPSHOT: Snapshot = {
     mailCompose: "tab",
     silenceSummary: true,
     usageTracking: false,
+    mailGlobalSearch: true,
     homeOrder: [],
     homeHidden: [],
     language: "system",
@@ -594,6 +597,12 @@ export const api = {
   ) => invoke<MailPage>("mail_list", { id, folder, skip, query, filter, validity }),
   /** Pastas e mais novas guardadas no disco da última vez (spec 27). */
   mailCached: (id: string) => invoke<MailCache>("mail_cached", { id }),
+  /** Busca global (spec 47): até 5 da Caixa de Entrada e dos Enviados, sem gravar nada. */
+  mailSearchGlobal: (id: string, query: string) =>
+    invoke<MailGlobalSearch>("mail_search_global", { id, query }),
+  /** Abre o leitor da conta na mensagem (spec 47 R13); outra geração procura pelo assunto. */
+  mailReveal: (id: string, folder: string, uid: number, validity: MailValidity, subject: string) =>
+    invoke<Snapshot>("mail_reveal", { id, folder, uid, validity, subject }),
   /** Abre a mensagem (e a marca como lida). */
   /** `size`: o da lista; e-mail grande abre sem baixar os anexos (spec 28). */
   /** Toda ação por UID leva a geração (`validity`) da lista ou mensagem
@@ -756,6 +765,7 @@ export const api = {
         | "mailCompose"
         | "silenceSummary"
         | "usageTracking"
+        | "mailGlobalSearch"
         | "homeOrder"
         | "homeHidden"
         | "language"
@@ -957,6 +967,12 @@ export interface MailPage {
   validity?: MailValidity;
 }
 
+/** Busca global de uma conta (spec 47). `state` diz por que não buscou. */
+export interface MailGlobalSearch {
+  state: "ok" | "connecting" | "offline" | "auth" | "noPassword" | "off" | "noReader";
+  hits: { folder: string; role: "inbox" | "sent"; validity: MailValidity; message: MailSummary }[];
+}
+
 export interface MailCache {
   folders: MailFolder[];
   /** A pasta usada mais recentemente primeiro. */
@@ -1099,7 +1115,7 @@ export function onMailOutbox(cb: (id: string) => void): Promise<UnlistenFn> {
 export function onMailReveal(
   cb: (r: { id: string; query: string; uid?: number | null; validity?: number | null }) => void,
 ): Promise<UnlistenFn> {
-  return listen<{ id: string; query: string; uid?: number | null; validity?: number | null }>("papeo://mail-reveal", (e) => cb(e.payload));
+  return listen<{ id: string; query: string; uid?: number | null; validity?: number | null; folder?: string | null }>("papeo://mail-reveal", (e) => cb(e.payload));
 }
 
 export function onTalkLogin(cb: (r: { id: string; ok: boolean; error?: string | null }) => void): Promise<UnlistenFn> {

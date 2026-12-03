@@ -270,6 +270,8 @@ pub(super) fn get(pt: &str) -> Option<&'static str> {
             "Já existe um arquivo com esse nome." => "A file with that name already exists.",
             "Não foi possível salvar o arquivo." => "Couldn't save the file.",
             "Texto" => "Text",
+            "O leitor de e-mail desta conta está desligado." => "This account's mail reader is off.",
+            "Busca global…" => "Global search…",
         _ => return None,
     })
 }

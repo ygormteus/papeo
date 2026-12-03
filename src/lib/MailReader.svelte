@@ -41,7 +41,7 @@
   }: {
     service: ServiceView;
     /** Assunto a procurar (clique num aviso); muda a cada pedido. */
-    reveal: { query: string; n: number; uid?: number | null; validity?: MailValidity } | null;
+    reveal: { query: string; n: number; uid?: number | null; validity?: MailValidity; folder?: string | null } | null;
     /** Espera para desfazer o envio (spec 16); 0 envia na hora. */
     undoSecs: number;
     /** Onde abrir o editor (spec 38): abas aqui ou janela própria. */
@@ -293,7 +293,10 @@
       if (loadedFor !== id) return;
       if (stored?.folders.length && !folders.length) {
         folders = stored.folders;
-        folder = stored.folders.find((f) => f.role === "inbox")?.path ?? stored.folders[0].path;
+        // Pedido da busca global ainda abrindo: fica na pasta dele.
+        folder = stored.folders.some((f) => f.path === revealFolder)
+          ? revealFolder!
+          : (stored.folders.find((f) => f.role === "inbox")?.path ?? stored.folders[0].path);
       }
       for (const l of stored?.lists ?? []) recent.set(l.path, l);
       if (!messages.length && !searched) showRecent(folder);
@@ -385,11 +388,16 @@
   $effect(() => () => clearTimeout(refreshTimer));
 
   // Clique num aviso: procura o assunto na Caixa de Entrada e abre se achar.
+  // Da busca global (spec 47 R13) vem também a pasta (Caixa de Entrada ou
+  // Enviados) em que a mensagem foi achada.
   let revealed = 0;
+  /** Pasta do último pedido (não reativa): a primeira carga não a troca. */
+  let revealFolder: string | null = null;
   $effect(() => {
     if (!reveal || reveal.n === revealed || noPassword || unset) return;
     revealed = reveal.n;
-    const inbox = folders.find((f) => f.role === "inbox")?.path ?? "INBOX";
+    const inbox = reveal.folder || (folders.find((f) => f.role === "inbox")?.path ?? "INBOX");
+    revealFolder = reveal.folder || null;
     const subject = reveal.query;
     const uid = reveal.uid;
     folder = inbox;

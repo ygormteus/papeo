@@ -30,7 +30,7 @@
       appearance === "system" ? (systemIsDark ? "dark" : "light") : appearance;
   });
 
-  let mailReveal = $state<{ id: string; query: string; uid?: number | null; validity?: number | null; n: number } | null>(null);
+  let mailReveal = $state<{ id: string; query: string; uid?: number | null; validity?: number | null; folder?: string | null; n: number } | null>(null);
   let talkReveal = $state<{ id: string; token: string; n: number } | null>(null);
 
   type Toast = { text: string; action?: { label: string; run: () => void } };

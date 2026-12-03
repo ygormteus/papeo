@@ -785,6 +785,7 @@ pub struct Preferences {
     voice_capture: Option<papeo_core::VoiceCapture>,
     language: Option<papeo_core::Language>,
     annotation_author: Option<String>,
+    mail_global_search: Option<bool>,
 }
 
 #[tauri::command]
@@ -841,6 +842,9 @@ pub async fn set_preferences(
         }
         if let Some(v) = prefs.usage_tracking {
             s.usage_tracking = v;
+        }
+        if let Some(v) = prefs.mail_global_search {
+            s.mail_global_search = v;
         }
         if let Some(v) = prefs.annotation_author {
             s.annotation_author = Some(papeo_core::clean_author(&v));
@@ -1505,6 +1509,51 @@ pub async fn mail_list(
     ensure_unlocked(&app)?;
     let filter = filter.unwrap_or_default();
     crate::mailbox::list(app, id, folder, skip, query, filter, validity).await
+}
+
+/// Busca global (spec 47 R9–R12): até 5 mensagens da Caixa de Entrada e
+/// dos Enviados da conta, sem gravar nada.
+#[tauri::command]
+pub async fn mail_search_global(
+    app: AppHandle,
+    id: String,
+    query: String,
+) -> CmdResult<crate::mailbox::GlobalSearch> {
+    ensure_unlocked(&app)?;
+    crate::mailbox::search_global(app, id, query).await
+}
+
+/// Abre o leitor da conta numa mensagem achada pela busca global (spec 47
+/// R13): mostra a conta e avisa o leitor (`papeo://mail-reveal`) com a
+/// pasta, o UID e a geração; geração diferente cai na busca pelo assunto.
+#[tauri::command]
+pub async fn mail_reveal(
+    app: AppHandle,
+    id: String,
+    folder: String,
+    uid: u32,
+    validity: Option<u32>,
+    subject: String,
+) -> CmdResult {
+    ensure_unlocked(&app)?;
+    if !app.state::<AppState>().lock().reader(&id) {
+        return Err(tr("O leitor de e-mail desta conta está desligado.").into());
+    }
+    let subject: String = subject.chars().filter(|c| !c.is_control()).collect();
+    let subject = papeo_core::clip(&subject, 100).to_string();
+    let folder = papeo_core::clip(&folder, 1000).to_string();
+    let snap = crate::webviews::activate(&app, Some(id.clone()))?;
+    let _ = app.emit(
+        "papeo://mail-reveal",
+        serde_json::json!({
+            "id": id,
+            "query": subject,
+            "uid": uid,
+            "validity": validity,
+            "folder": folder,
+        }),
+    );
+    Ok(snap)
 }
 
 /// Lista guardada da última vez (spec 27), para mostrar antes do servidor.

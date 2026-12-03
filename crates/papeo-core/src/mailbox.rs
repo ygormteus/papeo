@@ -1661,6 +1661,32 @@ impl<S: Transport> Reader<S> {
         Ok(self.page(messages, total))
     }
 
+    /// Busca global (spec 47 R9): até `limit` mensagens mais novas da pasta
+    /// que batem com `query` (o mesmo `UID SEARCH` do leitor), sem paginar
+    /// e baixando só os resumos delas. Texto vazio: nada.
+    pub fn search_top(&mut self, path: &str, query: &str, limit: usize) -> ImapResult<Page> {
+        let query = query.trim();
+        if query.is_empty() || limit == 0 {
+            return Ok(Page::default());
+        }
+        self.select(path)?;
+        let mut uids = self.search(query, Filter::All)?;
+        uids.sort_unstable_by(|a, b| b.cmp(a));
+        let total = uids.len() as u32;
+        uids.truncate(limit);
+        if uids.is_empty() {
+            return Ok(self.page(Vec::new(), total));
+        }
+        let set = uids
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut messages = self.fetch_summaries(&set, true)?;
+        messages.sort_by_key(|m| std::cmp::Reverse(m.uid));
+        Ok(self.page(messages, total))
+    }
+
     /// Página com a UIDVALIDITY da pasta aberta.
     fn page(&self, messages: Vec<Summary>, total: u32) -> Page {
         Page {
@@ -2480,6 +2506,80 @@ mod tests {
             .map(|f| f.path.as_str())
             .collect();
         assert_eq!(trash, vec!["[Gmail]/Lixeira"]);
+    }
+
+    /// Resumo mínimo de uma mensagem numa resposta FETCH.
+    fn fetch_line(w: &mut TcpStream, uid: u32, subject: &str) {
+        let head = format!("From: a@x.com\r\nSubject: {subject}\r\n\r\n");
+        w.write_all(
+            format!(
+                "* {uid} FETCH (UID {uid} FLAGS () RFC822.SIZE 10 BODY[HEADER.FIELDS (FROM TO SUBJECT DATE CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] {{{}}}\r\n{head} BODY[TEXT]<0> {{2}}\r\nok)\r\n",
+                head.len()
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn global_search_takes_five_newest_per_folder() {
+        let (stream, server) = fake_server(|r, w| {
+            let (tag, _) = read(r);
+            w.write_all(format!("* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n").as_bytes())
+                .unwrap();
+            // Caixa de Entrada: 7 achadas, só as 5 mais novas são baixadas.
+            let (tag, cmd) = read(r);
+            assert_eq!(cmd, "SELECT \"INBOX\"");
+            w.write_all(
+                format!("* 9 EXISTS\r\n* OK [UIDVALIDITY 11] ok\r\n{tag} OK\r\n").as_bytes(),
+            )
+            .unwrap();
+            let (tag, cmd) = read(r);
+            assert_eq!(cmd, "UID SEARCH TEXT \"proposta\"");
+            w.write_all(format!("* SEARCH 1 2 3 4 5 6 7\r\n{tag} OK\r\n").as_bytes())
+                .unwrap();
+            let (tag, cmd) = read(r);
+            assert!(cmd.starts_with("UID FETCH 7,6,5,4,3 ("), "{cmd}");
+            for uid in [3, 4, 5, 6, 7] {
+                fetch_line(w, uid, "proposta");
+            }
+            w.write_all(format!("{tag} OK\r\n").as_bytes()).unwrap();
+            // Enviados: 2 achadas.
+            let (tag, cmd) = read(r);
+            assert_eq!(cmd, "SELECT \"Sent\"");
+            w.write_all(
+                format!("* 2 EXISTS\r\n* OK [UIDVALIDITY 22] ok\r\n{tag} OK\r\n").as_bytes(),
+            )
+            .unwrap();
+            let (tag, cmd) = read(r);
+            assert_eq!(cmd, "UID SEARCH TEXT \"proposta\"");
+            w.write_all(format!("* SEARCH 40 41\r\n{tag} OK\r\n").as_bytes())
+                .unwrap();
+            let (tag, cmd) = read(r);
+            assert!(cmd.starts_with("UID FETCH 41,40 ("), "{cmd}");
+            fetch_line(w, 40, "proposta enviada");
+            fetch_line(w, 41, "proposta enviada");
+            w.write_all(format!("{tag} OK\r\n").as_bytes()).unwrap();
+        });
+        let imap = Imap::connect(stream).unwrap();
+        let mut reader = Reader::new(imap, false).unwrap();
+        let inbox = reader.search_top("INBOX", " proposta ", 5).unwrap();
+        assert_eq!(inbox.total, 7);
+        assert_eq!(inbox.validity, Some(11));
+        let uids: Vec<u32> = inbox.messages.iter().map(|m| m.uid).collect();
+        assert_eq!(uids, vec![7, 6, 5, 4, 3]);
+        let sent = reader.search_top("Sent", "proposta", 5).unwrap();
+        assert_eq!(sent.validity, Some(22));
+        assert_eq!(sent.messages.len(), 2);
+        assert_eq!(sent.messages[0].subject, "proposta enviada");
+        // Texto vazio não vai ao servidor.
+        assert!(reader
+            .search_top("INBOX", "  ", 5)
+            .unwrap()
+            .messages
+            .is_empty());
+        drop(reader);
+        server.join().unwrap();
     }
 
     #[test]

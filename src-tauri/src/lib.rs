@@ -616,6 +616,8 @@ pub fn run() {
             commands::mail_folders,
             commands::mail_list,
             commands::mail_cached,
+            commands::mail_search_global,
+            commands::mail_reveal,
             commands::mail_open,
             commands::mail_set_flag,
             commands::mail_move,

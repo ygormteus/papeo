@@ -17,6 +17,8 @@ const COMMANDS: &[&str] = &[
     "mail_folders",
     "mail_list",
     "mail_cached",
+    "mail_search_global",
+    "mail_reveal",
     "mail_open",
     "mail_set_flag",
     "mail_move",

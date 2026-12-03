@@ -241,7 +241,13 @@ Configurações, Tarefas, Documentos e os diálogos maiores vêm por
 o app ocioso. `MailReader` se divide em `src/lib/mail/` e `Settings` em
 `src/lib/settings/` (uma seção por arquivo). Também há
 módulos TypeScript puros (`when.ts`, `tasks.ts`, `quickReplies.ts`,
-`notes.ts`, `settingsIndex.ts`), testados em `tests/`.
+`notes.ts`, `settingsIndex.ts`, `globalSearch.ts` da busca global da
+spec 47), testados em `tests/`. A paleta (`CommandPalette.svelte`) abre
+pelo ⌘K e, em modo "tudo", pelo Ctrl/Cmd+Shift+F (menu nativo
+`go:search-all` no macOS): grupos E-mail (lista guardada na hora, servidor
+depois de 400 ms), Talk (salas já pedidas uma vez por `talk_rooms`),
+Documentos (`docs_recent`), Tarefas e Anotações; nada é buscado nas
+webviews `svc-*` e os resultados ficam só na memória da paleta.
 
 `api.ts` é a única porta para o backend: um envoltório `invoke` por
 comando, os tipos do `Snapshot` e as assinaturas de eventos.
@@ -294,7 +300,9 @@ expediente, hibernar fora do modo, moldura da conta, modo de diagnóstico e
 espera para desfazer o envio de e-mail (`mail_undo_secs`: 0, 5, 10 ou 20),
 onde o leitor abre o editor (`mail_compose`: `tab` padrão ou `window`;
 spec 38),
-resumo ao sair do silêncio (`silence_summary`), tempo de uso
+resumo ao sair do silêncio (`silence_summary`), busca global no servidor
+de e-mail (`mail_global_search`, padrão ligado; arquivo antigo lê ligado;
+spec 47), tempo de uso
 (`usage_tracking`, padrão desligado e deste computador: restaurar backup não
 muda; spec 33), cartões do Início (`home_order` e `home_hidden`: ids em
 texto de `HOME_CARDS`; desconhecidos e repetidos saem no `sanitized`;
@@ -343,13 +351,13 @@ aceito e documentado nas notas da versão.
 
 ### 7.1 Comandos e ACL
 
-Os 190 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
+Os 192 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
 `generate_handler!` (`lib.rs`). As duas listas são mantidas à mão. Cada
 janela só chama o que sua capability libera:
 
 | Capability | Webviews | Comandos |
 |---|---|---|
-| `default` | `ui`, `rd-*` (leitor em janela separada, spec 32), `mc-*` (editor de e-mail em janela, spec 38: `mail_compose_start`, `mail_compose_dirty` e `mail_compose_close` agem só na janela que chama) | quase todos os da interface; `diagnostic_report` e `diagnostic_save` (spec 48) só aqui, recusados com o app bloqueado |
+| `default` | `ui`, `rd-*` (leitor em janela separada, spec 32), `mc-*` (editor de e-mail em janela, spec 38: `mail_compose_start`, `mail_compose_dirty` e `mail_compose_close` agem só na janela que chama) | quase todos os da interface; `diagnostic_report` e `diagnostic_save` (spec 48) só aqui, recusados com o app bloqueado; `mail_search_global` (spec 47: `UID SEARCH` na Caixa de Entrada e nos Enviados, até 5 por pasta, no máximo 2 ao mesmo tempo, só com o vigia da conta conectado, sem gravar lista nem endereços) e `mail_reveal` (abre o leitor na mensagem achada: emite `papeo://mail-reveal` com a pasta) |
 | `popover` | `popover` | `get_state`, `send_reply`, `show_app`, `hide_popover`, `set_dnd`, `lock_now`, `get_organizer`, `set_task_done`, `show_task`, `reply_later` |
 | `services` | `svc-*` (remoto `http(s)://*`) | **só** `service_notify` e `service_status` |
 | `preview` | `preview-bar` | `preview_state`, `preview_open_browser`, `preview_close` |
@@ -374,7 +382,7 @@ certa, em `api.ts` e em `devMock.ts`.
 | `papeo://command` | ação pedida pelo menu, pela bandeja ou por uma notificação (ir para, buscar…) |
 | `papeo://download` | andamento de download |
 | `papeo://sync` | estado da sincronização |
-| `papeo://mail-reveal` | abrir um e-mail no leitor a partir de um aviso (`uid` e `validity` da Caixa de Entrada em que o vigia o viu) |
+| `papeo://mail-reveal` | abrir um e-mail no leitor a partir de um aviso (`uid` e `validity` da Caixa de Entrada em que o vigia o viu) ou da busca global (`mail_reveal`, spec 47: também `folder`, a pasta em que foi achado; geração diferente procura pelo assunto) |
 | `papeo://mail-send` | fim de um envio em espera: enviado, ou o erro com o e-mail de volta |
 | `papeo://mail-outbox` | a espera de envios da conta mudou (`{id}`): as janelas da conta releem `mail_send_waiting` |
 | `papeo://talk-login` | fim do Login Flow v2 do Talk (`{id, ok, error}`) |

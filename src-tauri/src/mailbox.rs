@@ -302,6 +302,133 @@ pub async fn cached(app: AppHandle, id: String) -> Result<MailCache, String> {
     .await
 }
 
+/// Resultados da busca global por pasta (spec 47 R9).
+pub const GLOBAL_PER_FOLDER: usize = 5;
+/// Buscas IMAP da busca global ao mesmo tempo, no máximo (R12).
+const GLOBAL_PARALLEL: usize = 2;
+
+static GLOBAL_RUNNING: Mutex<usize> = Mutex::new(0);
+static GLOBAL_FREE: std::sync::Condvar = std::sync::Condvar::new();
+
+/// Vaga entre as `GLOBAL_PARALLEL` buscas globais; solta ao sair.
+struct GlobalSlot;
+
+impl GlobalSlot {
+    fn take() -> Self {
+        let mut running = GLOBAL_RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        while *running >= GLOBAL_PARALLEL {
+            running = GLOBAL_FREE.wait(running).unwrap_or_else(|e| e.into_inner());
+        }
+        *running += 1;
+        GlobalSlot
+    }
+}
+
+impl Drop for GlobalSlot {
+    fn drop(&mut self) {
+        let mut running = GLOBAL_RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        *running = running.saturating_sub(1);
+        GLOBAL_FREE.notify_one();
+    }
+}
+
+/// Uma mensagem achada pela busca global, com a pasta e a geração dela.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalHit {
+    pub folder: String,
+    /// `inbox` ou `sent`.
+    pub role: &'static str,
+    pub validity: Option<u32>,
+    pub message: core::Summary,
+}
+
+/// Resposta da busca global de uma conta. `state` diz por que não buscou
+/// (R11, R19): `ok`, `connecting`, `offline`, `auth`, `noPassword`, `off`
+/// (busca no servidor desligada) ou `noReader`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalSearch {
+    pub state: &'static str,
+    pub hits: Vec<GlobalHit>,
+}
+
+/// Situação da conta para a busca global, sem rede (R11, R19).
+fn global_state(app: &AppHandle, id: &str) -> &'static str {
+    use crate::state::MailStatus;
+    let state = app.state::<AppState>();
+    let inner = state.lock();
+    let has_mail = inner.service(id).is_ok_and(|s| s.mail.is_some());
+    if !has_mail || !inner.reader(id) {
+        "noReader"
+    } else if !inner.config.settings.mail_global_search {
+        "off"
+    } else {
+        match inner.mail.get(id).map(|m| &m.status) {
+            Some(MailStatus::Ok) => "ok",
+            Some(MailStatus::Offline { .. }) => "offline",
+            Some(MailStatus::Auth) => "auth",
+            Some(MailStatus::NoPassword) => "noPassword",
+            Some(MailStatus::Connecting) | None => "connecting",
+        }
+    }
+}
+
+/// Busca global (spec 47): `UID SEARCH` na Caixa de Entrada e nos Enviados
+/// da conta, até 5 por pasta. Só com o vigia da conta conectado (não
+/// reconecta por causa da busca); nada é gravado (sem lista guardada, sem
+/// endereços conhecidos). O texto vai só ao servidor da própria conta (R18).
+pub async fn search_global(
+    app: AppHandle,
+    id: String,
+    query: String,
+) -> Result<GlobalSearch, String> {
+    let query: String = query.chars().filter(|c| !c.is_control()).collect();
+    let query = papeo_core::clip(query.trim(), core::QUERY_MAX).to_string();
+    let state = global_state(&app, &id);
+    if state != "ok" || query.is_empty() {
+        return Ok(GlobalSearch {
+            state,
+            hits: Vec::new(),
+        });
+    }
+    blocking(move || {
+        let _slot = GlobalSlot::take();
+        // Pode ter caído enquanto esperava a vaga.
+        let state = global_state(&app, &id);
+        if state != "ok" {
+            return Ok(GlobalSearch {
+                state,
+                hits: Vec::new(),
+            });
+        }
+        let hits = with_reader(&app, &id, |r, _| {
+            let folders = r.folders(false)?;
+            let inbox = folders
+                .iter()
+                .find(|f| f.role == Some(Role::Inbox))
+                .map_or_else(|| "INBOX".to_owned(), |f| f.path.clone());
+            let sent = folders
+                .iter()
+                .find(|f| f.role == Some(Role::Sent))
+                .map(|f| f.path.clone());
+            let mut hits = Vec::new();
+            for (path, role) in std::iter::once((inbox, "inbox")).chain(sent.map(|p| (p, "sent"))) {
+                let page = r.search_top(&path, &query, GLOBAL_PER_FOLDER)?;
+                hits.extend(page.messages.into_iter().map(|message| GlobalHit {
+                    folder: path.clone(),
+                    role,
+                    validity: page.validity,
+                    message,
+                }));
+            }
+            Ok(hits)
+        })?;
+        Ok(GlobalSearch { state: "ok", hits })
+    })
+    .await
+}
+
 /// Até 50 mensagens depois das `skip` mais novas da pasta ou da busca.
 pub async fn list(
     app: AppHandle,

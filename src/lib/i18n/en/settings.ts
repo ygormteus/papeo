@@ -228,6 +228,8 @@ const en: Record<string, string> = {
   "Nenhum tempo registrado nos últimos 7 dias.": "No time recorded in the last 7 days.",
   "Apagar histórico": "Clear history",
   "Escolha os cartões da tela inicial e a ordem deles.": "Choose the Home cards and their order.",
+  "Buscar e-mails no servidor pela busca global": "Search emails on the server in global search",
+  "Com 3 letras ou mais, a busca global (Ctrl/Cmd+Shift+F) pergunta à Caixa de Entrada e aos Enviados de cada conta. O texto vai só ao servidor da própria conta. Desligado, ela procura só nas listas guardadas neste computador.": "With 3 letters or more, global search (Ctrl/Cmd+Shift+F) asks each account's Inbox and Sent folders. The text goes only to that account's own server. When off, it searches only the lists saved on this computer.",
 };
 
 export default en;
