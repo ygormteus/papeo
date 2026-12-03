@@ -148,7 +148,8 @@ voz do WhatsApp).
 | `address_book.rs` | Endereços conhecidos do leitor de e-mail (spec 25): lock próprio, `mail-contacts.json` gravado a cada 15 s se mudou |
 | `outbox.rs` | Envios de e-mail em espera para desfazer (spec 16): fila na memória e em `outbox/` |
 | `microsoft.rs`, `drive.rs` | OAuth de app de computador (PKCE, loopback): Microsoft (IMAP/SMTP) e Google (Drive) |
-| `secrets.rs` | Senhas IMAP: arquivo 0600 (macOS) ou Gerenciador de Credenciais (Windows) |
+| `secrets.rs` | Senhas IMAP: arquivo 0600 (macOS) ou Gerenciador de Credenciais (Windows); `read_checked` separa "não existe" de "não deu para ler" |
+| `vault_key.rs` | Chave aleatória de 32 bytes no cofre para cifrar arquivos locais (e-mails guardados sem rede, spec 42; fila agendada, spec 41): só cria a chave quando o cofre diz que ela não existe; erro do cofre não troca a chave nem apaga nada |
 | `sync.rs`, `organizer.rs` | Sincronização das tarefas pelo Drive; tarefas, lembretes e anotações |
 | `updater.rs` | Consulta e instalação de versões (`tauri-plugin-updater`) |
 | `diag.rs` | Copiar diagnóstico (spec 48): erros recentes só na memória (área, código fixo e horário; 30 no máximo, recomeça ao abrir), resultado da última consulta de atualização, `diagnostic_report` (copia campos do estado sob o lock, solta antes de medir memória, tema e versão do WebView; monta e varre em `papeo_core::diagnostic`) e `diagnostic_save` (varre de novo e grava `.txt` escolhido no diálogo). Pontos de registro: `updater.rs`, `mail.rs`, `talk.rs`, `pdf.rs`, `sync.rs`. Mutex próprio, nunca junto de outro lock |
@@ -359,8 +360,8 @@ Todos ficam na pasta de dados do app (`app_config_dir`/`app_data_dir`).
 | `pdf-positions.json` | `pdf_positions.rs` | Posição de leitura do leitor de PDF (spec 36 R9): mapa caminho → `{page, zoom, at}` (página base 0, zoom de 0,25 a 8, segundos Unix), até 200 arquivos (os de uso mais antigo saem), gravado inteiro com `write_atomic` sob o lock próprio. Ilegível: vazio; entrada com zoom fora da faixa é descartada. Só neste computador: fora do backup e da sincronização; apagado por "Esqueci o PIN" |
 | `signatures.bin` | `pdf_signatures.rs` | Assinaturas visuais guardadas do editor de PDF (spec 37 R18), na pasta local do app: JSON `{nonce, data}` (base64) do XChaCha20-Poly1305 (`papeo_core::sync::seal`, dados associados `papeo/pdf-signatures/v1`) sobre `{version, items: [{id, mark}]}`, até 5, a mais nova primeiro; imagem até 2 MB em base64. Chave aleatória de 32 bytes no cofre de senhas (`secrets`, id `pdf-signatures`), criada na primeira gravação. Sem arquivo: lista vazia; arquivo que não abre (chave ausente ou ilegível no cofre, conteúdo estragado): `signaturesUnreadable` e nada é gravado por cima, até a pessoa apagar as guardadas (`pdf_signature_delete` com `id` nulo); item inválido é descartado na leitura (a imagem é decodificada só ao guardar). No macOS a chave fica num arquivo 0600 da mesma pasta: a cifra protege a cópia isolada do `signatures.bin`, não quem lê a pasta inteira. Gravado com `write_private` (0600) sob lock próprio; lista vazia apaga o arquivo. Só neste computador: fora do backup e da sincronização; "Esqueci o PIN" apaga o arquivo e a chave |
 | `outbox/<id>.json` | `outbox.rs` | Em `app_local_data_dir`. E-mail em espera para desfazer (texto e anexos), modo 0600. Apagado quando o envio dá certo ou quando o e-mail volta ao editor (`mail_unsent_taken`); desfeito ou com falha fica até lá. Ao abrir, só sobra com mais de 30 dias ou de conteúdo inválido é apagada (nunca por conta nem por falha de leitura: a configuração pode ter vindo dos padrões). A de uma conta sai em `mail::forget` (conta removida, sem o IMAP, dados apagados); "Esqueci o PIN" apaga a pasta inteira (`outbox::forget_all`, inclusive órfãos e ilegíveis). Gravações da fila conferem, sob o lock da fila, que a entrada ainda está nela (`write_live`): nada volta depois de um `forget` (spec 16, R13). Nunca é enviado sozinho depois de reabrir. A espera (agendados) fica na memória do backend: `mail_send_waiting` e o evento `papeo://mail-outbox`. Fora do backup |
-| `mail-offline/<id>/` | `mail_offline.rs` | Em `app_local_data_dir`, arquivos 0600 (spec 42), só com "Ler e-mail sem rede" ligado. `index.bin` (índice da conta: `version` 1, `account` `usuário@servidor:porta`, entradas com pasta, UIDVALIDITY, UID, nome do arquivo, tamanhos, `savedAt`, `readAt` e anexos guardados com nome, tamanho e SHA-256), `<hash>.bin` por mensagem (`StoredMessage`: a `MessageView` já limpa, com `sanitizerVersion`) e `<hash>-<n>.bin` por anexo (até 10 MB; 2 MB no adiantamento). Tudo cifrado com XChaCha20-Poly1305 (`papeo_core::sync::seal`, dados associados `papeo/mail-offline/v1`) e chave aleatória no cofre (`mail-offline`; arquivo 0600 no macOS, Gerenciador de Credenciais no Windows). `hash` = SHA-256 de pasta, geração e UID (o nome não diz nada). Limites por conta: 200 mensagens e 200 MB (anexos incluídos), 2 MB por mensagem; saem primeiro as lidas há mais tempo; 60 dias sem leitura saem ao abrir o leitor com rede. Índice ilegível, de outra conta ou de outro formato: a pasta da conta é apagada antes de recomeçar; mensagem que não abre (chave, cifra, versão, conta, geração) sai. A geração da pasta mudou ou a lista nova não trouxe uma guardada da faixa dela: sai. Sai com `mail::forget`, "Apagar mensagens guardadas" e ao desligar a opção (todas as contas); "Esqueci o PIN" apaga a pasta e a chave (`mail_offline::forget_all`). Fora do backup e da sincronização |
-| `scheduled/<id>.json` | `scheduled.rs` | Em `app_local_data_dir`, modo 0600 (spec 41). E-mail agendado: `account`, `from` (usuário, servidor e porta ao agendar), `draft` (com `draftToken`), `at` (segundos Unix UTC), `created`, `sending`, `state` (`waiting`, `sending`, `late`, `maybeSent`, `failed`, `accountChanged`) e `error`, com `serde(default)` nos opcionais. Lido inteiro ao abrir (marca `sending` que sobrou vira `maybeSent`; gravação pela metade sai); nunca apagado por idade. Apagado no envio, no cancelar, no editar e no "Enviar agora"; a conta sai em `mail::forget`, tudo em "Esqueci o PIN" (`scheduled::forget_all`). Gravações conferem, sob o lock da fila, que o item ainda está nela. Fora do backup e da sincronização |
+| `mail-offline/<id>/` | `mail_offline.rs` | Em `app_local_data_dir`, arquivos 0600 (spec 42), só com "Ler e-mail sem rede" ligado. `index.bin` (índice da conta: `version` 1, `account` `usuário@servidor:porta`, entradas com pasta, UIDVALIDITY, UID, nome do arquivo, tamanhos, `savedAt`, `readAt` e anexos guardados com nome, tamanho e SHA-256), `<nome>.bin` por mensagem (`StoredMessage`: a `MessageView` já limpa, com `sanitizerVersion`) e `<nome>-<n>.bin` por anexo (até 10 MB; 2 MB no adiantamento). Tudo cifrado com XChaCha20-Poly1305 (`papeo_core::sync::seal`, dados associados `papeo/mail-offline/v1`) e chave aleatória no cofre (`mail-offline`; arquivo 0600 no macOS, Gerenciador de Credenciais no Windows). `nome` = 16 bytes aleatórios em hex, mantido ao guardar a mesma mensagem de novo; só o índice cifrado liga nome e mensagem (o nome da primeira versão, SHA-256 sem chave de pasta, geração e UID, ligável à lista da spec 27: entrada com ele sai na primeira leitura). Opção e conta conferidas sob o lock a cada leitura e gravação (desligar não é desfeito por gravação a caminho; desligada, nada é mostrado); cofre sem resposta: nada é lido, gravado nem apagado. Usuário, servidor ou porta trocados: a pasta da conta sai (`forget_if_moved`). Limites por conta: 200 mensagens e 200 MB (anexos incluídos), 2 MB por mensagem; saem primeiro as lidas há mais tempo; 60 dias sem leitura saem ao abrir o leitor com rede. Índice ilegível, de outra conta ou de outro formato: a pasta da conta é apagada antes de recomeçar; mensagem que não abre (chave, cifra, versão, conta, geração) sai. A geração da pasta mudou ou a lista nova não trouxe uma guardada da faixa dela: sai. Sai com `mail::forget`, "Apagar mensagens guardadas" e ao desligar a opção (todas as contas); "Esqueci o PIN" apaga a pasta e a chave (`mail_offline::forget_all`). Fora do backup e da sincronização |
+| `scheduled/<id>.json` | `scheduled.rs` | Em `app_local_data_dir`, modo 0600 (spec 41), cifrado com XChaCha20-Poly1305 (dados associados `papeo/mail-scheduled/v1`, chave `mail-scheduled` no cofre por `vault_key.rs`); arquivo em texto da primeira versão é lido e regravado cifrado; cofre sem resposta adia a leitura da pasta para o laço seguinte. E-mail agendado: `account`, `from` (usuário, servidor e porta ao agendar), `draft` (com `draftToken`), `at` (segundos Unix UTC), `created`, `sending`, `state` (`waiting`, `sending`, `late`, `maybeSent`, `failed`, `accountChanged`) e `error`, com `serde(default)` nos opcionais. Lido inteiro ao abrir (marca `sending` que sobrou vira `maybeSent`; gravação pela metade sai); nunca apagado por idade. Apagado no envio, no cancelar, no editar e no "Enviar agora"; a conta sai em `mail::forget`, tudo e a chave em "Esqueci o PIN" (`scheduled::forget_all`); `forget` de uma conta só apaga os arquivos (e sobras `.tmp-papeo`) dela. Gravações conferem, sob o lock da fila, que o item ainda está nela. Fora do backup e da sincronização |
 
 **Regra de compatibilidade:** todo campo novo precisa de `serde(default)` e
 de um teste que leia o arquivo antigo. Um **valor novo de enum** (por
@@ -580,8 +581,8 @@ desligado até medir os seletores em conta real
   número de não lidas por pasta (spec 40, `mail_folder_counts`) vem de um
   `LIST ... RETURN (STATUS (UNSEEN))` com `LIST-STATUS` ou de até 12
   `STATUS` em rodízio (3 s por rodada), ao abrir, depois da lista e a cada
-  5 min com o leitor à vista, e pula se a conexão de leitura estiver
-  ocupada; no Gmail só com a aba Principal, a Caixa de Entrada usa o
+  5 min com o leitor à vista, no mínimo 30 s entre rodadas da conta, e pula
+  se a conexão de leitura estiver ocupada; no Gmail só com a aba Principal, a Caixa de Entrada usa o
   contador da conta. Com `mail_threads`, o `FETCH` da lista pede também
   `MESSAGE-ID IN-REPLY-TO REFERENCES` (e `X-GM-THRID` no Gmail), e a tela
   agrupa as mensagens carregadas (`src/lib/mail/threads.ts`); o
@@ -601,13 +602,16 @@ desligado até medir os seletores em conta real
   `mail_offline`, a mensagem aberta é guardada cifrada depois da resposta
   (num thread, com os anexos de até 10 MB por uma conexão livre) e
   `mail_prefetch` adianta as 20 mais novas da Caixa de Entrada (`peek`,
-  uma por vez, cedendo a qualquer ação da pessoa). Erro de conexão do
+  uma por vez, cedendo a qualquer ação da pessoa e parando com o app
+  bloqueado; anexos só de mensagem de até ~3,7 MB no servidor). Erro de conexão do
   leitor chega com a marca `papeo-offline:`; `mail_open` então devolve a
   cópia guardada (`offline`, `savedAt`), a lista guardada fica com o aviso
   e os ícones (`mail_offline_index`) e as ações que mudam o servidor
   ficam desabilitadas; anexo guardado é usado mesmo com rede, conferido
   por tamanho e SHA-256. Encaminhar leva os anexos da original
-  (`mail_forward_attachments`: guardados primeiro, os outros do servidor;
+  (`mail_forward_attachments`: exige a geração; guardados primeiro, os
+  outros do servidor, sem baixar a mensagem se o `RFC822.SIZE` já passa
+  do limite do editor;
   sem rede, os não guardados voltam com a razão e aparecem indisponíveis
   no editor). A mensagem abre num quadro isolado, sem scripts e com CSP
   própria. Imagens de fora ficam bloqueadas até "Mostrar imagens".
@@ -635,7 +639,9 @@ desligado até medir os seletores em conta real
   avisa; sem rede (o SMTP não responde), espera; conta mudada marca "Conta
   mudou"; a marca `sending` vai ao disco antes do SMTP e, se sobrar, vira
   "Pode ter sido enviado" (nunca reenviado sozinho); falha fica "Falhou"
-  com aviso. Pasta virtual "Agendados" no leitor (`mail_scheduled`,
+  com aviso, e falha sem resposta do SMTP (tempo esgotado, conexão caída:
+  pode ter sido depois do `DATA`) também vira "Pode ter sido enviado";
+  reenviar esse pede um segundo clique. A fila em disco é cifrada. Pasta virtual "Agendados" no leitor (`mail_scheduled`,
   `mail_schedule_cancel`, `mail_schedule_edit`, `mail_schedule_now`, este
   pela espera da spec 16). O rascunho no servidor continua como cópia.
 - **Rascunhos (spec 18):** o editor salva na pasta Rascunhos do servidor
@@ -732,7 +738,7 @@ oculta).
 | Prévia indiscreta | `notification_preview`: tudo, só remetente ou nada |
 | Arquivo baixado malicioso | `safe_file_name` (separadores, bidi, nomes reservados do Windows), nunca sobrescreve, marca de arquivo baixado (quarentena no macOS, `Zone.Identifier` no Windows); visualização sem HTML/SVG |
 | E-mail com HTML hostil | ammonia com lista curta de tags, `cid:` vira `data:`, quadro sem scripts e com CSP, imagens de fora só com clique |
-| E-mail guardado para ler sem rede (spec 42) | Opção desligada por padrão; cifra com chave no cofre (no macOS, arquivo 0600 na mesma pasta: não protege de quem lê a pasta inteira); limites, limpezas e "Esqueci o PIN"; comandos recusam com o app bloqueado; o HTML guardado é o já limpo e é descartado se a limpeza mudar (`SANITIZER_VERSION`); nada de assunto, remetente ou corpo no log |
+| E-mail guardado para ler sem rede (spec 42) e fila de envio agendado (spec 41) | Opção desligada por padrão (sem rede); cifra com chave no cofre (`vault_key.rs`); nomes de arquivo aleatórios (no macOS, arquivo 0600 na mesma pasta: não protege de quem lê a pasta inteira); limites, limpezas e "Esqueci o PIN"; comandos recusam com o app bloqueado; o HTML guardado é o já limpo e é descartado se a limpeza mudar (`SANITIZER_VERSION`); nada de assunto, remetente ou corpo no log |
 | Credenciais de e-mail | Arquivo 0600 (macOS) ou Gerenciador de Credenciais (Windows); `Debug` sem o segredo. Escolha consciente: as Chaves do macOS pediriam senha a cada versão (sem ID de equipe da Apple) |
 | Acesso ao Talk | Senha de app do Login Flow v2 (nunca a senha da pessoa), só para o servidor `https:` informado, conferido no login; no mesmo cofre; revogada ao desconectar ou remover a conta. Token de conversa e caminho de arquivo validados antes de virar URL; mensagens mostradas como texto |
 | Sincronização | Cifra de ponta a ponta (Argon2id + XChaCha20-Poly1305) com frase-senha; o Google só vê blobs cifrados |
@@ -806,6 +812,10 @@ qualquer domínio: a tela de visitante (`#body-login`) marca
   `MessageView`/`Attachment` com `Deserialize` e `serde(default)` (mudar
   um campo muda o arquivo guardado; suba `VERSION` ou
   `SANITIZER_VERSION` quando o antigo não servir).
+- Arquivos cifrados com chave do cofre (`vault_key.rs`): nomes
+  `mail-offline` e `mail-scheduled` e os dados associados
+  `papeo/mail-offline/v1` e `papeo/mail-scheduled/v1`; mudar um deles torna
+  os arquivos guardados e a fila agendada ilegíveis.
 
 ## 13. Decisões
 

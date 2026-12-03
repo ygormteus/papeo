@@ -43,7 +43,9 @@ baixa hoje. Esta especificação propõe versões com custo limitado.
   seguinte, em rodízio.
 - **R3.** O Papeo deve atualizar os números ao abrir o leitor, depois de
   carregar a lista da pasta, e a cada 5 min enquanto o leitor da conta
-  estiver à vista e o app desbloqueado. Com o leitor escondido, a conta
+  estiver à vista e o app desbloqueado, com no mínimo 30 s entre duas
+  rodadas da mesma conta (trocar de pasta várias vezes não repete a
+  rodada; nesse meio tempo valem os ajustes locais de R4). Com o leitor escondido, a conta
   hibernada ou o app bloqueado, o Papeo não deve contar.
 - **R4.** Quando a pessoa marcar mensagens como lidas ou não lidas, mover,
   arquivar ou excluir na pasta aberta, o Papeo deve ajustar o número da
@@ -73,8 +75,10 @@ baixa hoje. Esta especificação propõe versões com custo limitado.
   servidores, quando o `Message-ID` de uma aparece no `In-Reply-To` ou no
   `References` da outra, direta ou por uma cadeia de mensagens carregadas;
   (c) sem nenhum desses cabeçalhos, o mesmo assunto sem prefixos de resposta
-  (`Re:`, `Fwd:`, `RES:`, `ENC:`, `AW:` e semelhantes) e com datas a até 30
-  dias uma da outra.
+  (`Re:`, `Fwd:`, `RES:`, `ENC:`, `AW:` e semelhantes) e com data até 30
+  dias depois da primeira mensagem da conversa (a janela não encadeia de
+  mensagem em mensagem: um assunto repetido todo mês não vira uma conversa
+  só).
 - **R11.** O Papeo deve agrupar só as mensagens já carregadas da pasta aberta;
   carregar a leva seguinte (spec 27, R5) deve atualizar a conversa já
   mostrada sem pular a rolagem nem repetir mensagem.
@@ -85,8 +89,9 @@ baixa hoje. Esta especificação propõe versões com custo limitado.
 - **R13.** Quando a pessoa agir (arquivar, spam, excluir, mover, lida/não
   lida, estrela) sobre uma linha de conversa selecionada, o Papeo deve aplicá-la
   a todas as mensagens carregadas da conversa, num comando só por UID,
-  com a geração da lista (spec 09 R15). Excluir uma conversa com mais de uma
-  mensagem deve pedir confirmação.
+  com a geração da lista (spec 09 R15). Excluir uma seleção com mais de uma
+  mensagem em que alguma seja de conversa (uma conversa inteira ou várias)
+  deve pedir confirmação.
 - **R14.** Onde "Agrupar em conversas" estiver desligado (padrão), o Papeo
   deve mostrar a lista plana de hoje, sem baixar os cabeçalhos extras (R16).
 - **R15.** Enquanto houver busca ou filtro rápido ativo, o Papeo deve mostrar
@@ -234,17 +239,17 @@ decisão anotada no item.
 |---|---|---|---|
 | R1 | Contador ao lado da pasta, só > 0 e fora de Lixeira/Rascunhos/Todos (`unseenOf`, `counts_unseen`); `folder_counts_uses_list_status` (Lixeira sem número); navegador `?demo`: Caixa de Entrada 4, Projetos 2, Lixeira e Rascunhos sem número | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
 | R2 | `folder_counts_uses_list_status`, `folder_counts_rotates_twelve_at_a_time` (12 por rodada, a seguinte continua do 13º), orçamento de 3 s (`COUNT_BUDGET`) | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
-| R3 | Rodada depois da primeira lista e de trocar de pasta, e `setInterval` de 5 min só com o leitor montado (só desbloqueado e à vista) e a página visível; não verificado no app nativo | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
+| R3 | Rodada depois da primeira lista e de trocar de pasta, e `setInterval` de 5 min só com o leitor montado (só desbloqueado e à vista) e a página visível; no mínimo 30 s por conta (`folder_counts_wait_thirty_seconds`; antes disso o comando devolve `null`); não verificado no app nativo | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
 | R4 | `bump` em abrir, lida/não lida, mover, arquivar, excluir e marcar todas; navegador `?demo`: abrir a não lida da conversa baixou a Caixa de Entrada de 4 para 3 | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
 | R5 | `gmail_inbox_uses_account_count` (núcleo) e `gmail_inbox` no backend (lê `MailLive.unread` com o vigia em `Ok`); não verificado com Gmail real | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
 | R6 | `status_refusal_is_silent` (NO na pasta: sem número, sem erro); a tela ignora erro da rodada | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
 | R7 | `old_cache_without_counts_is_read` (número vai e volta, `set_folders` mantém o guardado até a rodada, `set_counts` vale como vier) | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
 | R8 | Rodada por `with_reader_idle` (`try_lock`: conexão ocupada, a rodada pula e devolve `null`); cada rodada é 1 `LIST-STATUS` ou até 12 `STATUS` curtos | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
 | R9 | Linha de conversa com remetente/assunto da mais nova, número, negrito e clipe (`MailList.svelte`); navegador `?demo`: conversa de 3 | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
-| R10 | `tests/mail-threads.test.mjs`: `groups_by_gm_thrid`, `groups_by_references_chain`, `groups_by_subject_within_30_days`, `empty_subject_never_groups` | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
+| R10 | `tests/mail-threads.test.mjs`: `groups_by_gm_thrid`, `groups_by_references_chain`, `groups_by_subject_within_30_days`, `subject_window_from_first`, `empty_subject_never_groups` | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
 | R11 | `tests/mail-threads.test.mjs` (mais levas: a ordem fica, sem repetir) | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
 | R12 | Clique expande/recolhe (`aria-expanded`); setas, Enter, `Esc` (`threadKey`); navegador `?demo`: Enter expande, `Esc` recolhe, seta abre a mensagem filha | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
-| R13 | Clique na conversa escolhe todas as mensagens (`picked`) e as ações em grupo usam os comandos por UID com a geração; excluir pede confirmação (navegador: "Clique de novo para excluir a conversa inteira") | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
+| R13 | Clique na conversa escolhe todas as mensagens (`picked`) e as ações em grupo usam os comandos por UID com a geração; excluir uma ou várias conversas pede confirmação (`pickedThreads`; navegador: "Clique de novo para excluir a conversa inteira"; conversa de 3 mais uma mensagem com Ctrl: "Click again to delete the 4 messages" e o segundo Enter moveu as 4, 1280×800 e 390×844 claro) | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
 | R14 | `mail_threads_defaults_to_false`; `fetch_asks_thread_headers_only_when_enabled` | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
 | R15 | `threads` só sem busca e com filtro "Todas" (`MailReader.svelte`) | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
 | R16 | `fetch_asks_thread_headers_only_when_enabled`, `reads_gm_thrid`, `references_are_limited` | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |

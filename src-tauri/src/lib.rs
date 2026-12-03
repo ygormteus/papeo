@@ -48,6 +48,7 @@ mod talk;
 mod tray;
 mod updater;
 mod usage;
+mod vault_key;
 #[cfg(target_os = "macos")]
 mod webcrypto;
 mod webviews;

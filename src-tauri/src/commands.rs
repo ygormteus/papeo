@@ -301,6 +301,9 @@ pub async fn set_mail_account(
             return Err(err);
         }
     }
+    // Outro servidor, porta ou usuário: o guardado sem rede da conta antiga
+    // sai (spec 42, R18).
+    crate::mail_offline::forget_if_moved(&app, &id, previous.as_ref(), &account);
     // Salvar de novo tenta já, mesmo com a mesma senha.
     crate::mail::restart(&app, &id);
     if slept && !sleeps {
@@ -426,6 +429,7 @@ pub async fn mail_microsoft_login(
         crate::mail::sync(&app);
         return Err(err);
     }
+    crate::mail_offline::forget_if_moved(&app, &id, previous.as_ref(), &account);
     // Conta removida, com os dados apagados ou recuperação do PIN enquanto
     // gravava: o `forget`/a limpeza do cofre pode ter vindo antes desta
     // gravação (o contador sobe antes de a recuperação apagar o cofre).

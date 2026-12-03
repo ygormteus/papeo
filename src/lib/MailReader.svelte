@@ -11,7 +11,7 @@
   import MailSending from "./mail/MailSending.svelte";
   import MailScheduledList from "./mail/MailScheduled.svelte";
   import { forwardStart, mailtoStart, replyStart } from "./mail/compose";
-  import { forwardFiles } from "./mail/forward";
+  import { FORWARD_MAX_BYTES, forwardFiles, forwardPick } from "./mail/forward";
   import { ROLE_ICON, folderName } from "./mail/folders";
   import { who } from "./mail/format";
   import { group, type MailThread } from "./mail/threads";
@@ -282,6 +282,13 @@
     if (!threads || picked.length < 2) return null;
     const set = new Set(picked);
     return threads.find((th) => th.uids.length === set.size && th.uids.every((u) => set.has(u)))?.key ?? null;
+  });
+  /** A seleção pega mais de uma mensagem e alguma é de uma conversa (uma
+   * ou várias conversas): excluir pede o segundo clique (R13). */
+  const pickedThreads = $derived.by(() => {
+    if (!threads || picked.length < 2) return false;
+    const set = new Set(picked);
+    return threads.some((th) => th.uids.length > 1 && th.uids.some((u) => set.has(u)));
   });
   /** Linhas na ordem da tela, para o teclado. */
   const rows = $derived.by(() => {
@@ -1002,8 +1009,8 @@
   function remove(uid?: number) {
     const uids = targets(uid);
     if (!uids.length) return;
-    // Excluir de vez, ou a conversa inteira (spec 40, R13): confirma.
-    if ((permanent || (uid === undefined && threadOn)) && !confirmDelete) {
+    // Excluir de vez, ou conversas (uma ou várias, spec 40, R13): confirma.
+    if ((permanent || (uid === undefined && pickedThreads)) && !confirmDelete) {
       confirmDelete = true;
       return;
     }
@@ -1334,11 +1341,19 @@
       return;
     }
     forwarding = true;
+    // A conta pode mudar durante a busca (a mesma tela serve a outra conta):
+    // o resultado da anterior é descartado.
+    const id = service.id;
     try {
-      const indices = m.attachments.map((a) => a.index);
-      const got = await api.mailForwardAttachments(service.id, folder, m.uid, indices, messageGen);
-      openEditor(forwardStart(m, signature, forwardFiles(m.attachments, got, errorMessage, t("Anexo não encontrado."))));
+      // Pelo tamanho conhecido: o que passaria de 25 MB nem é pedido.
+      const { indices, tooBig } = forwardPick(m.attachments, FORWARD_MAX_BYTES);
+      const got = indices.length ? await api.mailForwardAttachments(id, folder, m.uid, indices, messageGen) : [];
+      if (id !== service.id) return;
+      const big = t("Os anexos passam de 25 MB.");
+      const all = [...got, ...tooBig.map((index) => ({ index, name: null, data: null, missing: big }))];
+      openEditor(forwardStart(m, signature, forwardFiles(m.attachments, all, errorMessage, t("Anexo não encontrado."))));
     } catch (err) {
+      if (id !== service.id) return;
       const reason = errorMessage(err);
       openEditor(forwardStart(m, signature, { unavailable: m.attachments.map((a) => ({ name: a.name, reason })) }));
     } finally {
@@ -1569,6 +1584,7 @@
       {hasJunk}
       {permanent}
       {confirmDelete}
+      wholeThread={threadOn !== null}
       bind:query
       bind:picked
       bind:searchInput

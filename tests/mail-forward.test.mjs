@@ -9,6 +9,21 @@ const listed = [
   { index: 2, name: "foto.jpg", mime: "image/jpeg", size: 3 },
   { index: 3, name: "grande.zip", mime: "", size: 9 },
 ];
+// Pelo tamanho conhecido (revisão, baixo (c)): o que passa do limite nem é
+// pedido; os seguintes que ainda cabem vão.
+{
+  const p = f.forwardPick(
+    [
+      { index: 0, name: "a", mime: "", size: 10 },
+      { index: 1, name: "b", mime: "", size: 30 },
+      { index: 2, name: "c", mime: "", size: 15 },
+    ],
+    25,
+  );
+  check(JSON.stringify(p) === JSON.stringify({ indices: [0, 2], tooBig: [1] }), `forwardPick: ${JSON.stringify(p)}`);
+  check(f.FORWARD_MAX_BYTES === 25 * 1024 * 1024, "FORWARD_MAX_BYTES");
+}
+
 const strip = (m) => m.replace(/^papeo-offline:/, "");
 
 // Com rede: tudo vem, na ordem da mensagem, com o tipo da lista.

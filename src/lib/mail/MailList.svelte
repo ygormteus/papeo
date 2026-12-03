@@ -47,6 +47,7 @@
     hasJunk,
     permanent,
     confirmDelete,
+    wholeThread = false,
     query = $bindable(),
     picked = $bindable(),
     searchInput = $bindable(),
@@ -99,6 +100,8 @@
     hasJunk: boolean;
     permanent: boolean;
     confirmDelete: boolean;
+    /** As escolhidas são exatamente uma conversa (o aviso diz "a conversa"). */
+    wholeThread?: boolean;
     query: string;
     /** Seleção com Cmd/Ctrl ou Shift (spec 28). */
     picked: number[];
@@ -221,7 +224,7 @@
       <button class="icon-btn" disabled={offline} onclick={() => onmarkpicked("seen", true)} title={tip(t("Marcar como lidas"))} aria-label={t("Marcar como lidas")}><MailOpen size={15} /></button>
       <button class="icon-btn" disabled={offline} onclick={() => onmarkpicked("seen", false)} title={tip(t("Marcar como não lidas"))} aria-label={t("Marcar como não lidas")}><Mail size={15} /></button>
       <button class="icon-btn" disabled={offline} onclick={() => onmarkpicked("flagged", true)} title={tip(t("Marcar com estrela"))} aria-label={t("Marcar com estrela")}><Star size={15} /></button>
-      {#if confirmDelete}<span class="confirm">{permanent ? t("Clique de novo para excluir de vez") : t("Clique de novo para excluir a conversa inteira")}</span>{/if}
+      {#if confirmDelete}<span class="confirm">{permanent ? t("Clique de novo para excluir de vez") : wholeThread ? t("Clique de novo para excluir a conversa inteira") : t("Clique de novo para excluir as {n} mensagens", { n: picked.length })}</span>{/if}
     </div>
   {/if}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->

@@ -54,6 +54,15 @@ const uidsOf = (threads) => threads.map((t) => t.uids.join(","));
     msg(1, { subject: "Fatura", date: base - 40 * DAY }),
   ]);
   check(JSON.stringify(uidsOf(t)) === JSON.stringify(["3,2", "1"]), `groups_by_subject_within_30_days: ${uidsOf(t)}`);
+  // A janela conta da primeira mensagem da conversa: um assunto repetido a
+  // cada 20 dias não encadeia sem fim (revisão, baixo (e)).
+  const monthly = th.group([
+    msg(4, { subject: "Relatório", date: base + 60 * DAY }),
+    msg(3, { subject: "Relatório", date: base + 40 * DAY }),
+    msg(2, { subject: "Relatório", date: base + 20 * DAY }),
+    msg(1, { subject: "Relatório", date: base }),
+  ]);
+  check(JSON.stringify(uidsOf(monthly)) === JSON.stringify(["4,3", "2,1"]), `subject_window_from_first: ${uidsOf(monthly)}`);
   check(th.normalizeSubject("Re: RES: Fwd: ENC:  AW: Olá  mundo") === "olá mundo", "normalizeSubject");
   // Mensagem com In-Reply-To não entra pela regra do assunto.
   const t2 = th.group([msg(2, { subject: "Re: Fatura", inReplyTo: "<nao@carregada>" }), msg(1, { subject: "Fatura" })]);

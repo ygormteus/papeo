@@ -96,6 +96,13 @@ pub fn fits_attachment(bytes: u64, prefetch: bool) -> bool {
             }
 }
 
+/// No adiantamento, os anexos só vêm baixando a mensagem inteira: vale até
+/// este tamanho no servidor (anexo de 2 MB em base64 mais 1 MB de resto).
+/// Maior, os anexos ficam para quando a pessoa abrir (R24).
+pub fn prefetch_fetch_fits(message_size: u64) -> bool {
+    message_size <= PREFETCH_ATTACHMENT / 3 * 4 + 1024 * 1024
+}
+
 /// Anexo guardado: tamanho e SHA-256 conferidos ao usar (R25).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -360,6 +367,12 @@ mod tests {
         assert!(fits_attachment(PREFETCH_ATTACHMENT, true));
         assert!(!fits_attachment(PREFETCH_ATTACHMENT + 1, true));
         assert!(!fits_attachment(0, false));
+        // Baixo (g) da revisão: o adiantamento não baixa mensagem grande.
+        assert!(prefetch_fetch_fits(512 * 1024));
+        assert!(prefetch_fetch_fits(
+            PREFETCH_ATTACHMENT / 3 * 4 + 1024 * 1024
+        ));
+        assert!(!prefetch_fetch_fits(20 * 1024 * 1024));
     }
 
     #[test]

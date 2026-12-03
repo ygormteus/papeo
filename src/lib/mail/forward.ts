@@ -2,6 +2,27 @@
 // sem Svelte (testado em `tests/mail-forward.test.mjs`).
 import type { MailAttachment, MailForwardAttachment } from "../api";
 
+/** Limite dos anexos do editor (o mesmo de `MailComposer.svelte` e do
+ * backend). */
+export const FORWARD_MAX_BYTES = 25 * 1024 * 1024;
+
+/** Na ordem da mensagem, os anexos que cabem no limite pelo tamanho
+ * conhecido (`size`) vão ao backend; os outros ficam de fora sem baixar. */
+export function forwardPick(listed: MailAttachment[], limit: number): { indices: number[]; tooBig: number[] } {
+  const indices: number[] = [];
+  const tooBig: number[] = [];
+  let total = 0;
+  for (const a of listed) {
+    const size = Number.isFinite(a.size) && a.size > 0 ? a.size : 0;
+    if (total + size > limit) tooBig.push(a.index);
+    else {
+      total += size;
+      indices.push(a.index);
+    }
+  }
+  return { indices, tooBig };
+}
+
 /** Anexo que vai no editor (conteúdo em base64), como os escolhidos. */
 export interface ForwardFile {
   name: string;

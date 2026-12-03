@@ -60,7 +60,11 @@ app precisa estar aberto (motivo de a spec 28 ter deixado isto de fora).
   "Enviar de novo" e "Cancelar" (mesma lógica de `sending` da spec 16).
 - **R11.** Se o envio falhar, então o Papeo deve manter o e-mail na fila
   como "Falhou" com o erro, avisar por notificação do sistema e não tentar
-  de novo sozinho.
+  de novo sozinho. Se a falha deixar dúvida se a mensagem saiu (o SMTP não
+  respondeu: tempo esgotado ou conexão caída depois de começar, possivelmente
+  depois do `DATA`), então o Papeo deve marcar "Pode ter sido enviado.
+  Confira em Enviados" (como R10) e pedir um segundo clique antes de
+  "Enviar de novo" (revisão do PR #17, M5).
 - **R12.** Se a conta de envio (usuário, servidor ou porta) mudar depois do
   agendamento, então o Papeo não deve enviar e deve marcar o item "Conta
   mudou", para a pessoa editar (como a spec 16 R11).
@@ -95,9 +99,11 @@ app precisa estar aberto (motivo de a spec 28 ter deixado isto de fora).
   usar "Esqueci o PIN", o Papeo deve apagar os agendados da conta (todos,
   no segundo caso), e um item em voo não deve gravar nem enviar depois
   (como a spec 16 R13).
-- **R21.** O arquivo do agendado deve ter permissão só do usuário, ficar
-  fora do backup e da sincronização e ser apagado no envio ou no
-  cancelamento.
+- **R21.** O arquivo do agendado deve ser cifrado (como a spec 42: chave
+  aleatória no cofre de senhas), ter permissão só do usuário, ficar fora do
+  backup e da sincronização e ser apagado no envio ou no cancelamento.
+  Arquivo da primeira versão, em texto, deve ser lido e regravado cifrado
+  (revisão do PR #17, baixo (a)).
 - **R22.** O Papeo deve mostrar o aviso "O Papeo precisa estar aberto na
   hora" ao agendar, e o item "Agendados" deve mostrar um selo de
   atenção se o app não estiver configurado para abrir com o sistema (a
@@ -142,11 +148,18 @@ decisão anotada no item.
   irmão. Reuso de horários: `quickTimes`/`laterTimes`/`fromInputs` de
   `src/lib/tasks.ts`.
 - **Dados persistidos:** `scheduled/<id>.json` em `app_local_data_dir`
-  (ao lado de `outbox/`), com `account`, `from` (usuário, servidor e
+  (ao lado de `outbox/`), cifrado com XChaCha20-Poly1305
+  (`papeo_core::sync::seal`, dados associados `papeo/mail-scheduled/v1`)
+  pela chave `mail-scheduled` do cofre de senhas (`vault_key.rs`, a mesma
+  regra da spec 42: só cria a chave quando não existe; cofre sem resposta
+  adia a leitura da pasta para a próxima passada do laço, sem apagar
+  nada). Dentro, o JSON com `account`, `from` (usuário, servidor e
   porta), `draft` (`mailbox::Draft`, com `draft_token`/`replaces`), `at`
   (segundos Unix UTC), `created`, `sending` e `error`, todos com
-  `#[serde(default)]` onde opcionais. Arquivo antigo não existe; versão
-  antiga do Papeo ignora a pasta. Fora do backup e da sincronização.
+  `#[serde(default)]` onde opcionais. Arquivo em texto da primeira versão
+  é lido e regravado cifrado ao abrir; versão antiga do Papeo não abre o
+  cifrado (ignora). "Esqueci o PIN" apaga a pasta e a chave. Fora do
+  backup e da sincronização.
   Sobra de conta removida é apagada ao abrir; sobra de agendado nunca é
   apagada por idade.
 - **Comandos e permissões:** `mail_schedule`, `mail_scheduled`,
@@ -163,8 +176,8 @@ decisão anotada no item.
   para o que está em voo (padrão de `forgets` em `outbox.rs`). Mudança em
   `lock.rs` (`forget_all`, perto da chamada de `outbox::forget_all`) e
   `mailbox::forget`.
-- **Segurança e privacidade:** o arquivo guarda texto e anexos em disco até
-  o envio (0600; no Windows sem permissão Unix, como `outbox/`). Sites
+- **Segurança e privacidade:** o arquivo guarda texto e anexos cifrados em
+  disco até o envio (0600; no Windows sem permissão Unix, como `outbox/`). Sites
   remotos não alcançam os comandos. Nada sai do computador além do envio
   pedido. Id só no formato `valid_id` (vira nome de arquivo).
 - **i18n:** frases novas em `src/lib/i18n/en/mail.ts` e, para avisos do
@@ -186,6 +199,19 @@ decisão anotada no item.
     feita: a pasta "Agendados" já mostra a hora e o estado.
   - R22: o Papeo tem a opção "abrir com o sistema" (`Snapshot.autostart`);
     sem ela, a pasta "Agendados" ganha o selo de atenção e o aviso.
+- **Revisão do PR #17 (2026-12-02):**
+  - M5: `mailbox::send_checked` devolve `SendFailure { text, unsure }`;
+    `unsure` é erro do lettre sem código do servidor e que não é do
+    cliente (`mail_schedule::smtp_unsure`): tempo esgotado, E/S, TLS ou
+    resposta ilegível. Conexão recusada antes de começar também cai aqui,
+    mas o laço só envia depois de `online` (TCP no SMTP) responder.
+    `after_failure` dá `maybeSent`; o aviso diz para conferir em Enviados e
+    "Enviar de novo" pede o segundo clique ("Pode ter saído. Clique de novo
+    para enviar mesmo assim").
+  - Baixo (a): fila cifrada (Design acima). Baixo (h): `forget` de uma
+    conta apaga só os arquivos dela (do mapa e os que abrem com o `account`
+    dela) e as sobras `<id>.tmp-papeo` desses ids; as de outras contas
+    ficam para a limpeza ao abrir.
 
 ## Tarefas
 
@@ -218,8 +244,8 @@ decisão anotada no item.
 | R7 | `scheduled_due_rules` (até 30 min envia; aviso acima de 2 min); não verificado no app nativo | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R8 | `scheduled_due_rules` (mais de 30 min: `MarkLate`), aviso do sistema e as opções na pasta; navegador `?demo` (item "Atrasado" com Enviar agora/Editar/Cancelar) | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R9 | `online` (TCP no SMTP) antes do envio; sem rede o item espera e R7/R8 decidem pelo atraso; não verificado no app nativo | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
-| R10 | `scheduled_file_round_trip_is_private` (marca `sending` vira `maybeSent` ao abrir) e `scheduled_due_rules` (`on_load`); "Enviar de novo" e "Cancelar" na pasta | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
-| R11 | `send_one`: falha grava "Falhou" com o erro e avisa; `due` não reenvia (`scheduled_due_rules`) | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R10 | `scheduled_file_round_trip_is_private` (marca `sending` vira `maybeSent` ao abrir) e `scheduled_due_rules` (`on_load`); "Enviar de novo" (segundo clique) e "Cancelar" na pasta; navegador `?demo` (item "Nota fiscal de novembro": o primeiro Enter só arma "It may have gone out. Click again to send anyway", o segundo passa pela espera para desfazer; 1280×800 escuro) | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R11 | `send_one`: falha grava "Falhou" com o erro e avisa; `due` não reenvia (`scheduled_due_rules`); erro sem resposta do SMTP vira `maybeSent` (`ambiguous_smtp_error_is_maybe_sent`); servidor SMTP que cai depois do `DATA` não simulado | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R12 | `send_one` compara `fingerprint` com `from` e marca `accountChanged`; `scheduled_due_rules` (não anda sozinho) | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R13 | Envio por `mailbox::send` (Enviados e rascunho do servidor como o imediato) e o item sai da fila e do disco | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R14 | Pasta virtual "Agendados" (`MailScheduled.svelte`), só com itens, pela hora; navegador `?demo` | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
@@ -228,6 +254,6 @@ decisão anotada no item.
 | R17 | `mail_schedule_now` passa por `outbox::hold`; navegador: "Enviar agora" mostrou a barra "Enviando … Desfazer" | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R18 | Editar tira o item da fila; o editor salva no servidor como qualquer rascunho (spec 18); nada volta sozinho | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R19 | Todos os comandos `mail_schedule*` chamam `ensure_unlocked`; `tick` roda bloqueado | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
-| R20 | `forget_all_drops_scheduled_and_late_writes`; `scheduled::forget` em `mail::forget` e `forget_all` em `lock::wipes` | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
-| R21 | `scheduled_file_round_trip_is_private` (0600 no Unix; `write_private`); fora do backup/sincronização (pasta própria em `app_local_data_dir`) | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R20 | `forget_all_drops_scheduled_and_late_writes` (uma conta não apaga sobras de outra); `scheduled::forget` em `mail::forget` e `forget_all` (pasta e chave) em `lock::wipes` | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R21 | `scheduled_file_round_trip_is_private` (cifrado: nada do e-mail no disco; outra chave não abre; 0600 no Unix), `plain_scheduled_file_is_migrated`, `vault_error_never_creates_a_key`; fora do backup/sincronização (pasta própria em `app_local_data_dir`) | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R22 | Aviso no seletor do editor e na pasta; selo quando `autostart` está desligado ou algum item precisa da pessoa; navegador `?demo` | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |

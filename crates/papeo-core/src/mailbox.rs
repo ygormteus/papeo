@@ -1431,6 +1431,13 @@ pub fn attachment(raw: &[u8], index: u32) -> Option<(String, Vec<u8>)> {
     Some((name, part.decoded().into_owned()))
 }
 
+/// Baixar a mensagem inteira para encaminhar só vale até este tamanho no
+/// servidor: os anexos em base64 crescem 4/3, e o limite do editor (`limit`)
+/// mais 2 MB de corpo e cabeçalhos é o que ainda pode caber (spec 42, R27).
+pub fn forward_fetch_fits(message_size: u64, limit: u64) -> bool {
+    message_size <= limit / 3 * 4 + 2 * 1024 * 1024
+}
+
 /// Anexos de uma mensagem encaminhada, no máximo (spec 42, R27).
 pub const FORWARD_MAX_PARTS: usize = 64;
 
@@ -2205,6 +2212,27 @@ impl<S: Transport> Reader<S> {
         view.seen = has_flag(flags.as_ref(), "\\Seen") || mark_seen;
         view.flagged = has_flag(flags.as_ref(), "\\Flagged");
         Ok(Some(Opened { view, raw: None }))
+    }
+
+    /// Tamanho da mensagem no servidor (`RFC822.SIZE`), sem baixar nada.
+    pub fn message_size(&mut self, path: &str, uid: u32) -> ImapResult<u64> {
+        self.ensure(path)?;
+        let responses = self.imap.command(vec![Part::Text(format!(
+            "UID FETCH {uid} (UID RFC822.SIZE)"
+        ))])?;
+        for r in &responses {
+            let toks = tokens(r);
+            let Some(items) = fetch_items(&toks) else {
+                continue;
+            };
+            if items.get("UID").and_then(|t| t.number()) != Some(uid) {
+                continue;
+            }
+            if let Some(size) = items.get("RFC822.SIZE").and_then(|t| t.number()) {
+                return Ok(u64::from(size));
+            }
+        }
+        Err(ImapError::Rejected(tr("mensagem não encontrada").into()))
     }
 
     /// E-mail inteiro (sem marcar como lido) e as marcações dele.
@@ -3764,6 +3792,20 @@ mod tests {
     }
 
     /// O limite do editor vale na ordem da mensagem (spec 42, R27).
+    /// Baixo (c) da revisão: mensagem grande demais para o editor não é
+    /// baixada para encaminhar.
+    #[test]
+    fn forward_fetch_is_cut_by_message_size() {
+        let limit = 25 * 1024 * 1024;
+        assert!(forward_fetch_fits(1024, limit));
+        assert!(forward_fetch_fits(limit / 3 * 4 + 2 * 1024 * 1024, limit));
+        assert!(!forward_fetch_fits(
+            limit / 3 * 4 + 2 * 1024 * 1024 + 1,
+            limit
+        ));
+        assert!(!forward_fetch_fits(200 * 1024 * 1024, limit));
+    }
+
     #[test]
     fn forward_respects_the_editor_limit() {
         let sizes = [6usize, 5, 4];

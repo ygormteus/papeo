@@ -226,12 +226,13 @@ decisão anotada no item.
     passam a `Deserialize` com `#[serde(default)]` nos campos, para o arquivo
     guardado ler versões antigas do próprio formato.
   - `src-tauri/src/mail_offline.rs` (novo): armazenamento por conta em
-    `app_local_data_dir/mail-offline/<id>/`, um arquivo `<hash>.bin` por
+    `app_local_data_dir/mail-offline/<id>/`, um arquivo `<nome>.bin` por
     mensagem e `index.bin` cifrado, com lock próprio; cifra por
     `papeo_core::sync::seal/open` (dados associados
     `papeo/mail-offline/v1`) e chave de 32 bytes no cofre (`secrets`, id
-    `mail-offline`), criada na primeira gravação, como em `pdf_signatures.rs`
-    (`key`, `KeySource`). Funções: `put`, `get`, `index`, `forget(id)`,
+    `mail-offline`), criada na primeira gravação (`src-tauri/src/vault_key.rs`,
+    compartilhado com a fila da spec 41: `secrets::read_checked` separa "não
+    existe" de "não deu para ler"; só o primeiro cria chave nova). Funções: `put`, `get`, `index`, `forget(id)`,
     `forget_all`, `clear(id)`, `usage(id)`, `prune`.
   - `src-tauri/src/mailbox.rs`: `open` grava depois de abrir com sucesso
     (fora do `with_reader`, no `blocking`, como `put_list` em `list`) e, em
@@ -276,9 +277,13 @@ decisão anotada no item.
   aberta aos pedaços (spec 28, mais de 512 KB) guarda só o corpo e a lista
   de anexos, que é o que a tela mostra. Gravar acontece depois de abrir, não
   atrasa a tela.
-- **Dados persistidos:** `mail-offline/<id>/index.bin` e `<hash>.bin`
-  (cifrados; `hash` = SHA-256 de pasta, geração e UID, para o nome do arquivo
-  não vazar nada). Só `app_local_data_dir`, modo 0600, gravação atômica
+- **Dados persistidos:** `mail-offline/<id>/index.bin` e `<nome>.bin`
+  (cifrados; `nome` = 16 bytes aleatórios em hex, escolhidos ao guardar a
+  mensagem pela primeira vez e mantidos ao guardar de novo; só o índice
+  cifrado liga o nome à mensagem. A primeira versão usava SHA-256 sem chave
+  de pasta, geração e UID, que a lista em texto da spec 27 permitia
+  conferir: entrada com esse nome sai do índice e do disco na primeira
+  leitura, como cache). Só `app_local_data_dir`, modo 0600, gravação atômica
   (`write_private`/`write_atomic`). Fora do backup e da sincronização. Nova
   preferência `Settings.mail_offline` (`serde(default)` `false`, teste com
   arquivo antigo; `set_preferences` aceita `mailOffline`; vai no backup e na
@@ -299,8 +304,11 @@ decisão anotada no item.
   `mail_cache::update`), nunca o contrário, e nunca `add_child`, espera de
   webview nem bandeja. O adiantamento (R3) usa a conexão de leitura entre
   ações: cada mensagem é um pedido curto, e uma ação da pessoa o interrompe
-  (sinalizador cooperativo). Gravar depois de `forget` não desfaz: confere
-  `has_mail` sob o Mutex, como em `mail_cache::update`.
+  (sinalizador cooperativo). Gravar depois de `forget` ou de desligar a
+  opção não desfaz: toda leitura ou gravação confere `has_mail` e
+  `Settings.mail_offline` sob o Mutex (`Scope::with`), e `set_preferences`
+  grava a opção desligada antes de `clear_all` pegar o Mutex. Cofre sem
+  resposta: a operação não lê, não grava e não apaga nada (segue sem cópia).
 - **Segurança e privacidade:**
   - Dado novo e mais sensível em disco: o corpo dos e-mails. Por isso: opção
     desligada por padrão, cifra (R2), chave no cofre, limites (R4), limpeza
@@ -337,6 +345,31 @@ decisão anotada no item.
     marca como lida (R15).
   - Opção desligada por outro caminho (sincronização): o próximo
     `mail_offline_index` apaga o que sobrou.
+- **Revisão do PR #17 (2026-12-02):**
+  - M1/M2: `enabled` é conferido dentro de `Scope::with`, sob o lock do
+    armazenamento, em toda leitura e gravação; desligada, `get` (e
+    `mailbox::offline_copy`) não devolve a cópia.
+  - M3: nome de arquivo aleatório (Dados persistidos).
+  - M4: `vault_key::get` só cria a chave quando o cofre diz que ela não
+    existe; erro do cofre não apaga a pasta nem troca a chave.
+  - Baixo (b): `begin_prefetch` recusa e `interrupted` para com o app
+    bloqueado (R16).
+  - Baixo (c): `mail_forward_attachments` recusa `validity` nulo (erro de
+    geração, como as outras ações por UID) e, antes de baixar a mensagem
+    inteira, pede o `RFC822.SIZE`: acima do limite do editor em base64
+    mais 2 MB (`forward_fetch_fits`), os que faltam voltam "Os anexos
+    passam de 25 MB." sem baixar. A tela também corta pelo tamanho da
+    lista (`forwardPick`) e descarta o resultado se a conta mudou durante
+    a busca.
+  - Baixo (f): `set_mail_account` e `mail_microsoft_login` chamam
+    `mail_offline::forget_if_moved` quando usuário, servidor ou porta
+    mudam (R18). A fila agendada não muda: a spec 41 R12 marca "Conta
+    mudou".
+  - Baixo (g): no adiantamento, os anexos só são guardados se a mensagem
+    inteira tiver até 2 MB × 4/3 + 1 MB no servidor
+    (`prefetch_fetch_fits`, pelo tamanho da lista); maior, ficam para
+    quando a pessoa abrir. Baixar só as partes dos anexos exigiria ligar o
+    índice do anexo à parte da `BODYSTRUCTURE`, que o leitor não faz.
   - Testes com servidor IMAP falso (`open_saves_and_offline_reads`,
     `not_stored_asks_for_connection`, `offline_does_not_mark_seen`,
     `prefetch_does_not_mark_seen_and_yields_to_actions`,
@@ -396,12 +429,12 @@ decisão anotada no item.
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
 | R1 | `put` depois de `mail_open` (`mailbox::open`, thread); `message_view_round_trips_and_reads_old_file`; navegador `?demo`: abrir com a opção ligada guardou (ícone e uso em Preferências) | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
-| R2 | `stored_message_is_not_plain_on_disk` (nem código, nem pasta, nem conta no arquivo; nome sem UID); chave no cofre `mail-offline`, como `pdf_signatures` | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
-| R3 | `mail_prefetch` → `prefetch_run` (20 mais novas, `open_message` sem marcar lida, conexão livre, para com atividade); navegador: 20 guardadas ao abrir a Caixa de Entrada; teste com servidor falso não escrito | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
+| R2 | `stored_message_is_not_plain_on_disk` (nem código, nem pasta, nem conta no arquivo; nome aleatório), `file_names_are_random_and_old_names_go`; chave no cofre `mail-offline` (`vault_key`), `vault_error_never_creates_a_key`, `vault_error_keeps_what_is_stored` | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
+| R3 | `mail_prefetch` → `prefetch_run` (20 mais novas, `open_message` sem marcar lida, conexão livre, para com atividade ou com o app bloqueado); navegador: 20 guardadas ao abrir a Caixa de Entrada; teste com servidor falso não escrito | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R4 | `evicts_oldest_read_first`, `put_keeps_stored_attachments`, `drops_over_two_megabytes` | testes do núcleo (iguais nas duas) | testes no Windows |
 | R5 | `old_reads_expire`; `prune` no `mail_folders` com sucesso | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R6 | `put` devolve `false` sem erro para a pessoa (log sem conteúdo); `drops_over_two_megabytes` | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
-| R7 | `mail_open` com erro `papeo-offline:` devolve `get` (`offline`, `savedAt`); navegador: aviso "No connection — showing the copy saved on …" com "Try again" | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
+| R7 | `mail_open` com erro `papeo-offline:` devolve `get` (`offline`, `savedAt`); com a opção desligada, nada (`disabled_option_hides_the_copy`); navegador: aviso "No connection — showing the copy saved on …" com "Try again" | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R8 | navegador: não guardada sem rede mostra "This message needs a connection to open." com "Try again" e a lista fica | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R9 | navegador: lista mantida com o aviso, ícone "Opens offline" (`mail_offline_index`) e "Try again", 1280×800 escuro e 390×844 claro | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R10 | `other_generation_is_not_valid`, `wrong_account_is_ignored` | testes do núcleo (iguais nas duas) | testes no Windows |
@@ -410,18 +443,18 @@ decisão anotada no item.
 | R13 | navegador: arquivar, spam, excluir, mover, não lida, estrela, marcar todas, estrela da lista e barra das escolhidas desabilitados com "— No connection to the server."; descadastrar por `mailto:`, "Mostrar imagens" e anexo não guardado também; atalhos `e`, `#`, `s`, `u` ignorados | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R14 | Responder/encaminhar abrem o editor com a citação (o editor não depende de rede); anexos do encaminhar em R27–R28 | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R15 | `MailReader`: cópia sem rede não entra no `cache` nem marca lida; clique em já baixada sem rede não chama `mail_set_flag` | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
-| R16 | `mail_offline_index`, `mail_offline_usage`, `mail_offline_clear`, `mail_prefetch` chamam `ensure_unlocked`; teste dedicado não escrito | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
+| R16 | `mail_offline_index`, `mail_offline_usage`, `mail_offline_clear`, `mail_prefetch` chamam `ensure_unlocked`; o adiantamento em curso para ao bloquear (`interrupted`); teste dedicado não escrito | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R17 | `lock::wipes` chama `mail_offline::forget_all` (pasta e chave); autoteste `recovery_case` ampliado com `mail-offline/` (só macOS/Linux; não rodado aqui) | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
-| R18 | `mail::forget` chama `mail_offline::forget` e devolve a falha | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
-| R19 | `set_preferences` com `mailOffline: false` chama `clear_all`; Preferências pede confirmação (a chave fica ligada até confirmar); navegador | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
+| R18 | `mail::forget` chama `mail_offline::forget` e devolve a falha; `forget_if_moved` em `set_mail_account` e `mail_microsoft_login` (servidor, porta ou usuário trocados) | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
+| R19 | `set_preferences` com `mailOffline: false` chama `clear_all`; gravação a caminho não sobrevive (`disabling_stops_a_write_in_flight`); Preferências pede confirmação (a chave fica ligada até confirmar); navegador | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R20 | Preferências: "Gmail 20 messages, 1.6 MB" e "Delete saved messages" com segundo clique; navegador | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R21 | `backup_has_no_stored_messages`, `mail_offline_defaults_to_false`; pasta própria fora do backup e da sincronização | testes do núcleo (iguais nas duas) | testes no Windows |
 | R22 | `missing_key_drops_the_file`, `wrong_account_is_ignored`, `empty_index_removes_the_folder`; `get` apaga a que não abre | testes do núcleo (iguais nas duas) | testes no Windows |
 | R23 | `node tests/i18n.test.mjs` (pt e en, interface e Rust) | testes do núcleo (iguais nas duas) | testes no Windows |
-| R24 | `store_attachments` (10 MB ao abrir, 2 MB no adiantamento; `fits_attachment` em `drops_over_two_megabytes`); conta no limite (`evicts_oldest_read_first`) | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
+| R24 | `store_attachments` (10 MB ao abrir, 2 MB no adiantamento; `fits_attachment` e `prefetch_fetch_fits` em `drops_over_two_megabytes`); conta no limite (`evicts_oldest_read_first`) | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R25 | `stored_message_is_not_plain_on_disk` (SHA-256 errado não abre); `attachment` apaga a cópia e o comando baixa do servidor; salvar e abrir usam a guardada antes do servidor | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R26 | navegador: anexo com o ícone "Saved to read offline"; `mark_stored` na resposta | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
-| R27 | `forward_takes_attachments_from_server`, `forward_respects_the_editor_limit`; `tests/mail-forward.test.mjs`; anexos em `ComposeStart.attachments` (mesmo caminho de envio, rascunho, abas, janela e agendado); navegador `?demo`: "Seu extrato chegou" encaminhada com `proposta.pdf` e `apresentacao.mp4`, removíveis, 1280×800 | não verificado | testes no Windows e navegador; app nativo não verificado |
+| R27 | `forward_takes_attachments_from_server`, `forward_respects_the_editor_limit`, `forward_fetch_is_cut_by_message_size`; `tests/mail-forward.test.mjs` (`forwardPick`); anexos em `ComposeStart.attachments` (mesmo caminho de envio, rascunho, abas, janela e agendado); navegador `?demo`: "Seu extrato chegou" encaminhada com `proposta.pdf` e `apresentacao.mp4`, removíveis, 1280×800 | não verificado | testes no Windows e navegador; app nativo não verificado |
 | R28 | `forward_offline_keeps_stored_and_marks_missing`, `forward_offline_keeps_stored_attachments` (guardado vai; SHA-256 errado e não guardado ficam com a razão); navegador com `papeoMockOffline()`: `proposta.pdf` vai e `apresentacao.mp4` aparece "Unavailable: …", tirado pelo teclado (Enter), 1280×800 escuro e 390×844 claro | não verificado | testes no Windows e navegador; app nativo não verificado |
 | R29 | `forward_parts` marca só os que faltavam com o erro do servidor; `MailReader.forward` abre o editor mesmo com erro no comando (todos indisponíveis com a razão) | não verificado | testes no Windows; app nativo não verificado |
 | R30 | `replyStart` não leva anexos (sem mudança) | não verificado | revisão do código |

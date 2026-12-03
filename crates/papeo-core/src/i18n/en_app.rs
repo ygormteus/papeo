@@ -287,6 +287,7 @@ pub(super) fn get(pt: &str) -> Option<&'static str> {
             "Um e-mail agendado para {hora} não saiu (o Papeo estava fechado ou sem rede). Abra Agendados para enviar, editar ou cancelar." => "An email scheduled for {hora} wasn't sent (Papeo was closed or offline). Open Scheduled to send, edit or cancel it.",
             "E-mail agendado enviado com atraso (era para {hora})." => "Scheduled email sent late (it was due at {hora}).",
             "Um e-mail agendado não foi enviado: {erro}" => "A scheduled email wasn't sent: {erro}",
+            "Um e-mail agendado pode ter saído, mas o servidor não confirmou ({erro}). Confira em Enviados antes de enviar de novo." => "A scheduled email may have gone out, but the server didn't confirm it ({erro}). Check Sent before sending it again.",
             "Não deu para apagar as mensagens guardadas ({erro})." => "Could not delete the saved messages ({erro}).",
         _ => return None,
     })

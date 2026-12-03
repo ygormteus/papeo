@@ -89,6 +89,24 @@ pub fn on_load(state: State, sending: bool) -> State {
     }
 }
 
+/// O erro do SMTP deixa dúvida se a mensagem saiu: sem resposta do servidor
+/// (tempo esgotado, conexão caída, resposta ilegível) e sem ser um erro do
+/// próprio cliente antes de falar com ele. Com resposta 4xx/5xx ou erro do
+/// cliente, não saiu.
+pub fn smtp_unsure(answered: bool, client: bool) -> bool {
+    !answered && !client
+}
+
+/// Situação depois de uma falha no envio: com dúvida, "pode ter sido
+/// enviado" (nunca reenviado sem confirmar, R11); sem dúvida, "Falhou".
+pub fn after_failure(unsure: bool) -> State {
+    if unsure {
+        State::MaybeSent
+    } else {
+        State::Failed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,5 +152,20 @@ mod tests {
         assert_eq!(on_load(State::Waiting, true), State::MaybeSent);
         assert_eq!(on_load(State::Sending, false), State::MaybeSent);
         assert_eq!(on_load(State::Failed, false), State::Failed);
+    }
+
+    /// M5 da revisão: erro de E/S ou tempo esgotado no SMTP (pode ter sido
+    /// depois do DATA) vira "pode ter sido enviado", não "Falhou".
+    #[test]
+    fn ambiguous_smtp_error_is_maybe_sent() {
+        // Tempo esgotado, conexão caída: sem resposta, não é do cliente.
+        assert!(smtp_unsure(false, false));
+        // 4xx/5xx do servidor ou erro do cliente: não saiu.
+        assert!(!smtp_unsure(true, false));
+        assert!(!smtp_unsure(false, true));
+        assert_eq!(after_failure(true), State::MaybeSent);
+        assert_eq!(after_failure(false), State::Failed);
+        // "Pode ter sido enviado" não anda sozinho.
+        assert_eq!(due(after_failure(true), 0, 10), Due::Wait);
     }
 }

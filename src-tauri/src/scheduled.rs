@@ -1,6 +1,8 @@
-//! Envio agendado de e-mail (spec 41): fila local, um arquivo por agendado em
-//! `scheduled/<id>.json` (só do usuário), enviado pelo laço de manutenção
-//! quando a hora chega. Irmão de `outbox.rs` (a espera curta da spec 16), que
+//! Envio agendado de e-mail (spec 41): fila local, um arquivo cifrado por
+//! agendado em `scheduled/<id>.json` (só do usuário; XChaCha20-Poly1305 com
+//! a chave `mail-scheduled` do cofre de senhas, como a spec 42; arquivo da
+//! primeira versão, em texto, é lido e regravado cifrado), enviado pelo laço
+//! de manutenção quando a hora chega. Irmão de `outbox.rs` (a espera curta da spec 16), que
 //! nunca envia sobra; aqui a sobra é a regra: o agendado espera dias.
 //!
 //! Quem tirar o item do mapa primeiro vence (laço × cancelar × editar), e um
@@ -12,8 +14,10 @@
 
 use crate::mailbox::{self, Draft};
 use crate::state::{AppState, UI_WEBVIEW};
+use crate::vault_key::{self, KeySource};
 use papeo_core::i18n::{tr, trf};
 use papeo_core::mail_schedule::{self as rules, BadTime, Due, State};
+use papeo_core::sync::SyncKey;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -27,6 +31,10 @@ use tauri::{AppHandle, Emitter, Manager};
 pub const CHANGED: &str = "papeo://mail-scheduled";
 /// Espera da conexão com o SMTP para saber se há rede (R9).
 const NET_CHECK: Duration = Duration::from_secs(3);
+/// Nome da chave no cofre de senhas.
+const KEY_ID: &str = "mail-scheduled";
+/// Dados associados: os arquivos não servem a outro uso da mesma chave.
+const AAD: &str = "papeo/mail-scheduled/v1";
 
 /// Como fica no arquivo (e na memória).
 #[derive(Clone, Serialize, Deserialize)]
@@ -71,6 +79,12 @@ struct Queue {
 
 pub struct Scheduled {
     dir: PathBuf,
+    /// De onde vem a chave.
+    source: KeySource,
+    /// A chave, depois de lida do cofre.
+    key: Mutex<Option<SyncKey>>,
+    /// A pasta já foi lida (não foi se o cofre não respondeu ao abrir).
+    loaded: AtomicBool,
     queue: Mutex<Queue>,
     /// Um envio por vez (o laço não começa outro com um em curso).
     running: AtomicBool,
@@ -87,13 +101,43 @@ fn path_of(dir: &Path, sched: &str) -> PathBuf {
     dir.join(format!("{sched}.json"))
 }
 
-fn write(dir: &Path, sched: &str, item: &Item) -> Result<(), String> {
-    let body = serde_json::to_vec(item).map_err(|e| e.to_string())?;
+fn write(dir: &Path, key: &SyncKey, sched: &str, item: &Item) -> Result<(), String> {
+    let plain = serde_json::to_vec(item).map_err(|e| e.to_string())?;
+    let body = vault_key::seal_bytes(key, AAD, &plain)?;
     crate::secrets::write_private(&path_of(dir, sched), &body)
 }
 
-fn read(path: &Path) -> Option<Item> {
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+/// Um arquivo da fila lido.
+enum Read {
+    /// Cifrado (o formato atual).
+    Sealed(Item),
+    /// Em texto, da primeira versão: regravar cifrado.
+    Plain(Item),
+}
+
+impl Read {
+    fn item(self) -> Item {
+        match self {
+            Read::Sealed(i) | Read::Plain(i) => i,
+        }
+    }
+}
+
+/// `None`: não abre (outra chave, estragado, meio gravado).
+fn read(path: &Path, key: Option<&SyncKey>) -> Option<Read> {
+    let bytes = std::fs::read(path).ok()?;
+    if let Ok(item) = serde_json::from_slice::<Item>(&bytes) {
+        return Some(Read::Plain(item));
+    }
+    let plain = vault_key::open_bytes(key?, AAD, &bytes)?;
+    serde_json::from_slice(&plain).ok().map(Read::Sealed)
+}
+
+/// Há algum arquivo da primeira versão (em texto) na pasta?
+fn has_plain(dir: &Path) -> bool {
+    entries(dir)
+        .iter()
+        .any(|(_, path)| matches!(read(path, None), Some(Read::Plain(_))))
 }
 
 /// Arquivos da pasta: (id, caminho), só no formato de `outbox::valid_id`.
@@ -111,15 +155,29 @@ fn entries(dir: &Path) -> Vec<(String, PathBuf)> {
 }
 
 /// Lê a pasta ao abrir: a marca de envio que sobrou vira "pode ter sido
-/// enviado" (R10); gravação pela metade sai. Nunca apaga por idade.
-fn load(dir: &Path) -> HashMap<String, Item> {
+/// enviado" (R10); gravação pela metade sai; arquivo em texto (primeira
+/// versão) é regravado cifrado com `key`. Nunca apaga por idade.
+fn load(dir: &Path, key: Option<&SyncKey>) -> HashMap<String, Item> {
     let mut items = HashMap::new();
     for (id, path) in entries(dir) {
-        if let Some(mut item) = read(&path) {
-            item.state = rules::on_load(item.state, item.sending);
-            item.sending = false;
-            items.insert(id, item);
+        let Some(read) = read(&path, key) else {
+            continue;
+        };
+        let plain = matches!(read, Read::Plain(_));
+        let mut item = read.item();
+        if plain {
+            match key {
+                Some(key) => {
+                    if let Err(err) = write(dir, key, &id, &item) {
+                        eprintln!("papeo: não deu para cifrar um e-mail agendado: {err}");
+                    }
+                }
+                None => continue,
+            }
         }
+        item.state = rules::on_load(item.state, item.sending);
+        item.sending = false;
+        items.insert(id, item);
     }
     if let Ok(list) = std::fs::read_dir(dir) {
         for e in list.flatten() {
@@ -132,13 +190,62 @@ fn load(dir: &Path) -> HashMap<String, Item> {
 }
 
 pub fn init(app: &AppHandle, local_data: &Path) {
-    let dir = local_data.join("scheduled");
-    let items = load(&dir);
     app.manage(Scheduled {
-        dir,
-        queue: Mutex::new(Queue { items, forgets: 0 }),
+        dir: local_data.join("scheduled"),
+        source: KeySource::Vault(KEY_ID),
+        key: Mutex::new(None),
+        loaded: AtomicBool::new(false),
+        queue: Mutex::new(Queue::default()),
         running: AtomicBool::new(false),
     });
+    if let Ok(s) = queue(app) {
+        ensure_loaded(app, &s);
+    }
+}
+
+/// A chave da fila (lida do cofre uma vez; `create`: cria se não existe).
+/// `Err`: o cofre não respondeu.
+fn key_of(app: &AppHandle, s: &Scheduled, create: bool) -> Result<Option<SyncKey>, String> {
+    if let Some(key) = s.key.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return Ok(Some(key));
+    }
+    let key = vault_key::get(app, &s.source, create)?;
+    if let Some(key) = &key {
+        *s.key.lock().unwrap_or_else(|e| e.into_inner()) = Some(key.clone());
+    }
+    Ok(key)
+}
+
+/// Lê a pasta se ainda não leu (o cofre pode não ter respondido ao abrir:
+/// tenta de novo a cada passada do laço, sem apagar nada).
+fn ensure_loaded(app: &AppHandle, s: &Scheduled) {
+    if s.loaded.load(Ordering::SeqCst) {
+        return;
+    }
+    let key = match key_of(app, s, false) {
+        Ok(None) if has_plain(&s.dir) => key_of(app, s, true),
+        other => other,
+    };
+    let Ok(key) = key else {
+        return;
+    };
+    let items = load(&s.dir, key.as_ref());
+    let mut q = s.queue.lock().unwrap_or_else(|e| e.into_inner());
+    if s.loaded.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    for (id, item) in items {
+        q.items.entry(id).or_insert(item);
+    }
+}
+
+/// A chave já lida (quem tem item na fila tem a chave).
+fn cached_key(s: &Scheduled) -> Result<SyncKey, String> {
+    s.key
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .ok_or_else(|| tr("Cofre de senhas indisponível.").to_owned())
 }
 
 fn queue(app: &AppHandle) -> Result<tauri::State<'_, Scheduled>, String> {
@@ -155,7 +262,7 @@ fn write_live(s: &Scheduled, sched: &str, update: impl FnOnce(&mut Item)) -> Res
     };
     update(item);
     let item = item.clone();
-    write(&s.dir, sched, &item).map(|()| true)
+    write(&s.dir, &cached_key(s)?, sched, &item).map(|()| true)
 }
 
 /// Conta de envio como está agora (`None`: sem a conta ou sem o IMAP).
@@ -197,6 +304,9 @@ pub fn schedule(
     }
     mailbox::validate(app, &id, &draft)?;
     let s = queue(app)?;
+    ensure_loaded(app, &s);
+    let key =
+        key_of(app, &s, true)?.ok_or_else(|| tr("Cofre de senhas indisponível.").to_owned())?;
     let sched = crate::outbox::new_id();
     // Conferir a conta fora do lock da fila; um `forget` no meio obriga a
     // conferir de novo (como `outbox::enqueue`).
@@ -225,7 +335,7 @@ pub fn schedule(
             error: None,
         };
         // Grava sob o lock: o arquivo e o mapa entram juntos.
-        write(&s.dir, &sched, &item)?;
+        write(&s.dir, &key, &sched, &item)?;
         q.items.insert(sched.clone(), item.clone());
         break item;
     };
@@ -254,6 +364,7 @@ fn view(sched: &str, item: &Item) -> ScheduledView {
 /// Agendados da conta, pela hora (R14).
 pub fn list(app: &AppHandle, id: &str) -> Result<Vec<ScheduledView>, String> {
     let s = queue(app)?;
+    ensure_loaded(app, &s);
     let q = s.queue.lock().unwrap_or_else(|e| e.into_inner());
     let mut out: Vec<ScheduledView> = q
         .items
@@ -314,7 +425,8 @@ pub fn send_now(app: &AppHandle, sched: &str) -> Result<(String, crate::outbox::
             // Não saiu: volta à fila como estava.
             if let Ok(s) = queue(app) {
                 let mut q = s.queue.lock().unwrap_or_else(|e| e.into_inner());
-                if write(&s.dir, sched, &item).is_ok() {
+                let saved = cached_key(&s).and_then(|key| write(&s.dir, &key, sched, &item));
+                if saved.is_ok() {
                     q.items.insert(sched.to_owned(), item.clone());
                 }
             }
@@ -337,18 +449,31 @@ pub fn forget(app: &AppHandle, id: &str) -> Result<(), String> {
     gone.1
 }
 
-/// "Esqueci o PIN" (R20): a pasta inteira, de todas as contas.
+/// "Esqueci o PIN" (R20): a pasta inteira, de todas as contas, e a chave.
 pub fn forget_all(app: &AppHandle) -> Result<(), String> {
     let Ok(s) = queue(app) else {
         return Ok(());
     };
-    forget_in(&s, None).1
+    let files = forget_in(&s, None).1;
+    *s.key.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let key = vault_key::delete(app, &s.source);
+    files.and(key)
 }
 
+/// Tira da fila (e do disco) os agendados de `only`, ou todos. Só a conta
+/// pedida perde arquivos: os dela no mapa e os que abrem com o dela no
+/// disco, com as sobras de gravação (`<id>.tmp-papeo`) desses mesmos ids.
 fn forget_in(s: &Scheduled, only: Option<&str>) -> (bool, Result<(), String>) {
+    let key = s.key.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let mut q = s.queue.lock().unwrap_or_else(|e| e.into_inner());
     q.forgets += 1;
     let before = q.items.len();
+    let mut ids: Vec<String> = q
+        .items
+        .iter()
+        .filter(|(_, i)| only.is_none_or(|id| id == i.account))
+        .map(|(k, _)| k.clone())
+        .collect();
     q.items
         .retain(|_, i| only.is_some_and(|id| id != i.account));
     let any = q.items.len() != before;
@@ -358,31 +483,31 @@ fn forget_in(s: &Scheduled, only: Option<&str>) -> (bool, Result<(), String>) {
             failed.get_or_insert(err.to_string());
         }
     };
-    match std::fs::read_dir(&s.dir) {
-        Ok(list) => {
-            for e in list.flatten() {
-                let path = e.path();
-                let mine = match only {
-                    None => true,
-                    Some(id) => match std::fs::read(&path) {
-                        Ok(bytes) => serde_json::from_slice::<Item>(&bytes)
-                            .map_or(path.extension().is_some_and(|x| x == "tmp-papeo"), |i| {
-                                i.account == id
-                            }),
-                        Err(err) => {
-                            fail(err);
-                            false
-                        }
-                    },
-                };
-                if mine {
-                    if let Err(err) = std::fs::remove_file(&path) {
-                        fail(err);
-                    }
+    let mut paths: Vec<PathBuf> = Vec::new();
+    match only {
+        None => match std::fs::read_dir(&s.dir) {
+            Ok(list) => paths.extend(list.flatten().map(|e| e.path())),
+            Err(err) => fail(err),
+        },
+        Some(id) => {
+            // No disco e fora do mapa (não abriu ao carregar): pelo conteúdo.
+            for (sched, path) in entries(&s.dir) {
+                if !ids.contains(&sched)
+                    && read(&path, key.as_ref()).is_some_and(|r| r.item().account == id)
+                {
+                    ids.push(sched);
                 }
             }
+            for sched in &ids {
+                paths.push(path_of(&s.dir, sched));
+                paths.push(s.dir.join(format!("{sched}.tmp-papeo")));
+            }
         }
-        Err(err) => fail(err),
+    }
+    for path in paths {
+        if let Err(err) = std::fs::remove_file(&path) {
+            fail(err);
+        }
     }
     let result = match failed {
         Some(err) => Err(trf(
@@ -400,6 +525,7 @@ pub fn tick(app: &AppHandle) {
     let Ok(s) = queue(app) else {
         return;
     };
+    ensure_loaded(app, &s);
     let t = now();
     let any = s
         .queue
@@ -540,8 +666,7 @@ fn send_one(app: &AppHandle, s: &Scheduled, sched: &str, item: &Item, late: bool
         }
     }
     changed(app, &id);
-    let result =
-        tauri::async_runtime::block_on(mailbox::send(app.clone(), id.clone(), item.draft.clone()));
+    let result = mailbox::send_checked(app.clone(), id.clone(), item.draft.clone());
     match result {
         Ok(()) => {
             // R13: sai da fila e do disco (Enviados e rascunho: `mailbox::send`).
@@ -561,23 +686,31 @@ fn send_one(app: &AppHandle, s: &Scheduled, sched: &str, item: &Item, late: bool
                 );
             }
         }
-        Err(error) => {
-            // R11: fica como "Falhou", com aviso, sem tentar sozinho.
+        Err(failure) => {
+            // R11: fica como "Falhou", com aviso, sem tentar sozinho. Sem
+            // resposta do SMTP (pode ter sido depois do DATA): "pode ter
+            // sido enviado", e reenviar pede confirmação na tela.
+            let state = rules::after_failure(failure.unsure);
+            let error = failure.text;
             let kept = write_live(s, sched, |i| {
                 i.sending = false;
-                i.state = State::Failed;
+                i.state = state;
                 i.error = Some(error.clone());
             })
             .unwrap_or(false);
             if kept {
-                notice(
-                    app,
-                    &id,
+                let body = if state == State::MaybeSent {
+                    trf(
+                        "Um e-mail agendado pode ter saído, mas o servidor não confirmou ({erro}). Confira em Enviados antes de enviar de novo.",
+                        &[("erro", &error)],
+                    )
+                } else {
                     trf(
                         "Um e-mail agendado não foi enviado: {erro}",
                         &[("erro", &error)],
-                    ),
-                );
+                    )
+                };
+                notice(app, &id, body);
             }
         }
     }
@@ -621,14 +754,39 @@ mod tests {
         }
     }
 
+    const KEY: [u8; 32] = [9; 32];
+
+    fn key() -> SyncKey {
+        SyncKey::from_bytes(KEY)
+    }
+
+    fn queue_in(dir: &Path) -> Scheduled {
+        Scheduled {
+            dir: dir.to_path_buf(),
+            source: KeySource::Memory(Mutex::new(Some(KEY))),
+            key: Mutex::new(Some(key())),
+            loaded: AtomicBool::new(true),
+            queue: Mutex::new(Queue::default()),
+            running: AtomicBool::new(false),
+        }
+    }
+
     #[test]
     fn scheduled_file_round_trip_is_private() {
         let dir = temp_dir("rt");
         let id = crate::outbox::new_id();
         let mut it = item("svc-1");
         it.sending = true;
-        write(&dir, &id, &it).unwrap();
-        let back = read(&path_of(&dir, &id)).unwrap();
+        write(&dir, &key(), &id, &it).unwrap();
+        // Baixo (a) da revisão: nada do e-mail em texto no disco.
+        let raw = String::from_utf8_lossy(&std::fs::read(path_of(&dir, &id)).unwrap()).into_owned();
+        for plain in ["Olá", "a@x.com", "svc-1", "b2k=", "0123456789abcdef"] {
+            assert!(!raw.contains(plain), "{plain}");
+        }
+        // Outra chave não abre.
+        assert!(read(&path_of(&dir, &id), Some(&SyncKey::from_bytes([1; 32]))).is_none());
+        assert!(read(&path_of(&dir, &id), None).is_none());
+        let back = read(&path_of(&dir, &id), Some(&key())).unwrap().item();
         assert_eq!(back.account, "svc-1");
         assert_eq!(back.at, 1_900_000_000);
         assert_eq!(back.draft.subject, "Olá");
@@ -647,38 +805,62 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
         // Ao abrir: a marca de envio que sobrou vira "pode ter sido enviado".
-        let loaded = load(&dir);
+        let loaded = load(&dir, Some(&key()));
         assert_eq!(loaded[&id].state, State::MaybeSent);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Baixo (a) da revisão: arquivo da primeira versão (em texto) é lido e
+    /// regravado cifrado; sem a chave, fica onde está.
+    #[test]
+    fn plain_scheduled_file_is_migrated() {
+        let dir = temp_dir("plain");
+        let id = crate::outbox::new_id();
         // Arquivo antigo, sem `state`: esperando.
         std::fs::write(
             path_of(&dir, &id),
-            serde_json::json!({"account": "svc-1", "draft": draft("x"), "at": 5}).to_string(),
+            serde_json::json!({"account": "svc-1", "draft": draft("Segredo"), "at": 5}).to_string(),
         )
         .unwrap();
-        assert_eq!(load(&dir)[&id].state, State::Waiting);
+        assert!(has_plain(&dir));
+        assert!(load(&dir, None).is_empty());
+        let loaded = load(&dir, Some(&key()));
+        assert_eq!(loaded[&id].state, State::Waiting);
+        assert_eq!(loaded[&id].draft.subject, "Segredo");
+        let raw = String::from_utf8_lossy(&std::fs::read(path_of(&dir, &id)).unwrap()).into_owned();
+        assert!(!raw.contains("Segredo") && !raw.contains("svc-1"));
+        assert!(!has_plain(&dir));
+        assert!(matches!(
+            read(&path_of(&dir, &id), Some(&key())),
+            Some(Read::Sealed(_))
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn forget_all_drops_scheduled_and_late_writes() {
         let dir = temp_dir("forget");
-        let s = Scheduled {
-            dir: dir.clone(),
-            queue: Mutex::new(Queue::default()),
-            running: AtomicBool::new(false),
-        };
+        let s = queue_in(&dir);
         let (a, b) = (crate::outbox::new_id(), crate::outbox::new_id());
         for (k, acc) in [(&a, "svc-a"), (&b, "svc-b")] {
             let it = item(acc);
-            write(&dir, k, &it).unwrap();
+            write(&dir, &key(), k, &it).unwrap();
             s.queue.lock().unwrap().items.insert(k.clone(), it);
         }
-        std::fs::write(dir.join("z.tmp-papeo"), b"").unwrap();
+        // Só no disco (não abriu ao carregar) e da conta a: sai também.
+        let c = crate::outbox::new_id();
+        write(&dir, &key(), &c, &item("svc-a")).unwrap();
+        // Sobras de gravação: a da conta a sai; a de b fica (baixo (h)).
+        std::fs::write(dir.join(format!("{a}.tmp-papeo")), b"").unwrap();
+        std::fs::write(dir.join(format!("{b}.tmp-papeo")), b"").unwrap();
         // Uma conta: só a dela.
         let (any, r) = forget_in(&s, Some("svc-a"));
         r.unwrap();
         assert!(any);
         assert!(!path_of(&dir, &a).exists() && path_of(&dir, &b).exists());
+        assert!(!path_of(&dir, &c).exists());
+        assert!(!dir.join(format!("{a}.tmp-papeo")).exists());
+        assert!(dir.join(format!("{b}.tmp-papeo")).exists());
         // Gravação atrasada do item esquecido (em voo): não volta.
         assert!(!write_live(&s, &a, |i| i.state = State::Failed).unwrap());
         assert!(!path_of(&dir, &a).exists());

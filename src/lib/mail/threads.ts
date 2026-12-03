@@ -81,7 +81,9 @@ export function group(messages: MailSummary[], validity: MailValidity = null): M
     }
   });
   // (c) Sem cabeçalhos de resposta nem conversa do Gmail: mesmo assunto
-  // (sem prefixos, nunca vazio) e datas a até 30 dias uma da outra.
+  // (sem prefixos, nunca vazio) e até 30 dias depois da primeira mensagem
+  // da conversa (não da anterior: um assunto repetido todo mês não vira
+  // uma conversa só, sem fim).
   const bySubject = new Map<string, number[]>();
   messages.forEach((m, i) => {
     if (!groupable(m) || m.thread || !headerless(m)) return;
@@ -93,8 +95,10 @@ export function group(messages: MailSummary[], validity: MailValidity = null): M
   });
   for (const list of bySubject.values()) {
     const sorted = [...list].sort((a, b) => messages[a].date - messages[b].date);
+    let first = sorted[0];
     for (let k = 1; k < sorted.length; k++) {
-      if (messages[sorted[k]].date - messages[sorted[k - 1]].date <= SUBJECT_WINDOW) union(sorted[k], sorted[k - 1]);
+      if (messages[sorted[k]].date - messages[first].date <= SUBJECT_WINDOW) union(sorted[k], first);
+      else first = sorted[k];
     }
   }
 

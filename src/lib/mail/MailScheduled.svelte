@@ -27,6 +27,8 @@
 
   /** Cancelar pede um segundo clique (R15). */
   let armed = $state<string | null>(null);
+  /** Reenviar o que pode já ter saído pede um segundo clique (R10, R11). */
+  let resend = $state<string | null>(null);
 
   const LABEL: Record<MailScheduledState, string> = {
     waiting: tk("Agendado"),
@@ -39,6 +41,15 @@
 
   function when(at: number) {
     return new Date(at * 1000).toLocaleString(locale(), { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  }
+
+  function sendNow(s: MailScheduled) {
+    if (s.state === "maybeSent" && resend !== s.schedId) {
+      resend = s.schedId;
+      return;
+    }
+    resend = null;
+    onsendnow(s);
   }
 
   function cancel(s: MailScheduled) {
@@ -76,8 +87,13 @@
         <span class="state" class:bad={needs}>{t(LABEL[s.state])}{#if s.error} · {s.error}{/if}</span>
         <div class="actions">
           {#if s.state !== "sending"}
-            <button class="btn" disabled={!!busy} onclick={() => onsendnow(s)}>
-              <Send size={14} /> {s.state === "maybeSent" || s.state === "failed" ? t("Enviar de novo") : t("Enviar agora")}
+            <button class="btn" class:danger={resend === s.schedId} disabled={!!busy} onclick={() => sendNow(s)}>
+              <Send size={14} />
+              {resend === s.schedId
+                ? t("Pode ter saído. Clique de novo para enviar mesmo assim")
+                : s.state === "maybeSent" || s.state === "failed"
+                  ? t("Enviar de novo")
+                  : t("Enviar agora")}
             </button>
             <button class="btn" disabled={!!busy} onclick={() => onedit(s)}><PenLine size={14} /> {t("Editar")}</button>
             <button class="btn" class:danger={armed === s.schedId} disabled={!!busy} onclick={() => cancel(s)}>

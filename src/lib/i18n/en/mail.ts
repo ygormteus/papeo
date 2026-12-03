@@ -294,6 +294,8 @@ const en: Record<string, string> = {
   "{pasta}: {n} não lidas": "{pasta}: {n} unread",
   "Agrupar em conversas": "Group into conversations",
   "Clique de novo para excluir a conversa inteira": "Click again to delete the whole conversation",
+  "Clique de novo para excluir as {n} mensagens": "Click again to delete the {n} messages",
+  "Pode ter saído. Clique de novo para enviar mesmo assim": "It may have gone out. Click again to send anyway",
   "Conversa com {n} mensagens": "Conversation with {n} messages",
   "Mais mensagens desta conversa podem aparecer ao rolar a lista.": "More messages from this conversation may appear as you scroll the list.",
   "No leitor de e-mail, as respostas de uma mesma conversa ficam numa linha só, com o número de mensagens. Vale para a lista de cada pasta, sem busca nem filtro.": "In the email reader, replies in the same conversation share one line, with the number of messages. Applies to each folder's list, without search or filters.",

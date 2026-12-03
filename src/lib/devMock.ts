@@ -450,6 +450,7 @@ export function installDevMock() {
     scheduled.push(
       { id: "svc-d", draft: { ...base, to: ["ana.souza@exemplo.com"], subject: "Relatório da semana" }, view: { schedId: "a1a1a1a1a1a1a1a1a1a1a1a1", subject: "Relatório da semana", to: ["ana.souza@exemplo.com"], at: Math.floor(tomorrow8.getTime() / 1000), state: "waiting", error: null } },
       { id: "svc-d", draft: { ...base, to: ["carlos@empresa.com.br"], subject: "Lembrete do pagamento" }, view: { schedId: "b2b2b2b2b2b2b2b2b2b2b2b2", subject: "Lembrete do pagamento", to: ["carlos@empresa.com.br"], at: Math.floor(Date.now() / 1000) - 3 * 3600, state: "late", error: null } },
+      { id: "svc-d", draft: { ...base, to: ["financeiro@empresa.com.br"], subject: "Nota fiscal de novembro" }, view: { schedId: "c3c3c3c3c3c3c3c3c3c3c3c3", subject: "Nota fiscal de novembro", to: ["financeiro@empresa.com.br"], at: Math.floor(Date.now() / 1000) - 2 * 3600, state: "maybeSent", error: "Não deu para falar com o servidor de envio (smtp.exemplo.com): tempo esgotado" } },
     );
   }
 
