@@ -3,6 +3,7 @@
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 
+use crate::calc::MAX_SPILL_CELLS;
 use crate::error::{corrupt, Error};
 use crate::grid::{Arena, Cell, Formula, FormulaKind, Grid, Kind};
 use crate::sheet_layout::SheetLayout;
@@ -136,6 +137,65 @@ pub(crate) fn shared_strings(xml: &[u8]) -> Result<Arena, Error> {
     }
 }
 
+/// Índices `cm` (a partir de 1) que o `metadata.xml` liga a uma matriz
+/// dinâmica: `cellMetadata` → `rc t` (tipo `XLDAPR`) → `rc v` (bloco de
+/// `futureMetadata` com `fDynamic="1"`). Qualquer incoerência fica fora
+/// (a fórmula segue como matriz antiga; spec 45, R19).
+pub(crate) fn dynamic_cms(xml: &[u8]) -> Vec<u32> {
+    let mut rd = Reader::from_reader(xml);
+    let mut types: Vec<String> = Vec::new();
+    // Blocos do `futureMetadata name="XLDAPR"`: dinâmico ou não.
+    let mut future: Vec<bool> = Vec::new();
+    let mut in_future = false;
+    let mut in_cell = false;
+    let mut cells: Vec<Option<(u32, u32)>> = Vec::new();
+    loop {
+        let ev = match rd.read_event() {
+            Ok(e) => e,
+            Err(_) => return Vec::new(),
+        };
+        match ev {
+            Event::Start(e) | Event::Empty(e) => match e.local_name().as_ref() {
+                "metadataType" => types.push(attr(&e, "name").unwrap_or_default()),
+                "futureMetadata" => in_future = attr(&e, "name").as_deref() == Some("XLDAPR"),
+                "cellMetadata" => in_cell = true,
+                "bk" if in_future => future.push(false),
+                "bk" if in_cell => cells.push(None),
+                "dynamicArrayProperties" if in_future => {
+                    if let Some(last) = future.last_mut() {
+                        *last = attr(&e, "fDynamic").is_some_and(|v| v == "1" || v == "true");
+                    }
+                }
+                "rc" if in_cell => {
+                    let t = attr(&e, "t").and_then(|v| v.trim().parse().ok());
+                    let v = attr(&e, "v").and_then(|v| v.trim().parse().ok());
+                    if let (Some(last), Some(t), Some(v)) = (cells.last_mut(), t, v) {
+                        last.get_or_insert((t, v));
+                    }
+                }
+                _ => {}
+            },
+            Event::End(e) => match e.local_name().as_ref() {
+                "futureMetadata" => in_future = false,
+                "cellMetadata" => in_cell = false,
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    cells
+        .iter()
+        .enumerate()
+        .filter_map(|(i, rc)| {
+            let (t, v) = (*rc)?;
+            let name = types.get((t as usize).checked_sub(1)?)?;
+            let dynamic = name == "XLDAPR" && *future.get(v as usize)?;
+            dynamic.then_some(i as u32 + 1)
+        })
+        .collect()
+}
+
 /// Célula em leitura: atributos e o que veio dentro dela.
 struct Open {
     row: u32,
@@ -145,7 +205,15 @@ struct Open {
     v: Option<String>,
     inline: Option<String>,
     f: Option<(String, FormulaKind)>,
+    /// `cm` da célula (metadado de célula).
+    cm: Option<u32>,
+    /// `ref` do `<f>`.
+    fref: Option<String>,
 }
+
+/// Fórmula de matriz candidata a dinâmica: (linha, coluna, índice da
+/// fórmula, `ref`).
+type Candidate = (u32, u32, usize, String);
 
 fn cell_pos(e: &BytesStart, row: u32, prev_col: u32) -> Result<(u32, u32), Error> {
     match attr(e, "r") {
@@ -172,7 +240,7 @@ fn formula_kind(e: &BytesStart) -> FormulaKind {
     }
 }
 
-fn store(grid: &mut Grid, c: Open) {
+fn store(grid: &mut Grid, c: Open, dynamic: &[u32], found: &mut Vec<Candidate>) {
     let (kind, payload) = match (c.t.as_deref(), c.v.as_deref(), c.inline.as_deref()) {
         (Some("inlineStr"), _, Some(text)) => (
             Kind::Text,
@@ -201,6 +269,11 @@ fn store(grid: &mut Grid, c: Open) {
             let mut f = Formula::new(grid.formula_text.push(&text), fkind);
             f.set_value(kind, payload);
             grid.formulas.push(f);
+            if fkind == FormulaKind::Array && c.cm.is_some_and(|cm| dynamic.contains(&cm)) {
+                if let Some(r) = c.fref {
+                    found.push((c.row, c.col, grid.formulas.len() - 1, r));
+                }
+            }
             Cell::new(
                 col,
                 c.style,
@@ -220,8 +293,65 @@ fn store(grid: &mut Grid, c: Open) {
     }
 }
 
-pub(crate) fn sheet_grid(xml: &[u8]) -> Result<(Grid, SheetLayout), Error> {
+/// Matrizes dinâmicas lidas: a origem vira `FormulaKind::Dynamic` e a área
+/// é registrada (R14). `ref` fora da aba, que não começa na origem, grande
+/// demais, sobreposto a outra área ou com fórmula dentro: fica como matriz
+/// antiga, com os bytes intactos (R19).
+fn register_spills(grid: &mut Grid, found: Vec<Candidate>) {
+    let mut ok: Vec<(u32, u32, usize, u32, u32)> = Vec::new();
+    for (row, col, fi, r) in found {
+        let (a, b) = r.split_once(':').unwrap_or((&r, &r));
+        let (Some((r1, c1)), Some((r2, c2))) = (parse_ref(a.trim()), parse_ref(b.trim())) else {
+            continue;
+        };
+        let cells = u64::from(r2.saturating_sub(r1) + 1) * u64::from(c2.saturating_sub(c1) + 1);
+        if (r1, c1) != (row, col) || r2 < r1 || c2 < c1 || cells > MAX_SPILL_CELLS {
+            continue;
+        }
+        ok.push((row, col, fi, r2, c2));
+    }
+    let overlaps = |i: usize, j: usize| {
+        let (a, b) = (ok[i], ok[j]);
+        a.0 <= b.3 && a.3 >= b.0 && a.1 <= b.4 && a.4 >= b.1
+    };
+    let mut bad = vec![false; ok.len()];
+    for i in 0..ok.len() {
+        for j in i + 1..ok.len() {
+            if overlaps(i, j) {
+                bad[i] = true;
+                bad[j] = true;
+            }
+        }
+    }
+    for (i, &(row, col, fi, r2, c2)) in ok.iter().enumerate() {
+        if bad[i] {
+            continue;
+        }
+        // Outra fórmula dentro da área: incoerente.
+        let start = grid.rows.partition_point(|x| x.r < row);
+        let inner_formula = grid.rows[start..]
+            .iter()
+            .take_while(|x| x.r <= r2)
+            .flat_map(|x| x.cells.iter().map(move |c| (x.r, c)))
+            .any(|(r, c)| {
+                let cc = u32::from(c.col);
+                (col..=c2).contains(&cc) && (r, cc) != (row, col) && c.kind() == Kind::Formula
+            });
+        if inner_formula {
+            continue;
+        }
+        if let Some(f) = grid.formulas.get_mut(fi) {
+            f.set_kind(FormulaKind::Dynamic);
+        }
+        if (r2, c2) != (row, col) {
+            grid.spills.insert((row, col), (r2, c2));
+        }
+    }
+}
+
+pub(crate) fn sheet_grid(xml: &[u8], dynamic: &[u32]) -> Result<(Grid, SheetLayout), Error> {
     let mut grid = Grid::default();
+    let mut found: Vec<Candidate> = Vec::new();
     let mut layout = SheetLayout::default();
     let mut rd = Reader::from_reader(xml);
     let mut row = 0u32;
@@ -256,6 +386,8 @@ pub(crate) fn sheet_grid(xml: &[u8]) -> Result<(Grid, SheetLayout), Error> {
                     v: None,
                     inline: None,
                     f: None,
+                    cm: attr(&e, "cm").and_then(|s| s.trim().parse().ok()),
+                    fref: None,
                 });
             }
             Event::Empty(e) if e.local_name().as_ref() == "c" => {
@@ -272,7 +404,11 @@ pub(crate) fn sheet_grid(xml: &[u8]) -> Result<(Grid, SheetLayout), Error> {
                         v: None,
                         inline: None,
                         f: None,
+                        cm: None,
+                        fref: None,
                     },
+                    dynamic,
+                    &mut found,
                 );
             }
             Event::Start(e) if open.is_some() => {
@@ -283,6 +419,7 @@ pub(crate) fn sheet_grid(xml: &[u8]) -> Result<(Grid, SheetLayout), Error> {
                         field = 2;
                         if let Some(o) = open.as_mut() {
                             o.f = Some((String::new(), formula_kind(&e)));
+                            o.fref = attr(&e, "ref");
                         }
                     }
                     "is" => {
@@ -300,6 +437,7 @@ pub(crate) fn sheet_grid(xml: &[u8]) -> Result<(Grid, SheetLayout), Error> {
                 "f" => {
                     if let Some(o) = open.as_mut() {
                         o.f = Some((String::new(), formula_kind(&e)));
+                        o.fref = attr(&e, "ref");
                     }
                 }
                 "is" => {
@@ -337,7 +475,7 @@ pub(crate) fn sheet_grid(xml: &[u8]) -> Result<(Grid, SheetLayout), Error> {
                 "is" => in_is = false,
                 "c" => {
                     if let Some(c) = open.take() {
-                        store(&mut grid, c);
+                        store(&mut grid, c, dynamic, &mut found);
                     }
                     field = 0;
                 }
@@ -348,5 +486,8 @@ pub(crate) fn sheet_grid(xml: &[u8]) -> Result<(Grid, SheetLayout), Error> {
         }
     }
     grid.finish();
+    if !found.is_empty() {
+        register_spills(&mut grid, found);
+    }
     Ok((grid, layout))
 }

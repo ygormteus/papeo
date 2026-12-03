@@ -129,6 +129,19 @@ const en: Record<string, string> = {
   "Escolha até 64 PDFs de uma vez.": "Choose up to 64 PDFs at a time.",
   "Um dos PDFs é protegido por senha de permissões e não pode ser juntado.": "One of the PDFs is protected by a permissions password and can't be merged.",
   "Um dos PDFs tem a estrutura fora do padrão e não pode ser juntado.": "One of the PDFs has a non-standard structure and can't be merged.",
+  // Matrizes dinâmicas (spec 45).
+  "Esta célula faz parte de uma matriz dinâmica. Edite a fórmula na célula de origem.":
+    "This cell is part of a dynamic array. Edit the formula in the source cell.",
+  "Esta célula faz parte de uma matriz dinâmica. Para mudar, edite a fórmula em {celula}.":
+    "This cell is part of a dynamic array. To change it, edit the formula in {celula}.",
+  "Parte da matriz dinâmica de {celula} (somente leitura)": "Part of the dynamic array in {celula} (read-only)",
+  "Fórmula da matriz dinâmica em {celula} (somente leitura)": "Dynamic array formula in {celula} (read-only)",
+  "Matriz dinâmica sem espaço: a célula {celula} está ocupada.": "Dynamic array has no room: cell {celula} isn't empty.",
+  "Matriz dinâmica sem espaço: há células mescladas em {celula}.": "Dynamic array has no room: there are merged cells at {celula}.",
+  "Matriz dinâmica sem espaço: o resultado passaria do fim da planilha.":
+    "Dynamic array has no room: the result would go past the edge of the sheet.",
+  "Matriz dinâmica grande demais: o resultado passa de 1 milhão de células.":
+    "Dynamic array too large: the result has more than 1 million cells.",
 };
 
 export default en;

@@ -4,6 +4,7 @@
 
 mod criteria;
 pub(crate) mod date;
+mod dynarray;
 mod financial;
 mod info;
 mod logic;
@@ -41,17 +42,20 @@ pub(crate) fn call(ev: &mut Eval, name: &str, args: &[Expr]) -> Option<Value> {
     if let Some(v) = info::call(ev, name, args) {
         return Some(v);
     }
+    if let Some(v) = dynarray::call(ev, name, args) {
+        return Some(v);
+    }
     financial::call(ev, name, args)
 }
 
-/// Funções que devolvem referência (DESLOC, ÍNDICE, INDIRETO). `None`
+/// Funções que devolvem referência (DESLOC, ÍNDICE, INDIRETO, `A2#`). `None`
 /// quando a chamada não devolve referência.
 pub(crate) fn reference(
     ev: &mut Eval,
     name: &str,
     args: &[Expr],
 ) -> Option<Result<Range, ErrorKind>> {
-    lookup::reference(ev, name, args)
+    lookup::reference(ev, name, args).or_else(|| dynarray::reference(ev, name, args))
 }
 
 /// Recalculadas a cada mudança, dependam ou não da célula editada.

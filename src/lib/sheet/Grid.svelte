@@ -11,6 +11,7 @@
     type SheetData,
   } from "./data";
   import { Geometry, drawGrid, type Palette } from "./draw";
+  import { spillWhy } from "./errors";
   import { selRect, type Edit, type Sel } from "./sel";
 
   let {
@@ -526,6 +527,11 @@
       const cell = data.cell(ar, ac);
       if (cell?.uncalc) tip = t("Não calculada pelo Papeo: mostra o último valor do Excel");
       else if (cell?.circular) tip = t("Referência circular");
+      else if (cell?.spill) tip = spillWhy(cell.spill);
+      else {
+        const o = data.spillOrigin(ar, ac);
+        if (o) tip = t("Parte da matriz dinâmica de {celula} (somente leitura)", { celula: cellLabel(o[0], o[1]) });
+      }
     }
     if (scroller.title !== tip) scroller.title = tip;
   }

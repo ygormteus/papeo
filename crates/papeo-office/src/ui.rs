@@ -282,6 +282,10 @@ impl Workbook {
     /// O que o editor da célula mostra: a fórmula na forma da tela, ou o
     /// valor como dá para digitar de volta.
     pub fn editor_text(&self, sheet: usize, row: u32, col: u32, loc: Locale) -> String {
+        // Célula derramada: a fórmula da origem, só para ler (spec 45, R13).
+        if let Some((r, c)) = self.spill_origin(sheet, row, col) {
+            return self.editor_text(sheet, r, c, loc);
+        }
         let Some(v) = self.cell(sheet, row, col) else {
             return String::new();
         };

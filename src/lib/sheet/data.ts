@@ -4,6 +4,7 @@
 
 import type { SheetCell, SheetRange, SheetStyle, SheetView } from "../api";
 import { Axis } from "./axis";
+import { mergeSpills, spillAt, spillOrigin, type SpillArea } from "./spill";
 
 export const MAX_ROW = 1_048_575;
 export const MAX_COL = 16_383;
@@ -86,6 +87,8 @@ export class SheetData {
   cols = new Axis(colPx(8.43));
   rows = new Axis(rowPx(15));
   merges: Merge[] = [];
+  /** Áreas derramadas recebidas (spec 45). */
+  spills: SpillArea[] = [];
   freeze: [number, number] | null = null;
   lastRow = 0;
   lastCol = 0;
@@ -98,6 +101,7 @@ export class SheetData {
     this.cells.clear();
     this.styles.clear();
     this.merges = [];
+    this.spills = [];
     this.mergeKeys.clear();
     this.covered = [];
     if (layout) {
@@ -128,6 +132,7 @@ export class SheetData {
         this.merges.push(m);
       }
     }
+    mergeSpills(this.spills, view.spills ?? []);
     this.freeze = view.freeze && (view.freeze[0] > 0 || view.freeze[1] > 0) ? view.freeze : null;
     this.lastRow = view.lastRow;
     this.lastCol = view.lastCol;
@@ -155,6 +160,16 @@ export class SheetData {
 
   hasText(r: number, c: number): boolean {
     return (this.cell(r, c)?.text ?? "") !== "";
+  }
+
+  /** Área derramada que contém a célula. */
+  spillAt(r: number, c: number): SpillArea | undefined {
+    return spillAt(this.spills, r, c);
+  }
+
+  /** Origem, se a célula é derramada (só de leitura; spec 45, R11). */
+  spillOrigin(r: number, c: number): [number, number] | null {
+    return spillOrigin(this.spills, r, c);
   }
 
   /** Mescla que contém a célula. */

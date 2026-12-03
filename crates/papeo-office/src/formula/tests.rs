@@ -182,3 +182,29 @@ fn month_names_are_not_guessed() {
     assert_eq!(eval(&c, r#""Setor 12"*1"#), Value::Error(ErrorKind::Value));
     assert_eq!(eval(&c, r#"IFERROR("Outros 3"+0,0)"#), Value::Number(0.0));
 }
+
+#[test]
+fn spill_reference_round_trips() {
+    // `A2#` (exibição) ↔ `_xlfn.ANCHORARRAY(A2)` (arquivo), spec 45 R14.
+    round_trip("SUM(_xlfn.ANCHORARRAY(A2))");
+    round_trip("_xlfn._xlws.SORT(_xlfn.ANCHORARRAY(Sheet2!$B$1))");
+    let pt = Locale::PtBr;
+    assert_eq!(
+        display_to_file("SOMA(A2#)", pt).unwrap(),
+        "SUM(_xlfn.ANCHORARRAY(A2))"
+    );
+    assert_eq!(
+        display_to_file("CLASSIFICAR('Plan 1'!A2#)", pt).unwrap(),
+        "_xlfn._xlws.SORT(_xlfn.ANCHORARRAY('Plan 1'!A2))"
+    );
+    assert_eq!(
+        file_to_display("SUM(_xlfn.ANCHORARRAY(A2))", pt).unwrap(),
+        "SOMA(A2#)"
+    );
+    assert_eq!(
+        file_to_display("_xlfn.SEQUENCE(3)", Locale::En).unwrap(),
+        "SEQUENCE(3)"
+    );
+    // Só referência de célula aceita `#`.
+    assert!(parse("A1:B2#", Locale::En).is_err());
+}

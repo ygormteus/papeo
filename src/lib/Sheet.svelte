@@ -33,6 +33,7 @@
     MAX_ROW,
     SheetData,
     asRange,
+    cellLabel,
     colLabel,
     parseRef,
     pxCols,
@@ -40,7 +41,7 @@
     rangeLabel,
     type Rect,
   } from "./sheet/data";
-  import { sheetError } from "./sheet/errors";
+  import { sheetError, spillWhy } from "./sheet/errors";
   import { selRect, type Edit, type Sel } from "./sheet/sel";
 
   // Janela de uma planilha (spec 35, etapa 5). O documento mora no backend;
@@ -78,6 +79,18 @@
   });
   const reference = $derived(rangeLabel(selRect(sel)));
   const barText = $derived(edit ? edit.text : inputText);
+  /** Célula derramada ativa: a barra mostra a fórmula da origem, só para
+   *  ler (spec 45, R11, R13). */
+  const spillFrom = $derived.by(() => {
+    version;
+    return data.spillOrigin(sel.ar, sel.ac);
+  });
+  /** Motivo do `#DESPEJAR!` da célula ativa (spec 45, R6). */
+  const spillNote = $derived.by(() => {
+    version;
+    const s = data.cell(sel.ar, sel.ac)?.spill;
+    return s ? spillWhy(s) : "";
+  });
 
   // ---- tema e título ----
 
@@ -237,6 +250,13 @@
     if (edit) return;
     const r = sel.ar;
     const c = sel.ac;
+    const origin = data.spillOrigin(r, c);
+    if (origin) {
+      notice = t("Esta célula faz parte de uma matriz dinâmica. Para mudar, edite a fórmula em {celula}.", {
+        celula: cellLabel(origin[0], origin[1]),
+      });
+      return;
+    }
     const source = opts.source ?? "cell";
     let text: string;
     let orig: string | null = null;
@@ -266,6 +286,14 @@
 
   async function clearCells() {
     if (!(await finishEdit())) return;
+    const r = selRect(sel);
+    const origin = r.r1 === r.r2 && r.c1 === r.c2 ? data.spillOrigin(r.r1, r.c1) : null;
+    if (origin) {
+      notice = t("Esta célula faz parte de uma matriz dinâmica. Para mudar, edite a fórmula em {celula}.", {
+        celula: cellLabel(origin[0], origin[1]),
+      });
+      return;
+    }
     try {
       await sheetApi.clear(active, opRange("data"));
       await refresh();
@@ -817,9 +845,12 @@
   <FormulaBar
     {reference}
     text={barText}
+    readonly={!edit && spillFrom ? cellLabel(spillFrom[0], spillFrom[1]) : ""}
     editing={!!edit}
     error={edit?.error ?? ""}
-    onfocusbar={() => void startEdit({ mode: "edit", source: "bar", text: inputText })}
+    onfocusbar={() => {
+      if (!spillFrom) void startEdit({ mode: "edit", source: "bar", text: inputText });
+    }}
     oninput={(text) => {
       if (edit) edit.text = text;
     }}
@@ -827,6 +858,11 @@
     oncancel={cancelEdit}
     ongo={go}
   />
+  {#if spillNote && !notice}
+    <div class="notice info" role="status">
+      <span>{spillNote}</span>
+    </div>
+  {/if}
   {#if notice}
     <div class="notice" role="alert">
       <span>{notice}</span>
@@ -945,6 +981,12 @@
     background: var(--warn-bg);
     color: var(--warn-text);
     font-size: 13px;
+  }
+
+  .notice.info {
+    border-bottom-color: var(--border);
+    background: var(--danger-bg);
+    color: var(--text);
   }
 
   .notice .icon-btn {

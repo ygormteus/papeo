@@ -1,5 +1,22 @@
 // Códigos de erro do backend de planilhas → mensagem no idioma (spec 35, R22, R24).
+import type { SheetCell } from "../api";
 import { t } from "../i18n.svelte";
+import { cellLabel } from "./data";
+
+/** Motivo do `#DESPEJAR!` de uma matriz dinâmica (spec 45, R6, R8, R23). */
+export function spillWhy(s: NonNullable<SheetCell["spill"]>): string {
+  const celula = s.at ? cellLabel(s.at[0], s.at[1]) : "";
+  switch (s.why) {
+    case "cell":
+      return t("Matriz dinâmica sem espaço: a célula {celula} está ocupada.", { celula });
+    case "merge":
+      return t("Matriz dinâmica sem espaço: há células mescladas em {celula}.", { celula });
+    case "edge":
+      return t("Matriz dinâmica sem espaço: o resultado passaria do fim da planilha.");
+    default:
+      return t("Matriz dinâmica grande demais: o resultado passa de 1 milhão de células.");
+  }
+}
 
 /** `blocked.table`, `badFormula:5`, `io:texto`… → frase para a pessoa. */
 export function sheetError(err: unknown): string {
@@ -18,6 +35,8 @@ export function sheetError(err: unknown): string {
       return t("Há células mescladas no caminho. Desfaça a mescla ou escolha outra área.");
     case "blocked.lastSheet":
       return t("A pasta precisa ter pelo menos uma aba.");
+    case "blocked.spill":
+      return t("Esta célula faz parte de uma matriz dinâmica. Edite a fórmula na célula de origem.");
     case "badName":
       return t("Nome de aba inválido. Use até 31 caracteres, sem barra invertida nem : / ? * [ ].");
     case "nameTaken":

@@ -19,9 +19,10 @@ estragar o que o arquivo já tem.
   existe no arquivo é preservado; R9).
 - Macros: nunca são executadas.
 - Matrizes dinâmicas (`FILTRO`, `ÚNICO`, `CLASSIFICAR`, fórmulas que
-  "derramam" para as células vizinhas): ficam para a etapa seguinte. Até
-  lá valem R14 e R9 (o valor gravado pelo Excel aparece, e a fórmula é
-  preservada).
+  "derramam" para as células vizinhas): especificadas e implementadas na
+  [spec 45](45-matrizes-dinamicas.md). As funções de matriz fora da
+  primeira leva da 45 seguem R14 e R9 (o valor gravado pelo Excel
+  aparece, e a fórmula é preservada).
 - `.xls` (binário antigo), `.ods`, `.numbers` e arquivos protegidos por
   senha.
 - Impressão e exportação para PDF.

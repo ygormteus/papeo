@@ -2,7 +2,8 @@
 // Modelo em memória, só o suficiente para usar a tela: números, textos,
 // fórmulas simples (SOMA, MÉDIA, MÁXIMO, MÍNIMO, SE e contas), formatos,
 // linhas/colunas, abas e desfazer. Nunca entra no app empacotado.
-// `?big` abre uma aba com 100 mil linhas; `?warn` simula avisos de estrutura.
+// `?big` abre uma aba com 100 mil linhas; `?warn` simula avisos de estrutura;
+// `?spill` abre matrizes dinâmicas (só `SEQUÊNCIA(linhas;colunas)`, spec 45).
 
 import type { SheetCell, SheetFormatChange, SheetMeta, SheetRange, SheetStyle, SheetView } from "../api";
 
@@ -55,6 +56,17 @@ export function createSheetMock() {
   let undoStack: { undo: () => void; redo: () => void }[] = [];
   let redoStack: { undo: () => void; redo: () => void }[] = [];
   let dim: { r: number; c: number } | null = null;
+
+  if (params.has("spill")) {
+    const sh = sheets[0];
+    const seed: [number, number, string][] = [
+      [0, 0, "=SEQUÊNCIA(5;2)"],
+      [0, 3, "=SEQUÊNCIA(4)"],
+      [2, 3, "ocupada"],
+      [0, 5, "=SEQUÊNCIA(3;3)"],
+    ];
+    for (const [r, c, raw] of seed) sh.cells.set(key(r, c), { raw, style: 0 });
+  }
 
   if (big) {
     const sh = sheets[0];
@@ -235,6 +247,59 @@ export function createSheetMock() {
   const textOf = (v: Val, style: SheetStyle): string =>
     typeof v === "number" ? fmtNumber(v, style.numFmt) : typeof v === "boolean" ? (v ? "VERDADEIRO" : "FALSO") : v;
 
+  // ---- matrizes dinâmicas (spec 45): só SEQUÊNCIA, para ver a tela ----
+  const SEQ = /^=\s*(?:SEQU[EÊ]NCIA|SEQUENCE)\(\s*(\d+)\s*(?:[;,]\s*(\d+)\s*)?\)\s*$/i;
+  interface MSpill {
+    r: number;
+    c: number;
+    rows: number;
+    cols: number;
+    block?: { why: "cell" | "edge"; at?: [number, number] };
+  }
+  /** Origens em ordem de posição; a primeira fica com a área (R9). */
+  function spillsOf(sh: MSheet): MSpill[] {
+    const out: MSpill[] = [];
+    if (sh.cells.size > 20_000) return out;
+    const origins: MSpill[] = [];
+    for (const [k, cell] of sh.cells) {
+      const m = SEQ.exec(cell.raw);
+      if (!m) continue;
+      const [r, c] = unkey(k);
+      origins.push({ r, c, rows: Math.max(1, Number(m[1])), cols: Math.max(1, Number(m[2] ?? 1)) });
+    }
+    origins.sort((a, b) => a.r - b.r || a.c - b.c);
+    const taken = new Set<number>();
+    for (const o of origins) {
+      if (o.r + o.rows - 1 > MAX_ROW || o.c + o.cols - 1 >= W) {
+        out.push({ ...o, block: { why: "edge" } });
+        continue;
+      }
+      let at: [number, number] | undefined;
+      for (let r = o.r; r < o.r + o.rows && !at; r++)
+        for (let c = o.c; c < o.c + o.cols; c++) {
+          if (r === o.r && c === o.c) continue;
+          const k = key(r, c);
+          if ((sh.cells.get(k)?.raw ?? "") !== "" || taken.has(k)) {
+            at = [r, c];
+            break;
+          }
+        }
+      if (at) {
+        out.push({ ...o, block: { why: "cell", at } });
+        continue;
+      }
+      for (let r = o.r; r < o.r + o.rows; r++) for (let c = o.c; c < o.c + o.cols; c++) taken.add(key(r, c));
+      out.push(o);
+    }
+    return out;
+  }
+  /** Origem da área que contém a célula (não a própria origem). */
+  function spillOriginOf(sh: MSheet, r: number, c: number): MSpill | undefined {
+    return spillsOf(sh).find(
+      (o) => !o.block && r >= o.r && r < o.r + o.rows && c >= o.c && c < o.c + o.cols && (r !== o.r || c !== o.c),
+    );
+  }
+
   // ---- dimensões ----
   function dimensions() {
     if (dim) return dim;
@@ -383,6 +448,9 @@ export function createSheetMock() {
         const [r1, c1, r2, c2] = a.range as SheetRange;
         const used = new Map<number, SheetStyle>();
         const cells: SheetCell[] = [];
+        const spills = spillsOf(sh);
+        const origins = new Map(spills.map((o) => [key(o.r, o.c), o] as const));
+        const spillErr = lang() === "pt" ? "#DESPEJAR!" : "#SPILL!";
         for (const k of keysIn(sh, [r1, c1, r2, c2], (r2 - r1 + 1) * (c2 - c1 + 1) > sh.cells.size)) {
           const cell = sh.cells.get(k);
           if (!cell) continue;
@@ -391,6 +459,19 @@ export function createSheetMock() {
           const st = styles[cell.style] ?? {};
           if (cell.raw === "" && !cell.style) continue;
           sawCircular = false;
+          const origin = origins.get(k);
+          if (origin) {
+            used.set(cell.style, st);
+            cells.push({
+              r,
+              c,
+              text: origin.block ? spillErr : "1",
+              style: cell.style,
+              formula: true,
+              ...(origin.block ? { center: true, spill: origin.block } : { num: true }),
+            });
+            continue;
+          }
           const out = cell.raw === "" ? { v: "" as Val } : evaluate(sh, r, c, new Set());
           used.set(cell.style, st);
           cells.push({
@@ -405,7 +486,19 @@ export function createSheetMock() {
             ...(/^=\s*(PROCV|VLOOKUP|FILTRO|FILTER)\(/i.test(cell.raw) ? { uncalc: true } : {}),
           });
         }
+        const live = spills.filter(
+          (o) => !o.block && o.r <= r2 && o.r + o.rows - 1 >= r1 && o.c <= c2 && o.c + o.cols - 1 >= c1,
+        );
+        for (const o of live) {
+          for (let r = Math.max(r1, o.r); r <= Math.min(r2, o.r + o.rows - 1); r++)
+            for (let c = Math.max(c1, o.c); c <= Math.min(c2, o.c + o.cols - 1); c++) {
+              if (r === o.r && c === o.c) continue;
+              const n = (r - o.r) * o.cols + (c - o.c) + 1;
+              cells.push({ r, c, text: String(n), style: sh.cells.get(key(r, c))?.style ?? 0, num: true });
+            }
+        }
         const view: SheetView = {
+          spills: live.map((o) => [o.r, o.c, o.r + o.rows - 1, o.c + o.cols - 1]),
           cells,
           styles: Object.fromEntries(used),
           cols: [...sh.colW].filter(([c]) => c >= c1 && c <= c2).map(([c, w]) => ({ c, w })),
@@ -421,7 +514,8 @@ export function createSheetMock() {
       }
       case "sheet_input": {
         const sh = sheetAt(sheet);
-        return sh.cells.get(key(a.r as number, a.c as number))?.raw ?? "";
+        const o = spillOriginOf(sh, a.r as number, a.c as number);
+        return sh.cells.get(o ? key(o.r, o.c) : key(a.r as number, a.c as number))?.raw ?? "";
       }
       case "sheet_set": {
         const sh = sheetAt(sheet);
@@ -429,6 +523,7 @@ export function createSheetMock() {
         const c = a.c as number;
         const text = String(a.text);
         // Valida antes de registrar o desfazer.
+        if (spillOriginOf(sh, r, c)) throw "blocked.spill";
         setInput(blank("x"), r, c, text);
         change(
           () => takeCells(sh, [key(r, c)]),
@@ -438,7 +533,7 @@ export function createSheetMock() {
       }
       case "sheet_clear": {
         const sh = sheetAt(sheet);
-        const keys = keysIn(sh, a.range as SheetRange, true);
+        const keys = keysIn(sh, a.range as SheetRange, true).filter((k) => !spillOriginOf(sh, ...unkey(k)));
         change(
           () => takeCells(sh, keys),
           () => {

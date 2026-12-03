@@ -268,7 +268,26 @@ function paintPane(ctx: CanvasRenderingContext2D, st: DrawInput, p: Pane) {
     paintMarks(ctx, st, cell, a.x, a.y, a.w);
   }
 
+  paintSpill(ctx, st, p, mrect);
   paintSelection(ctx, st, p, mrect);
+  ctx.restore();
+}
+
+/** Contorno tracejado da área derramada da célula ativa (spec 45, R13). */
+function paintSpill(
+  ctx: CanvasRenderingContext2D,
+  st: DrawInput,
+  p: Pane,
+  mrect: (m: Merge) => { x: number; y: number; w: number; h: number },
+) {
+  const area = st.g.d.spillAt(st.active.r, st.active.c);
+  if (!area || area[2] < p.r0 || area[0] > p.r1 || area[3] < p.c0 || area[1] > p.c1) return;
+  const a = mrect(area);
+  ctx.save();
+  ctx.strokeStyle = st.pal.accent;
+  ctx.lineWidth = 1;
+  ctx.setLineDash([4, 3]);
+  ctx.strokeRect(Math.round(a.x) + 1.5, Math.round(a.y) + 1.5, a.w - 3, a.h - 3);
   ctx.restore();
 }
 
@@ -281,7 +300,7 @@ function paintMarks(ctx: CanvasRenderingContext2D, st: DrawInput, cell: SheetCel
     ctx.lineTo(x + w - 1, y + 7);
     ctx.fill();
   }
-  if (cell.circular) {
+  if (cell.circular || cell.spill) {
     ctx.fillStyle = st.pal.danger;
     ctx.beginPath();
     ctx.moveTo(x + 1, y + 1);

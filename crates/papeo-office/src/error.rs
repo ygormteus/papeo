@@ -49,6 +49,9 @@ pub enum Blocked {
     Merge,
     /// A pasta precisa de ao menos uma aba de planilha.
     LastSheet,
+    /// Célula derramada de uma matriz dinâmica: só a origem se edita
+    /// (spec 45, R11).
+    Spill,
 }
 
 impl fmt::Display for Error {

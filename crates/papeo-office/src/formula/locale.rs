@@ -63,14 +63,25 @@ impl Locale {
     /// Nome da função no idioma → nome em inglês (maiúsculo, sem `_xlfn.`).
     pub fn function_to_en(self, name: &str) -> Option<&'static str> {
         let up = name.to_uppercase();
-        let up = up
+        let mut up = up.as_str();
+        // `_xlfn._xlws.FILTER`: os dois prefixos, em qualquer ordem e caixa.
+        while let Some(rest) = up
             .strip_prefix("_XLFN.")
             .or_else(|| up.strip_prefix("_XLWS."))
-            .unwrap_or(&up);
-        match self {
-            Locale::En => tables().en.get(up).map(|&i| FUNCTIONS[i].0),
-            Locale::PtBr => tables().pt.get(up).map(|&i| FUNCTIONS[i].0),
+        {
+            up = rest;
         }
+        let t = tables();
+        let i = match self {
+            Locale::En => t.en.get(up).copied(),
+            // Sem acento (`UNICO`, `SEQUENCIA`) também vale (spec 45, R17).
+            Locale::PtBr => {
+                t.pt.get(up)
+                    .or_else(|| t.pt_plain.get(&strip_accents(up)))
+                    .copied()
+            }
+        };
+        i.map(|i| FUNCTIONS[i].0)
     }
 
     /// Nome em inglês → nome no idioma (sem `_xlfn.`).
@@ -83,9 +94,29 @@ impl Locale {
     }
 }
 
-/// `_xlfn.` que o arquivo exige antes das funções do Excel 2010 em diante.
-pub fn needs_xlfn(en: &str) -> bool {
-    tables().en.get(en).is_some_and(|&i| FUNCTIONS[i].2)
+/// Prefixo que o arquivo exige antes da função: `_xlfn.` nas funções do
+/// Excel 2010 em diante e `_xlfn._xlws.` em FILTER e SORT (spec 45, R16).
+pub fn file_prefix(en: &str) -> &'static str {
+    match tables().en.get(en).map(|&i| FUNCTIONS[i].2) {
+        Some(XLFN) => "_xlfn.",
+        Some(XLWS) => "_xlfn._xlws.",
+        _ => "",
+    }
+}
+
+/// Letras sem acento (para aceitar `UNICO` por `ÚNICO`).
+fn strip_accents(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'Á' | 'À' | 'Â' | 'Ã' | 'Ä' => 'A',
+            'É' | 'È' | 'Ê' | 'Ë' => 'E',
+            'Í' | 'Ì' | 'Î' | 'Ï' => 'I',
+            'Ó' | 'Ò' | 'Ô' | 'Õ' | 'Ö' => 'O',
+            'Ú' | 'Ù' | 'Û' | 'Ü' => 'U',
+            'Ç' => 'C',
+            c => c,
+        })
+        .collect()
 }
 
 /// Funções conhecidas pelo idioma (calculadas ou não pelo Papeo).
@@ -96,6 +127,8 @@ pub fn is_known_function(en: &str) -> bool {
 struct Tables {
     en: HashMap<&'static str, usize>,
     pt: HashMap<String, usize>,
+    /// Nome em português sem acento, quando não colide com outro.
+    pt_plain: HashMap<String, usize>,
 }
 
 fn tables() -> &'static Tables {
@@ -103,223 +136,250 @@ fn tables() -> &'static Tables {
     T.get_or_init(|| {
         let mut en = HashMap::new();
         let mut pt = HashMap::new();
+        let mut plain: HashMap<String, Option<usize>> = HashMap::new();
         for (i, (e, p, _)) in FUNCTIONS.iter().enumerate() {
             en.insert(*e, i);
-            pt.insert(p.to_uppercase(), i);
+            let up = p.to_uppercase();
+            let bare = strip_accents(&up);
+            if bare != up {
+                plain
+                    .entry(bare)
+                    .and_modify(|x| *x = None)
+                    .or_insert(Some(i));
+            }
+            pt.insert(up, i);
         }
-        Tables { en, pt }
+        let pt_plain = plain
+            .into_iter()
+            .filter_map(|(k, v)| Some((k, v?)))
+            .collect();
+        Tables { en, pt, pt_plain }
     })
 }
 
-/// (inglês, português do Brasil, exige `_xlfn.` no arquivo).
+/// Sem prefixo no arquivo.
+const NONE: u8 = 0;
+/// `_xlfn.` no arquivo.
+const XLFN: u8 = 1;
+/// `_xlfn._xlws.` no arquivo.
+const XLWS: u8 = 2;
+
+/// (inglês, português do Brasil, prefixo no arquivo).
 /// Nomes em português conferidos de memória; a conferência contra um Excel
 /// pt-BR está pendente (spec 35, anexo A).
-pub const FUNCTIONS: &[(&str, &str, bool)] = &[
+pub const FUNCTIONS: &[(&str, &str, u8)] = &[
     // Matemática e trigonometria
-    ("ABS", "ABS", false),
-    ("ACOS", "ACOS", false),
-    ("ACOSH", "ACOSH", false),
-    ("AGGREGATE", "AGREGAR", true),
-    ("ASIN", "ASEN", false),
-    ("ASINH", "ASENH", false),
-    ("ATAN", "ATAN", false),
-    ("ATAN2", "ATAN2", false),
-    ("ATANH", "ATANH", false),
-    ("CEILING", "TETO", false),
-    ("CEILING.MATH", "TETO.MAT", true),
-    ("COMBIN", "COMBIN", false),
-    ("COS", "COS", false),
-    ("COSH", "COSH", false),
-    ("DEGREES", "GRAUS", false),
-    ("EVEN", "PAR", false),
-    ("EXP", "EXP", false),
-    ("FACT", "FATORIAL", false),
-    ("FLOOR", "ARREDMULTB", false),
-    ("FLOOR.MATH", "ARREDMULTB.MAT", true),
-    ("GCD", "MDC", false),
-    ("INT", "INT", false),
-    ("LCM", "MMC", false),
-    ("LN", "LN", false),
-    ("LOG", "LOG", false),
-    ("LOG10", "LOG10", false),
-    ("MOD", "MOD", false),
-    ("MROUND", "MARRED", false),
-    ("ODD", "ÍMPAR", false),
-    ("PI", "PI", false),
-    ("POWER", "POTÊNCIA", false),
-    ("PRODUCT", "MULT", false),
-    ("QUOTIENT", "QUOCIENTE", false),
-    ("RADIANS", "RADIANOS", false),
-    ("RAND", "ALEATÓRIO", false),
-    ("RANDBETWEEN", "ALEATÓRIOENTRE", false),
-    ("ROUND", "ARRED", false),
-    ("ROUNDDOWN", "ARREDONDAR.PARA.BAIXO", false),
-    ("ROUNDUP", "ARREDONDAR.PARA.CIMA", false),
-    ("SIGN", "SINAL", false),
-    ("SIN", "SEN", false),
-    ("SINH", "SENH", false),
-    ("SQRT", "RAIZ", false),
-    ("SUBTOTAL", "SUBTOTAL", false),
-    ("SUM", "SOMA", false),
-    ("SUMIF", "SOMASE", false),
-    ("SUMIFS", "SOMASES", false),
-    ("SUMPRODUCT", "SOMARPRODUTO", false),
-    ("SUMSQ", "SOMAQUAD", false),
-    ("TAN", "TAN", false),
-    ("TANH", "TANH", false),
-    ("TRUNC", "TRUNCAR", false),
+    ("ABS", "ABS", NONE),
+    ("ACOS", "ACOS", NONE),
+    ("ACOSH", "ACOSH", NONE),
+    ("AGGREGATE", "AGREGAR", XLFN),
+    ("ASIN", "ASEN", NONE),
+    ("ASINH", "ASENH", NONE),
+    ("ATAN", "ATAN", NONE),
+    ("ATAN2", "ATAN2", NONE),
+    ("ATANH", "ATANH", NONE),
+    ("CEILING", "TETO", NONE),
+    ("CEILING.MATH", "TETO.MAT", XLFN),
+    ("COMBIN", "COMBIN", NONE),
+    ("COS", "COS", NONE),
+    ("COSH", "COSH", NONE),
+    ("DEGREES", "GRAUS", NONE),
+    ("EVEN", "PAR", NONE),
+    ("EXP", "EXP", NONE),
+    ("FACT", "FATORIAL", NONE),
+    ("FLOOR", "ARREDMULTB", NONE),
+    ("FLOOR.MATH", "ARREDMULTB.MAT", XLFN),
+    ("GCD", "MDC", NONE),
+    ("INT", "INT", NONE),
+    ("LCM", "MMC", NONE),
+    ("LN", "LN", NONE),
+    ("LOG", "LOG", NONE),
+    ("LOG10", "LOG10", NONE),
+    ("MOD", "MOD", NONE),
+    ("MROUND", "MARRED", NONE),
+    ("ODD", "ÍMPAR", NONE),
+    ("PI", "PI", NONE),
+    ("POWER", "POTÊNCIA", NONE),
+    ("PRODUCT", "MULT", NONE),
+    ("QUOTIENT", "QUOCIENTE", NONE),
+    ("RADIANS", "RADIANOS", NONE),
+    ("RAND", "ALEATÓRIO", NONE),
+    ("RANDBETWEEN", "ALEATÓRIOENTRE", NONE),
+    ("ROUND", "ARRED", NONE),
+    ("ROUNDDOWN", "ARREDONDAR.PARA.BAIXO", NONE),
+    ("ROUNDUP", "ARREDONDAR.PARA.CIMA", NONE),
+    ("SIGN", "SINAL", NONE),
+    ("SIN", "SEN", NONE),
+    ("SINH", "SENH", NONE),
+    ("SQRT", "RAIZ", NONE),
+    ("SUBTOTAL", "SUBTOTAL", NONE),
+    ("SUM", "SOMA", NONE),
+    ("SUMIF", "SOMASE", NONE),
+    ("SUMIFS", "SOMASES", NONE),
+    ("SUMPRODUCT", "SOMARPRODUTO", NONE),
+    ("SUMSQ", "SOMAQUAD", NONE),
+    ("TAN", "TAN", NONE),
+    ("TANH", "TANH", NONE),
+    ("TRUNC", "TRUNCAR", NONE),
     // Estatística
-    ("AVERAGE", "MÉDIA", false),
-    ("AVERAGEA", "MÉDIAA", false),
-    ("AVERAGEIF", "MÉDIASE", false),
-    ("AVERAGEIFS", "MÉDIASES", false),
-    ("CORREL", "CORREL", false),
-    ("COUNT", "CONT.NÚM", false),
-    ("COUNTA", "CONT.VALORES", false),
-    ("COUNTBLANK", "CONTAR.VAZIO", false),
-    ("COUNTIF", "CONT.SE", false),
-    ("COUNTIFS", "CONT.SES", false),
-    ("LARGE", "MAIOR", false),
-    ("MAX", "MÁXIMO", false),
-    ("MAXA", "MÁXIMOA", false),
-    ("MAXIFS", "MÁXIMOSES", true),
-    ("MEDIAN", "MED", false),
-    ("MIN", "MÍNIMO", false),
-    ("MINA", "MÍNIMOA", false),
-    ("MINIFS", "MÍNIMOSES", true),
-    ("MODE", "MODO", false),
-    ("MODE.SNGL", "MODO.ÚNICO", true),
-    ("PERCENTILE", "PERCENTIL", false),
-    ("PERCENTILE.INC", "PERCENTIL.INC", true),
-    ("QUARTILE", "QUARTIL", false),
-    ("QUARTILE.INC", "QUARTIL.INC", true),
-    ("RANK", "ORDEM", false),
-    ("RANK.EQ", "ORDEM.EQ", true),
-    ("SMALL", "MENOR", false),
-    ("STDEV", "DESVPAD", false),
-    ("STDEV.P", "DESVPAD.P", true),
-    ("STDEV.S", "DESVPAD.A", true),
-    ("STDEVP", "DESVPADP", false),
-    ("VAR", "VAR", false),
-    ("VAR.P", "VAR.P", true),
-    ("VAR.S", "VAR.A", true),
-    ("VARP", "VARP", false),
+    ("AVERAGE", "MÉDIA", NONE),
+    ("AVERAGEA", "MÉDIAA", NONE),
+    ("AVERAGEIF", "MÉDIASE", NONE),
+    ("AVERAGEIFS", "MÉDIASES", NONE),
+    ("CORREL", "CORREL", NONE),
+    ("COUNT", "CONT.NÚM", NONE),
+    ("COUNTA", "CONT.VALORES", NONE),
+    ("COUNTBLANK", "CONTAR.VAZIO", NONE),
+    ("COUNTIF", "CONT.SE", NONE),
+    ("COUNTIFS", "CONT.SES", NONE),
+    ("LARGE", "MAIOR", NONE),
+    ("MAX", "MÁXIMO", NONE),
+    ("MAXA", "MÁXIMOA", NONE),
+    ("MAXIFS", "MÁXIMOSES", XLFN),
+    ("MEDIAN", "MED", NONE),
+    ("MIN", "MÍNIMO", NONE),
+    ("MINA", "MÍNIMOA", NONE),
+    ("MINIFS", "MÍNIMOSES", XLFN),
+    ("MODE", "MODO", NONE),
+    ("MODE.SNGL", "MODO.ÚNICO", XLFN),
+    ("PERCENTILE", "PERCENTIL", NONE),
+    ("PERCENTILE.INC", "PERCENTIL.INC", XLFN),
+    ("QUARTILE", "QUARTIL", NONE),
+    ("QUARTILE.INC", "QUARTIL.INC", XLFN),
+    ("RANK", "ORDEM", NONE),
+    ("RANK.EQ", "ORDEM.EQ", XLFN),
+    ("SMALL", "MENOR", NONE),
+    ("STDEV", "DESVPAD", NONE),
+    ("STDEV.P", "DESVPAD.P", XLFN),
+    ("STDEV.S", "DESVPAD.A", XLFN),
+    ("STDEVP", "DESVPADP", NONE),
+    ("VAR", "VAR", NONE),
+    ("VAR.P", "VAR.P", XLFN),
+    ("VAR.S", "VAR.A", XLFN),
+    ("VARP", "VARP", NONE),
     // Lógica
-    ("AND", "E", false),
-    ("FALSE", "FALSO", false),
-    ("IF", "SE", false),
-    ("IFERROR", "SEERRO", false),
-    ("IFNA", "SENÃODISP", true),
-    ("IFS", "SES", true),
-    ("NOT", "NÃO", false),
-    ("OR", "OU", false),
-    ("SWITCH", "PARÂMETRO", true),
-    ("TRUE", "VERDADEIRO", false),
-    ("XOR", "XOU", true),
+    ("AND", "E", NONE),
+    ("FALSE", "FALSO", NONE),
+    ("IF", "SE", NONE),
+    ("IFERROR", "SEERRO", NONE),
+    ("IFNA", "SENÃODISP", XLFN),
+    ("IFS", "SES", XLFN),
+    ("NOT", "NÃO", NONE),
+    ("OR", "OU", NONE),
+    ("SWITCH", "PARÂMETRO", XLFN),
+    ("TRUE", "VERDADEIRO", NONE),
+    ("XOR", "XOU", XLFN),
     // Procura e referência
-    ("ADDRESS", "ENDEREÇO", false),
-    ("CHOOSE", "ESCOLHER", false),
-    ("COLUMN", "COL", false),
-    ("COLUMNS", "COLS", false),
-    ("HLOOKUP", "PROCH", false),
-    ("INDEX", "ÍNDICE", false),
-    ("INDIRECT", "INDIRETO", false),
-    ("LOOKUP", "PROC", false),
-    ("MATCH", "CORRESP", false),
-    ("OFFSET", "DESLOC", false),
-    ("ROW", "LIN", false),
-    ("ROWS", "LINS", false),
-    ("TRANSPOSE", "TRANSPOR", false),
-    ("VLOOKUP", "PROCV", false),
-    ("XLOOKUP", "PROCX", true),
-    ("XMATCH", "CORRESPX", true),
+    ("ADDRESS", "ENDEREÇO", NONE),
+    ("CHOOSE", "ESCOLHER", NONE),
+    ("COLUMN", "COL", NONE),
+    ("COLUMNS", "COLS", NONE),
+    ("HLOOKUP", "PROCH", NONE),
+    ("INDEX", "ÍNDICE", NONE),
+    ("INDIRECT", "INDIRETO", NONE),
+    ("LOOKUP", "PROC", NONE),
+    ("MATCH", "CORRESP", NONE),
+    ("OFFSET", "DESLOC", NONE),
+    ("ROW", "LIN", NONE),
+    ("ROWS", "LINS", NONE),
+    ("TRANSPOSE", "TRANSPOR", NONE),
+    ("VLOOKUP", "PROCV", NONE),
+    ("XLOOKUP", "PROCX", XLFN),
+    ("XMATCH", "CORRESPX", XLFN),
+    // Matrizes dinâmicas (spec 45). `ANCHORARRAY(A2)` é `A2#` na tela.
+    ("ANCHORARRAY", "ANCHORARRAY", XLFN),
+    ("FILTER", "FILTRO", XLWS),
+    ("SEQUENCE", "SEQUÊNCIA", XLFN),
+    ("SORT", "CLASSIFICAR", XLWS),
+    ("SORTBY", "CLASSIFICARPOR", XLFN),
+    ("UNIQUE", "ÚNICO", XLFN),
     // Texto
-    ("CHAR", "CARACT", false),
-    ("CLEAN", "TIRAR", false),
-    ("CODE", "CÓDIGO", false),
-    ("CONCAT", "CONCAT", true),
-    ("CONCATENATE", "CONCATENAR", false),
-    ("DOLLAR", "MOEDA", false),
-    ("EXACT", "EXATO", false),
-    ("FIND", "PROCURAR", false),
-    ("FIXED", "DEF.NÚM.DEC", false),
-    ("LEFT", "ESQUERDA", false),
-    ("LEN", "NÚM.CARACT", false),
-    ("LOWER", "MINÚSCULA", false),
-    ("MID", "EXT.TEXTO", false),
-    ("NUMBERVALUE", "VALORNUMÉRICO", true),
-    ("PROPER", "PRI.MAIÚSCULA", false),
-    ("REPLACE", "MUDAR", false),
-    ("REPT", "REPT", false),
-    ("RIGHT", "DIREITA", false),
-    ("SEARCH", "LOCALIZAR", false),
-    ("SUBSTITUTE", "SUBSTITUIR", false),
-    ("T", "T", false),
-    ("TEXT", "TEXTO", false),
-    ("TEXTAFTER", "TEXTODEPOIS", true),
-    ("TEXTBEFORE", "TEXTOANTES", true),
-    ("TEXTJOIN", "UNIRTEXTO", true),
-    ("TRIM", "ARRUMAR", false),
-    ("UNICHAR", "CARACTUNICODE", true),
-    ("UNICODE", "UNICODE", true),
-    ("UPPER", "MAIÚSCULA", false),
-    ("VALUE", "VALOR", false),
+    ("CHAR", "CARACT", NONE),
+    ("CLEAN", "TIRAR", NONE),
+    ("CODE", "CÓDIGO", NONE),
+    ("CONCAT", "CONCAT", XLFN),
+    ("CONCATENATE", "CONCATENAR", NONE),
+    ("DOLLAR", "MOEDA", NONE),
+    ("EXACT", "EXATO", NONE),
+    ("FIND", "PROCURAR", NONE),
+    ("FIXED", "DEF.NÚM.DEC", NONE),
+    ("LEFT", "ESQUERDA", NONE),
+    ("LEN", "NÚM.CARACT", NONE),
+    ("LOWER", "MINÚSCULA", NONE),
+    ("MID", "EXT.TEXTO", NONE),
+    ("NUMBERVALUE", "VALORNUMÉRICO", XLFN),
+    ("PROPER", "PRI.MAIÚSCULA", NONE),
+    ("REPLACE", "MUDAR", NONE),
+    ("REPT", "REPT", NONE),
+    ("RIGHT", "DIREITA", NONE),
+    ("SEARCH", "LOCALIZAR", NONE),
+    ("SUBSTITUTE", "SUBSTITUIR", NONE),
+    ("T", "T", NONE),
+    ("TEXT", "TEXTO", NONE),
+    ("TEXTAFTER", "TEXTODEPOIS", XLFN),
+    ("TEXTBEFORE", "TEXTOANTES", XLFN),
+    ("TEXTJOIN", "UNIRTEXTO", XLFN),
+    ("TRIM", "ARRUMAR", NONE),
+    ("UNICHAR", "CARACTUNICODE", XLFN),
+    ("UNICODE", "UNICODE", XLFN),
+    ("UPPER", "MAIÚSCULA", NONE),
+    ("VALUE", "VALOR", NONE),
     // Data e hora
-    ("DATE", "DATA", false),
-    ("DATEDIF", "DATADIF", false),
-    ("DATEVALUE", "DATA.VALOR", false),
-    ("DAY", "DIA", false),
-    ("DAYS", "DIAS", true),
-    ("DAYS360", "DIAS360", false),
-    ("EDATE", "DATAM", false),
-    ("EOMONTH", "FIMMÊS", false),
-    ("HOUR", "HORA", false),
-    ("ISOWEEKNUM", "NÚMSEMANAISO", true),
-    ("MINUTE", "MINUTO", false),
-    ("MONTH", "MÊS", false),
-    ("NETWORKDAYS", "DIATRABALHOTOTAL", false),
-    ("NETWORKDAYS.INTL", "DIATRABALHOTOTAL.INTL", true),
-    ("NOW", "AGORA", false),
-    ("SECOND", "SEGUNDO", false),
-    ("TIME", "TEMPO", false),
-    ("TIMEVALUE", "VALOR.TEMPO", false),
-    ("TODAY", "HOJE", false),
-    ("WEEKDAY", "DIA.DA.SEMANA", false),
-    ("WEEKNUM", "NÚMSEMANA", false),
-    ("WORKDAY", "DIATRABALHO", false),
-    ("WORKDAY.INTL", "DIATRABALHO.INTL", true),
-    ("YEAR", "ANO", false),
-    ("YEARFRAC", "FRAÇÃOANO", false),
+    ("DATE", "DATA", NONE),
+    ("DATEDIF", "DATADIF", NONE),
+    ("DATEVALUE", "DATA.VALOR", NONE),
+    ("DAY", "DIA", NONE),
+    ("DAYS", "DIAS", XLFN),
+    ("DAYS360", "DIAS360", NONE),
+    ("EDATE", "DATAM", NONE),
+    ("EOMONTH", "FIMMÊS", NONE),
+    ("HOUR", "HORA", NONE),
+    ("ISOWEEKNUM", "NÚMSEMANAISO", XLFN),
+    ("MINUTE", "MINUTO", NONE),
+    ("MONTH", "MÊS", NONE),
+    ("NETWORKDAYS", "DIATRABALHOTOTAL", NONE),
+    ("NETWORKDAYS.INTL", "DIATRABALHOTOTAL.INTL", XLFN),
+    ("NOW", "AGORA", NONE),
+    ("SECOND", "SEGUNDO", NONE),
+    ("TIME", "TEMPO", NONE),
+    ("TIMEVALUE", "VALOR.TEMPO", NONE),
+    ("TODAY", "HOJE", NONE),
+    ("WEEKDAY", "DIA.DA.SEMANA", NONE),
+    ("WEEKNUM", "NÚMSEMANA", NONE),
+    ("WORKDAY", "DIATRABALHO", NONE),
+    ("WORKDAY.INTL", "DIATRABALHO.INTL", XLFN),
+    ("YEAR", "ANO", NONE),
+    ("YEARFRAC", "FRAÇÃOANO", NONE),
     // Informação
-    ("ERROR.TYPE", "TIPO.ERRO", false),
-    ("ISBLANK", "ÉCÉL.VAZIA", false),
-    ("ISERR", "ÉERRO", false),
-    ("ISERROR", "ÉERROS", false),
-    ("ISEVEN", "ÉPAR", false),
-    ("ISFORMULA", "ÉFÓRMULA", true),
-    ("ISLOGICAL", "ÉLÓGICO", false),
-    ("ISNA", "É.NÃO.DISP", false),
-    ("ISNONTEXT", "É.NÃO.TEXTO", false),
-    ("ISNUMBER", "ÉNÚM", false),
-    ("ISODD", "ÉIMPAR", false),
-    ("ISREF", "ÉREF", false),
-    ("ISTEXT", "ÉTEXTO", false),
-    ("N", "N", false),
-    ("NA", "NÃO.DISP", false),
-    ("TYPE", "TIPO", false),
+    ("ERROR.TYPE", "TIPO.ERRO", NONE),
+    ("ISBLANK", "ÉCÉL.VAZIA", NONE),
+    ("ISERR", "ÉERRO", NONE),
+    ("ISERROR", "ÉERROS", NONE),
+    ("ISEVEN", "ÉPAR", NONE),
+    ("ISFORMULA", "ÉFÓRMULA", XLFN),
+    ("ISLOGICAL", "ÉLÓGICO", NONE),
+    ("ISNA", "É.NÃO.DISP", NONE),
+    ("ISNONTEXT", "É.NÃO.TEXTO", NONE),
+    ("ISNUMBER", "ÉNÚM", NONE),
+    ("ISODD", "ÉIMPAR", NONE),
+    ("ISREF", "ÉREF", NONE),
+    ("ISTEXT", "ÉTEXTO", NONE),
+    ("N", "N", NONE),
+    ("NA", "NÃO.DISP", NONE),
+    ("TYPE", "TIPO", NONE),
     // Financeiro
-    ("EFFECT", "EFETIVA", false),
-    ("FV", "VF", false),
-    ("IPMT", "IPGTO", false),
-    ("IRR", "TIR", false),
-    ("NOMINAL", "NOMINAL", false),
-    ("NPER", "NPER", false),
-    ("NPV", "VPL", false),
-    ("PMT", "PGTO", false),
-    ("PPMT", "PPGTO", false),
-    ("PV", "VP", false),
-    ("RATE", "TAXA", false),
-    ("SLN", "DPD", false),
+    ("EFFECT", "EFETIVA", NONE),
+    ("FV", "VF", NONE),
+    ("IPMT", "IPGTO", NONE),
+    ("IRR", "TIR", NONE),
+    ("NOMINAL", "NOMINAL", NONE),
+    ("NPER", "NPER", NONE),
+    ("NPV", "VPL", NONE),
+    ("PMT", "PGTO", NONE),
+    ("PPMT", "PPGTO", NONE),
+    ("PV", "VP", NONE),
+    ("RATE", "TAXA", NONE),
+    ("SLN", "DPD", NONE),
 ];
 
 #[cfg(test)]
@@ -338,7 +398,48 @@ mod tests {
         }
         assert_eq!(Locale::PtBr.function_to_en("procv"), Some("VLOOKUP"));
         assert_eq!(Locale::En.function_to_en("_xlfn.XLOOKUP"), Some("XLOOKUP"));
-        assert!(needs_xlfn("XLOOKUP") && !needs_xlfn("VLOOKUP"));
+        assert_eq!(file_prefix("XLOOKUP"), "_xlfn.");
+        assert_eq!(file_prefix("VLOOKUP"), "");
         assert_eq!(Locale::PtBr.parse_bool("verdadeiro"), Some(true));
+    }
+
+    /// Spec 45, R16 e R17: nomes das funções de matriz dinâmica nas três
+    /// formas (arquivo, inglês, português com e sem acento).
+    #[test]
+    fn dynamic_array_names_round_trip() {
+        let cases = [
+            ("FILTER", "FILTRO", "_xlfn._xlws."),
+            ("UNIQUE", "ÚNICO", "_xlfn."),
+            ("SORT", "CLASSIFICAR", "_xlfn._xlws."),
+            ("SORTBY", "CLASSIFICARPOR", "_xlfn."),
+            ("SEQUENCE", "SEQUÊNCIA", "_xlfn."),
+            ("ANCHORARRAY", "ANCHORARRAY", "_xlfn."),
+        ];
+        for (en, pt, prefix) in cases {
+            assert_eq!(file_prefix(en), prefix, "{en}");
+            assert_eq!(Locale::En.function_from_en(en), Some(en));
+            assert_eq!(Locale::PtBr.function_from_en(en), Some(pt));
+            assert_eq!(Locale::PtBr.function_to_en(pt), Some(en));
+            assert_eq!(Locale::PtBr.function_to_en(&pt.to_lowercase()), Some(en));
+            assert_eq!(
+                Locale::En.function_to_en(&format!("{prefix}{en}")),
+                Some(en)
+            );
+            let low = format!("{prefix}{en}").to_lowercase();
+            assert_eq!(Locale::En.function_to_en(&low), Some(en));
+            assert_eq!(
+                Locale::PtBr.function_to_en(&format!("{prefix}{pt}")),
+                Some(en)
+            );
+        }
+        assert_eq!(
+            Locale::En.function_to_en("_xlws._xlfn.FILTER"),
+            Some("FILTER")
+        );
+        assert_eq!(Locale::PtBr.function_to_en("UNICO"), Some("UNIQUE"));
+        assert_eq!(Locale::PtBr.function_to_en("sequencia"), Some("SEQUENCE"));
+        // Sem acento só onde não há outra função com o mesmo nome.
+        assert_eq!(Locale::PtBr.function_to_en("MEDIA"), Some("AVERAGE"));
+        assert_eq!(Locale::PtBr.function_to_en("POTENCIA"), Some("POWER"));
     }
 }
