@@ -160,12 +160,13 @@ export function installDevMock() {
   }
   const minutesAgo = (m: number) => Math.round(Date.now() / 1000 - m * 60);
   const msg = (body: string, ago: number, mine = false) => ({ body, at: minutesAgo(ago), mine });
-  const chat = (serviceId: string, title: string, messages: Snapshot["recent"][number]["messages"]) => {
+  const chat = (serviceId: string, title: string, messages: Snapshot["recent"][number]["messages"], open?: string) => {
     const lastIn = [...messages].reverse().find((m) => !m.mine);
     return {
       serviceId,
       title,
       chat: title,
+      open,
       body: lastIn && !messages[messages.length - 1].mine ? lastIn.body : "",
       at: messages[messages.length - 1].at,
       messages,
@@ -184,9 +185,12 @@ export function installDevMock() {
       msg("Marina: Proposta aprovada! 🎉", 6),
     ]),
     chat("svc-b", "Grupo da família", [msg("Mãe: Foto", 15)]),
+    // Talk pela API (spec 43): duas salas "Equipe", separadas pelo token.
+    chat("svc-f", "Equipe", [msg("Bia: Subi o relatório", 4)], "talk:equipe01"),
+    chat("svc-f", "Equipe", [msg("Rui: Reunião às 15h?", 20)], "talk:equipe02"),
   ];
-  const sendReply = (id: string, title: string, text: string) => {
-    const i = recent.findIndex((c) => c.serviceId === id && c.chat === title);
+  const sendReply = (id: string, title: string, text: string, open?: string) => {
+    const i = recent.findIndex((c) => c.serviceId === id && (open ? c.open === open : c.chat === title));
     if (i < 0) throw "Conversa não encontrada.";
     if (/erro/i.test(text)) throw "Não encontrei essa conversa. Abra a conversa para responder.";
     const [c] = recent.splice(i, 1);
@@ -436,7 +440,7 @@ export function installDevMock() {
         return new Promise((resolve, reject) =>
           setTimeout(() => {
             try {
-              sendReply(String(args.id), String(args.chat), String(args.text));
+              sendReply(String(args.id), String(args.chat), String(args.text), (args.open as string | null) ?? undefined);
               resolve(snap());
             } catch (e) {
               reject(e);

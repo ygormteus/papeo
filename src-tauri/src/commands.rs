@@ -609,11 +609,20 @@ pub async fn split_ratios(app: AppHandle, ratios: Vec<f64>) -> CmdResult<()> {
 
 /// Resposta rápida (mini janela): envia sem trazer o app para frente.
 #[tauri::command]
-pub async fn send_reply(app: AppHandle, id: String, chat: String, text: String) -> CmdResult {
-    // Espera o site enviar: fora da thread principal e do executor.
-    tauri::async_runtime::spawn_blocking(move || crate::reply::send(&app, &id, &chat, &text))
-        .await
-        .map_err(|e| e.to_string())?
+pub async fn send_reply(
+    app: AppHandle,
+    id: String,
+    chat: String,
+    text: String,
+    // Conversa exata das recentes (`talk:<token>`, spec 43); opcional.
+    open: Option<String>,
+) -> CmdResult {
+    // Espera o site (ou o Talk) enviar: fora da thread principal e do executor.
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::reply::send(&app, &id, &chat, &text, open.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Da mini janela para o app: mostra a janela principal e, se pedido, a
@@ -641,8 +650,10 @@ pub async fn hide_popover(app: AppHandle) {
 #[tauri::command]
 pub async fn open_chat(app: AppHandle, id: String, query: String, exact: bool) -> CmdResult {
     ensure_unlocked(&app)?;
-    // Abrir pela lista (nome exato) conta como ler.
-    if exact {
+    // Abrir pela lista (nome exato ou `talk:<token>`) conta como ler.
+    if exact && query.starts_with(crate::talk::OPEN_PREFIX) {
+        app.state::<AppState>().lock().mark_read_key(&id, &query);
+    } else if exact {
         state_mark_read(&app, &id, &query);
     }
     crate::webviews::open_chat(&app, &id, &query, exact)

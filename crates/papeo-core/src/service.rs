@@ -6,6 +6,13 @@ use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Spec 43, tarefa 1: os seletores do Slack e do Teams (cabeçalho, campo,
+/// envio, busca, lista e campo do fio) ainda não foram medidos em conta real
+/// em WKWebView e WebView2. Até lá, a resposta rápida pelo site e os pontos
+/// de apoio deles ficam desligados aqui e em `notification_shim.js`
+/// (`SITE_REPLY_READY`); ligar os dois juntos, com a tabela de medição.
+pub const SLACK_TEAMS_MEASURED: bool = false;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ServiceKind {
@@ -31,11 +38,34 @@ pub enum ServiceKind {
 }
 
 impl ServiceKind {
-    /// Mensageiros em que o Papeo sabe abrir conversas e responder.
-    /// Discord fica de fora: as regras dele proíbem automatizar contas
-    /// pessoais, e a resposta rápida escreve e envia pela página.
+    /// Mensageiros em que o Papeo sabe abrir conversas e responder **pelo
+    /// site** (o script injetado escreve e envia na página). Discord fica
+    /// de fora: as regras dele proíbem automatizar contas pessoais. Slack e
+    /// Teams (spec 43) entram só com os seletores medidos em conta real
+    /// (`SLACK_TEAMS_MEASURED`). A lista fica só aqui (match exaustivo).
     pub fn supports_chat(self) -> bool {
-        matches!(self, ServiceKind::Whatsapp | ServiceKind::Telegram)
+        match self {
+            ServiceKind::Whatsapp | ServiceKind::Telegram => true,
+            ServiceKind::Slack | ServiceKind::Teams => SLACK_TEAMS_MEASURED,
+            ServiceKind::Discord
+            | ServiceKind::Gmail
+            | ServiceKind::Outlook
+            | ServiceKind::Email
+            | ServiceKind::Custom
+            | ServiceKind::Nextcloud => false,
+        }
+    }
+
+    /// Responde pela API do próprio serviço, sem a página (spec 43): o
+    /// Nextcloud Talk conectado ao leitor (spec 29).
+    pub fn replies_by_api(self) -> bool {
+        self == ServiceKind::Nextcloud
+    }
+
+    /// Tem conversas que o Papeo abre, responde e lembra ("Lembrar em 1 h"):
+    /// pelo site ou pela API.
+    pub fn can_chat(self) -> bool {
+        self.supports_chat() || self.replies_by_api()
     }
 
     /// Caixas de e-mail: o assunto aberto faz as vezes da conversa.
@@ -491,6 +521,7 @@ mod tests {
         assert_eq!(s.name, "Nextcloud Talk");
         assert_eq!(s.media_policy(), MediaPolicy::Allow);
         assert!(!ServiceKind::Nextcloud.supports_chat() && !ServiceKind::Nextcloud.is_email());
+        assert!(ServiceKind::Nextcloud.replies_by_api() && ServiceKind::Nextcloud.can_chat());
         assert_eq!(
             serde_json::to_string(&ServiceKind::Nextcloud).unwrap(),
             r#""nextcloud""#
@@ -511,6 +542,23 @@ mod tests {
         assert_eq!(s.name, "app.slack.com");
         assert_eq!(s.session.len(), 32);
         assert!(s.id.starts_with("svc-"));
+    }
+
+    #[test]
+    fn chat_kinds_listed_once() {
+        // Todos os tipos (spec 43): quem responde pelo site, pela API ou não
+        // responde. Um tipo novo precisa entrar no `match` de `supports_chat`.
+        use ServiceKind::*;
+        for kind in [
+            Whatsapp, Telegram, Discord, Gmail, Outlook, Email, Custom, Slack, Teams, Nextcloud,
+        ] {
+            let site = matches!(kind, Whatsapp | Telegram)
+                || (matches!(kind, Slack | Teams) && SLACK_TEAMS_MEASURED);
+            assert_eq!(kind.supports_chat(), site, "{kind:?}");
+            assert_eq!(kind.replies_by_api(), kind == Nextcloud, "{kind:?}");
+            assert_eq!(kind.can_chat(), site || kind == Nextcloud, "{kind:?}");
+            assert!(!(kind.supports_chat() && kind.replies_by_api()));
+        }
     }
 
     #[test]
@@ -578,7 +626,8 @@ mod tests {
         for kind in [ServiceKind::Slack, ServiceKind::Teams] {
             let s = Service::new(kind, None, None).unwrap();
             assert_eq!(s.media_policy(), MediaPolicy::Allow);
-            assert!(!kind.supports_chat() && !kind.is_email() && !kind.supports_mail_watch());
+            assert_eq!(kind.supports_chat(), SLACK_TEAMS_MEASURED);
+            assert!(!kind.is_email() && !kind.supports_mail_watch() && !kind.replies_by_api());
         }
         assert_eq!(
             serde_json::to_string(&ServiceKind::Slack).unwrap(),

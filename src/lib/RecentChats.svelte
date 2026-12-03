@@ -104,7 +104,8 @@
 
   const byId = $derived(new Map(services.map((s) => [s.id, s])));
   const visible = $derived(chats.filter((c) => byId.has(c.serviceId)));
-  const keyOf = (c: RecentChat) => `${c.serviceId}\u0000${c.chat}`;
+  // Talk (spec 43): duas salas de mesmo nome são conversas distintas.
+  const keyOf = (c: RecentChat) => `${c.serviceId}\u0000${c.open ?? c.chat}`;
 
   // Respostas prontas: lista sob a resposta enquanto o texto começa com "/".
   let pick = $state(0);
@@ -177,7 +178,7 @@
     sending[key] = true;
     errors[key] = "";
     try {
-      onsnap(await api.sendReply(c.serviceId, c.chat, text));
+      onsnap(await api.sendReply(c.serviceId, c.chat, text, c.open));
       drafts[key] = "";
       sent = key;
       clearTimeout(sentTimer);
@@ -367,7 +368,7 @@
                   <Clock size={12} /> {t("Responder depois")}
                 </button>
               {/if}
-              <button class="link" onclick={() => onopen(c.serviceId, c.chat)}>{t("Abrir conversa")}</button>
+              <button class="link" onclick={() => onopen(c.serviceId, c.open ?? c.chat)}>{t("Abrir conversa")}</button>
             </span>
           </div>
           {#if later === key && onlater}

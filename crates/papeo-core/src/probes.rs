@@ -68,9 +68,15 @@ impl Probe {
 
 /// Pontos que fazem sentido em cada tipo de conta. O "Outro e-mail" só
 /// tem pontos quando o webmail é um Roundcube (o script decide).
+/// Slack e Teams (spec 43, R14) usam os mesmos pontos dos mensageiros, mas
+/// só depois da medição dos seletores (`SLACK_TEAMS_MEASURED`): sem ela, o
+/// diagnóstico acusaria "o site mudou" por seletor nunca conferido.
 pub fn probes_for(kind: ServiceKind) -> &'static [Probe] {
     match kind {
         ServiceKind::Whatsapp | ServiceKind::Telegram => {
+            &[Probe::List, Probe::Search, Probe::Header, Probe::Composer]
+        }
+        ServiceKind::Slack | ServiceKind::Teams if crate::SLACK_TEAMS_MEASURED => {
             &[Probe::List, Probe::Search, Probe::Header, Probe::Composer]
         }
         ServiceKind::Gmail => &[Probe::Inbox, Probe::Subject],
@@ -263,6 +269,17 @@ mod tests {
     ) {
         for m in minutes {
             t.update(kind, [(probe, value)], chat, m * MIN);
+        }
+    }
+
+    #[test]
+    fn slack_and_teams_probes_follow_the_measurement() {
+        for kind in [ServiceKind::Slack, ServiceKind::Teams] {
+            assert_eq!(probes_for(kind).is_empty(), !crate::SLACK_TEAMS_MEASURED);
+            // Sem a medição, um relatório deles não vira ponto nenhum.
+            let mut t = ProbeTracker::default();
+            t.update(kind, [("header", Some(false))], Some("Ana"), 0);
+            assert_eq!(t.view().is_empty(), !crate::SLACK_TEAMS_MEASURED);
         }
     }
 

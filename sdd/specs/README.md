@@ -47,7 +47,7 @@ Como escrever e o ciclo de cada uma: [`../README.md`](../README.md). Modelo:
 | 40 | [Não lidas por pasta e conversas agrupadas](40-nao-lidas-por-pasta-e-conversas.md) | aprovada |
 | 41 | [Envio agendado de e-mail](41-envio-agendado.md) | aprovada |
 | 42 | [Ler e-mail sem rede](42-email-sem-rede.md) | aprovada |
-| 43 | [Resposta rápida no Talk, Slack e Teams](43-resposta-rapida-talk-slack-teams.md) | aprovada |
+| 43 | [Resposta rápida no Talk, Slack e Teams](43-resposta-rapida-talk-slack-teams.md) | implementada (conferência no app nativo pendente; Slack e Teams desligados até a medição) |
 | 44 | [Tela dividida em cima/embaixo e com três painéis](44-tela-dividida-vertical-e-tres-paineis.md) | implementada (conferência no app nativo pendente) |
 | 45 | [Matrizes dinâmicas nas planilhas](45-matrizes-dinamicas.md) | aprovada |
 | 46 | [PDF protegido por senha](46-pdf-protegido-por-senha.md) | aprovada |

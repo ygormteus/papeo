@@ -173,7 +173,7 @@ async fn ocs(c: &Creds, req: reqwest::RequestBuilder) -> Result<Value, Fail> {
     core::ocs_data(&body).ok_or_else(|| Fail::Other(tr("Resposta inesperada do Nextcloud.").into()))
 }
 
-fn check_token(token: &str) -> Result<(), String> {
+pub(crate) fn check_token(token: &str) -> Result<(), String> {
     core::valid_token(token)
         .then_some(())
         .ok_or(tr("Conversa inválida.").into())
@@ -649,23 +649,120 @@ pub async fn send_message(
     }
     let c = creds(&app, &id)?;
     let client = http()?;
-    let u = url(
-        &c.account.server,
-        "/ocs/v2.php/apps/spreed/api/v1/chat",
-        &[&token],
-    )?;
-    let mut body = serde_json::json!({ "message": text });
-    if let Some(r) = reply_to.filter(|r| *r > 0) {
-        body["replyTo"] = r.into();
-    }
-    let data = ocs(&c, client.post(u).json(&body))
-        .await
-        .map_err(String::from)?;
+    let req = chat_post(&client, &c, &token, text, reply_to)?;
+    let data = ocs(&c, req).await.map_err(String::from)?;
     Ok(
         core::parse_messages(&Value::Array(vec![data]), &c.account.uid)
             .into_iter()
             .next(),
     )
+}
+
+/// Pedido de envio de mensagem para a sala `token` (leitor e resposta
+/// rápida usam o mesmo).
+fn chat_post(
+    client: &reqwest::Client,
+    c: &Creds,
+    token: &str,
+    text: &str,
+    reply_to: Option<i64>,
+) -> Result<reqwest::RequestBuilder, String> {
+    let u = url(
+        &c.account.server,
+        "/ocs/v2.php/apps/spreed/api/v1/chat",
+        &[token],
+    )?;
+    let mut body = serde_json::json!({ "message": text });
+    if let Some(r) = reply_to.filter(|r| *r > 0) {
+        body["replyTo"] = r.into();
+    }
+    Ok(client.post(u).json(&body))
+}
+
+/// Por que a resposta rápida pelo Talk não saiu (spec 43, R8–R9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuickFail {
+    /// Senha de app recusada ou ausente neste computador: reconectar.
+    Auth,
+    /// Servidor fora ou sem rede: nada foi enviado.
+    Down,
+    /// O servidor recusou a mensagem.
+    Refused,
+    /// Sem resposta no prazo: pode ter saído (não tentar de novo).
+    Unsure,
+}
+
+/// Prazo da resposta rápida pelo Talk (spec 03, R5).
+pub const QUICK_TIMEOUT: Duration = Duration::from_secs(40);
+
+/// Envia a resposta rápida, sem citação, e marca a sala como lida até ela
+/// (spec 43, R7). O texto só vai ao servidor da conta, em `https:`.
+pub async fn quick_reply(
+    app: &AppHandle,
+    id: &str,
+    token: &str,
+    text: &str,
+) -> Result<(), QuickFail> {
+    check_token(token).map_err(|_| QuickFail::Refused)?;
+    // Sem a conta, sem a senha ou com outra conta no cofre: reconectar.
+    let c = creds(app, id).map_err(|_| QuickFail::Auth)?;
+    let client = http().map_err(|_| QuickFail::Down)?;
+    let posted = post_quick(&client, &c, token, text, QUICK_TIMEOUT).await?;
+    if let Some(last) = posted {
+        // Marcar como lida é um extra: a mensagem já saiu.
+        if let Ok(u) = url(
+            &c.account.server,
+            "/ocs/v2.php/apps/spreed/api/v1/chat",
+            &[token, "read"],
+        ) {
+            let _ = ocs(
+                &c,
+                client
+                    .post(u)
+                    .timeout(Duration::from_secs(15))
+                    .json(&serde_json::json!({ "lastReadMessage": last })),
+            )
+            .await;
+        }
+    }
+    Ok(())
+}
+
+/// O envio em si, com prazo: devolve o id da mensagem criada.
+async fn post_quick(
+    client: &reqwest::Client,
+    c: &Creds,
+    token: &str,
+    text: &str,
+    timeout: Duration,
+) -> Result<Option<i64>, QuickFail> {
+    let req = chat_post(client, c, token, text, None)
+        .map_err(|_| QuickFail::Refused)?
+        .timeout(timeout);
+    let res = req
+        .basic_auth(&c.account.user, Some(&c.password))
+        .header("OCS-APIRequest", "true")
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|e| {
+            // Pedido já enviado e sem resposta: pode ter saído.
+            if e.is_timeout() {
+                QuickFail::Unsure
+            } else {
+                QuickFail::Down
+            }
+        })?;
+    let status = res.status().as_u16();
+    if status == 401 {
+        return Err(QuickFail::Auth);
+    }
+    // A resposta começou a chegar e parou: o pedido pode ter valido.
+    let body = res.bytes().await.map_err(|_| QuickFail::Unsure)?;
+    if !(200..300).contains(&status) {
+        return Err(QuickFail::Refused);
+    }
+    Ok(core::ocs_data(&body).and_then(|d| d.get("id").and_then(Value::as_i64)))
 }
 
 pub async fn mark_read(app: AppHandle, id: String, token: String, last: i64) -> Result<(), String> {
@@ -1409,6 +1506,149 @@ fn watch(app: &AppHandle, id: &str, c: &Creds, generation: u64, stop: &AtomicBoo
 mod tests {
     use super::*;
     use futures_util::StreamExt;
+
+    /// Servidor de teste: lê um pedido e responde `reply` (ou nada, se
+    /// `None`, para o prazo vencer). Devolve o cabeçalho e o corpo.
+    fn one_request(
+        reply: Option<&'static str>,
+    ) -> (String, std::thread::JoinHandle<(Vec<String>, String)>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut head = Vec::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+                head.push(line.trim_end().to_owned());
+            }
+            let len: usize = head
+                .iter()
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .map(|v| v.trim().parse().unwrap())
+                })
+                .unwrap_or(0);
+            let mut body = vec![0u8; len];
+            reader.read_exact(&mut body).unwrap();
+            let mut stream = stream;
+            match reply {
+                Some(r) => stream.write_all(r.as_bytes()).unwrap(),
+                // Segura a conexão até o cliente desistir.
+                None => std::thread::sleep(Duration::from_millis(1500)),
+            }
+            (head, String::from_utf8(body).unwrap())
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    fn test_creds(server: &str) -> Creds {
+        Creds {
+            account: TalkAccount {
+                server: server.to_owned(),
+                user: "ana".into(),
+                uid: "ana".into(),
+            },
+            password: "senha-de-app".into(),
+        }
+    }
+
+    fn plain_client() -> reqwest::Client {
+        reqwest::Client::builder().no_proxy().build().unwrap()
+    }
+
+    #[test]
+    fn quick_reply_posts_to_the_room() {
+        // Spec 43, R7/R5: só o texto, sem citação, para a sala do token, com
+        // a senha de app no cabeçalho; devolve o id para marcar como lida.
+        let ok = "HTTP/1.1 201 Created\r\ncontent-type: application/json\r\ncontent-length: 56\r\n\r\n{\"ocs\":{\"meta\":{\"status\":\"ok\"},\"data\":{\"id\":42,\"x\":1}}}\n";
+        let (base, server) = one_request(Some(ok));
+        let c = test_creds(&base);
+        let got = tauri::async_runtime::block_on(post_quick(
+            &plain_client(),
+            &c,
+            "abc123xy",
+            "Já vou\nchegando",
+            Duration::from_secs(5),
+        ));
+        let (head, body) = server.join().unwrap();
+        assert_eq!(got, Ok(Some(42)));
+        assert!(head[0].starts_with("POST /ocs/v2.php/apps/spreed/api/v1/chat/abc123xy "));
+        let auth = head
+            .iter()
+            .find_map(|l| {
+                l.strip_prefix("authorization: ")
+                    .or(l.strip_prefix("Authorization: "))
+            })
+            .unwrap();
+        use base64::Engine;
+        assert_eq!(
+            auth,
+            format!(
+                "Basic {}",
+                base64::engine::general_purpose::STANDARD.encode("ana:senha-de-app")
+            )
+        );
+        assert!(head
+            .iter()
+            .any(|l| l.eq_ignore_ascii_case("ocs-apirequest: true")));
+        let sent: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(sent, serde_json::json!({ "message": "Já vou\nchegando" }));
+    }
+
+    #[test]
+    fn quick_reply_failures_are_told_apart() {
+        let run = |reply: Option<&'static str>, timeout: Duration| {
+            let (base, server) = one_request(reply);
+            let got = tauri::async_runtime::block_on(post_quick(
+                &plain_client(),
+                &test_creds(&base),
+                "abc123xy",
+                "oi",
+                timeout,
+            ));
+            let _ = server.join();
+            got
+        };
+        // R8: senha recusada.
+        let denied = "HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n";
+        assert_eq!(
+            run(Some(denied), Duration::from_secs(5)),
+            Err(QuickFail::Auth)
+        );
+        // Recusada pelo servidor: nada saiu.
+        let refused = "HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n";
+        assert_eq!(
+            run(Some(refused), Duration::from_secs(5)),
+            Err(QuickFail::Refused)
+        );
+        // R9: sem resposta no prazo: incerto (não tenta de novo).
+        assert_eq!(
+            run(None, Duration::from_millis(300)),
+            Err(QuickFail::Unsure)
+        );
+        // Servidor fora: nada foi enviado.
+        let closed = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = l.local_addr().unwrap();
+            drop(l);
+            format!("http://{addr}")
+        };
+        let got = tauri::async_runtime::block_on(post_quick(
+            &plain_client(),
+            &test_creds(&closed),
+            "abc123xy",
+            "oi",
+            Duration::from_secs(5),
+        ));
+        assert_eq!(got, Err(QuickFail::Down));
+    }
 
     fn collect(path: &std::path::Path, size: u64) -> (Vec<u8>, bool, bool) {
         tauri::async_runtime::block_on(async {

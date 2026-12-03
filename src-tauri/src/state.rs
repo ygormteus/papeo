@@ -356,6 +356,10 @@ pub struct RecentChat {
     pub service_id: String,
     /// Nome da conversa (contato ou grupo), como veio na notificação.
     pub title: String,
+    /// Chave estável da conversa quando o serviço tem uma: `talk:<token>`
+    /// da sala do Talk (spec 43, R3). Duas salas de mesmo nome ficam
+    /// separadas. Só na memória.
+    pub key: Option<String>,
     /// Mais antiga primeiro.
     pub messages: VecDeque<ChatMessage>,
     /// Até quando a conversa foi vista (aberta com o Papeo na frente,
@@ -398,8 +402,12 @@ pub struct RecentView {
     pub at: u64,
     /// Mensagens recentes, mais antiga primeiro (vazia com "só remetente").
     pub messages: Vec<MessageView>,
-    /// Dá para responder daqui (WhatsApp/Telegram).
+    /// Dá para responder daqui (WhatsApp/Telegram; Talk pela API).
     pub can_reply: bool,
+    /// Como abrir e responder esta conversa exata: `talk:<token>` no Talk
+    /// (spec 43); sem valor, pelo nome (`chat`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open: Option<String>,
     /// Tem mensagem recebida depois da última vez que foi vista.
     pub unread: bool,
 }
@@ -649,15 +657,34 @@ impl Inner {
 
     /// Acrescenta uma mensagem à conversa (que sobe para o topo).
     pub fn push_recent(&mut self, service_id: &str, title: &str, message: ChatMessage) {
-        let pos = self
-            .recent
-            .iter()
-            .position(|c| c.service_id == service_id && c.title == title);
+        self.push_recent_keyed(service_id, title, None, message);
+    }
+
+    /// Como `push_recent`, com a chave da conversa (`talk:<token>`): casa
+    /// pela chave, não pelo nome, e o nome acompanha o mais novo.
+    pub fn push_recent_keyed(
+        &mut self,
+        service_id: &str,
+        title: &str,
+        key: Option<&str>,
+        message: ChatMessage,
+    ) {
+        let pos = self.recent.iter().position(|c| {
+            c.service_id == service_id
+                && match key {
+                    Some(key) => c.key.as_deref() == Some(key),
+                    None => c.key.is_none() && c.title == title,
+                }
+        });
         let mut chat = match pos.and_then(|i| self.recent.remove(i)) {
-            Some(chat) => chat,
+            Some(mut chat) => {
+                chat.title = title.to_owned();
+                chat
+            }
             None => RecentChat {
                 service_id: service_id.to_owned(),
                 title: title.to_owned(),
+                key: key.map(str::to_owned),
                 messages: VecDeque::new(),
                 read_at: 0,
             },
@@ -672,6 +699,44 @@ impl Inner {
         }
         self.recent.push_front(chat);
         self.recent.truncate(MAX_RECENT);
+    }
+
+    /// Marca como vista a conversa de chave `key` (`talk:<token>`).
+    pub fn mark_read_key(&mut self, service_id: &str, key: &str) {
+        let now = now_secs();
+        for c in self.recent.iter_mut() {
+            if c.service_id == service_id && c.key.as_deref() == Some(key) {
+                c.read_at = now;
+            }
+        }
+    }
+
+    /// Chave da conversa recente (`talk:<token>`) que tem este nome, se só
+    /// uma tem (spec 43, R3: nome repetido não decide sozinho).
+    pub fn recent_key(&self, service_id: &str, title: &str) -> Option<String> {
+        let mut keys = self
+            .recent
+            .iter()
+            .filter(|c| c.service_id == service_id && c.title == title)
+            .filter_map(|c| c.key.clone());
+        let first = keys.next()?;
+        keys.next().is_none().then_some(first)
+    }
+
+    /// Nome da conversa recente de chave `key`.
+    pub fn recent_title(&self, service_id: &str, key: &str) -> Option<String> {
+        self.recent
+            .iter()
+            .find(|c| c.service_id == service_id && c.key.as_deref() == Some(key))
+            .map(|c| c.title.clone())
+    }
+
+    /// A conversa de chave `key` está nas recentes desta conta (o token
+    /// usado para responder vem daqui, nunca de um site).
+    pub fn has_recent_key(&self, service_id: &str, key: &str) -> bool {
+        self.recent
+            .iter()
+            .any(|c| c.service_id == service_id && c.key.as_deref() == Some(key))
     }
 
     /// Marca a conversa como vista agora.
@@ -780,6 +845,7 @@ impl Inner {
                     at: last.at,
                     messages,
                     can_reply: self.can_reply(&service.id),
+                    open: chat.key.clone(),
                     unread: chat.has_unread(),
                 })
             })
@@ -854,10 +920,21 @@ impl Inner {
     }
 
     /// Resposta rápida oferecida para a conta: mensageiro conhecido e
-    /// nenhum ponto de apoio dela sumido do site há tempo demais (spec 14).
+    /// nenhum ponto de apoio dela sumido do site há tempo demais (spec 14);
+    /// no Talk (spec 43, R6 e R8), conectado ao leitor com o vigia em dia
+    /// (senha recusada, sem senha ou servidor fora escondem "Responder").
     pub fn can_reply(&self, id: &str) -> bool {
-        self.service(id).is_ok_and(|s| s.kind.supports_chat())
-            && self.health.get(id).is_none_or(|h| h.probes.can_reply())
+        let Ok(service) = self.service(id) else {
+            return false;
+        };
+        if service.kind.replies_by_api() {
+            return service.talk.is_some()
+                && self
+                    .talk
+                    .get(id)
+                    .is_some_and(|t| t.status == MailStatus::Ok);
+        }
+        service.kind.supports_chat() && self.health.get(id).is_none_or(|h| h.probes.can_reply())
     }
 
     pub fn push_download(&mut self, mut entry: DownloadEntry) -> u64 {
@@ -1641,6 +1718,74 @@ mod tests {
         inner.window_focused = true;
         inner.mark_seen();
         assert_eq!(unread(&inner), [false]);
+    }
+
+    #[test]
+    fn talk_rooms_reply_by_the_api_only_while_connected() {
+        use papeo_core::talk::TalkAccount;
+        let mut service =
+            Service::new(ServiceKind::Nextcloud, None, Some("cloud.x.com".into())).unwrap();
+        let id = service.id.clone();
+        let mut inner = Inner::new(Config {
+            services: vec![service.clone()],
+            ..Config::default()
+        });
+        inner.locked = false;
+        let live = |status| MailLive {
+            status,
+            unread: 0,
+            generation: 1,
+        };
+        // Pelo site (sem o leitor): nada de "Responder" (spec 43, fora do escopo).
+        assert!(!inner.can_reply(&id));
+        service.talk = Some(TalkAccount {
+            server: "https://cloud.x.com".into(),
+            user: "ana".into(),
+            uid: "ana".into(),
+        });
+        inner.config.services = vec![service];
+        // Conectando ainda: espera o vigia.
+        assert!(!inner.can_reply(&id));
+        inner.talk.insert(id.clone(), live(MailStatus::Ok));
+        assert!(inner.can_reply(&id));
+        // R8: senha recusada, sem senha ou servidor fora escondem "Responder".
+        for status in [
+            MailStatus::Auth,
+            MailStatus::NoPassword,
+            MailStatus::Offline { detail: "x".into() },
+        ] {
+            inner.talk.insert(id.clone(), live(status));
+            assert!(!inner.can_reply(&id));
+        }
+        inner.talk.insert(id.clone(), live(MailStatus::Ok));
+        // R3/R6: duas salas com o mesmo nome ficam distintas, cada uma com
+        // o `open` dela; uma mensagem nova da mesma sala não duplica.
+        inner.push_recent_keyed(&id, "Equipe", Some("talk:aaaa1111"), incoming(1));
+        inner.push_recent_keyed(&id, "Equipe", Some("talk:bbbb2222"), incoming(2));
+        inner.push_recent_keyed(&id, "Equipe (nova)", Some("talk:aaaa1111"), incoming(3));
+        let views = inner.recent_views();
+        let opens: Vec<(String, Option<String>, bool)> = views
+            .iter()
+            .map(|v| (v.chat.clone(), v.open.clone(), v.can_reply))
+            .collect();
+        assert_eq!(
+            opens,
+            vec![
+                ("Equipe (nova)".into(), Some("talk:aaaa1111".into()), true),
+                ("Equipe".into(), Some("talk:bbbb2222".into()), true),
+            ]
+        );
+        // Ler pela chave marca só aquela sala.
+        inner.mark_read_key(&id, "talk:bbbb2222");
+        let unread: Vec<bool> = inner.recent_views().iter().map(|v| v.unread).collect();
+        assert_eq!(unread, [true, false]);
+        assert_eq!(
+            inner.recent_key(&id, "Equipe").as_deref(),
+            Some("talk:bbbb2222")
+        );
+        // Bloqueado: nada sai nas recentes (R2).
+        inner.locked = true;
+        assert!(inner.recent_views().is_empty());
     }
 
     #[test]

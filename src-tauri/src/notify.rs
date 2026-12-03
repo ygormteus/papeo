@@ -109,6 +109,7 @@ pub fn deliver(
             return Ok(());
         }
         let name = service.name.clone();
+        let service_kind = service.kind;
         let chat = papeo_core::clip(title, 80);
         let open = open
             .map(|o| papeo_core::clip(o, 80))
@@ -122,7 +123,7 @@ pub fn deliver(
             service_id: id.clone(),
             reply: inner.can_reply(&id) && shows_chat,
             // "Lembrar em 1 h": conversa de mensageiro ou assunto de e-mail.
-            later: (service.kind.supports_chat() || service.kind.is_email()) && shows_chat,
+            later: (service.kind.can_chat() || service.kind.is_email()) && shows_chat,
             chat: (!open.is_empty()).then_some(open),
             task: None,
             remind_at: None,
@@ -140,10 +141,17 @@ pub fn deliver(
             // Você já está olhando para este serviço.
             return Ok(());
         }
+        // Talk pela API (spec 43, R3/R6): a sala fica nas recentes pelo
+        // token, não pelo nome (duas salas podem ter o mesmo).
+        let key = target
+            .chat
+            .clone()
+            .filter(|o| service_kind.replies_by_api() && o.starts_with(crate::talk::OPEN_PREFIX));
         // Barra de menus e busca (só na memória; a prévia é aplicada ao exibir).
-        inner.push_recent(
+        inner.push_recent_keyed(
             &id,
             &chat,
+            key.as_deref(),
             ChatMessage {
                 body: papeo_core::clip(body, 240),
                 at: now_unix,

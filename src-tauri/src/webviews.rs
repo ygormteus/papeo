@@ -647,11 +647,22 @@ pub fn open_chat(app: &AppHandle, id: &str, query: &str, exact: bool) -> Result<
         .lock()
         .service(id)
         .is_ok_and(|s| s.kind == papeo_core::ServiceKind::Nextcloud);
-    if let Some(token) = query
-        .strip_prefix(crate::talk::OPEN_PREFIX)
-        .filter(|_| nextcloud)
-    {
-        if app.state::<AppState>().lock().reader(id) {
+    // Pelo nome (tarefa "Responder depois", spec 43, R10): o token vem das
+    // recentes, se só uma sala tem esse nome.
+    let token = if nextcloud {
+        match query.strip_prefix(crate::talk::OPEN_PREFIX) {
+            Some(token) => Some(token.to_owned()),
+            None => app
+                .state::<AppState>()
+                .lock()
+                .recent_key(id, &query)
+                .and_then(|k| k.strip_prefix(crate::talk::OPEN_PREFIX).map(str::to_owned)),
+        }
+    } else {
+        None
+    };
+    if nextcloud && (token.is_some() || query.starts_with(crate::talk::OPEN_PREFIX)) {
+        if let Some(token) = token.filter(|_| app.state::<AppState>().lock().reader(id)) {
             let _ = app.emit(
                 crate::talk::REVEAL_EVENT,
                 serde_json::json!({ "id": id, "token": token }),

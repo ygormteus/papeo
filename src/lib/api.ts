@@ -477,8 +477,10 @@ export interface RecentChat {
   at: number;
   /** Mais antiga primeiro; vazia com a prévia "só remetente". */
   messages: ChatMessage[];
-  /** WhatsApp/Telegram: dá para responder pela mini janela. */
+  /** WhatsApp/Telegram, e o Talk conectado ao leitor (spec 43): dá para responder pela mini janela. */
   canReply: boolean;
+  /** Conversa exata para abrir e responder (`talk:<token>` no Talk); sem valor, pelo nome. */
+  open?: string;
   /** Mensagem recebida depois da última vez que a conversa foi vista. */
   unread: boolean;
 }
@@ -725,8 +727,8 @@ export const api = {
   openChat: (id: string, query: string, exact: boolean) =>
     invoke<Snapshot>("open_chat", { id, query, exact }),
   /** Resposta rápida: o site envia sem o app vir para frente. */
-  sendReply: (id: string, chat: string, text: string) =>
-    invoke<Snapshot>("send_reply", { id, chat, text }),
+  sendReply: (id: string, chat: string, text: string, open?: string) =>
+    invoke<Snapshot>("send_reply", { id, chat, text, open: open ?? null }),
   /** Mini janela → app: mostra a janela e, se pedido, a conta/conversa. */
   showApp: (id: string | null = null, chat: string | null = null) =>
     invoke<Snapshot>("show_app", { id, chat }),

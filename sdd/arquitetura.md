@@ -410,6 +410,10 @@ O shim substitui `window.Notification`, `permissions.query`,
   `focus: true` (só com `loggedOut`) vai quando a página ganha foco: na
   tela dividida, essa metade fica em foco (spec 30).
 
+As tabelas de seletores dos mensageiros são indexadas por
+`messengerHost()` (domínio do WhatsApp/Telegram, ou `slack`/`teams` quando
+`SITE_REPLY_READY` os liga, spec 43).
+
 E expõe ao backend (`eval`): `__papeoOpenChat`, `__papeoReply`,
 `__papeoReplyStatus` e `__papeoReplyCancel`. Para o `voice_enhance.js`, expõe
 `__papeoAudioKeep(ctx)`, que impede a suspensão do contexto da limpeza.
@@ -522,6 +526,22 @@ tentar de novo, para não mandar a mensagem duas vezes.
 
 O shim nunca escreve por cima de um rascunho, recusa conversa com nome
 repetido e confere o nome no cabeçalho antes de enviar.
+
+**Talk pela API** (spec 43): conta Nextcloud com o leitor conectado
+(`ServiceKind::replies_by_api`) responde sem página. `notify::deliver`
+guarda cada mensagem do vigia nas recentes com a chave `talk:<token>`
+(`RecentChat.key`, que vira `RecentView.open`; duas salas de mesmo nome
+ficam separadas). `reply::send_talk` acha o token nas recentes (pelo
+`open` recebido ou, pelo nome, só se único), confere o bloqueio e
+`Inner::can_reply` (vigia em `Ok`), solta o lock e chama
+`talk::quick_reply`: `POST chat/{token}` com prazo de 40 s (sem resposta
+= "incerto", sem nova tentativa) e depois `chat/{token}/read`. Falhas:
+`talk_auth` (reconectar), `talk_down`, `send`, `unsure`.
+
+**Slack e Teams** (spec 43): o shim tem as tabelas deles
+(`messengerHost()`, campo de fio recusado com `thread`), mas tudo fica
+desligado até medir os seletores em conta real
+(`papeo_core::SLACK_TEAMS_MEASURED` e `SITE_REPLY_READY` no shim).
 
 ### 8.5 E-mail
 
@@ -713,6 +733,10 @@ qualquer domínio: a tela de visitante (`#body-login`) marca
   frase em português exige mudar a chave no catálogo.
 - Script injetado: `notification_shim.js` (e os testes
   `tests/*-shim.test.mjs`).
+- Recentes e resposta rápida: `RecentView` (`open` = `talk:<token>` no
+  Talk, spec 43), comando `send_reply(id, chat, text, open?)`,
+  `ServiceKind::supports_chat`/`replies_by_api`/`can_chat` (lista única) e
+  `SLACK_TEAMS_MEASURED` ↔ `SITE_REPLY_READY` do shim (mudam juntos).
 - Geração das ações do e-mail: parâmetro `validity` dos comandos `mail_*`
   por UID e a marca `papeo-stale:` do erro (`papeo_core::mail::STALE_MARK`,
   `api.isStaleMail`).

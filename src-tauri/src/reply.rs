@@ -1,5 +1,7 @@
 //! Resposta rápida (mini janela da barra e notificações): escreve e envia uma
 //! mensagem numa conversa do WhatsApp/Telegram sem trazer o app para frente.
+//! No Nextcloud Talk conectado ao leitor (spec 43), o envio vai pela API do
+//! Talk, sem página: `send_talk`.
 //!
 //! O envio é feito pelo próprio site, no script injetado
 //! (`__papeoReply`/`__papeoReplyStatus` em `notification_shim.js`), que só
@@ -7,7 +9,7 @@
 //! o resultado lendo a página (`eval_with_callback`): os sites continuam sem
 //! nenhum comando novo.
 
-use crate::state::{now_secs, publish, AppState, ChatMessage, Snapshot};
+use crate::state::{now_secs, publish, AppState, ChatMessage, Inner, Snapshot};
 use papeo_core::i18n::{tr, trf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -65,6 +67,11 @@ fn failure(code: &str) -> String {
         "send" => tr("O site não aceitou a mensagem; ela não foi enviada."),
         // Não dá para saber se saiu: reenviar poderia duplicar.
         "unsure" => tr("Não consegui confirmar o envio. Confira a conversa antes de mandar de novo."),
+        // Talk pela API (spec 43, R8): senha de app recusada ou ausente.
+        "talk_auth" => tr("Reconecte o Talk para responder."),
+        "talk_down" => tr("Sem conexão com o Nextcloud; a mensagem não foi enviada."),
+        // Slack/Teams (spec 43, R12): o campo achado é de um fio (thread).
+        "thread" => tr("Esse campo é de um fio, não da conversa."),
         _ => tr("A mensagem não foi enviada. Abra a conversa para conferir."),
     }
     .to_owned()
@@ -137,13 +144,29 @@ fn ensure_loaded(app: &AppHandle, id: &str) -> Result<Webview, String> {
 }
 
 /// Envia `text` para a conversa `chat` da conta `id`. Bloqueia até o site
-/// confirmar (rode fora da thread principal).
-pub fn send(app: &AppHandle, id: &str, chat: &str, text: &str) -> Result<Snapshot, String> {
+/// (ou o servidor do Talk) confirmar: rode fora da thread principal.
+/// `open`: a conversa exata das recentes (`talk:<token>`), quando há.
+pub fn send(
+    app: &AppHandle,
+    id: &str,
+    chat: &str,
+    text: &str,
+    open: Option<&str>,
+) -> Result<Snapshot, String> {
     let chat = clean_chat(chat);
     if chat.is_empty() {
         return Err(tr("Conversa inválida.").into());
     }
     let text = clean_text(text)?;
+    let by_api = app
+        .state::<AppState>()
+        .lock()
+        .service(id)?
+        .kind
+        .replies_by_api();
+    if by_api {
+        return send_talk(app, id, &chat, &text, open);
+    }
     {
         let state = app.state::<AppState>();
         let inner = state.lock();
@@ -220,6 +243,84 @@ pub fn send(app: &AppHandle, id: &str, chat: &str, text: &str) -> Result<Snapsho
     Ok(publish(app))
 }
 
+/// Qual sala do Talk responder: a chave (`talk:<token>`) pedida ou, pelo
+/// nome, a única recente com ele. O token vem sempre das recentes (que o
+/// vigia do Talk preencheu), nunca de um site.
+fn talk_key(inner: &Inner, id: &str, chat: &str, open: Option<&str>) -> Result<String, String> {
+    let wanted = open
+        .filter(|o| o.starts_with(crate::talk::OPEN_PREFIX))
+        .or_else(|| chat.starts_with(crate::talk::OPEN_PREFIX).then_some(chat));
+    let key = match wanted {
+        Some(key) => key.to_owned(),
+        None => match inner.recent_key(id, chat) {
+            Some(key) => key,
+            None => {
+                let same = inner
+                    .recent
+                    .iter()
+                    .filter(|c| c.service_id == id && c.title == chat)
+                    .count();
+                return Err(failure(if same > 1 { "ambiguous" } else { "chat" }));
+            }
+        },
+    };
+    if !inner.has_recent_key(id, &key) {
+        return Err(failure("chat"));
+    }
+    Ok(key)
+}
+
+/// Resposta rápida pelo Talk (spec 43, R6–R9): sem página e sem acordar a
+/// conta; o lock só para ler a conta e a sala, nunca durante a rede.
+fn send_talk(
+    app: &AppHandle,
+    id: &str,
+    chat: &str,
+    text: &str,
+    open: Option<&str>,
+) -> Result<Snapshot, String> {
+    let (key, title) = {
+        let state = app.state::<AppState>();
+        let inner = state.lock();
+        if inner.locked {
+            return Err(tr("Desbloqueie o Papeo primeiro.").into());
+        }
+        if !inner.can_reply(id) {
+            return Err(failure("talk_auth"));
+        }
+        let key = talk_key(&inner, id, chat, open)?;
+        let title = inner
+            .recent_title(id, &key)
+            .unwrap_or_else(|| chat.to_owned());
+        (key, title)
+    };
+    let token = key
+        .strip_prefix(crate::talk::OPEN_PREFIX)
+        .unwrap_or_default()
+        .to_owned();
+    let sent = tauri::async_runtime::block_on(crate::talk::quick_reply(app, id, &token, text));
+    if let Err(fail) = sent {
+        return Err(failure(match fail {
+            crate::talk::QuickFail::Auth => "talk_auth",
+            crate::talk::QuickFail::Down => "talk_down",
+            crate::talk::QuickFail::Refused => "send",
+            crate::talk::QuickFail::Unsure => "unsure",
+        }));
+    }
+    // Respondida: entra como "minha" e a sala fica vista (R4).
+    app.state::<AppState>().lock().push_recent_keyed(
+        id,
+        &title,
+        Some(&key),
+        ChatMessage {
+            body: papeo_core::clip(text, 240),
+            at: now_secs(),
+            mine: true,
+        },
+    );
+    Ok(publish(app))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,5 +334,50 @@ mod tests {
         assert!(clean_text(" \n ").is_err());
         assert!(clean_text(&"a".repeat(MAX_REPLY_CHARS + 1)).is_err());
         assert_eq!(clean_chat(" Ana\u{0} "), "Ana");
+    }
+
+    #[test]
+    fn talk_room_comes_from_the_recents() {
+        use papeo_core::{Config, Service, ServiceKind};
+        let service =
+            Service::new(ServiceKind::Nextcloud, None, Some("cloud.x.com".into())).unwrap();
+        let id = service.id.clone();
+        let mut inner = Inner::new(Config {
+            services: vec![service],
+            ..Config::default()
+        });
+        let msg = |body: &str| ChatMessage {
+            body: body.into(),
+            at: now_secs(),
+            mine: false,
+        };
+        // Spec 43, R3: duas salas "Equipe" ficam separadas pelo token.
+        inner.push_recent_keyed(&id, "Equipe", Some("talk:aaaa1111"), msg("oi"));
+        inner.push_recent_keyed(&id, "Equipe", Some("talk:bbbb2222"), msg("olá"));
+        inner.push_recent_keyed(&id, "Bia", Some("talk:cccc3333"), msg("e aí"));
+        assert_eq!(inner.recent.len(), 3);
+        // Pelo token pedido.
+        assert_eq!(
+            talk_key(&inner, &id, "Equipe", Some("talk:bbbb2222")).unwrap(),
+            "talk:bbbb2222"
+        );
+        // O aviso traz o token no lugar do nome.
+        assert_eq!(
+            talk_key(&inner, &id, "talk:aaaa1111", None).unwrap(),
+            "talk:aaaa1111"
+        );
+        // Pelo nome, só quando é único.
+        assert_eq!(talk_key(&inner, &id, "Bia", None).unwrap(), "talk:cccc3333");
+        assert_eq!(
+            talk_key(&inner, &id, "Equipe", None).unwrap_err(),
+            failure("ambiguous")
+        );
+        // Token fora das recentes (inventado por alguém): recusado.
+        assert_eq!(
+            talk_key(&inner, &id, "X", Some("talk:zzzz9999")).unwrap_err(),
+            failure("chat")
+        );
+        // Outra conta não usa as salas desta.
+        assert!(talk_key(&inner, "svc-outra", "Bia", None).is_err());
     }
 }

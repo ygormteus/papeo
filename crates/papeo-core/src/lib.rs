@@ -35,7 +35,7 @@ pub use privacy::{
 };
 pub use service::{
     clamp_zoom, normalize_color, normalize_emoji, normalize_name, unique_name, MediaPolicy,
-    Service, ServiceContext, ServiceKind, ZOOM_MAX, ZOOM_MIN,
+    Service, ServiceContext, ServiceKind, SLACK_TEAMS_MEASURED, ZOOM_MAX, ZOOM_MIN,
 };
 pub use settings::{
     clean_author, should_notify, AppLock, Appearance, AttachmentMode, ComposeMode, LinkTarget,
