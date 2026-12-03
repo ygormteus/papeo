@@ -212,6 +212,10 @@ decisão anotada no item.
     conta apaga só os arquivos dela (do mapa e os que abrem com o `account`
     dela) e as sobras `<id>.tmp-papeo` desses ids; as de outras contas
     ficam para a limpeza ao abrir.
+  - Re-checagem L3: `forget` tenta a chave (sem criar) antes de varrer, para
+    achar os cifrados da conta com a fila ainda não lida; `ensure_loaded`
+    descarta a leitura se um `forget` passou no meio e não traz de volta
+    itens de conta removida ou sem IMAP.
 
 ## Tarefas
 

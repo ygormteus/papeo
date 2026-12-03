@@ -49,6 +49,15 @@ pub fn has_mail(app: &AppHandle, id: &str) -> bool {
         .is_ok_and(|s| s.mail.is_some())
 }
 
+/// A conta `id` ainda usa o IMAP com este dono (`owner`): uma gravação que
+/// capturou a conta antes de trocar usuário, servidor ou porta não vale.
+pub(crate) fn mail_owned_by(app: &AppHandle, id: &str, owner_now: &str) -> bool {
+    app.state::<crate::state::AppState>()
+        .lock()
+        .service(id)
+        .is_ok_and(|s| s.mail.as_ref().is_some_and(|a| owner(a) == owner_now))
+}
+
 fn update(app: &AppHandle, id: &str, account: &MailAccount, f: impl FnOnce(&mut MailCache)) {
     let Some(path) = path(app, id) else {
         return;

@@ -355,20 +355,26 @@ fn counts_due(last: Option<Instant>, now: Instant) -> bool {
 /// Conexão ocupada com uma ação da pessoa: a rodada pula (`None`).
 pub async fn folder_counts(app: AppHandle, id: String) -> Result<Option<Vec<Folder>>, String> {
     blocking(move || {
+        let now = Instant::now();
         {
             let readers = app.state::<MailReaders>();
             let mut counted = readers.counted.lock().unwrap_or_else(|e| e.into_inner());
-            let now = Instant::now();
             if !counts_due(counted.get(&id).copied(), now) {
                 return Ok(None);
             }
             counted.insert(id.clone(), now);
         }
-        let Some((mut folders, account)) = with_reader_idle(&app, &id, |r, account| {
+        let round = with_reader_idle(&app, &id, |r, account| {
             Ok((r.folder_counts(COUNT_BUDGET)?, account.clone()))
-        })?
-        else {
-            return Ok(None);
+        });
+        let Ok(Some((mut folders, account))) = round else {
+            // Não rodou (conexão ocupada ou erro): a janela de 30 s não vale.
+            let readers = app.state::<MailReaders>();
+            let mut counted = readers.counted.lock().unwrap_or_else(|e| e.into_inner());
+            if counted.get(&id) == Some(&now) {
+                counted.remove(&id);
+            }
+            return round.map(|_| None);
         };
         gmail_inbox(&app, &id, &account, &mut folders);
         crate::mail_cache::put_counts(&app, &id, &account, &folders);
@@ -945,18 +951,15 @@ pub async fn forward_attachments(
             |missing| {
                 let result = with_reader_cached(&app, &id, |r, _, last| {
                     r.check_validity(&folder, validity, false)?;
-                    // Grande demais para o editor: nem baixa (o tamanho vem
-                    // do servidor, sem os bytes).
+                    // Mensagem enorme: nem baixa (o tamanho vem do servidor,
+                    // sem os bytes). O limite do editor é conferido por anexo.
                     let cached = last
                         .as_ref()
                         .is_some_and(|(f, u, v, _)| f == &folder && *u == uid && *v == validity);
-                    if !cached
-                        && !core::forward_fetch_fits(
-                            r.message_size(&folder, uid)?,
-                            FORWARD_MAX_BYTES,
-                        )
-                    {
-                        return Err(ImapError::Rejected(tr("Os anexos passam de 25 MB.").into()));
+                    if !cached && !core::forward_fetch_fits(r.message_size(&folder, uid)?) {
+                        return Err(ImapError::Rejected(
+                            tr("A mensagem é grande demais para baixar os anexos.").into(),
+                        ));
                     }
                     let raw = full_raw(r, last, &folder, uid, validity)?;
                     Ok(missing.iter().map(|&i| core::attachment(&raw, i)).collect())

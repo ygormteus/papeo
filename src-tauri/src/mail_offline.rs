@@ -232,8 +232,8 @@ struct Scope<'a> {
     store: &'a OfflineStore,
     dir: PathBuf,
     owner: String,
-    /// Ainda vale ler ou gravar (conta com o IMAP e a opção ligada);
-    /// conferido sob o lock.
+    /// Ainda vale ler ou gravar (conta com o IMAP, com o mesmo dono, e a
+    /// opção ligada); conferido sob o lock.
     live: &'a (dyn Fn() -> bool + Sync),
     /// A chave (`true`: cria se não existe). `Err`: o cofre não respondeu.
     key: &'a (dyn Fn(bool) -> Result<Option<SyncKey>, String> + Sync),
@@ -285,12 +285,14 @@ fn in_scope<T>(
 ) -> Option<T> {
     let store = app.try_state::<OfflineStore>()?;
     let dir = account_dir(&store, id)?;
-    let live = || crate::mail_cache::has_mail(app, id) && enabled(app);
+    let owner = crate::mail_cache::owner(account);
+    // Re-checagem L2: a conta capturada tem de ser a de agora.
+    let live = || crate::mail_cache::mail_owned_by(app, id, &owner) && enabled(app);
     let key = |create| vault_key::get(app, &store.key, create);
     g(&Scope {
         store: &store,
         dir,
-        owner: crate::mail_cache::owner(account),
+        owner: owner.clone(),
         live: &live,
         key: &key,
     })

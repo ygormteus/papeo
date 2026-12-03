@@ -356,9 +356,10 @@ decisão anotada no item.
     bloqueado (R16).
   - Baixo (c): `mail_forward_attachments` recusa `validity` nulo (erro de
     geração, como as outras ações por UID) e, antes de baixar a mensagem
-    inteira, pede o `RFC822.SIZE`: acima do limite do editor em base64
-    mais 2 MB (`forward_fetch_fits`), os que faltam voltam "Os anexos
-    passam de 25 MB." sem baixar. A tela também corta pelo tamanho da
+    inteira, pede o `RFC822.SIZE`: acima de 100 MB (`forward_fetch_fits`;
+    na re-checagem, o teto deixou de ser o limite do editor, que barrava
+    um anexo pequeno ao lado de um grande não pedido), os que faltam
+    voltam "A mensagem é grande demais para baixar os anexos." sem baixar. A tela também corta pelo tamanho da
     lista (`forwardPick`) e descarta o resultado se a conta mudou durante
     a busca.
   - Baixo (f): `set_mail_account` e `mail_microsoft_login` chamam
@@ -370,6 +371,9 @@ decisão anotada no item.
     (`prefetch_fetch_fits`, pelo tamanho da lista); maior, ficam para
     quando a pessoa abrir. Baixar só as partes dos anexos exigiria ligar o
     índice do anexo à parte da `BODYSTRUCTURE`, que o leitor não faz.
+  - Re-checagem L2: a gravação só vale se a conta de agora tem o mesmo dono
+    (usuário, servidor e porta) da que a gravação capturou
+    (`mail_cache::mail_owned_by`, sob o lock da área guardada).
   - Testes com servidor IMAP falso (`open_saves_and_offline_reads`,
     `not_stored_asks_for_connection`, `offline_does_not_mark_seen`,
     `prefetch_does_not_mark_seen_and_yields_to_actions`,

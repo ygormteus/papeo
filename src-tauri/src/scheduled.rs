@@ -229,8 +229,18 @@ fn ensure_loaded(app: &AppHandle, s: &Scheduled) {
     let Ok(key) = key else {
         return;
     };
-    let items = load(&s.dir, key.as_ref());
+    let seen = s.queue.lock().unwrap_or_else(|e| e.into_inner()).forgets;
+    let mut items = load(&s.dir, key.as_ref());
+    // Conta removida (ou sem IMAP) enquanto o cofre não respondia: o
+    // `forget` dela não conseguiu ler os cifrados; não volta à fila. O lock
+    // do estado fica fora do da fila.
+    items.retain(|_, item| crate::mail_cache::has_mail(app, &item.account));
     let mut q = s.queue.lock().unwrap_or_else(|e| e.into_inner());
+    // Um `forget` durante a leitura: a lista pode trazer o que ele apagou;
+    // lê de novo na próxima passada.
+    if q.forgets != seen {
+        return;
+    }
     if s.loaded.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -442,6 +452,9 @@ pub fn forget(app: &AppHandle, id: &str) -> Result<(), String> {
     let Ok(s) = queue(app) else {
         return Ok(());
     };
+    // Fila ainda não lida (cofre fora do ar ao abrir): tenta a chave para
+    // achar no disco os cifrados da conta. Sem lock da fila.
+    let _ = key_of(app, &s, false);
     let gone = forget_in(&s, Some(id));
     if gone.0 {
         changed(app, id);

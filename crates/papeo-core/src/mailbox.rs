@@ -1431,11 +1431,15 @@ pub fn attachment(raw: &[u8], index: u32) -> Option<(String, Vec<u8>)> {
     Some((name, part.decoded().into_owned()))
 }
 
-/// Baixar a mensagem inteira para encaminhar só vale até este tamanho no
-/// servidor: os anexos em base64 crescem 4/3, e o limite do editor (`limit`)
-/// mais 2 MB de corpo e cabeçalhos é o que ainda pode caber (spec 42, R27).
-pub fn forward_fetch_fits(message_size: u64, limit: u64) -> bool {
-    message_size <= limit / 3 * 4 + 2 * 1024 * 1024
+/// Teto do tamanho no servidor de uma mensagem baixada inteira para
+/// encaminhar (spec 42, R27).
+pub const FORWARD_FETCH_MAX_BYTES: u64 = 100 * 1024 * 1024;
+
+/// Baixar a mensagem inteira para encaminhar só vale até um teto fixo. O
+/// corte pelo limite do editor é por anexo (`forward_parts`): a mensagem pode
+/// ter um anexo grande que não foi pedido ao lado de um pequeno que foi.
+pub fn forward_fetch_fits(message_size: u64) -> bool {
+    message_size <= FORWARD_FETCH_MAX_BYTES
 }
 
 /// Anexos de uma mensagem encaminhada, no máximo (spec 42, R27).
@@ -3792,18 +3796,15 @@ mod tests {
     }
 
     /// O limite do editor vale na ordem da mensagem (spec 42, R27).
-    /// Baixo (c) da revisão: mensagem grande demais para o editor não é
-    /// baixada para encaminhar.
+    /// Baixo (c) da revisão: mensagem enorme não é baixada para encaminhar;
+    /// re-checagem R1: um anexo grande não pedido (55 MB no servidor) não
+    /// impede encaminhar o pequeno.
     #[test]
     fn forward_fetch_is_cut_by_message_size() {
-        let limit = 25 * 1024 * 1024;
-        assert!(forward_fetch_fits(1024, limit));
-        assert!(forward_fetch_fits(limit / 3 * 4 + 2 * 1024 * 1024, limit));
-        assert!(!forward_fetch_fits(
-            limit / 3 * 4 + 2 * 1024 * 1024 + 1,
-            limit
-        ));
-        assert!(!forward_fetch_fits(200 * 1024 * 1024, limit));
+        assert!(forward_fetch_fits(1024));
+        assert!(forward_fetch_fits(55 * 1024 * 1024));
+        assert!(forward_fetch_fits(FORWARD_FETCH_MAX_BYTES));
+        assert!(!forward_fetch_fits(FORWARD_FETCH_MAX_BYTES + 1));
     }
 
     #[test]

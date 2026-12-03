@@ -115,6 +115,7 @@ pub(super) fn get(pt: &str) -> Option<&'static str> {
             "Texto longo demais." => "Text too long.",
             "Anexo inválido." => "Invalid attachment.",
             "Os anexos passam de 25 MB." => "Attachments exceed 25 MB.",
+            "A mensagem é grande demais para baixar os anexos." => "The message is too large to download its attachments.",
             "Para enviar, entre de novo com a conta da Microsoft (o login antigo só liberava a leitura)." => "To send, sign in again with the Microsoft account (the old sign-in only allowed reading).",
             "Rascunho inválido." => "Invalid draft.",
             "Os anexos deste rascunho passam de 25 MB." => "This draft's attachments exceed 25 MB.",

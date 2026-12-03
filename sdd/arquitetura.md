@@ -610,8 +610,8 @@ desligado até medir os seletores em conta real
   ficam desabilitadas; anexo guardado é usado mesmo com rede, conferido
   por tamanho e SHA-256. Encaminhar leva os anexos da original
   (`mail_forward_attachments`: exige a geração; guardados primeiro, os
-  outros do servidor, sem baixar a mensagem se o `RFC822.SIZE` já passa
-  do limite do editor;
+  outros do servidor, sem baixar a mensagem se o `RFC822.SIZE` passa de
+  100 MB;
   sem rede, os não guardados voltam com a razão e aparecem indisponíveis
   no editor). A mensagem abre num quadro isolado, sem scripts e com CSP
   própria. Imagens de fora ficam bloqueadas até "Mostrar imagens".
