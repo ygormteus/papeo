@@ -15,6 +15,9 @@
     /** E-mail que voltou ao editor (desfeito, falhou ou sobrou). */
     bcc?: string;
     attachments?: { name: string; mime: string; data: string }[];
+    /** Anexos da original encaminhada que não puderam vir, com a razão
+     * (spec 42, R28): só aparecem; não vão no envio nem no rascunho. */
+    unavailable?: { name: string; reason: string }[];
     /** Aviso no topo do editor; `noticeError` o mostra como erro. */
     notice?: string;
     noticeError?: boolean;
@@ -56,7 +59,7 @@
 <script lang="ts">
   import AddressInput from "./AddressInput.svelte";
   import MailEditor from "./MailEditor.svelte";
-  import { CalendarClock, ExternalLink, LoaderCircle, Paperclip, Send, Trash2, X } from "@lucide/svelte";
+  import { CalendarClock, CircleAlert, ExternalLink, LoaderCircle, Paperclip, Send, Trash2, X } from "@lucide/svelte";
   import { locale, t, tk } from "./i18n.svelte";
   import { api, errorMessage, type MailDraft, type ServiceView } from "./api";
   import { queueSend } from "./outbox.svelte";
@@ -157,6 +160,8 @@
   let files = $state<{ name: string; mime: string; size: number; data: string }[]>(
     (start.attachments ?? []).map((a) => ({ ...a, size: base64Size(a.data) })),
   );
+  // svelte-ignore state_referenced_locally
+  let unavailable = $state(start.unavailable ?? []);
   let sending = $state(false);
   // svelte-ignore state_referenced_locally
   let error = $state(start.noticeError ? (start.notice ?? "") : "");
@@ -367,6 +372,7 @@
       replyUid: start.replyUid ?? null,
       replyValidity: start.replyValidity ?? null,
       attachments: files.map(({ name, mime, data }) => ({ name, mime, data })),
+      unavailable,
       // Sempre o token daqui: um salvamento que falhou depois de gravar
       // no servidor não vira um segundo rascunho na janela.
       draftToken: token,
@@ -658,7 +664,7 @@
       {#if richIntact}{t("A assinatura sai com a formatação (logo, cores e links).")}{:else}{t("A assinatura foi mudada ou apagada: o e-mail sai só em texto.")}{/if}
     </p>
   {/if}
-  {#if files.length}
+  {#if files.length || unavailable.length}
     <ul class="files">
       {#each files as file, i (i)}
         <li>
@@ -666,6 +672,21 @@
           <span class="name">{file.name}</span>
           <span class="size">{size(file.size)}</span>
           <button type="button" class="icon-btn ghost" aria-label={t("Tirar {nome}", { nome: file.name })} onclick={() => (files = files.filter((_, j) => j !== i))}>
+            <X size={14} />
+          </button>
+        </li>
+      {/each}
+      {#each unavailable as file, i (i)}
+        <li class="missing" title={file.reason}>
+          <CircleAlert size={13} />
+          <span class="name">{file.name}</span>
+          <span class="reason">{t("Indisponível: {razao}", { razao: file.reason })}</span>
+          <button
+            type="button"
+            class="icon-btn ghost"
+            aria-label={t("Tirar {nome}", { nome: file.name })}
+            onclick={() => (unavailable = unavailable.filter((_, j) => j !== i))}
+          >
             <X size={14} />
           </button>
         </li>
@@ -828,6 +849,25 @@
   }
   .files .size {
     color: var(--text-faint);
+  }
+  /* Anexo da original que não veio (spec 42, R28): à vista, sem ir. */
+  .files li.missing {
+    max-width: 100%;
+    border-style: dashed;
+    color: var(--warn-text);
+  }
+  .files li.missing {
+    flex-wrap: wrap;
+  }
+  .files li.missing .name {
+    flex: 1;
+    min-width: 0;
+  }
+  .files .reason {
+    order: 1;
+    flex-basis: 100%;
+    padding: 0 4px 4px 19px;
+    color: var(--text-muted);
   }
   .error {
     margin: 0;

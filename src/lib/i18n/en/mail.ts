@@ -59,6 +59,8 @@ const en: Record<string, string> = {
   "Assunto": "Subject",
   "Texto do e-mail": "Email text",
   "Tirar {nome}": "Remove {nome}",
+  "Indisponível: {razao}": "Unavailable: {razao}",
+  "Anexo não encontrado.": "Attachment not found.",
   "Enviando…": "Sending…",
   "Enviar": "Send",
   "Anexar": "Attach",

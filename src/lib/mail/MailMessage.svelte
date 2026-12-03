@@ -9,6 +9,7 @@
     FolderInput,
     Image,
     Inbox,
+    LoaderCircle,
     MailOpen,
     MailX,
     Paperclip,
@@ -35,6 +36,7 @@
     hasPicked,
     viewing,
     savingAll,
+    forwarding = false,
     showImages = $bindable(),
     trusted,
     onclose,
@@ -68,6 +70,8 @@
     /** Índice do anexo abrindo (`null`: nenhum). */
     viewing: number | null;
     savingAll: boolean;
+    /** Buscando os anexos para encaminhar (spec 42, R27). */
+    forwarding?: boolean;
     showImages: boolean;
     trusted: (email: string | undefined) => boolean;
     onclose: () => void;
@@ -150,7 +154,9 @@
   <button class="icon-btn ghost back" onclick={onclose} aria-label={t("Voltar à lista")}><ArrowLeft size={17} /></button>
   <button class="btn" onclick={() => onreply(false)}><Reply size={15} /> {t("Responder")}</button>
   <button class="icon-btn" onclick={() => onreply(true)} title={t("Responder a todos")} aria-label={t("Responder a todos")}><ReplyAll size={16} /></button>
-  <button class="icon-btn" onclick={() => onforward()} title={t("Encaminhar")} aria-label={t("Encaminhar")}><Forward size={16} /></button>
+  <button class="icon-btn" onclick={() => onforward()} disabled={forwarding} aria-busy={forwarding} title={t("Encaminhar")} aria-label={t("Encaminhar")}>
+    {#if forwarding}<LoaderCircle size={16} class="spin" />{:else}<Forward size={16} />{/if}
+  </button>
   <span class="sep"></span>
   {#if hasArchive && role !== "archive" && role !== "all"}
     <button class="icon-btn" disabled={noNet} onclick={() => onmove(m.uid, "role:archive", t("Arquivada."))} title={tip(t("Arquivar"))} aria-label={t("Arquivar")}><Archive size={16} /></button>

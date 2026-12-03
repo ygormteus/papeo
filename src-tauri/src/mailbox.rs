@@ -845,6 +845,80 @@ fn prefetch_run(app: &AppHandle, id: &str, start: u64) -> u32 {
     saved
 }
 
+/// Limite dos anexos do editor (o mesmo de `MailComposer.svelte`).
+const FORWARD_MAX_BYTES: u64 = 25 * 1024 * 1024;
+
+/// Anexo da original para o editor do encaminhamento (spec 42, R27–R29):
+/// conteúdo em base64 ou, indisponível, a razão.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ForwardAttachment {
+    pub index: u32,
+    pub name: Option<String>,
+    pub data: Option<String>,
+    pub missing: Option<String>,
+}
+
+/// Converte o resultado do núcleo para a tela; sem rede, a razão diz que o
+/// anexo não foi guardado para usar sem rede.
+pub(crate) fn forward_view(parts: Vec<core::ForwardPart>) -> Vec<ForwardAttachment> {
+    use base64::Engine;
+    parts
+        .into_iter()
+        .map(|(index, part)| match part {
+            Ok((name, bytes)) => ForwardAttachment {
+                index,
+                name: Some(name),
+                data: Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
+                missing: None,
+            },
+            Err(why) => ForwardAttachment {
+                index,
+                name: None,
+                data: None,
+                missing: Some(match why {
+                    core::ForwardMissing::TooBig => tr("Os anexos passam de 25 MB.").into(),
+                    core::ForwardMissing::NotFound => tr("Anexo não encontrado.").into(),
+                    core::ForwardMissing::Failed(e) if is_offline(&e) => {
+                        tr("Não foi guardado para usar sem rede.").into()
+                    }
+                    core::ForwardMissing::Failed(e) => e,
+                }),
+            },
+        })
+        .collect()
+}
+
+/// Anexos da mensagem para encaminhar (spec 42, R27–R29): a cópia guardada
+/// (conferida, R25) e, para os outros, uma busca no servidor. Sem rede, os
+/// não guardados voltam indisponíveis, com a razão, sem erro no todo.
+pub async fn forward_attachments(
+    app: AppHandle,
+    id: String,
+    folder: String,
+    uid: u32,
+    indices: Vec<u32>,
+    validity: Option<u32>,
+) -> Result<Vec<ForwardAttachment>, String> {
+    blocking(move || {
+        let parts = core::forward_parts(
+            &indices,
+            FORWARD_MAX_BYTES,
+            |i| stored_attachment(&app, &id, &folder, uid, i, validity),
+            |missing| {
+                let result = with_reader_cached(&app, &id, |r, _, last| {
+                    r.check_validity(&folder, validity, false)?;
+                    let raw = full_raw(r, last, &folder, uid, validity)?;
+                    Ok(missing.iter().map(|&i| core::attachment(&raw, i)).collect())
+                });
+                stale_check(&app, &id, &folder, result)
+            },
+        );
+        Ok(forward_view(parts))
+    })
+    .await
+}
+
 /// Grava o anexo na pasta de downloads e devolve o caminho.
 pub async fn save_attachment(
     app: AppHandle,

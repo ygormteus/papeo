@@ -653,6 +653,7 @@ pub fn run() {
             commands::talk_upload,
             commands::mail_save_attachment,
             commands::mail_save_attachments,
+            commands::mail_forward_attachments,
             commands::mail_contacts,
             commands::mail_preview_attachment,
             commands::mail_signature,

@@ -372,7 +372,7 @@ aceito e documentado nas notas da versão.
 
 ### 7.1 Comandos e ACL
 
-Os 205 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
+Os 206 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
 `generate_handler!` (`lib.rs`). As duas listas são mantidas à mão. Cada
 janela só chama o que sua capability libera:
 
@@ -606,7 +606,10 @@ desligado até medir os seletores em conta real
   cópia guardada (`offline`, `savedAt`), a lista guardada fica com o aviso
   e os ícones (`mail_offline_index`) e as ações que mudam o servidor
   ficam desabilitadas; anexo guardado é usado mesmo com rede, conferido
-  por tamanho e SHA-256. A mensagem abre num quadro isolado, sem scripts e com CSP
+  por tamanho e SHA-256. Encaminhar leva os anexos da original
+  (`mail_forward_attachments`: guardados primeiro, os outros do servidor;
+  sem rede, os não guardados voltam com a razão e aparecem indisponíveis
+  no editor). A mensagem abre num quadro isolado, sem scripts e com CSP
   própria. Imagens de fora ficam bloqueadas até "Mostrar imagens".
   Corpo, prévia e assunto passam por `decode_text` (spec 38): UTF-8
   inválido vira Windows-1252, UTF-8 rotulado como Latin fica UTF-8 e o

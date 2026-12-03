@@ -11,6 +11,7 @@
   import MailSending from "./mail/MailSending.svelte";
   import MailScheduledList from "./mail/MailScheduled.svelte";
   import { forwardStart, mailtoStart, replyStart } from "./mail/compose";
+  import { forwardFiles } from "./mail/forward";
   import { ROLE_ICON, folderName } from "./mail/folders";
   import { who } from "./mail/format";
   import { group, type MailThread } from "./mail/threads";
@@ -1317,9 +1318,32 @@
     openEditor(replyStart(message, all, { me, signature, folder, gen: messageGen }));
   }
 
-  function forward() {
-    if (!message) return;
-    openEditor(forwardStart(message, signature));
+  let forwarding = $state(false);
+
+  /** Encaminha com os anexos da original (spec 42, R27–R29): os guardados
+   * valem sem rede; os que não vierem aparecem no editor com a razão. */
+  async function forward() {
+    if (!message || forwarding) return;
+    const m = message;
+    if (!m.attachments.length) {
+      openEditor(forwardStart(m, signature));
+      return;
+    }
+    if (composeMode === "tab" && drafts.length >= MAX_DRAFTS) {
+      ontoast(t("Feche um dos e-mails em edição antes de abrir outro."));
+      return;
+    }
+    forwarding = true;
+    try {
+      const indices = m.attachments.map((a) => a.index);
+      const got = await api.mailForwardAttachments(service.id, folder, m.uid, indices, messageGen);
+      openEditor(forwardStart(m, signature, forwardFiles(m.attachments, got, errorMessage, t("Anexo não encontrado."))));
+    } catch (err) {
+      const reason = errorMessage(err);
+      openEditor(forwardStart(m, signature, { unavailable: m.attachments.map((a) => ({ name: a.name, reason })) }));
+    } finally {
+      forwarding = false;
+    }
   }
 
   function compose(to = "") {
@@ -1640,6 +1664,7 @@
           hasPicked={picked.length > 0}
           {viewing}
           {savingAll}
+          {forwarding}
           bind:showImages
           {trusted}
           onclose={closeMessage}

@@ -661,6 +661,9 @@ export const api = {
   ) => invoke<string>("mail_save_attachments", { id, folder, uid, indices, subject, validity }),
   /** Abre o anexo na janela de visualização (spec 21); `false`: tipo sem
    * visualização (salve em Downloads). */
+  /** Anexos da original para encaminhar (spec 42, R27–R29). */
+  mailForwardAttachments: (id: string, folder: string, uid: number, indices: number[], validity: MailValidity) =>
+    invoke<MailForwardAttachment[]>("mail_forward_attachments", { id, folder, uid, indices, validity }),
   mailPreviewAttachment: (id: string, folder: string, uid: number, index: number, validity: MailValidity) =>
     invoke<boolean>("mail_preview_attachment", { id, folder, uid, index, validity }),
   /** Endereços que a conta já usou e combinam com `query` (spec 25). */
@@ -1060,6 +1063,15 @@ export interface MailAttachment {
   size: number;
   /** Guardado para usar sem rede (spec 42, R26). */
   stored?: boolean;
+}
+
+/** Anexo da original para o editor do encaminhamento (spec 42): conteúdo
+ * em base64 ou, indisponível, a razão. */
+export interface MailForwardAttachment {
+  index: number;
+  name?: string | null;
+  data?: string | null;
+  missing?: string | null;
 }
 
 export interface MailMessage {

@@ -1431,6 +1431,84 @@ pub fn attachment(raw: &[u8], index: u32) -> Option<(String, Vec<u8>)> {
     Some((name, part.decoded().into_owned()))
 }
 
+/// Anexos de uma mensagem encaminhada, no máximo (spec 42, R27).
+pub const FORWARD_MAX_PARTS: usize = 64;
+
+/// Por que um anexo da original não foi para o editor (spec 42, R28–R29).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForwardMissing {
+    /// Somado aos anteriores, passaria do limite do editor.
+    TooBig,
+    /// Não está na mensagem.
+    NotFound,
+    /// Sem cópia guardada e o servidor falhou: o erro dele.
+    Failed(String),
+}
+
+/// Um anexo do encaminhamento: o índice e o nome com o conteúdo, ou por que
+/// não veio.
+pub type ForwardPart = (u32, Result<(String, Vec<u8>), ForwardMissing>);
+
+/// Monta os anexos para encaminhar (spec 42, R27–R29): cada índice pedido
+/// (sem repetir, na ordem, até `FORWARD_MAX_PARTS`) vem da cópia guardada
+/// (`stored`, já conferida) ou, para os que faltam, de uma única busca no
+/// servidor (`fetch`, alinhada aos índices que recebe). Falha do servidor
+/// marca só os que faltavam; os guardados seguem. Na ordem pedida, o que
+/// somado passaria de `limit` bytes fica de fora (`TooBig`).
+pub fn forward_parts(
+    indices: &[u32],
+    limit: u64,
+    mut stored: impl FnMut(u32) -> Option<(String, Vec<u8>)>,
+    fetch: impl FnOnce(&[u32]) -> Result<Vec<Option<(String, Vec<u8>)>>, String>,
+) -> Vec<ForwardPart> {
+    let mut wanted: Vec<u32> = Vec::new();
+    for &i in indices {
+        if !wanted.contains(&i) && wanted.len() < FORWARD_MAX_PARTS {
+            wanted.push(i);
+        }
+    }
+    // Cada índice com o resultado, ainda vazio para os que vão ao servidor.
+    type Slot = (u32, Option<Result<(String, Vec<u8>), ForwardMissing>>);
+    let mut parts: Vec<Slot> = wanted.iter().map(|&i| (i, stored(i).map(Ok))).collect();
+    let missing: Vec<u32> = parts
+        .iter()
+        .filter(|(_, p)| p.is_none())
+        .map(|(i, _)| *i)
+        .collect();
+    if !missing.is_empty() {
+        let fetched = fetch(&missing);
+        for (pos, (_, part)) in parts.iter_mut().filter(|(_, p)| p.is_none()).enumerate() {
+            *part = Some(match &fetched {
+                Ok(files) => files
+                    .get(pos)
+                    .cloned()
+                    .flatten()
+                    .ok_or(ForwardMissing::NotFound),
+                Err(e) => Err(ForwardMissing::Failed(e.clone())),
+            });
+        }
+    }
+    let mut total = 0u64;
+    parts
+        .into_iter()
+        .map(|(i, part)| {
+            let part = match part.unwrap_or(Err(ForwardMissing::NotFound)) {
+                Ok((name, bytes)) => {
+                    let size = bytes.len() as u64;
+                    if total + size > limit {
+                        Err(ForwardMissing::TooBig)
+                    } else {
+                        total += size;
+                        Ok((name, bytes))
+                    }
+                }
+                Err(e) => Err(e),
+            };
+            (i, part)
+        })
+        .collect()
+}
+
 /// Atributos de uma tag HTML (`<body bgcolor="#eee" class=x>`), em
 /// minúsculas no nome. Lê só até o `>` da tag.
 fn tag_attributes(tag: &str) -> Vec<(String, String)> {
@@ -3630,5 +3708,81 @@ mod tests {
             .unwrap();
         drop(reader);
         server.join().unwrap();
+    }
+
+    /// Encaminhar com rede: os anexos vêm da original, numa só busca
+    /// (spec 42, R27).
+    #[test]
+    fn forward_takes_attachments_from_server() {
+        let raw = b"From: a@x\r\nSubject: s\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\noi\r\n--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=boleto.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERg==\r\n--b\r\nContent-Type: text/csv\r\nContent-Disposition: attachment; filename=lista.csv\r\n\r\na,b\r\n--b--\r\n";
+        let mut calls = 0;
+        let parts = forward_parts(
+            &[0, 1, 0, 9],
+            1024,
+            |_| None,
+            |missing| {
+                calls += 1;
+                assert_eq!(missing, &[0, 1, 9]);
+                Ok(missing.iter().map(|&i| attachment(raw, i)).collect())
+            },
+        );
+        assert_eq!(calls, 1);
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0], (0, Ok(("boleto.pdf".into(), b"%PDF".to_vec()))));
+        assert_eq!(parts[1].1.as_ref().unwrap().0, "lista.csv");
+        assert_eq!(parts[2], (9, Err(ForwardMissing::NotFound)));
+    }
+
+    /// Sem rede: o guardado vai; o que não está guardado fica indisponível
+    /// com o erro, sem impedir os demais (spec 42, R28).
+    #[test]
+    fn forward_offline_keeps_stored_and_marks_missing() {
+        let parts = forward_parts(
+            &[0, 1, 2],
+            1024,
+            |i| (i == 1).then(|| ("foto.jpg".to_owned(), vec![1, 2, 3])),
+            |missing| {
+                assert_eq!(missing, &[0, 2]);
+                Err("papeo-offline:Sem conexão".into())
+            },
+        );
+        assert_eq!(parts[1], (1, Ok(("foto.jpg".into(), vec![1, 2, 3]))));
+        for i in [0, 2] {
+            assert_eq!(
+                parts[i].1,
+                Err(ForwardMissing::Failed("papeo-offline:Sem conexão".into()))
+            );
+        }
+        // Tudo guardado: o servidor nem é chamado.
+        let all = forward_parts(
+            &[1],
+            1024,
+            |_| Some(("a".into(), vec![0])),
+            |_| panic!("não devia buscar"),
+        );
+        assert!(all[0].1.is_ok());
+    }
+
+    /// O limite do editor vale na ordem da mensagem (spec 42, R27).
+    #[test]
+    fn forward_respects_the_editor_limit() {
+        let sizes = [6usize, 5, 4];
+        let parts = forward_parts(
+            &[0, 1, 2],
+            10,
+            |i| Some((format!("f{i}"), vec![0; sizes[i as usize]])),
+            |_| Ok(Vec::new()),
+        );
+        assert!(parts[0].1.is_ok());
+        assert_eq!(parts[1].1, Err(ForwardMissing::TooBig));
+        assert!(parts[2].1.is_ok());
+        let many: Vec<u32> = (0..100).collect();
+        let parts = forward_parts(
+            &many,
+            u64::MAX,
+            |_| Some(("x".into(), vec![])),
+            |_| Ok(vec![]),
+        );
+        assert_eq!(parts.len(), FORWARD_MAX_PARTS);
     }
 }

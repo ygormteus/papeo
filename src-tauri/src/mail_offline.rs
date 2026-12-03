@@ -803,4 +803,54 @@ mod tests {
         write_index(&dir, &key, &OfflineIndex::new("a")).unwrap();
         assert!(!dir.exists());
     }
+
+    /// Encaminhar sem rede (spec 42, R28): o anexo guardado e conferido
+    /// vai; o estragado (SHA-256 não confere) e o não guardado ficam
+    /// indisponíveis, com a razão, sem impedir o primeiro.
+    #[test]
+    fn forward_offline_keeps_stored_attachments() {
+        let dir = temp_dir("forward");
+        let key = SyncKey::from_bytes([3; 32]);
+        let owner = "ana@imap.x:993";
+        let index = store(&dir, &key, owner);
+        let file = index.entries[0].file.clone();
+        let mut saved = Vec::new();
+        for (i, bytes) in [(0u32, b"%PDF".as_slice()), (1, b"planilha".as_slice())] {
+            let body = seal_bytes(&key, bytes).unwrap();
+            secrets::write_private(&attachment_path(&dir, &file, i), &body).unwrap();
+            saved.push(StoredAttachment {
+                index: i,
+                name: format!("anexo{i}"),
+                size: bytes.len() as u64,
+                sha256: sha256_hex(bytes),
+                disk: body.len() as u64,
+            });
+        }
+        // O segundo foi estragado no disco depois de guardado.
+        let other = seal_bytes(&key, b"planilhX").unwrap();
+        secrets::write_private(&attachment_path(&dir, &file, 1), &other).unwrap();
+        let parts = papeo_core::mailbox::forward_parts(
+            &[0, 1, 2],
+            25 * 1024 * 1024,
+            |i| {
+                let a = saved.iter().find(|a| a.index == i)?;
+                read_attachment(&dir, &key, &file, a).map(|b| (a.name.clone(), b))
+            },
+            |missing| {
+                assert_eq!(missing, &[1, 2]);
+                Err(format!("{}Sem conexão", papeo_core::mail::OFFLINE_MARK))
+            },
+        );
+        let view = crate::mailbox::forward_view(parts);
+        assert_eq!(view[0].name.as_deref(), Some("anexo0"));
+        assert_eq!(view[0].data.as_deref(), Some("JVBERg=="));
+        for v in &view[1..] {
+            assert!(v.data.is_none());
+            assert_eq!(
+                v.missing.as_deref(),
+                Some("Não foi guardado para usar sem rede.")
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

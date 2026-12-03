@@ -92,13 +92,9 @@ cifra, limite, limpeza e opção para desligar.
 - **R14.** Sem rede, "Responder", "Responder a todos" e "Encaminhar" a partir
   de uma mensagem guardada devem abrir o editor com o texto citado; o envio
   continua exigindo rede e, se falhar, volta ao editor (spec 16).
-  ~~"Encaminhar" leva os anexos guardados da mensagem original, como com rede;
-  anexo não guardado aparece no editor como indisponível, com a razão, e não
-  impede o envio dos demais.~~ *(Revisto na implementação, 2026-12-02: o
-  "Encaminhar" do leitor não leva anexos nem com rede — `forwardStart` em
-  `src/lib/mail/compose.ts` só cita o texto —, então não há "como com rede"
-  a repetir. Encaminhar com anexos, com ou sem rede, fica para uma spec
-  própria; ver Perguntas.)*
+  "Encaminhar" leva os anexos guardados da mensagem original, como com rede
+  (R27); anexo não guardado aparece no editor como indisponível, com a
+  razão, e não impede o envio dos demais (R28).
 - **R15.** Quando a pessoa abrir uma mensagem guardada sem rede, o estado
   "lida" que ela vê é o do momento em que foi guardada ou lida pela última
   vez; a marcação no servidor nunca é feita em segredo para depois.
@@ -144,6 +140,32 @@ cifra, limite, limpeza e opção para desligar.
 - **R26.** A lista de anexos da mensagem deve mostrar quais estão guardados
   para uso sem rede.
 
+### Encaminhar com os anexos (decisão do Ygor, 2026-12-02)
+
+Decidido ao aprovar esta especificação ("vamos já deixar com o envio dos
+anexos"): a cópia sem rede guarda os anexos (R24–R26) e encaminhar leva os
+anexos, com e sem rede.
+
+- **R27.** Quando a pessoa encaminhar uma mensagem com rede, o Papeo deve
+  abrir o editor já com os anexos da mensagem original (os da lista de
+  anexos, na ordem dela), que a pessoa pode tirar antes de enviar; o envio,
+  o rascunho no servidor (spec 18), as abas e a janela separada do editor
+  (spec 38) e o envio agendado (spec 41) devem levá-los como qualquer
+  anexo do editor. Se os anexos somados passarem do limite do editor
+  (25 MB), então os que passarem devem aparecer como indisponíveis com o
+  aviso "Os anexos passam de 25 MB.".
+- **R28.** Enquanto não houver rede, quando a pessoa encaminhar uma mensagem
+  guardada, o Papeo deve levar ao editor os anexos guardados, conferidos por
+  tamanho e SHA-256 (R25); anexo não guardado (ou cuja cópia não conferiu)
+  deve aparecer no editor como indisponível, com a razão, sem impedir o
+  envio dos demais. O envio em si continua exigindo rede (spec 16).
+- **R29.** Se o servidor falhar ao trazer os anexos não guardados por outro
+  motivo que não a falta de rede (pasta mudada, por exemplo), então o
+  Papeo deve abrir o editor mesmo assim, com os anexos guardados e os
+  outros indisponíveis com o erro.
+- **R30.** "Responder" e "Responder a todos" devem continuar sem os anexos
+  da original, como nos clientes de e-mail comuns.
+
 ## Perguntas
 
 Respondidas pelo Ygor em 2026-12-02: valem as recomendações, salvo
@@ -183,10 +205,10 @@ decisão anotada no item.
   (`ImapError::Io`, que `mail::describe` já traduz para "Sem conexão com o
   servidor"). Senha recusada e `papeo-stale:` não caem no guardado.
 
-- [ ] **Nova (2026-12-02, implementação):** encaminhar levando os anexos
-  da original (com rede e, com os guardados, sem rede). Hoje o leitor não
-  leva anexos ao encaminhar; R14 foi revisto. **Recomendação:** spec
-  própria, reaproveitando `mail_offline::attachment` para os guardados.
+- [x] Encaminhar levando os anexos da original (com rede e, com os
+  guardados, sem rede). **Decisão do Ygor (2026-12-02):** sim, nesta
+  especificação (R14, R27–R30); a revisão de R14 feita na primeira
+  implementação foi desfeita.
 - [ ] **Nova (2026-12-02, implementação):** o convite "Ler e-mail sem rede"
   na primeira abertura do leitor (recomendação da primeira pergunta) não foi
   feito; a opção está em Preferências > E-mail e na busca das configurações.
@@ -229,6 +251,20 @@ decisão anotada no item.
   - `src/lib/MailReader.svelte`: faixa de aviso, ícone "disponível sem
     rede" nas linhas, ações desabilitadas (R13), `Tentar de novo`;
     `Preferences` (E-mail): opção, uso e apagar (R19, R20).
+  - Encaminhar (R27–R30): comando `mail_forward_attachments(id, folder,
+    uid, indices, validity)` em `mailbox.rs`, montado pela regra pura
+    `papeo_core::mailbox::forward_parts` (cada índice vem do guardado
+    conferido, `stored_attachment`; os que faltam, de uma só busca no
+    servidor por `full_raw`; até 64 anexos e 25 MB somados, na ordem).
+    Devolve, por anexo, o conteúdo em base64 ou a razão (`missing`); sem
+    rede, "Não foi guardado para usar sem rede.". A tela
+    (`src/lib/mail/forward.ts`, `forwardStart`) põe os que vieram em
+    `ComposeStart.attachments` (o mesmo caminho dos anexos escolhidos:
+    envio, rascunho, abas, janela e agendado já os levam) e os outros em
+    `ComposeStart.unavailable` (só à vista no editor; vão com o editor para
+    a janela separada, nunca no envio nem no rascunho). O corpo encaminhado
+    continua em texto: imagens embutidas sem nome (`cid:` só no HTML) não
+    são anexos da lista e não vão; as com nome vão como anexo.
   - `src/lib/api.ts`, `src/lib/devMock.ts`: tipos e demonstração
     (`papeoMockOffline` para simular a queda; ver como já existe
     `papeoMockRecreate`).
@@ -305,10 +341,11 @@ decisão anotada no item.
     `not_stored_asks_for_connection`, `offline_does_not_mark_seen`,
     `prefetch_does_not_mark_seen_and_yields_to_actions`,
     `locked_app_refuses_offline_commands`, `forget_removes_offline_messages`,
-    `stale_folder_drops_stored_messages`, `forward_offline_keeps_stored_attachments`)
+    `stale_folder_drops_stored_messages`)
     não foram escritos: dependem de um `AppHandle` e de um servidor falso no
-    app, que o projeto ainda não tem (o último também depende da revisão de
-    R14). As regras foram cobertas no núcleo e no armazenamento (tabela
+    app, que o projeto ainda não tem. `forward_offline_keeps_stored_attachments`
+    existe (armazenamento real em pasta temporária com a regra do
+    encaminhamento; R28). As regras foram cobertas no núcleo e no armazenamento (tabela
     abaixo) e o caminho da tela no navegador (`?demo`, `papeoMockOffline()`).
     `stores_attachments_under_ten_megabytes` e
     `corrupt_attachment_is_dropped_and_refetched` ficaram em
@@ -347,6 +384,12 @@ decisão anotada no item.
     `forward_offline_keeps_stored_attachments`.
 12. [x] Preferências: opção, uso, apagar (R19, R20) e textos pt/en (R23).
 13. [x] Atualizar `sdd/arquitetura.md` (§5.2, §6, §7.1, §10, §12) e esta tabela.
+14. [x] Encaminhar com os anexos, com e sem rede (R14, R27–R30) — testes
+    `forward_takes_attachments_from_server`,
+    `forward_offline_keeps_stored_and_marks_missing`,
+    `forward_respects_the_editor_limit` (núcleo),
+    `forward_offline_keeps_stored_attachments` (app),
+    `tests/mail-forward.test.mjs`; navegador `?demo` com e sem rede.
 
 ## Verificação
 
@@ -365,7 +408,7 @@ decisão anotada no item.
 | R11 | `stale_check` chama `drop_folder`; `drop_missing` tira outra geração (`deleted_in_range_is_dropped`) | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R12 | `deleted_in_range_is_dropped`; `list` chama `drop_missing` na primeira leva sem busca nem filtro | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R13 | navegador: arquivar, spam, excluir, mover, não lida, estrela, marcar todas, estrela da lista e barra das escolhidas desabilitados com "— No connection to the server."; descadastrar por `mailto:`, "Mostrar imagens" e anexo não guardado também; atalhos `e`, `#`, `s`, `u` ignorados | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
-| R14 | Responder/encaminhar abrem o editor com a citação (o editor não depende de rede); parte dos anexos revista (ver o requisito) | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
+| R14 | Responder/encaminhar abrem o editor com a citação (o editor não depende de rede); anexos do encaminhar em R27–R28 | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R15 | `MailReader`: cópia sem rede não entra no `cache` nem marca lida; clique em já baixada sem rede não chama `mail_set_flag` | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R16 | `mail_offline_index`, `mail_offline_usage`, `mail_offline_clear`, `mail_prefetch` chamam `ensure_unlocked`; teste dedicado não escrito | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R17 | `lock::wipes` chama `mail_offline::forget_all` (pasta e chave); autoteste `recovery_case` ampliado com `mail-offline/` (só macOS/Linux; não rodado aqui) | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
@@ -378,3 +421,7 @@ decisão anotada no item.
 | R24 | `store_attachments` (10 MB ao abrir, 2 MB no adiantamento; `fits_attachment` em `drops_over_two_megabytes`); conta no limite (`evicts_oldest_read_first`) | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R25 | `stored_message_is_not_plain_on_disk` (SHA-256 errado não abre); `attachment` apaga a cópia e o comando baixa do servidor; salvar e abrir usam a guardada antes do servidor | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R26 | navegador: anexo com o ícone "Saved to read offline"; `mark_stored` na resposta | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
+| R27 | `forward_takes_attachments_from_server`, `forward_respects_the_editor_limit`; `tests/mail-forward.test.mjs`; anexos em `ComposeStart.attachments` (mesmo caminho de envio, rascunho, abas, janela e agendado); navegador `?demo`: "Seu extrato chegou" encaminhada com `proposta.pdf` e `apresentacao.mp4`, removíveis, 1280×800 | não verificado | testes no Windows e navegador; app nativo não verificado |
+| R28 | `forward_offline_keeps_stored_and_marks_missing`, `forward_offline_keeps_stored_attachments` (guardado vai; SHA-256 errado e não guardado ficam com a razão); navegador com `papeoMockOffline()`: `proposta.pdf` vai e `apresentacao.mp4` aparece "Unavailable: …", tirado pelo teclado (Enter), 1280×800 escuro e 390×844 claro | não verificado | testes no Windows e navegador; app nativo não verificado |
+| R29 | `forward_parts` marca só os que faltavam com o erro do servidor; `MailReader.forward` abre o editor mesmo com erro no comando (todos indisponíveis com a razão) | não verificado | testes no Windows; app nativo não verificado |
+| R30 | `replyStart` não leva anexos (sem mudança) | não verificado | revisão do código |

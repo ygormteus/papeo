@@ -45,6 +45,7 @@ const COMMANDS: &[&str] = &[
     "talk_upload",
     "mail_save_attachment",
     "mail_save_attachments",
+    "mail_forward_attachments",
     "mail_contacts",
     "mail_preview_attachment",
     "mail_signature",

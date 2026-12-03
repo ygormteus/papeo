@@ -811,6 +811,23 @@ export function installDevMock() {
         attachmentNet(args, args.indices as number[]);
         if (!mockOffline) checkGen(args);
         return `/Users/voce/Downloads/${String(args.subject || "Anexos")}`;
+      case "mail_forward_attachments": {
+        // Encaminhar com os anexos (spec 42, R27–R29): guardado vai sem
+        // rede; o resto, só com ela. O conteúdo é de mentira, do tamanho
+        // listado (até 25 MB somados).
+        const k = kept.get(keptKey(args.folder, args.uid));
+        if (!mockOffline) checkGen(args);
+        const view = mockOffline ? k?.view : mailbox.open(String(args.folder), Number(args.uid));
+        let total = 0;
+        return (args.indices as number[]).map((index) => {
+          const a = view?.attachments.find((x) => x.index === index);
+          if (!a) return { index, missing: "Anexo não encontrado." };
+          if (mockOffline && !k?.atts.includes(index)) return { index, missing: "Não foi guardado para usar sem rede." };
+          if (total + a.size > 25 * 1024 * 1024) return { index, missing: "Os anexos passam de 25 MB." };
+          total += a.size;
+          return { index, name: a.name, data: "A".repeat(Math.ceil(a.size / 3) * 4) };
+        });
+      }
       case "mail_preview_attachment":
         attachmentNet(args, [Number(args.index)]);
         if (!mockOffline) checkGen(args);
@@ -1406,7 +1423,14 @@ function mockMailbox() {
             : null,
         hasRemote: uid % 2 === 0,
         text: `Olá!\n\nSegue o que combinamos.\n\n${m.from.name}`,
-        attachments: m.hasAttachments ? [{ index: 0, name: "proposta.pdf", mime: "application/pdf", size: 182_000 }] : [],
+        // Múltiplos de 3 têm também um vídeo grande (acima de 10 MB: não é
+        // guardado para ler sem rede; encaminhar sem rede o mostra indisponível).
+        attachments: m.hasAttachments
+          ? [
+              { index: 0, name: "proposta.pdf", mime: "application/pdf", size: 182_000 },
+              ...(uid % 3 === 0 ? [{ index: 1, name: "apresentacao.mp4", mime: "video/mp4", size: 12_400_000 }] : []),
+            ]
+          : [],
         seen: true,
         flagged: m.flagged,
       };

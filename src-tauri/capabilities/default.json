@@ -59,6 +59,7 @@
     "allow-talk-upload",
     "allow-mail-save-attachment",
     "allow-mail-save-attachments",
+    "allow-mail-forward-attachments",
     "allow-mail-contacts",
     "allow-mail-preview-attachment",
     "allow-mail-signature",

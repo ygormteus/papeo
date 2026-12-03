@@ -1783,6 +1783,21 @@ pub async fn mail_save_attachment(
     crate::mailbox::save_attachment(app, id, folder, uid, index, validity).await
 }
 
+/// Anexos da original para encaminhar (spec 42, R27–R29): guardados ou do
+/// servidor; sem rede, os não guardados voltam com a razão.
+#[tauri::command]
+pub async fn mail_forward_attachments(
+    app: AppHandle,
+    id: String,
+    folder: String,
+    uid: u32,
+    indices: Vec<u32>,
+    validity: Option<u32>,
+) -> CmdResult<Vec<crate::mailbox::ForwardAttachment>> {
+    ensure_unlocked(&app)?;
+    crate::mailbox::forward_attachments(app, id, folder, uid, indices, validity).await
+}
+
 /// Salva vários anexos numa pasta em Downloads (spec 24); devolve a pasta.
 #[tauri::command]
 pub async fn mail_save_attachments(
