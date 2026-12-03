@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mail-compose-start"
+description = "Enables the mail_compose_start command without any pre-configured scope."
+commands.allow = ["mail_compose_start"]
+
+[[permission]]
+identifier = "deny-mail-compose-start"
+description = "Denies the mail_compose_start command without any pre-configured scope."
+commands.deny = ["mail_compose_start"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mail-compose-close"
+description = "Enables the mail_compose_close command without any pre-configured scope."
+commands.allow = ["mail_compose_close"]
+
+[[permission]]
+identifier = "deny-mail-compose-close"
+description = "Denies the mail_compose_close command without any pre-configured scope."
+commands.deny = ["mail_compose_close"]

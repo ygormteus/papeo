@@ -1,7 +1,7 @@
 # 39 — Carregamento sob demanda da interface
 
 - **Estado:** implementada (conferência visual e no app nativo pendente)
-- **Versão:** —
+- **Versão:** 0.23.0
 - **Relacionadas:** 15 (fluidez), 20 (interface em inglês), 32 (janela
   separada), 35 (planilhas), 36 (leitor de PDF)
 

@@ -1,7 +1,7 @@
 # 46 — PDF protegido por senha
 
 - **Estado:** implementada (conferência no app nativo pendente)
-- **Versão:** —
+- **Versão:** 0.23.0
 - **Relacionadas:** 05 (bloqueio), 06 (anexos), 20 (idioma), 36 (leitor de
   PDF), 37 (editor de PDF)
 

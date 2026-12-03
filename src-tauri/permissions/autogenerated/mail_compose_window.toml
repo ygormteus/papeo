@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mail-compose-window"
+description = "Enables the mail_compose_window command without any pre-configured scope."
+commands.allow = ["mail_compose_window"]
+
+[[permission]]
+identifier = "deny-mail-compose-window"
+description = "Denies the mail_compose_window command without any pre-configured scope."
+commands.deny = ["mail_compose_window"]

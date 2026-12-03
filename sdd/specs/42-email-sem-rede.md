@@ -1,7 +1,7 @@
 # 42 — Ler e-mail sem rede
 
 - **Estado:** implementada (conferência no app nativo pendente)
-- **Versão:** —
+- **Versão:** 0.23.0
 - **Relacionadas:** 09 (e-mail), 27 (lista rápida), 28 (leitor completo),
   05 (bloqueio e privacidade), 11 (persistência), 16 (desfazer envio),
   37 (assinaturas cifradas, modelo de arquivo cifrado), 38 (leitor fiel)
