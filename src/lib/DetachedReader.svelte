@@ -103,6 +103,7 @@
             undoSecs={snap.settings.mailUndoSecs}
             composeMode={snap.settings.mailCompose}
             mailThreads={snap.settings.mailThreads}
+            autostart={snap.autostart}
             onthreads={(on: boolean) => void run(api.setPreferences({ mailThreads: on }))}
             onsite={() => void run(api.mailShowSite(id, true))}
             onconfigure={() => backToMain(true)}

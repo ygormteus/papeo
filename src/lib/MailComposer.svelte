@@ -56,10 +56,12 @@
 <script lang="ts">
   import AddressInput from "./AddressInput.svelte";
   import MailEditor from "./MailEditor.svelte";
-  import { ExternalLink, LoaderCircle, Paperclip, Send, Trash2, X } from "@lucide/svelte";
+  import { CalendarClock, ExternalLink, LoaderCircle, Paperclip, Send, Trash2, X } from "@lucide/svelte";
   import { locale, t, tk } from "./i18n.svelte";
   import { api, errorMessage, type MailDraft, type ServiceView } from "./api";
   import { queueSend } from "./outbox.svelte";
+  import { badTime, scheduleTimes } from "./mail/schedule";
+  import { dateKey, fromInputs, toTimeInput } from "./tasks";
 
   let {
     service,
@@ -70,6 +72,7 @@
     ondraftsaved,
     onpopout,
     onmeta,
+    onscheduled,
   }: {
     service: ServiceView;
     start: ComposeStart;
@@ -86,6 +89,9 @@
     /** Assunto, token do rascunho e se há texto não salvo (aba do leitor,
      * janela do editor; spec 38). */
     onmeta?: (m: { subject: string; token: string; dirty: boolean }) => void;
+    /** Agendado (spec 41): o editor fecha com o aviso da hora. Sem isto, o
+     * botão "Agendar envio" não aparece. */
+    onscheduled?: (at: number) => void;
   } = $props();
 
   const MAX_TOTAL = 25 * 1024 * 1024;
@@ -515,7 +521,63 @@
     }
   }
 
+  // ---- Envio agendado (spec 41)
+
+  let scheduling = $state(false);
+  let schedDate = $state("");
+  let schedTime = $state("");
+  let schedError = $state("");
+  const shortcuts = $derived(scheduling ? scheduleTimes(new Date()) : []);
+
+  function openSchedule() {
+    const next = scheduleTimes(new Date())[0];
+    const d = new Date(next.at * 1000);
+    schedDate = dateKey(d);
+    schedTime = toTimeInput(next.at);
+    schedError = "";
+    scheduling = !scheduling;
+  }
+
+  /** Confere e guarda na fila local; o editor fecha (R3). Sem a espera para
+   * desfazer (R4). */
+  async function schedule(at: number | null) {
+    if (sending || closing || empty || at === null) {
+      if (at === null) schedError = t("Escolha a data e a hora.");
+      return;
+    }
+    const bad = badTime(at, Math.floor(Date.now() / 1000));
+    if (bad) {
+      schedError = t(bad);
+      return;
+    }
+    sending = true;
+    schedError = "";
+    error = "";
+    const failed = await settleReading();
+    if (failed) {
+      error = failed;
+      sending = false;
+      return;
+    }
+    await saving?.catch(() => {});
+    try {
+      await api.mailSchedule(service.id, draftOf(), at);
+      finished = true;
+      scheduling = false;
+      onscheduled?.(at);
+    } catch (err) {
+      schedError = errorMessage(err);
+    } finally {
+      sending = false;
+    }
+  }
+
   function keydown(e: KeyboardEvent) {
+    if (e.key === "Escape" && scheduling) {
+      e.stopPropagation();
+      scheduling = false;
+      return;
+    }
     if (e.key === "Escape" && !sending) {
       e.stopPropagation();
       void close();
@@ -613,10 +675,41 @@
   {#if reading.size}<p class="reading" role="status"><LoaderCircle size={13} class="spin" /> {t("Lendo anexos…")}</p>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if draftError}<p class="error" role="alert">{draftError}</p>{/if}
+  {#if scheduling}
+    <div class="schedule" role="group" aria-label={t("Agendar envio")}>
+      <div class="sched-quick">
+        {#each shortcuts as q (q.at)}
+          <button type="button" class="chip" disabled={sending || empty} onclick={() => schedule(q.at)}>{t(q.label)}</button>
+        {/each}
+      </div>
+      <div class="sched-custom">
+        <input type="date" bind:value={schedDate} aria-label={t("Data do envio")} />
+        <input type="time" bind:value={schedTime} aria-label={t("Hora do envio")} />
+        <button type="button" class="btn btn-primary" disabled={sending || empty} onclick={() => schedule(fromInputs(schedDate, schedTime))}>
+          <CalendarClock size={15} /> {t("Agendar")}
+        </button>
+      </div>
+      <p class="sched-note">{t("O Papeo precisa estar aberto na hora. Se estiver fechado, o e-mail sai ao abrir (até 30 min de atraso) ou espera você decidir.")}</p>
+      {#if schedError}<p class="error" role="alert">{schedError}</p>{/if}
+    </div>
+  {/if}
   <footer>
     <button type="submit" class="btn btn-primary" disabled={sending || empty}>
       {#if sending}<LoaderCircle size={15} class="spin" /> {t("Enviando…")}{:else}<Send size={15} /> {t("Enviar")}{/if}
     </button>
+    {#if onscheduled}
+      <button
+        type="button"
+        class="btn"
+        class:active={scheduling}
+        onclick={openSchedule}
+        disabled={sending || empty}
+        aria-expanded={scheduling}
+        title={t("Agendar envio")}
+      >
+        <CalendarClock size={15} /> {t("Agendar envio")}
+      </button>
+    {/if}
     <button type="button" class="btn" onclick={() => picker?.click()} disabled={sending}>
       <Paperclip size={15} /> {t("Anexar")}
     </button>
@@ -751,6 +844,51 @@
     background: var(--bg-subtle);
     color: var(--text-muted);
     font-size: 13px;
+  }
+  /* Envio agendado (spec 41). */
+  .schedule {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 16px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-subtle);
+  }
+  .sched-quick,
+  .sched-custom {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .sched-quick .chip {
+    padding: 4px 12px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+  .sched-quick .chip:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
+  .sched-custom input {
+    padding: 5px 8px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+  }
+  .sched-note {
+    margin: 0;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+  footer .btn.active {
+    background: var(--bg-hover);
   }
   footer {
     display: flex;

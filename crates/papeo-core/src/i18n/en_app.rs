@@ -277,6 +277,15 @@ pub(super) fn get(pt: &str) -> Option<&'static str> {
             "Texto" => "Text",
             "O leitor de e-mail desta conta está desligado." => "This account's mail reader is off.",
             "Busca global…" => "Global search…",
+            "Escolha uma hora pelo menos 1 minuto à frente." => "Choose a time at least 1 minute ahead.",
+            "Escolha uma data até 1 ano à frente." => "Choose a date up to 1 year ahead.",
+            "Esta conta já tem {n} e-mails agendados. Envie ou cancele um antes de agendar outro." => "This account already has {n} scheduled emails. Send or cancel one before scheduling another.",
+            "Este e-mail agendado não existe mais." => "This scheduled email no longer exists.",
+            "Este e-mail está sendo enviado agora." => "This email is being sent right now.",
+            "Não deu para apagar os e-mails agendados: {erro}" => "Couldn't delete the scheduled emails: {erro}",
+            "Um e-mail agendado para {hora} não saiu (o Papeo estava fechado ou sem rede). Abra Agendados para enviar, editar ou cancelar." => "An email scheduled for {hora} wasn't sent (Papeo was closed or offline). Open Scheduled to send, edit or cancel it.",
+            "E-mail agendado enviado com atraso (era para {hora})." => "Scheduled email sent late (it was due at {hora}).",
+            "Um e-mail agendado não foi enviado: {erro}" => "A scheduled email wasn't sent: {erro}",
         _ => return None,
     })
 }

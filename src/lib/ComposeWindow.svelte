@@ -190,6 +190,10 @@
             undoSecs={snap.settings.mailUndoSecs}
             onclose={done}
             onmeta={meta}
+            onscheduled={() => {
+              meta({ dirty: false });
+              done();
+            }}
             onsent={(isQueued, hold) => {
               meta({ dirty: false });
               if (isQueued && hold) {

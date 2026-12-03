@@ -9,11 +9,12 @@
   import MailList from "./mail/MailList.svelte";
   import MailMessageView from "./mail/MailMessage.svelte";
   import MailSending from "./mail/MailSending.svelte";
+  import MailScheduledList from "./mail/MailScheduled.svelte";
   import { forwardStart, mailtoStart, replyStart } from "./mail/compose";
   import { ROLE_ICON, folderName } from "./mail/folders";
   import { who } from "./mail/format";
   import { group, type MailThread } from "./mail/threads";
-  import { loadUnsent, outbox, releaseReturned, startOutbox, takeReturned, undoSend } from "./outbox.svelte";
+  import { loadUnsent, outbox, releaseReturned, startOutbox, takeReturned, trackHold, undoSend } from "./outbox.svelte";
   import {
     api,
     errorMessage,
@@ -26,7 +27,9 @@
     type MailSummary,
     type MailValidity,
     type MailMoved,
+    type MailScheduled,
     type ServiceView,
+    onMailScheduled,
     type MenuItem,
   } from "./api";
 
@@ -36,6 +39,7 @@
     undoSecs,
     composeMode = "tab",
     mailThreads = false,
+    autostart = true,
     onthreads,
     onsite,
     onconfigure,
@@ -51,6 +55,8 @@
     composeMode?: "tab" | "window";
     /** "Agrupar em conversas" (spec 40). */
     mailThreads?: boolean;
+    /** O Papeo abre com o sistema (aviso dos agendados, spec 41 R22). */
+    autostart?: boolean;
     /** Liga ou desliga o agrupamento (a preferência global). */
     onthreads?: (on: boolean) => void;
     onsite: () => void;
@@ -275,6 +281,88 @@
     threadsWere = mailThreads;
     if (mailThreads && !unset && !noPassword) void loadList(true);
   });
+
+  // ---- Envio agendado (spec 41)
+
+  let scheduledList = $state<MailScheduled[]>([]);
+  /** Pasta virtual "Agendados" à vista. */
+  let showScheduled = $state(false);
+  let schedBusy = $state("");
+  const schedWarn = $derived(!autostart || scheduledList.some((s) => s.state !== "waiting" && s.state !== "sending"));
+  let schedSeq = 0;
+  async function loadScheduled() {
+    const id = service.id;
+    const seq = ++schedSeq;
+    const list = await api.mailScheduled(id).catch(() => null);
+    if (!list || seq !== schedSeq || id !== service.id) return;
+    scheduledList = list;
+    if (!list.length) showScheduled = false;
+  }
+  $effect(() => {
+    if (unset || noPassword) return;
+    const id = service.id;
+    void loadScheduled();
+    let stop: (() => void) | undefined;
+    let gone = false;
+    void onMailScheduled((changed) => {
+      if (changed === id) void loadScheduled();
+    }).then((u) => {
+      if (gone) u();
+      else stop = u;
+    });
+    return () => {
+      gone = true;
+      stop?.();
+    };
+  });
+  function whenLabel(at: number) {
+    return new Date(at * 1000).toLocaleString(locale(), { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  }
+  function scheduledDone(key: number, at: number) {
+    dropDraft(key);
+    ontoast(t("Agendado para {quando}", { quando: whenLabel(at) }));
+    void loadScheduled();
+  }
+  async function schedAction(s: MailScheduled, kind: "now" | "edit" | "cancel") {
+    if (schedBusy) return;
+    schedBusy = s.schedId;
+    try {
+      if (kind === "cancel") {
+        await api.mailScheduleCancel(s.schedId);
+        ontoast(t("Agendamento cancelado."));
+      } else if (kind === "now") {
+        const hold = await api.mailScheduleNow(s.schedId);
+        await trackHold(service.id, s.subject, hold);
+      } else {
+        const d = await api.mailScheduleEdit(s.schedId);
+        showScheduled = false;
+        // Mesmo token do rascunho no servidor: agendar de novo não cria
+        // outro rascunho (R16).
+        openEditor({
+          to: d.to.join(", "),
+          cc: d.cc.join(", "),
+          bcc: d.bcc.join(", "),
+          subject: d.subject,
+          body: d.body,
+          bodyHtml: d.bodyHtml ?? null,
+          inReplyTo: d.inReplyTo ?? null,
+          references: d.references ?? [],
+          replyFolder: d.replyFolder ?? null,
+          replyUid: d.replyUid ?? null,
+          replyValidity: d.replyValidity ?? null,
+          attachments: d.attachments,
+          draftToken: d.draftToken ?? null,
+          replaces: d.replaces ?? null,
+          unsaved: true,
+        });
+      }
+    } catch (err) {
+      ontoast(errorMessage(err));
+    } finally {
+      schedBusy = "";
+      void loadScheduled();
+    }
+  }
 
   // Mais novas de cada pasta já vista (do disco ao abrir, spec 27, e de
   // cada resposta do servidor): trocar de pasta mostra na hora e atualiza.
@@ -538,6 +626,7 @@
   });
 
   function chooseFolder(path: string) {
+    showScheduled = false;
     if (path === folder && !searched) return void loadList();
     folder = path;
     query = searched = "";
@@ -1352,8 +1441,26 @@
       ondrop={drop}
       onsignature={() => (signing = true)}
       {onsite}
+      scheduled={scheduledList.length}
+      scheduledOn={showScheduled}
+      scheduledWarn={schedWarn}
+      onscheduled={() => {
+        showScheduled = true;
+        closeMessage();
+      }}
     />
 
+    {#if showScheduled && scheduledList.length}
+      <MailScheduledList
+        items={scheduledList}
+        {autostart}
+        busy={schedBusy}
+        onback={() => chooseFolder(folders.find((f) => f.role === "inbox")?.path ?? "INBOX")}
+        onsendnow={(s) => schedAction(s, "now")}
+        onedit={(s) => schedAction(s, "edit")}
+        oncancel={(s) => schedAction(s, "cancel")}
+      />
+    {:else}
     <MailList
       {folders}
       {folder}
@@ -1404,6 +1511,7 @@
     >
       {#if drafts.length}{@render draftTabs()}{/if}
     </MailList>
+    {/if}
 
     <section class="view" aria-label={t("Mensagem")}>
       <!-- Editores em abas (spec 38): todos montados, só o da vez à vista;
@@ -1418,6 +1526,7 @@
             onsent={(queued) => sent(d.key, queued)}
             onpopout={(next) => popOutDraft(d.key, next)}
             onmeta={(m) => draftMeta(d.key, m)}
+            onscheduled={(at) => scheduledDone(d.key, at)}
             ondraftsaved={() => {
               if (current?.role === "drafts") void loadList(true);
             }}

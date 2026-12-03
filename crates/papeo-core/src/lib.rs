@@ -8,6 +8,7 @@ pub mod i18n;
 pub mod mail;
 pub mod mail_cache;
 mod mail_parts;
+pub mod mail_schedule;
 pub mod mailbox;
 mod organizer;
 mod pin;

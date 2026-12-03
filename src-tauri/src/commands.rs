@@ -1800,6 +1800,56 @@ pub async fn mail_send_later(
         .map_err(|e| e.to_string())?
 }
 
+/// Agenda o envio (spec 41) para `at` (segundos Unix).
+#[tauri::command]
+pub async fn mail_schedule(
+    app: AppHandle,
+    id: String,
+    draft: crate::mailbox::Draft,
+    at: u64,
+) -> CmdResult<crate::scheduled::ScheduledView> {
+    ensure_unlocked(&app)?;
+    tauri::async_runtime::spawn_blocking(move || crate::scheduled::schedule(&app, id, draft, at))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Agendados da conta, pela hora (spec 41, R14).
+#[tauri::command]
+pub async fn mail_scheduled(
+    app: AppHandle,
+    id: String,
+) -> CmdResult<Vec<crate::scheduled::ScheduledView>> {
+    ensure_unlocked(&app)?;
+    crate::scheduled::list(&app, &id)
+}
+
+#[tauri::command]
+pub async fn mail_schedule_cancel(app: AppHandle, sched_id: String) -> CmdResult<()> {
+    ensure_unlocked(&app)?;
+    crate::scheduled::cancel(&app, &sched_id)
+}
+
+/// Editar um agendado: sai da fila e volta ao editor.
+#[tauri::command]
+pub async fn mail_schedule_edit(
+    app: AppHandle,
+    sched_id: String,
+) -> CmdResult<crate::mailbox::Draft> {
+    ensure_unlocked(&app)?;
+    crate::scheduled::edit(&app, &sched_id).map(|(_, d)| d)
+}
+
+/// Enviar agora: sai da fila e passa pela espera para desfazer (R17).
+#[tauri::command]
+pub async fn mail_schedule_now(app: AppHandle, sched_id: String) -> CmdResult<crate::outbox::Hold> {
+    ensure_unlocked(&app)?;
+    tauri::async_runtime::spawn_blocking(move || crate::scheduled::send_now(&app, &sched_id))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|(_, h)| h)
+}
+
 /// Desfaz um envio em espera; `None` se ele já saiu.
 #[tauri::command]
 pub async fn mail_send_cancel(

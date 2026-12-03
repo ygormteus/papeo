@@ -686,6 +686,16 @@ export const api = {
   mailUnsent: (id: string) => invoke<MailUnsent[]>("mail_unsent", { id }),
   /** O e-mail guardado voltou ao editor: apaga o arquivo. */
   mailUnsentTaken: (holdId: string) => invoke<void>("mail_unsent_taken", { holdId }),
+  /** Agenda o envio (spec 41) para `at` (segundos Unix). */
+  mailSchedule: (id: string, draft: MailDraft, at: number) =>
+    invoke<MailScheduled>("mail_schedule", { id, draft, at }),
+  /** Agendados da conta, pela hora. */
+  mailScheduled: (id: string) => invoke<MailScheduled[]>("mail_scheduled", { id }),
+  mailScheduleCancel: (schedId: string) => invoke<void>("mail_schedule_cancel", { schedId }),
+  /** Tira da fila e devolve o e-mail para o editor. */
+  mailScheduleEdit: (schedId: string) => invoke<MailDraft>("mail_schedule_edit", { schedId }),
+  /** Tira da fila e envia agora, pela espera para desfazer. */
+  mailScheduleNow: (schedId: string) => invoke<MailHold>("mail_schedule_now", { schedId }),
   /** Assinatura: texto e, se houver, a formatada (spec 22); `html` nulo
    * guarda só o texto. */
   setMailSignature: (id: string, signature: string, html: string | null = null) =>
@@ -1132,6 +1142,24 @@ export function onMailSend(cb: (o: MailSendOutcome) => void): Promise<UnlistenFn
 }
 
 /** A espera de envios da conta mudou (em qualquer janela): reler. */
+/** Situação de um e-mail agendado (spec 41). */
+export type MailScheduledState = "waiting" | "sending" | "late" | "maybeSent" | "failed" | "accountChanged";
+
+export interface MailScheduled {
+  schedId: string;
+  subject: string;
+  to: string[];
+  /** Segundos Unix. */
+  at: number;
+  state: MailScheduledState;
+  error?: string | null;
+}
+
+/** A fila de agendados da conta mudou (spec 41). */
+export function onMailScheduled(cb: (id: string) => void): Promise<UnlistenFn> {
+  return listen<{ id: string }>("papeo://mail-scheduled", (e) => cb(e.payload.id));
+}
+
 export function onMailOutbox(cb: (id: string) => void): Promise<UnlistenFn> {
   return listen<{ id: string }>("papeo://mail-outbox", (e) => cb(e.payload.id));
 }

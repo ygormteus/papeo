@@ -390,6 +390,39 @@ export function installDevMock() {
   const signatureHtml = new Map<string, string>();
   const drafts = new Map<string, import("./api").MailDraft>();
   let unsentTaken = false;
+  // Simula a espera do envio (spec 16); assunto com "falha" volta com erro.
+  const startHold = (id: string, draft: import("./api").MailDraft) => {
+    const holdId = Math.random().toString(16).slice(2).padEnd(24, "0").slice(0, 24);
+    const secs = settings.mailUndoSecs;
+    held.set(
+      holdId,
+      setTimeout(() => {
+        held.delete(holdId);
+        const fail = /falha/i.test(draft.subject);
+        void emit("papeo://mail-send", {
+          holdId,
+          id,
+          error: fail ? "O servidor recusou o envio (simulado)." : null,
+          draft: fail ? draft : null,
+        });
+      }, secs * 1000),
+    );
+    drafts.set(holdId, draft);
+    return { holdId, secs };
+  };
+  // Envio agendado (spec 41).
+  type MockScheduled = { id: string; draft: import("./api").MailDraft; view: import("./api").MailScheduled };
+  const scheduled: MockScheduled[] = [];
+  if (new URLSearchParams(location.search).has("demo")) {
+    const base = { cc: [], bcc: [], body: "Oi! Segue o combinado.", attachments: [] };
+    const tomorrow8 = new Date();
+    tomorrow8.setDate(tomorrow8.getDate() + 1);
+    tomorrow8.setHours(8, 0, 0, 0);
+    scheduled.push(
+      { id: "svc-d", draft: { ...base, to: ["ana.souza@exemplo.com"], subject: "Relatório da semana" }, view: { schedId: "a1a1a1a1a1a1a1a1a1a1a1a1", subject: "Relatório da semana", to: ["ana.souza@exemplo.com"], at: Math.floor(tomorrow8.getTime() / 1000), state: "waiting", error: null } },
+      { id: "svc-d", draft: { ...base, to: ["carlos@empresa.com.br"], subject: "Lembrete do pagamento" }, view: { schedId: "b2b2b2b2b2b2b2b2b2b2b2b2", subject: "Lembrete do pagamento", to: ["carlos@empresa.com.br"], at: Math.floor(Date.now() / 1000) - 3 * 3600, state: "late", error: null } },
+    );
+  }
 
   // Planilhas (spec 35): modelo em memória em `sheet/mock.ts`.
   const sheetMock = createSheetMock();
@@ -756,27 +789,9 @@ export function installDevMock() {
           replaces: { folder: String(args.folder), uid: Number(args.uid) },
         };
       case "mail_send_later": {
-        // Simula a espera; assunto com "falha" volta com erro.
         const draft = args.draft as import("./api").MailDraft;
         if (!draft.to.length && !draft.cc.length && !draft.bcc.length) throw "Informe para quem enviar.";
-        const holdId = Math.random().toString(16).slice(2).padEnd(24, "0").slice(0, 24);
-        const id = String(args.id);
-        const secs = settings.mailUndoSecs;
-        held.set(
-          holdId,
-          setTimeout(() => {
-            held.delete(holdId);
-            const fail = /falha/i.test(draft.subject);
-            void emit("papeo://mail-send", {
-              holdId,
-              id,
-              error: fail ? "O servidor recusou o envio (simulado)." : null,
-              draft: fail ? draft : null,
-            });
-          }, secs * 1000),
-        );
-        drafts.set(holdId, draft);
-        return { holdId, secs };
+        return startHold(String(args.id), draft);
       }
       case "mail_send_cancel": {
         const holdId = String(args.holdId);
@@ -789,6 +804,33 @@ export function installDevMock() {
       case "mail_send_waiting":
         // A lista desta janela já vem de `queueSend`; o mock não tem outras.
         return [];
+      // Envio agendado (spec 41): fila só na memória. `?demo` traz dois
+      // exemplos no Gmail (um atrasado).
+      case "mail_schedule": {
+        const draft = args.draft as import("./api").MailDraft;
+        if (!draft.to.length && !draft.cc.length && !draft.bcc.length) throw "Informe para quem enviar.";
+        const at = Number(args.at);
+        if (at < now() + 60) throw "Escolha uma hora pelo menos 1 minuto à frente.";
+        const id = String(args.id);
+        if (scheduled.filter((x) => x.id === id).length >= 20) throw "Esta conta já tem 20 e-mails agendados. Envie ou cancele um antes de agendar outro.";
+        const item = { id, draft, view: { schedId: Math.random().toString(16).slice(2).padEnd(24, "0").slice(0, 24), subject: draft.subject, to: [...draft.to, ...draft.cc, ...draft.bcc], at, state: "waiting" as const, error: null } };
+        scheduled.push(item);
+        void emit("papeo://mail-scheduled", { id });
+        return item.view;
+      }
+      case "mail_scheduled":
+        return scheduled.filter((x) => x.id === args.id).map((x) => x.view).sort((a, b) => a.at - b.at);
+      case "mail_schedule_cancel":
+      case "mail_schedule_edit":
+      case "mail_schedule_now": {
+        const i = scheduled.findIndex((x) => x.view.schedId === args.schedId);
+        if (i < 0) throw "Este e-mail agendado não existe mais.";
+        const [item] = scheduled.splice(i, 1);
+        void emit("papeo://mail-scheduled", { id: item.id });
+        if (cmd === "mail_schedule_edit") return item.draft;
+        if (cmd === "mail_schedule_now") return startHold(item.id, item.draft);
+        return undefined;
+      }
       case "mail_unsent":
         // `?naoenviado`: um e-mail que sobrou da sessão anterior.
         if (new URLSearchParams(location.search).has("naoenviado") && !unsentTaken) {

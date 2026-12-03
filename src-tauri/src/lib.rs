@@ -31,6 +31,7 @@ mod pdf_worker;
 mod popover;
 mod preview;
 mod reply;
+mod scheduled;
 mod secrets;
 #[cfg(feature = "selftest")]
 mod selftest;
@@ -407,6 +408,8 @@ fn spawn_maintenance(app: AppHandle) {
                 }
             }
             organizer::tick(&app);
+            // Envio agendado (spec 41): também bloqueado.
+            scheduled::tick(&app);
             sync::tick(&app, woke);
             updater::tick(&app, started);
         }
@@ -588,6 +591,7 @@ pub fn run() {
                     app.path().app_local_data_dir()?.join("mail-contacts.json"),
                 );
                 outbox::init(handle, &app.path().app_local_data_dir()?);
+                scheduled::init(handle, &app.path().app_local_data_dir()?);
                 mail_cache::init(handle, app.path().app_local_data_dir()?.join("mail-cache"));
                 usage::init(handle, app.path().app_local_data_dir()?.join("usage.json"));
                 talk::init(handle);
@@ -656,6 +660,11 @@ pub fn run() {
             commands::mail_send_waiting,
             commands::mail_unsent,
             commands::mail_unsent_taken,
+            commands::mail_schedule,
+            commands::mail_scheduled,
+            commands::mail_schedule_cancel,
+            commands::mail_schedule_edit,
+            commands::mail_schedule_now,
             commands::dismiss_silence_summary,
             commands::set_mail_signature,
             commands::mail_show_site,

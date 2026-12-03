@@ -357,6 +357,7 @@ Todos ficam na pasta de dados do app (`app_config_dir`/`app_data_dir`).
 | `pdf-positions.json` | `pdf_positions.rs` | Posição de leitura do leitor de PDF (spec 36 R9): mapa caminho → `{page, zoom, at}` (página base 0, zoom de 0,25 a 8, segundos Unix), até 200 arquivos (os de uso mais antigo saem), gravado inteiro com `write_atomic` sob o lock próprio. Ilegível: vazio; entrada com zoom fora da faixa é descartada. Só neste computador: fora do backup e da sincronização; apagado por "Esqueci o PIN" |
 | `signatures.bin` | `pdf_signatures.rs` | Assinaturas visuais guardadas do editor de PDF (spec 37 R18), na pasta local do app: JSON `{nonce, data}` (base64) do XChaCha20-Poly1305 (`papeo_core::sync::seal`, dados associados `papeo/pdf-signatures/v1`) sobre `{version, items: [{id, mark}]}`, até 5, a mais nova primeiro; imagem até 2 MB em base64. Chave aleatória de 32 bytes no cofre de senhas (`secrets`, id `pdf-signatures`), criada na primeira gravação. Sem arquivo: lista vazia; arquivo que não abre (chave ausente ou ilegível no cofre, conteúdo estragado): `signaturesUnreadable` e nada é gravado por cima, até a pessoa apagar as guardadas (`pdf_signature_delete` com `id` nulo); item inválido é descartado na leitura (a imagem é decodificada só ao guardar). No macOS a chave fica num arquivo 0600 da mesma pasta: a cifra protege a cópia isolada do `signatures.bin`, não quem lê a pasta inteira. Gravado com `write_private` (0600) sob lock próprio; lista vazia apaga o arquivo. Só neste computador: fora do backup e da sincronização; "Esqueci o PIN" apaga o arquivo e a chave |
 | `outbox/<id>.json` | `outbox.rs` | Em `app_local_data_dir`. E-mail em espera para desfazer (texto e anexos), modo 0600. Apagado quando o envio dá certo ou quando o e-mail volta ao editor (`mail_unsent_taken`); desfeito ou com falha fica até lá. Ao abrir, só sobra com mais de 30 dias ou de conteúdo inválido é apagada (nunca por conta nem por falha de leitura: a configuração pode ter vindo dos padrões). A de uma conta sai em `mail::forget` (conta removida, sem o IMAP, dados apagados); "Esqueci o PIN" apaga a pasta inteira (`outbox::forget_all`, inclusive órfãos e ilegíveis). Gravações da fila conferem, sob o lock da fila, que a entrada ainda está nela (`write_live`): nada volta depois de um `forget` (spec 16, R13). Nunca é enviado sozinho depois de reabrir. A espera (agendados) fica na memória do backend: `mail_send_waiting` e o evento `papeo://mail-outbox`. Fora do backup |
+| `scheduled/<id>.json` | `scheduled.rs` | Em `app_local_data_dir`, modo 0600 (spec 41). E-mail agendado: `account`, `from` (usuário, servidor e porta ao agendar), `draft` (com `draftToken`), `at` (segundos Unix UTC), `created`, `sending`, `state` (`waiting`, `sending`, `late`, `maybeSent`, `failed`, `accountChanged`) e `error`, com `serde(default)` nos opcionais. Lido inteiro ao abrir (marca `sending` que sobrou vira `maybeSent`; gravação pela metade sai); nunca apagado por idade. Apagado no envio, no cancelar, no editar e no "Enviar agora"; a conta sai em `mail::forget`, tudo em "Esqueci o PIN" (`scheduled::forget_all`). Gravações conferem, sob o lock da fila, que o item ainda está nela. Fora do backup e da sincronização |
 
 **Regra de compatibilidade:** todo campo novo precisa de `serde(default)` e
 de um teste que leia o arquivo antigo. Um **valor novo de enum** (por
@@ -368,7 +369,7 @@ aceito e documentado nas notas da versão.
 
 ### 7.1 Comandos e ACL
 
-Os 196 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
+Os 201 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
 `generate_handler!` (`lib.rs`). As duas listas são mantidas à mão. Cada
 janela só chama o que sua capability libera:
 
@@ -402,6 +403,7 @@ certa, em `api.ts` e em `devMock.ts`.
 | `papeo://mail-reveal` | abrir um e-mail no leitor a partir de um aviso (`uid` e `validity` da Caixa de Entrada em que o vigia o viu) ou da busca global (`mail_reveal`, spec 47: também `folder`, a pasta em que foi achado; geração diferente procura pelo assunto) |
 | `papeo://mail-send` | fim de um envio em espera: enviado, ou o erro com o e-mail de volta |
 | `papeo://mail-outbox` | a espera de envios da conta mudou (`{id}`): as janelas da conta releem `mail_send_waiting` |
+| `papeo://mail-scheduled` | a fila de envios agendados da conta mudou (`{id}`, spec 41): a `ui` e o leitor separado da conta releem `mail_scheduled` |
 | `papeo://talk-login` | fim do Login Flow v2 do Talk (`{id, ok, error}`) |
 | `papeo://talk-reveal` | abrir uma conversa do Talk no leitor a partir de um aviso (`{id, token}`) |
 | `papeo://talk-rooms` | lista de conversas de cada consulta do vigia do Talk (`{id, rooms}`), só para a `ui` e o leitor separado da conta e só desbloqueado; a tela não consulta por conta própria |
@@ -609,6 +611,18 @@ desligado até medir os seletores em conta real
   conferido, guardado em `outbox/` e enviado no fim da espera por um thread
   próprio; quem tira a entrada da fila primeiro (o thread ou "Desfazer")
   vence. Sobras de uma sessão anterior voltam ao editor da conta.
+- **Envio agendado (spec 41):** "Agendar envio" no editor guarda o e-mail
+  em `scheduled/` (`scheduled.rs`, regras puras em
+  `papeo_core::mail_schedule`): de 1 min a 365 dias à frente, até 20 por
+  conta, sem a espera para desfazer. O laço de manutenção (`scheduled::tick`,
+  também bloqueado) envia num thread próprio o que venceu: até 30 min de
+  atraso envia (avisa se passou de 2 min), acima disso marca "Atrasado" e
+  avisa; sem rede (o SMTP não responde), espera; conta mudada marca "Conta
+  mudou"; a marca `sending` vai ao disco antes do SMTP e, se sobrar, vira
+  "Pode ter sido enviado" (nunca reenviado sozinho); falha fica "Falhou"
+  com aviso. Pasta virtual "Agendados" no leitor (`mail_scheduled`,
+  `mail_schedule_cancel`, `mail_schedule_edit`, `mail_schedule_now`, este
+  pela espera da spec 16). O rascunho no servidor continua como cópia.
 - **Rascunhos (spec 18):** o editor salva na pasta Rascunhos do servidor
   10 s depois da última mudança, ao fechar e ao sair da tela. Cada
   rascunho tem um token que vira o `Message-ID`
@@ -659,7 +673,8 @@ oculta).
 - Atualiza o estado das contas: desconectada, ou "não responde" (só a
   visível, com a janela focada, sem sinal há 75 s).
 - Bloqueio automático por tempo ou ao esconder a janela.
-- Lembretes (`organizer::tick`), sincronização e atualização.
+- Lembretes (`organizer::tick`), envio agendado de e-mail
+  (`scheduled::tick`, spec 41), sincronização e atualização.
 - A cada 60 s, recarrega a conta acima do limite de memória (parada há
   10 min, no máximo 1 vez por hora, sem mídia).
 - **Volta do repouso:** salto de ≥ 5 min no relógio de parede. Espera a

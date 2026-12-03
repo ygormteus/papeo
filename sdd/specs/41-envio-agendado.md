@@ -1,6 +1,6 @@
 # 41 — Envio agendado de e-mail
 
-- **Estado:** aprovada
+- **Estado:** implementada (conferência no app nativo pendente)
 - **Versão:** —
 - **Relacionadas:** 09 (leitor), 16 (desfazer envio), 18 (rascunhos no
   servidor), 28 (deixou o envio agendado de fora), 38 (vários rascunhos),
@@ -172,47 +172,62 @@ decisão anotada no item.
 - **Plataformas:** iguais. Computador em repouso não envia (R7–R9 tratam o
   retorno); relógio de parede muda com fuso/horário de verão: `at` é UTC.
 
+- **Notas da implementação (2026-12-02):**
+  - As regras puras (hora aceita, limite, o que fazer com o vencido e a
+    marca que sobrou) ficaram em `crates/papeo-core/src/mail_schedule.rs`,
+    para os testes rodarem no gate `cargo test -p papeo-core`; o
+    `scheduled.rs` guarda, envia e esquece.
+  - "Sem rede" (R9) é o SMTP da conta não aceitar conexão TCP em 3 s (o
+    `reachable` de `lib.rs` olha o site, não o SMTP); o item continua
+    esperando e o atraso conta desde a hora marcada.
+  - O aviso de "saiu com atraso" (R7) vale para atraso acima de 2 min, para
+    não avisar o atraso normal do laço de 15 s.
+  - A barra de "vence em menos de 1 h" (sugestão nas Perguntas) não foi
+    feita: a pasta "Agendados" já mostra a hora e o estado.
+  - R22: o Papeo tem a opção "abrir com o sistema" (`Snapshot.autostart`);
+    sem ela, a pasta "Agendados" ganha o selo de atenção e o aviso.
+
 ## Tarefas
 
-1. [ ] Núcleo da fila: gravar, ler, marcar `sending`, apagar, regras de
+1. [x] Núcleo da fila: gravar, ler, marcar `sending`, apagar, regras de
    atraso (R7, R8, R10, R21) — teste: `scheduled_due_rules` (puro, com
    relógio injetado) e `scheduled_file_round_trip_is_private`.
-2. [ ] `scheduled.rs` com `tick`, envio, falha e conta mudada (R6, R9,
+2. [x] `scheduled.rs` com `tick`, envio, falha e conta mudada (R6, R9,
    R11–R13) — teste: servidor SMTP/IMAP falso do núcleo; conta mudada não
    envia.
-3. [ ] `forget`/`forget_all` e bloqueio (R19, R20) — teste:
+3. [x] `forget`/`forget_all` e bloqueio (R19, R20) — teste:
    `forget_all_drops_scheduled_and_late_writes`; comandos recusam bloqueado.
-4. [ ] Comandos, ACL, `api.ts`, `devMock.ts` (R3, R5, R14–R17) — teste:
+4. [x] Comandos, ACL, `api.ts`, `devMock.ts` (R3, R5, R14–R17) — teste:
    validação de limites (R2, R5) e `pnpm check`.
-5. [ ] Interface: botão "Agendar", seletor, pasta "Agendados", avisos
+5. [x] Interface: botão "Agendar", seletor, pasta "Agendados", avisos
    (R1, R8, R14–R18, R22) — teste: navegador com `pnpm dev` (`?demo`),
    claro/escuro, 390×844 e 1280×800.
-6. [ ] Catálogo en e arquitetura (i18n, §6/§7) — teste: teste de chaves de
+6. [x] Catálogo en e arquitetura (i18n, §6/§7) — teste: teste de chaves de
    catálogo existente.
 
 ## Verificação
 
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
-| R1 | — | — | — |
-| R2 | — | — | — |
-| R3 | — | — | — |
-| R4 | — | — | — |
-| R5 | — | — | — |
-| R6 | — | — | — |
-| R7 | — | — | — |
-| R8 | — | — | — |
-| R9 | — | — | — |
-| R10 | — | — | — |
-| R11 | — | — | — |
-| R12 | — | — | — |
-| R13 | — | — | — |
-| R14 | — | — | — |
-| R15 | — | — | — |
-| R16 | — | — | — |
-| R17 | — | — | — |
-| R18 | — | — | — |
-| R19 | — | — | — |
-| R20 | — | — | — |
-| R21 | — | — | — |
-| R22 | — | — | — |
+| R1 | Botão "Agendar envio" no editor com atalhos (hoje 20h, amanhã 8h, segunda 8h) e data/hora livres (`MailComposer.svelte`, `scheduleTimes`); `tests/mail-schedule.test.mjs`; navegador `?demo` | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R2 | `scheduled_due_rules` (núcleo: `check_time`) e `tests/mail-schedule.test.mjs` (`badTime`); o editor mostra o aviso e não fecha | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R3 | `scheduled::schedule` chama `mailbox::validate` e grava; navegador: o editor fechou com "Agendado para …" | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R4 | `schedule` não passa por `outbox::hold` (sem espera) | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R5 | Limite `LIMIT` = 20 conferido sob o lock da fila em `scheduled::schedule`; mock igual | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R6 | `scheduled::tick` no laço de 15 s (`lib.rs`), sem conferir o bloqueio; `scheduled_due_rules` (envia na hora); não verificado no app nativo | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R7 | `scheduled_due_rules` (até 30 min envia; aviso acima de 2 min); não verificado no app nativo | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R8 | `scheduled_due_rules` (mais de 30 min: `MarkLate`), aviso do sistema e as opções na pasta; navegador `?demo` (item "Atrasado" com Enviar agora/Editar/Cancelar) | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R9 | `online` (TCP no SMTP) antes do envio; sem rede o item espera e R7/R8 decidem pelo atraso; não verificado no app nativo | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R10 | `scheduled_file_round_trip_is_private` (marca `sending` vira `maybeSent` ao abrir) e `scheduled_due_rules` (`on_load`); "Enviar de novo" e "Cancelar" na pasta | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R11 | `send_one`: falha grava "Falhou" com o erro e avisa; `due` não reenvia (`scheduled_due_rules`) | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R12 | `send_one` compara `fingerprint` com `from` e marca `accountChanged`; `scheduled_due_rules` (não anda sozinho) | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R13 | Envio por `mailbox::send` (Enviados e rascunho do servidor como o imediato) e o item sai da fila e do disco | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R14 | Pasta virtual "Agendados" (`MailScheduled.svelte`), só com itens, pela hora; navegador `?demo` | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R15 | Cancelar com segundo clique e `scheduled::cancel` apaga o arquivo | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R16 | `mail_schedule_edit` devolve o e-mail com o `draftToken`; o editor abre em aba (ou janela pelo `openEditor`); navegador: editar e agendar de novo deixou 2 itens, sem duplicar | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R17 | `mail_schedule_now` passa por `outbox::hold`; navegador: "Enviar agora" mostrou a barra "Enviando … Desfazer" | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R18 | Editar tira o item da fila; o editor salva no servidor como qualquer rascunho (spec 18); nada volta sozinho | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R19 | Todos os comandos `mail_schedule*` chamam `ensure_unlocked`; `tick` roda bloqueado | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R20 | `forget_all_drops_scheduled_and_late_writes`; `scheduled::forget` em `mail::forget` e `forget_all` em `lock::wipes` | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R21 | `scheduled_file_round_trip_is_private` (0600 no Unix; `write_private`); fora do backup/sincronização (pasta própria em `app_local_data_dir`) | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R22 | Aviso no seletor do editor e na pasta; selo quando `autostart` está desligado ou algum item precisa da pessoa; navegador `?demo` | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |

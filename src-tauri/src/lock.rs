@@ -412,6 +412,7 @@ fn wipe_integrations(app: &AppHandle, ids: &[String]) -> Result<(), String> {
     }
     // A fila inteira: também arquivos de contas que já não existem.
     note(crate::outbox::forget_all(app));
+    note(crate::scheduled::forget_all(app));
     note(crate::secrets::delete_all(app, ids));
     note(crate::address_book::forget_all(app));
     note(crate::usage::forget_all(app));

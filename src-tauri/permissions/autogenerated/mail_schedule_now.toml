@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mail-schedule-now"
+description = "Enables the mail_schedule_now command without any pre-configured scope."
+commands.allow = ["mail_schedule_now"]
+
+[[permission]]
+identifier = "deny-mail-schedule-now"
+description = "Denies the mail_schedule_now command without any pre-configured scope."
+commands.deny = ["mail_schedule_now"]
