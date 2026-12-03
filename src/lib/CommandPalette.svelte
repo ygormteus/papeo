@@ -504,7 +504,7 @@
       role="combobox"
       aria-expanded="true"
       aria-controls="palette-list"
-      aria-activedescendant={entries[index] && !entries[index].info ? `palette-${entries[index].key}` : undefined}
+      aria-activedescendant={entries[index] && !entries[index].info ? `palette-${index}` : undefined}
     />
   </div>
   <ul id="palette-list" role="listbox" aria-label={t("Resultados")}>
@@ -519,7 +519,7 @@
         </li>
       {:else}
         <li
-          id="palette-{entry.key}"
+          id="palette-{i}"
           role="option"
           aria-selected={i === index}
           class:selected={i === index}

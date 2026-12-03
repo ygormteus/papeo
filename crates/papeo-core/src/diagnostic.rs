@@ -136,16 +136,21 @@ impl ErrorRing {
         }
     }
 
-    /// Guarda o evento; `code` fora da lista vira `unknown` (R16).
+    /// Guarda o evento; `code` fora da lista vira `unknown` (R16). O mesmo
+    /// erro repetido em seguida (novas tentativas de uma conta sem rede) só
+    /// atualiza o horário, para não tomar o lugar dos outros.
     pub fn push(&mut self, area: Area, code: &str, at: Instant) {
+        let code = ErrorCode::parse(code);
+        if let Some(last) = self.events.back_mut() {
+            if last.area == area && last.code == code {
+                last.at = at;
+                return;
+            }
+        }
         if self.events.len() == MAX_ERRORS {
             self.events.pop_front();
         }
-        self.events.push_back(ErrorEvent {
-            area,
-            code: ErrorCode::parse(code),
-            at,
-        });
+        self.events.push_back(ErrorEvent { area, code, at });
     }
 
     pub fn len(&self) -> usize {
@@ -771,7 +776,13 @@ impl Identity {
             return;
         }
         let lower = v.to_lowercase();
-        if VOCAB.contains(&lower.as_str()) || self.words.contains(&lower) {
+        // Chaves numeradas do próprio relatório (`conta1`, `erro12`).
+        let numbered = ["conta", "erro"].iter().any(|p| {
+            lower
+                .strip_prefix(p)
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        });
+        if numbered || VOCAB.contains(&lower.as_str()) || self.words.contains(&lower) {
             return;
         }
         self.words.push(lower);
@@ -1342,6 +1353,33 @@ mod tests {
         let small = build(&input(20));
         assert!(!small.contains("omitidas="));
         assert!(small.contains("conta20.tipo"));
+    }
+
+    #[test]
+    fn repeated_error_only_refreshes_time() {
+        let mut ring = ErrorRing::default();
+        let start = Instant::now();
+        ring.push(Area::Sync, "sync-failed", start);
+        for i in 0..50u64 {
+            ring.push(
+                Area::Mail,
+                "imap-offline",
+                start + Duration::from_secs(i * 60),
+            );
+        }
+        assert_eq!(ring.len(), 2);
+        let recent = ring.recent(start + Duration::from_secs(49 * 60));
+        assert_eq!(recent[0].minutes_ago, 0);
+        assert_eq!(recent[1].code, ErrorCode::SyncFailed);
+    }
+
+    #[test]
+    fn numbered_report_keys_are_not_redacted() {
+        let mut id = Identity::new();
+        id.add("conta1");
+        id.add("ERRO12");
+        id.add("contabil");
+        assert_eq!(id.words, vec!["contabil".to_string()]);
     }
 
     #[test]

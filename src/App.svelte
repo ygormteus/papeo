@@ -650,8 +650,12 @@
     addOpen = true;
   }
 
+  // Diálogo aberto por uma tela (Configurações, por exemplo) fora das
+  // variáveis acima: atalhos e comandos também esperam ele fechar.
+  const dialogOpen = () => !!document.querySelector("dialog[open]");
+
   function handleCommand(cmd: string) {
-    if (modalOpen || snap.locked) return;
+    if (modalOpen || snap.locked || dialogOpen()) return;
     if (cmd === "search") {
       paletteEverything = false;
       paletteOpen = true;
@@ -676,7 +680,7 @@
 
   function keydown(e: KeyboardEvent) {
     const mod = e.metaKey || e.ctrlKey;
-    if (!mod || e.altKey || modalOpen || snap.locked) return;
+    if (!mod || e.altKey || modalOpen || snap.locked || dialogOpen()) return;
     const key = e.key.toLowerCase();
     const commands: Record<string, string> = {
       k: "search",

@@ -157,9 +157,10 @@ decisão anotada no item.
   `AppState::lock()` durante a espera; semáforo de 2 buscas (R12) no
   backend (`Mutex` + `Condvar` próprios) e fila de 2 na paleta, que
   descarta o que não começou ao fechar. Nenhum `add_child`, webview ou
-  bandeja é tocado. Confirmado: `with_reader` espera o lock da conexão da
-  conta (não abre outra), então a busca espera o leitor aberto terminar e
-  vice-versa. A situação da conta vem do vigia (`MailLive.status`): só
+  bandeja é tocado. `with_reader` usa a conexão do leitor da conta e espera
+  o lock dela (a busca espera o leitor aberto terminar e vice-versa); se o
+  leitor ainda não foi aberto ou a conexão caiu, abre a do leitor (um login
+  IMAP), só com o vigia da conta em `ok`. A situação da conta vem do vigia (`MailLive.status`): só
   `ok` busca; as outras voltam sem rede (R11).
 - **Segurança e privacidade:** sites `svc-*` não recebem o comando nem o
   texto (R7, R18). O texto digitado vai só ao servidor da conta. A busca
