@@ -305,10 +305,8 @@ pub(crate) fn lopdf_pages(doc: &Document, d: &lopdf::Document) -> Result<Vec<Obj
 }
 
 fn load(doc: &Document) -> Result<lopdf::Document, EditError> {
-    let mut d = lopdf::Document::load_mem(doc.bytes()).map_err(|_| EditError::Unsupported)?;
-    if d.trailer.has(b"Encrypt") || d.encryption_state.is_some() {
-        return Err(EditError::Encrypted);
-    }
+    // Cifrado: decifrado com a senha; `save` re-cifra (spec 46 R11).
+    let mut d = super::load_lopdf(doc)?;
     // Números novos acima de todos os objetos lidos (o `/Size` do arquivo
     // pode mentir).
     let top = d.objects.keys().map(|id| id.0).max().unwrap_or(0);
@@ -380,11 +378,26 @@ fn set_tree(d: &mut lopdf::Document, pages: &[ObjectId]) -> Result<(), EditError
 }
 
 /// Tira o histórico incremental (defeito #575 do `lopdf`), o que ficou
-/// solto e grava do zero.
-fn save(mut d: lopdf::Document) -> Result<Vec<u8>, EditError> {
+/// solto e grava do zero, com a mesma cifra do arquivo lido (mesmas senhas
+/// e permissões, spec 46 R11).
+fn save(d: lopdf::Document) -> Result<Vec<u8>, EditError> {
+    let state = d.encryption_state.clone();
+    save_with(d, state.as_ref())
+}
+
+/// [`save`] com a cifra `state` (`None`: sem proteção).
+pub(crate) fn save_with(
+    mut d: lopdf::Document,
+    state: Option<&lopdf::EncryptionState>,
+) -> Result<Vec<u8>, EditError> {
     d.trailer.remove(b"Prev");
     d.trailer.remove(b"XRefStm");
     d.prune_objects();
+    d.encryption_state = None;
+    if let Some(state) = state {
+        d.encrypt(state)
+            .map_err(|e| EditError::Verify(e.to_string()))?;
+    }
     let mut out = Vec::new();
     d.save_to(&mut out)
         .map_err(|e| EditError::Verify(e.to_string()))?;
@@ -837,7 +850,7 @@ pub(crate) fn arrange(doc: &Document, order: &[(usize, u8)]) -> Result<Vec<u8>, 
         }
     }
     let out = save(d)?;
-    super::verify(&out, kept.len(), &[])?;
+    super::verify(doc, &out, kept.len(), &[])?;
     Ok(out)
 }
 
@@ -1283,16 +1296,31 @@ fn prune_fields(
 }
 
 /// Bytes das páginas `pages` (posições do documento mostrado), na ordem
-/// do documento, como um PDF novo (R25).
+/// do documento, como um PDF novo (R25), com a proteção do original (spec
+/// 46 R15).
 pub fn extract(doc: &Document, pages: &[usize]) -> Result<Vec<u8>, EditError> {
+    super::require(doc, crate::Perm::Assemble)?;
     let sel = selection(pages, doc.page_count())?;
     let order: Vec<(usize, u8)> = sel.into_iter().map(|p| (p, 0)).collect();
     arrange(doc, &order)
 }
 
-/// Um PDF com as páginas de `docs`, na ordem (R26).
+/// Um PDF com as páginas de `docs`, na ordem (R26), sem proteção (spec 46
+/// R20). Um PDF protegido entra só se o `/P` dele deixa copiar e montar
+/// páginas (ou se foi liberado como dono).
 pub fn merge(docs: &[Document]) -> Result<Vec<u8>, EditError> {
     let (first, rest) = docs.split_first().ok_or(EditError::Invalid("source"))?;
+    for doc in docs {
+        super::require_source(doc)?;
+    }
+    let out = merge_keeping(first, rest)?;
+    if first.protection().is_some() {
+        return super::protect::strip(first, out);
+    }
+    Ok(out)
+}
+
+fn merge_keeping(first: &Document, rest: &[Document]) -> Result<Vec<u8>, EditError> {
     let mut at = first.page_count();
     let mut ops = Vec::with_capacity(rest.len());
     for (source, doc) in rest.iter().enumerate() {

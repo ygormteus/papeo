@@ -127,7 +127,7 @@ const en: Record<string, string> = {
   "Vários arquivos num PDF novo, para ordenar e salvar": "Several files in a new PDF, to arrange and save",
   "Escolha pelo menos dois PDFs para juntar.": "Choose at least two PDFs to merge.",
   "Escolha até 64 PDFs de uma vez.": "Choose up to 64 PDFs at a time.",
-  "Um dos PDFs é protegido por senha de permissões e não pode ser juntado.": "One of the PDFs is protected by a permissions password and can't be merged.",
+  "O pedido de senha foi cancelado. Escolha os PDFs de novo.": "The password request was canceled. Choose the PDFs again.",
   "Um dos PDFs tem a estrutura fora do padrão e não pode ser juntado.": "One of the PDFs has a non-standard structure and can't be merged.",
   // Matrizes dinâmicas (spec 45).
   "Esta célula faz parte de uma matriz dinâmica. Edite a fórmula na célula de origem.":
@@ -142,6 +142,9 @@ const en: Record<string, string> = {
     "Dynamic array has no room: the result would go past the edge of the sheet.",
   "Matriz dinâmica grande demais: o resultado passa de 1 milhão de células.":
     "Dynamic array too large: the result has more than 1 million cells.",
+  // PDF protegido por senha (spec 46)
+  "O PDF usa uma proteção por senha que o Papeo não abre.": "The PDF uses a password protection that Papeo can't open.",
+  "O autor de um dos PDFs não permite copiar ou montar páginas. O Papeo não junta esse arquivo.": "The author of one of the PDFs doesn't allow copying or assembling pages. Papeo won't merge that file.",
 };
 
 export default en;

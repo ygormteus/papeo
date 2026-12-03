@@ -4,6 +4,8 @@
 // mesmas palavras que `pdf_text` devolve, cada uma com `textLength` para o
 // retângulo casar com o desenho). Texto, busca, sumário e links são falsos
 // mas seguem o contrato de `pdf_text`/`pdf_find`/`pdf_outline`/`pdf_links`.
+// Com `?senha` na URL (`/?senha#pdf`), o documento pede senha (spec 46):
+// abertura `1234`, dono `dono`; aberto como usuário, só imprimir é liberado.
 
 import type {
   PdfAnnotKind,
@@ -16,6 +18,9 @@ import type {
   PdfOp,
   PdfOutlineItem,
   PdfPageAnnotation,
+  PdfPermissions,
+  PdfProtect,
+  PdfProtection,
   PdfRect,
   PdfSaved,
   PdfSignature,
@@ -200,6 +205,26 @@ function outline(): PdfOutlineItem[] {
 }
 
 export function createPdfMock() {
+  // PDF protegido por senha (spec 46).
+  const params = typeof location !== "undefined" ? new URLSearchParams(location.search) : new URLSearchParams();
+  const withPassword = params.has("senha");
+  // `?senha=rc4`: RC4 de 128 bits (oferece atualizar para AES-256 como
+  // dono); `?senha=mesma`: RC4 com dono igual à de abertura (não atualiza).
+  const variant = params.get("senha") ?? "";
+  // `?juntado`: resultado de "Juntar PDFs…" com fonte protegida (R20).
+  const protectedSources = params.has("juntado");
+  let locked = withPassword;
+  let protection: PdfProtection | null = null;
+  const printOnly: PdfPermissions = {
+    print: true,
+    printHigh: true,
+    copy: false,
+    annotate: false,
+    fill: false,
+    modify: false,
+    assemble: false,
+  };
+  const allowed = (bit: keyof PdfPermissions) => !protection || protection.owner || protection.permissions[bit];
   const pages = Array.from({ length: PAGE_COUNT }, (_, i) => (i % 17 === 5 ? { w: 842, h: 595 } : { w: 595, h: 842 }));
   const cache = new Map<number, MPage>();
   const ops: PdfOp[] = [];
@@ -354,21 +379,68 @@ export function createPdfMock() {
         const m: PdfMeta = {
           title: "Documento de teste.pdf",
           path: null,
-          pages: shownPages(),
+          pages: locked ? [] : shownPages(),
           lang: "pt",
           position: null,
           signed: false,
           form: true,
           attachment: false,
           edit: editState(),
+          locked,
+          protection,
+          protectedSources,
         };
         return m;
+      }
+      // Senha (spec 46): a derivação demora de propósito.
+      case "pdf_unlock": {
+        if (!locked) throw "notLocked";
+        const password = String(args.password ?? "");
+        return new Promise((done, fail) =>
+          setTimeout(() => {
+            if (password !== "1234" && password !== "dono") return fail("wrongPassword");
+            locked = false;
+            const rc4 = variant === "rc4" || variant === "mesma";
+            protection = {
+              algorithm: rc4 ? "rc4-128" : "aes-256",
+              revision: rc4 ? 3 : 6,
+              permissions: printOnly,
+              owner: password === "dono",
+              userPassword: true,
+              ...(variant === "mesma" ? { upgradeBlocked: "samePassword" as const } : {}),
+            };
+            done(undefined);
+          }, 400),
+        );
+      }
+      case "pdf_unlock_owner": {
+        const password = String(args.password ?? "");
+        return new Promise((done, fail) =>
+          setTimeout(() => {
+            if (password === "1234") return fail("notOwner");
+            if (password !== "dono" || !protection) return fail("wrongPassword");
+            protection = { ...protection, owner: true };
+            done(undefined);
+          }, 400),
+        );
       }
       case "pdf_close":
         return undefined;
       // Edição (spec 37): guarda só a lista; as imagens não mudam no mock.
       case "pdf_edit": {
         const op = args.op as PdfOp;
+        const need: Record<string, keyof PdfPermissions> = {
+          addAnnotation: "annotate",
+          replaceAnnotation: "annotate",
+          deleteAnnotation: "annotate",
+          setField: "fill",
+          addText: "modify",
+          cover: "modify",
+          stamp: "modify",
+          replaceText: "modify",
+        };
+        const bit = need[op.op] ?? "assemble";
+        if (!allowed(bit)) throw "perm" + bit[0].toUpperCase() + bit.slice(1);
         if (op.op === "setField") {
           const f = fieldsOf(0).find((x) => x.name === op.name);
           if (!f) throw "fieldNotFound";
@@ -389,9 +461,19 @@ export function createPdfMock() {
         return editState();
       case "pdf_save":
       case "pdf_save_as":
+        if (args.protect && protection && !protection.owner && (args.protect as { mode: string }).mode !== "keep") throw "ownerRequired";
+        if (args.protect) console.info("[mock] proteção da cópia", (args.protect as { mode: string }).mode);
         // Cópia achatada: a janela continua no documento dela.
         if (args.flatten) return { path: "/Users/voce/Documentos/Achatado.pdf", title: "Documento de teste.pdf", edit: editState() } satisfies PdfSaved;
         saved = cursor;
+        // A proteção escolhida passa a ser a do documento (spec 46 R19).
+        if (cmd === "pdf_save_as" && args.protect) {
+          const p = args.protect as PdfProtect;
+          if (p.mode === "none") protection = null;
+          else if (p.mode === "upgrade" && protection) protection = { ...protection, algorithm: "aes-256", revision: 6 };
+          else if (p.mode === "new")
+            protection = { algorithm: "aes-256", revision: 6, permissions: p.permissions, owner: true, userPassword: !!p.user };
+        }
         return { path: "/Users/voce/Documentos/Documento de teste.pdf", title: "Documento de teste.pdf", edit: editState() } satisfies PdfSaved;
       case "pdf_cancel_close":
         return undefined;
@@ -441,6 +523,9 @@ export function createPdfMock() {
       // anuncia o que gravaria.
       case "pdf_insert_from": {
         const at = Number(args.at);
+        // Com `?senha`, a fonte também pede senha (`fonte`).
+        if (withPassword && args.password == null) throw "sourceEncrypted";
+        if (withPassword && args.password !== "fonte") throw "sourceWrongPassword";
         if (!Number.isInteger(at) || at < 0 || at > arranged().length) throw "pageOutOfRange";
         ops.splice(cursor);
         ops.push({ op: "insertPages", at, source: 0 });
@@ -491,6 +576,7 @@ export function createPdfMock() {
       case "pdf_position":
         return undefined;
       case "pdf_print":
+        if (!allowed("print")) throw "permPrint";
         window.print();
         return undefined;
       case "pdf_save_copy":

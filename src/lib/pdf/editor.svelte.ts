@@ -78,7 +78,14 @@ export interface EditorHooks {
   /** Primeira anotação sem autor guardado: perguntar o nome (R12).
    *  `null` se a pessoa cancelar. */
   askAuthor: () => Promise<string | null>;
+  /** PDF inserido com senha (spec 46 R20): pede a senha e confere cada
+   *  tentativa com `check` (o erro a mostrar, ou `null` quando terminou);
+   *  `false` se a pessoa cancelar. */
+  sourcePassword?: (check: (password: string) => Promise<string | null>) => Promise<boolean>;
 }
+
+/** Senha do PDF inserido: falta ou está errada (spec 46 R20). */
+const SOURCE_PASSWORD = ["sourceEncrypted", "sourceWrongPassword"];
 
 export class PdfEditor {
   on = $state(false);
@@ -348,8 +355,29 @@ export class PdfEditor {
   }
 
   /** Páginas de outro PDF (diálogo do sistema) a partir de `at`. */
-  insertFrom(at: number): Promise<boolean> {
-    return this.exec(() => pdfApi.insertFrom(at));
+  async insertFrom(at: number): Promise<boolean> {
+    let code = "";
+    /** Uma tentativa: o código de senha volta em `code`, o resto vira aviso. */
+    const attempt = (password?: string) =>
+      this.exec(async () => {
+        try {
+          return await pdfApi.insertFrom(at, password);
+        } catch (e) {
+          if (!SOURCE_PASSWORD.includes(String(e))) throw e;
+          code = String(e);
+          return null;
+        }
+      });
+    if (await attempt()) return true;
+    const ask = this.hooks.sourcePassword;
+    if (code !== "sourceEncrypted" || !ask) return false;
+    let ok = false;
+    await ask(async (password) => {
+      code = "";
+      ok = await attempt(password);
+      return code === "sourceWrongPassword" ? code : null;
+    });
+    return ok;
   }
 
   add(page: number, kind: PdfAnnotKind, color = this.color): Promise<boolean> {

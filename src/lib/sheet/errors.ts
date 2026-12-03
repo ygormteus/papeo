@@ -53,6 +53,8 @@ export function sheetError(err: unknown): string {
       return t("O arquivo está corrompido ou não pôde ser lido.");
     case "encrypted":
       return t("O arquivo é protegido por senha, e o Papeo ainda não abre arquivos assim.");
+    case "encryptedUnsupported":
+      return t("O PDF usa uma proteção por senha que o Papeo não abre.");
     case "notSheet":
       return t("Este arquivo não é uma planilha .xlsx ou .csv.");
     case "notPdf":
@@ -63,8 +65,11 @@ export function sheetError(err: unknown): string {
       return t("Escolha pelo menos dois PDFs para juntar.");
     case "mergeMany":
       return t("Escolha até 64 PDFs de uma vez.");
-    case "editEncrypted":
-      return t("Um dos PDFs é protegido por senha de permissões e não pode ser juntado.");
+    case "mergeExpired":
+      return t("O pedido de senha foi cancelado. Escolha os PDFs de novo.");
+    case "permCopy":
+    case "permAssemble":
+      return t("O autor de um dos PDFs não permite copiar ou montar páginas. O Papeo não junta esse arquivo.");
     case "editUnsupported":
     case "editVerify":
       return t("Um dos PDFs tem a estrutura fora do padrão e não pode ser juntado.");

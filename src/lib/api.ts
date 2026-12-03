@@ -1637,10 +1637,16 @@ export const sheetApi = {
   /** Abre um PDF no leitor (spec 36 R11); sem caminho, pergunta. */
   openPdf: (path?: string) => invoke<void>("pdf_open", { path: path ?? null }),
   /** "Juntar PDFs…" (spec 37 R26): a pessoa escolhe os arquivos no diálogo
-   *  do sistema; o resultado abre numa janela nova, ainda sem arquivo.
-   *  Erros: `mergeFew`, `mergeMany`, `notPdf`, `pdfTooLarge`, `encrypted`,
-   *  `corrupt`, `editEncrypted`, `editUnsupported`. */
-  mergePdfs: () => invoke<void>("pdf_merge"),
+   *  do sistema; o resultado abre numa janela nova, ainda sem arquivo, sem
+   *  proteção. Arquivo com senha (spec 46 R20): erro `mergePassword:<nome>`
+   *  (ou `mergeWrongPassword:<nome>`); a chamada com `password` continua com
+   *  os mesmos arquivos e `cancel` desiste (ver `mergeWithPasswords`).
+   *  Outros erros: `mergeFew`, `mergeMany`, `mergeExpired` (senha sem pedido
+   *  à espera: cancelado ou app bloqueado), `notPdf`, `pdfTooLarge`,
+   *  `encryptedUnsupported`, `corrupt`, `permCopy`, `permAssemble`,
+   *  `editUnsupported`. */
+  mergePdfs: (password?: string, cancel?: boolean) =>
+    invoke<void>("pdf_merge", { password: password ?? null, cancel: cancel ?? null }),
 
   meta: () => invoke<SheetMeta>("sheet_meta"),
   view: (sheet: number, range: SheetRange) => invoke<SheetView>("sheet_view", { sheet, range }),
@@ -1714,7 +1720,50 @@ export interface PdfMeta {
   attachment: boolean;
   /** Estado da edição (spec 37). */
   edit: PdfEdit;
+  /** Pede a senha de abertura: sem páginas até `unlock` (spec 46 R1). */
+  locked: boolean;
+  /** Proteção do PDF cifrado (spec 46); `null` sem proteção. Nunca a senha. */
+  protection: PdfProtection | null;
+  /** Resultado de "Juntar PDFs…" com algum arquivo que pedia senha: o
+   *  "Salvar como" avisa e sugere proteger (spec 46 R20). */
+  protectedSources?: boolean;
 }
+
+// ---- PDF protegido por senha (spec 46) ----
+
+/** Permissões do `/P` do PDF (R8). */
+export interface PdfPermissions {
+  print: boolean;
+  printHigh: boolean;
+  copy: boolean;
+  annotate: boolean;
+  fill: boolean;
+  modify: boolean;
+  assemble: boolean;
+}
+
+export interface PdfProtection {
+  /** `rc4-40`, `rc4-128`, `aes-128`, `aes-256` ou `unknown`. */
+  algorithm: string;
+  revision: number;
+  permissions: PdfPermissions;
+  /** Liberado com a senha de dono: tudo permitido (R9). */
+  owner: boolean;
+  /** Abrir pede senha. */
+  userPassword: boolean;
+  /** Por que "Atualizar para AES-256" não dá (liberado como dono):
+   *  `password` (a senha de abertura não se refaz igual) ou `samePassword`
+   *  (dono igual à de abertura, com restrições). Ausente: dá. */
+  upgradeBlocked?: "password" | "samePassword";
+}
+
+/** Proteção da cópia em "Salvar como", "Extrair páginas" e "Salvar como
+ *  achatado" (R15–R18). */
+export type PdfProtect =
+  | { mode: "keep" }
+  | { mode: "none" }
+  | { mode: "upgrade" }
+  | { mode: "new"; user: string; owner: string; permissions: PdfPermissions };
 
 // ---- Edição de PDF (spec 37) ----
 // Coordenadas em pontos, origem no topo, no referencial das páginas de
@@ -1928,8 +1977,13 @@ export const pdfApi = {
   print: () => invoke<void>("pdf_print"),
   /** "Salvar uma cópia": caminho salvo, `null` se a pessoa cancelar. */
   saveCopy: () => invoke<string | null>("pdf_save_copy"),
-  /** Aplica uma alteração (spec 37). Erros: `editEncrypted`,
-   *  `editUnsupported`, `charset`, `pageOutOfRange`, `annotOutOfRange`,
+  /** Senha de abertura da janela bloqueada (spec 46 R1–R3). Erros:
+   *  `wrongPassword`, `encryptedUnsupported`, `locked`, `crashed`. */
+  unlock: (password: string) => invoke<void>("pdf_unlock", { password }),
+  /** "Desbloquear permissões…" (R9). Erros: `wrongPassword`, `notOwner`. */
+  unlockOwner: (password: string) => invoke<void>("pdf_unlock_owner", { password }),
+  /** Aplica uma alteração (spec 37). Erros: `perm<Bit>` (o `/P` não deixa,
+   *  spec 46 R8), `editUnsupported`, `charset`, `pageOutOfRange`, `annotOutOfRange`,
    *  `formField`, `fieldNotFound`, `fieldReadOnly`, `badEdit`, `editVerify`,
    *  `textLocked`, `locked`; a lista não muda. */
   edit: (op: PdfOp) => invoke<PdfEdit>("pdf_edit", { op }),
@@ -1939,9 +1993,11 @@ export const pdfApi = {
    *  `force` para sobrescrever, R6), `needsSaveAs` (anexo, R7), `locked`. */
   save: (force?: boolean) => invoke<PdfSaved>("pdf_save", { force: force ?? null }),
   /** "Salvar como": `null` se a pessoa cancelar. Erros: `exists`,
-   *  `openElsewhere`, `locked`. Com `flatten` (R16), grava uma cópia com o
-   *  formulário achatado e a janela continua no documento dela. */
-  saveAs: (flatten?: boolean) => invoke<PdfSaved | null>("pdf_save_as", { flatten: flatten ?? null }),
+   *  `openElsewhere`, `locked`, `ownerRequired`. Com `flatten` (R16), grava
+   *  uma cópia com o formulário achatado e a janela continua no documento
+   *  dela. `protect`: proteção da cópia (spec 46 R15; sem, a do original). */
+  saveAs: (flatten?: boolean, protect?: PdfProtect) =>
+    invoke<PdfSaved | null>("pdf_save_as", { flatten: flatten ?? null, protect: protect ?? null }),
   /** A pessoa cancelou a pergunta de fechar: a saída do app para. */
   cancelClose: () => invoke<void>("pdf_cancel_close"),
   /** Anotações da página como ela está agora (com as alterações). */
@@ -1951,13 +2007,17 @@ export const pdfApi = {
   /** Trechos de texto da página para trocar ou cobrir (R21, R22). */
   textRuns: (page: number) => invoke<PdfTextRun[]>("pdf_text_runs", { page }),
   /** "Inserir de outro PDF" (R25): diálogo do sistema; as páginas do arquivo
-   *  entram a partir de `at`. `null` se a pessoa cancelar. Erros: `notPdf`,
-   *  `pdfTooLarge`, `encrypted`, `corrupt`, `sourceTooLarge` e os de `edit`. */
-  insertFrom: (at: number) => invoke<PdfEdit | null>("pdf_insert_from", { at }),
+   *  entram a partir de `at`. `null` se a pessoa cancelar. Arquivo com
+   *  senha (spec 46 R20): `sourceEncrypted`/`sourceWrongPassword`, e a
+   *  chamada com `password` usa o mesmo arquivo. Erros: `notPdf`,
+   *  `pdfTooLarge`, `corrupt`, `sourceTooLarge` e os de `edit`. */
+  insertFrom: (at: number, password?: string) =>
+    invoke<PdfEdit | null>("pdf_insert_from", { at, password: password ?? null }),
   /** "Extrair páginas" (R25): diálogo do sistema; devolve o caminho gravado
    *  ou `null` se a pessoa cancelar. Erros: `exists`, `openElsewhere`,
    *  `pageOutOfRange`, `locked` e os de `edit`. */
-  extract: (pages: number[]) => invoke<string | null>("pdf_extract", { pages }),
+  extract: (pages: number[], protect?: PdfProtect) =>
+    invoke<string | null>("pdf_extract", { pages, protect: protect ?? null }),
   /** Autor padrão das anotações: `null` se ainda não foi perguntado (R12). */
   author: () => invoke<string | null>("pdf_author"),
   /** Guarda o autor padrão; devolve o nome como ficou (limpo). */
@@ -1977,3 +2037,6 @@ export const PDF_ASK_CLOSE = "pdf-ask-close";
 
 /** O trabalhador do PDF caiu: payload `crashed` | `timeout` | `memory`. */
 export const PDF_WORKER_FAILED = "pdf-worker-failed";
+
+/** O app bloqueou: apagar o que foi digitado nos campos de senha (spec 46 R24). */
+export const PDF_LOCKED = "pdf-locked";

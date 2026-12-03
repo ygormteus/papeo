@@ -1,6 +1,6 @@
 <script lang="ts">
   import { setLang, t, tk, locale } from "./lib/i18n.svelte";
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import {
     ArrowDown,
     ArrowUp,
@@ -20,6 +20,8 @@
     UserPlus,
   } from "@lucide/svelte";
   import CommandPalette from "./lib/CommandPalette.svelte";
+  import PasswordAsk from "./lib/PasswordAsk.svelte";
+  import { passwordAsk } from "./lib/pdfPassword.svelte";
   import type { SettingsTarget } from "./lib/settingsIndex";
   import ContactPanel from "./lib/ContactPanel.svelte";
   import TaskList, { type TaskActions } from "./lib/TaskList.svelte";
@@ -530,6 +532,8 @@
   // bloqueio muda (o estado chega a todo momento).
   const locked = $derived(snap.locked);
   $effect(() => {
+    // Senha de PDF digitada e não confirmada some ao bloquear (spec 46 R24).
+    if (locked) untrack(() => passwordAsk.clear(true));
     if (!ready) return;
     if (locked) org = EMPTY_ORGANIZER;
     else api.getOrganizer().then((o) => (org = o)).catch(showError);
@@ -1280,6 +1284,8 @@
 {#if addOpen}
   <addServiceDialog.component onclose={() => (addOpen = false)} onsubmit={addService} />
 {/if}
+
+<PasswordAsk />
 
 {#if paletteOpen}
   <CommandPalette

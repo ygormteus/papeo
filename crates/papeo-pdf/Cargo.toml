@@ -30,6 +30,11 @@ base64 = "0.21"
 # Conteúdo da página descomprimido com teto (troca de texto, spec 37 R21):
 # a mesma versão que o lopdf usa.
 flate2 = "1.1"
+# PDF protegido por senha (spec 46): a senha fica num buffer zerado ao soltar
+# e a chave de uma proteção nova vem do gerador do sistema. As mesmas versões
+# que o `lopdf` e o app já usam (nenhum crate novo na compilação).
+zeroize = "1.9"
+getrandom = "0.4"
 
 [dev-dependencies]
 serde_json = "1"

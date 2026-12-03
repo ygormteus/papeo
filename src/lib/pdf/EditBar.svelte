@@ -23,15 +23,19 @@
   } from "@lucide/svelte";
   import type { Component } from "svelte";
   import { t, tk } from "../i18n.svelte";
-  import type { PdfEdit, PdfRgb } from "../api";
+  import type { PdfEdit, PdfProtection, PdfRgb } from "../api";
+  import { PERM_REASON, can, toolPerm } from "./protection";
   import { sameColor, toHex } from "./annot";
   import { PALETTE, SIZES, WHITE, WIDTHS, isMarkup, type PdfEditor, type Tool } from "./editor.svelte";
 
   // Ferramentas do modo de edição (spec 37 R1, R9–R11, R33): todas com rótulo
   // e alcançáveis por Tab; a cor vale para a ferramenta escolhida ou, com uma
   // anotação selecionada, troca a cor dela.
-  let { editor, edit, form, onsave, onflatten, onsign, onremove, onrecolor }: {
+  let { editor, edit, form, protection, onsave, onflatten, onsign, onremove, onrecolor }: {
     editor: PdfEditor;
+    /** Proteção do PDF (spec 46 R8): ferramenta que o `/P` não deixa fica
+     *  desativada, com o motivo. */
+    protection: PdfProtection | null;
     edit: PdfEdit;
     /** Documento com formulário: oferece "Salvar como achatado…" (R16). */
     form: boolean;
@@ -87,6 +91,13 @@
   const shown = $derived(sel?.color ?? editor.color);
   const drawing = $derived(["ink", "rectangle", "ellipse", "line", "arrow"].includes(editor.tool));
 
+  /** Motivo de a ferramenta estar desativada, ou "" (R8). */
+  function denied(id: Tool): string {
+    const perm = toolPerm(id);
+    return perm && !can(protection, perm) ? t(PERM_REASON[perm]) : "";
+  }
+  const canModify = $derived(can(protection, "modify"));
+
   function pick(c: PdfRgb) {
     if (sel) onrecolor(c);
     else editor.setColor(c);
@@ -102,10 +113,12 @@
     {#if g}<span class="sep"></span>{/if}
     {#each group as tool (tool.id)}
       {@const Icon = tool.icon}
+      {@const why = denied(tool.id)}
       <button
         type="button"
         aria-label={t(tool.label)}
-        title={t(tool.label)}
+        title={why || t(tool.label)}
+        disabled={!!why}
         aria-pressed={editor.tool === tool.id}
         data-tool={tool.id}
         class:on={editor.tool === tool.id}
@@ -118,7 +131,8 @@
   <button
     type="button"
     aria-label={t("Assinatura")}
-    title={t("Assinatura")}
+    title={denied("stamp") || t("Assinatura")}
+    disabled={!!denied("stamp")}
     aria-pressed={editor.tool === "stamp"}
     data-tool="stamp"
     class:on={editor.tool === "stamp"}
@@ -173,7 +187,7 @@
     <Redo2 size={16} />
   </button>
   {#if form}
-    <button type="button" class="text" data-action="flatten" title={t("Grava uma cópia em que os campos viram parte da página")} disabled={editor.busy} onclick={onflatten}>
+    <button type="button" class="text" data-action="flatten" title={canModify ? t("Grava uma cópia em que os campos viram parte da página") : t(PERM_REASON.modify)} disabled={editor.busy || !canModify} onclick={onflatten}>
       <span>{t("Salvar como achatado…")}</span>
     </button>
   {/if}

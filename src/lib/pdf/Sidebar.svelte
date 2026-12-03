@@ -14,7 +14,8 @@
     Trash2,
   } from "@lucide/svelte";
   import { t } from "../i18n.svelte";
-  import { pdfApi, type PdfOutlineItem } from "../api";
+  import { pdfApi, type PdfOutlineItem, type PdfProtect, type PdfProtection } from "../api";
+  import { PERM_REASON, can } from "./protection";
   import { dropAt, dropTo, isNoop, moved, pick, stepTo } from "./pages";
   import Thumb from "./Thumb.svelte";
   import AnnotList from "./AnnotList.svelte";
@@ -23,7 +24,7 @@
 
   // Painel lateral (spec 36 R4): miniaturas virtualizadas (só as visíveis no
   // painel pedem imagem) e, se o PDF tiver, o sumário em árvore recolhível.
-  let { pages, rot, current, outline, thumbUrl, ongo, editor, rev, onannot, onsay }: {
+  let { pages, rot, current, outline, thumbUrl, ongo, editor, rev, onannot, onsay, protection, onprotect }: {
     pages: { w: number; h: number }[];
     /** Giro do documento (graus), seguido pelas miniaturas. */
     rot: number;
@@ -40,7 +41,14 @@
     onannot: (page: number, index: number) => void;
     /** Aviso curto na barra (páginas extraídas, erro). */
     onsay: (text: string) => void;
+    /** Proteção do PDF (spec 46 R8): sem "montar páginas", as ferramentas
+     *  de página ficam desativadas. */
+    protection: PdfProtection | null;
+    /** Proteção da cópia de "Extrair páginas" (R15); `null` se cancelou. */
+    onprotect: (title: string) => Promise<PdfProtect | null>;
   } = $props();
+  const canPages = $derived(can(protection, "assemble"));
+  const busy = $derived(editor.busy || !canPages);
 
   // ---- páginas no modo de edição (spec 37 R24, R25) ----
 
@@ -112,7 +120,9 @@
     if (extracting) return;
     extracting = true;
     try {
-      const path = await pdfApi.extract(target);
+      const protect = await onprotect(t("Extrair páginas"));
+      if (!protect) return;
+      const path = await pdfApi.extract(target, protect);
       if (path) onsay(t("Páginas salvas em {path}", { path }));
     } catch (e) {
       onsay(
@@ -122,7 +132,11 @@
             ? t("Esse arquivo está aberto em outra janela do Papeo. Feche-a ou escolha outro nome.")
             : e === "extractOwnFile"
               ? t("As páginas extraídas precisam de outro nome: este é o arquivo aberto.")
-              : t("Não foi possível extrair as páginas."),
+              : e === "ownerRequired"
+                ? t("Mudar a proteção pede a senha de dono (Desbloquear permissões…).")
+                : e === "permAssemble"
+                  ? t(PERM_REASON.assemble)
+                  : t("Não foi possível extrair as páginas."),
       );
     } finally {
       extracting = false;
@@ -134,7 +148,7 @@
   /** O clique que termina um arrasto não escolhe página. */
   let dragged = false;
   function dragStart(i: number, e: PointerEvent) {
-    if (!editor.on || e.button !== 0 || e.shiftKey || e.ctrlKey || e.metaKey) return;
+    if (!editor.on || !canPages || e.button !== 0 || e.shiftKey || e.ctrlKey || e.metaKey) return;
     drag = { list: sel.includes(i) ? sel : [i], y0: e.clientY, active: false, drop: i, id: e.pointerId };
   }
   function dragMove(e: PointerEvent) {
@@ -159,7 +173,7 @@
     void move(dropTo(d.list, d.drop), d.list);
   }
   function onkeys(e: KeyboardEvent) {
-    if (!editor.on) return;
+    if (!editor.on || !canPages) return;
     if (e.key === "Delete" || e.key === "Backspace") {
       e.preventDefault();
       void deletePages();
@@ -251,17 +265,17 @@
   {#if active === "thumbs"}
     {#if editor.on}
       <div class="pagebar" role="toolbar" aria-label={t("Páginas")}>
-        <button type="button" title={t("Girar à esquerda")} aria-label={t("Girar à esquerda")} disabled={editor.busy} onclick={() => rotatePages(3)}>
+        <button type="button" title={t("Girar à esquerda")} aria-label={t("Girar à esquerda")} disabled={busy} onclick={() => rotatePages(3)}>
           <RotateCcw size={15} />
         </button>
-        <button type="button" title={t("Girar à direita")} aria-label={t("Girar à direita")} disabled={editor.busy} onclick={() => rotatePages(1)}>
+        <button type="button" title={t("Girar à direita")} aria-label={t("Girar à direita")} disabled={busy} onclick={() => rotatePages(1)}>
           <RotateCw size={15} />
         </button>
         <button
           type="button"
           title={t("Mover para cima (Alt+↑)")}
           aria-label={t("Mover para cima")}
-          disabled={editor.busy || stepTo(target, pages.length, -1) === null}
+          disabled={busy || stepTo(target, pages.length, -1) === null}
           onclick={() => step(-1)}
         >
           <ArrowUp size={15} />
@@ -270,31 +284,31 @@
           type="button"
           title={t("Mover para baixo (Alt+↓)")}
           aria-label={t("Mover para baixo")}
-          disabled={editor.busy || stepTo(target, pages.length, 1) === null}
+          disabled={busy || stepTo(target, pages.length, 1) === null}
           onclick={() => step(1)}
         >
           <ArrowDown size={15} />
         </button>
-        <button type="button" title={t("Duplicar")} aria-label={t("Duplicar")} disabled={editor.busy} onclick={duplicatePages}>
+        <button type="button" title={t("Duplicar")} aria-label={t("Duplicar")} disabled={busy} onclick={duplicatePages}>
           <Copy size={15} />
         </button>
         <button
           type="button"
           title={t("Excluir (Delete)")}
           aria-label={t("Excluir páginas")}
-          disabled={editor.busy || target.length >= pages.length}
+          disabled={busy || target.length >= pages.length}
           onclick={deletePages}
         >
           <Trash2 size={15} />
         </button>
-        <button type="button" title={t("Página em branco depois")} aria-label={t("Página em branco depois")} disabled={editor.busy} onclick={insertBlank}>
+        <button type="button" title={t("Página em branco depois")} aria-label={t("Página em branco depois")} disabled={busy} onclick={insertBlank}>
           <FilePlus2 size={15} />
         </button>
         <button
           type="button"
           title={t("Inserir de outro PDF antes…")}
           aria-label={t("Inserir de outro PDF antes…")}
-          disabled={editor.busy}
+          disabled={busy}
           onclick={() => insertFrom(true)}
         >
           <FileInput size={15} />
@@ -303,15 +317,16 @@
           type="button"
           title={t("Inserir de outro PDF depois…")}
           aria-label={t("Inserir de outro PDF depois…")}
-          disabled={editor.busy}
+          disabled={busy}
           onclick={() => insertFrom()}
         >
           <FileUp size={15} />
         </button>
-        <button type="button" title={t("Extrair páginas…")} aria-label={t("Extrair páginas…")} onclick={extract}>
+        <button type="button" title={t("Extrair páginas…")} aria-label={t("Extrair páginas…")} disabled={!canPages} onclick={extract}>
           <FileOutput size={15} />
         </button>
       </div>
+      {#if !canPages}<p class="selinfo">{t(PERM_REASON.assemble)}</p>{/if}
       <p class="selinfo" aria-live="polite">
         {sel.length > 1 ? t("{n} páginas escolhidas", { n: sel.length }) : t("Página {n}", { n: target[0] + 1 })}
       </p>
