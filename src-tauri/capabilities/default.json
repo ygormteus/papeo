@@ -29,6 +29,7 @@
     "allow-mail-microsoft-login",
     "allow-mail-microsoft-cancel",
     "allow-mail-folders",
+    "allow-mail-folder-counts",
     "allow-mail-list",
     "allow-mail-cached",
     "allow-mail-search-global",

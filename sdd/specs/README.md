@@ -44,7 +44,7 @@ Como escrever e o ciclo de cada uma: [`../README.md`](../README.md). Modelo:
 | 37 | [Editor de PDF](37-editor-de-pdf.md) | implementada (0.21.0) |
 | 38 | [E-mail fiel e vários rascunhos](38-email-fiel-e-varios-rascunhos.md) | implementada (0.22.0) |
 | 39 | [Carregamento sob demanda da interface](39-carregamento-sob-demanda.md) | implementada |
-| 40 | [Não lidas por pasta e conversas agrupadas](40-nao-lidas-por-pasta-e-conversas.md) | aprovada |
+| 40 | [Não lidas por pasta e conversas agrupadas](40-nao-lidas-por-pasta-e-conversas.md) | implementada (conferência no app nativo pendente) |
 | 41 | [Envio agendado de e-mail](41-envio-agendado.md) | aprovada |
 | 42 | [Ler e-mail sem rede](42-email-sem-rede.md) | aprovada |
 | 43 | [Resposta rápida no Talk, Slack e Teams](43-resposta-rapida-talk-slack-teams.md) | implementada (conferência no app nativo pendente; Slack e Teams desligados até a medição) |

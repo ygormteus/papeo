@@ -2,7 +2,7 @@
   import { CircleAlert, Folder, Globe, PenLine, Signature } from "@lucide/svelte";
   import { t } from "../i18n.svelte";
   import type { MailFolder, ServiceView } from "../api";
-  import { ROLE_ICON, folderName } from "./folders";
+  import { ROLE_ICON, folderName, unseenOf } from "./folders";
 
   let {
     folders,
@@ -42,6 +42,7 @@
   <ul>
     {#each folders as f (f.path)}
       {@const Icon = f.role ? ROLE_ICON[f.role] : Folder}
+      {@const n = unseenOf(f, unread)}
       <li>
         <button
           class="folder"
@@ -54,11 +55,11 @@
             if (dropOn === f.path) dropOn = null;
           }}
           ondrop={(e) => ondrop(e, f)}
-          title={folderName(f)}
+          title={n ? t("{pasta}: {n} não lidas", { pasta: folderName(f), n }) : folderName(f)}
         >
           <Icon size={15} />
           <span>{folderName(f)}</span>
-          {#if f.role === "inbox" && unread}<span class="count">{unread}</span>{/if}
+          {#if n}<span class="count" aria-label={t("{n} não lidas", { n })}>{n}</span>{/if}
         </button>
       </li>
     {/each}

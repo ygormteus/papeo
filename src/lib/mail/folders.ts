@@ -36,6 +36,15 @@ const KNOWN_NAME: Record<string, string> = {
   chats: tk("Conversas"),
   "conversation history": tk("Histórico de conversas"),
 };
+/** Número de não lidas mostrado ao lado da pasta (spec 40, R1): maior que
+ * zero e fora da Lixeira, dos Rascunhos e de "Todos os e-mails". A Caixa de
+ * Entrada, antes da primeira rodada, usa o contador da conta. */
+export function unseenOf(f: MailFolder, accountUnread = 0): number {
+  if (f.role === "trash" || f.role === "drafts" || f.role === "all") return 0;
+  const n = f.unseen ?? (f.role === "inbox" ? accountUnread : 0);
+  return n > 0 ? n : 0;
+}
+
 export function folderName(f: MailFolder): string {
   if (f.role) return t(ROLE_NAME[f.role]);
   const known = KNOWN_NAME[f.name.trim().toLowerCase()];

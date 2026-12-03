@@ -580,6 +580,8 @@ export function installDevMock() {
         return snap();
       case "mail_folders":
         return mailbox.folders;
+      case "mail_folder_counts":
+        return mailbox.counts();
       case "mail_list": {
         const q = String(args.query ?? "").toLowerCase();
         const all = mailbox.messages(String(args.folder)).filter(
@@ -1223,12 +1225,51 @@ function mockMailbox() {
       size: 4000 + i * 100,
       preview: "Olá! Segue o que combinamos. Qualquer dúvida, me avise que eu explico melhor.",
       hasAttachments: i % 4 === 1,
+      messageId: `<m${1000 - i}@exemplo.com>`,
+    })),
+  );
+  // Uma conversa de 3 mensagens (spec 40): 993 → 997 → 1000.
+  {
+    const inbox = boxes.get("INBOX")!;
+    const at = (uid: number) => inbox.find((m) => m.uid === uid)!;
+    const chain = [993, 997, 1000];
+    chain.forEach((uid, k) => {
+      const m = at(uid);
+      m.subject = k ? "Re: Orçamento do jardim" : "Orçamento do jardim";
+      m.from = k === 1 ? { name: "Você", email: "voce@exemplo.com" } : { name: "Ana Souza", email: "contato0@exemplo.com" };
+      if (k) {
+        m.inReplyTo = `<m${chain[k - 1]}@exemplo.com>`;
+        m.references = chain.slice(0, k).map((u) => `<m${u}@exemplo.com>`);
+      }
+    });
+  }
+  boxes.set(
+    "Projetos",
+    Array.from({ length: 3 }, (_, i) => ({
+      uid: 50 - i,
+      from: { name: "Equipe Papeo", email: "equipe@exemplo.com" },
+      to: [{ name: "Você", email: "voce@exemplo.com" }],
+      subject: `Etapa ${3 - i} do projeto`,
+      date: nowSecs - i * 86400,
+      seen: i === 2,
+      flagged: false,
+      answered: false,
+      size: 3000,
+      preview: "Resumo da etapa.",
+      hasAttachments: false,
     })),
   );
   const list = (folder: string) => boxes.get(folder) ?? [];
   return {
     folders,
     messages: list,
+    /** Não lidas por pasta (spec 40), como o `STATUS` devolve. */
+    counts(): import("./api").MailFolder[] {
+      return folders.map((f) => ({
+        ...f,
+        unseen: f.role === "trash" || f.role === "drafts" || f.role === "all" ? null : list(f.path).filter((m) => !m.seen).length,
+      }));
+    },
     open(folder: string, uid: number): import("./api").MailMessage {
       const m = list(folder).find((x) => x.uid === uid);
       if (!m) throw "Mensagem não encontrada.";

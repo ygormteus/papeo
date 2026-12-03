@@ -186,13 +186,40 @@ fn with_reader_cached<T>(
     id: &str,
     f: impl FnOnce(&mut Reader<Tls>, &MailAccount, &mut Option<LastRaw>) -> Result<T, ImapError>,
 ) -> Result<T, String> {
+    with_reader_slot(app, id, false, f).map(|r| r.expect("espera a conexão"))
+}
+
+/// Como `with_reader`, mas não espera uma conexão em uso: ocupada, `None`
+/// (a rodada de fundo pula e não atrasa a ação da pessoa; spec 40, R8).
+fn with_reader_idle<T>(
+    app: &AppHandle,
+    id: &str,
+    f: impl FnOnce(&mut Reader<Tls>, &MailAccount) -> Result<T, ImapError>,
+) -> Result<Option<T>, String> {
+    with_reader_slot(app, id, true, |r, account, _| f(r, account))
+}
+
+fn with_reader_slot<T>(
+    app: &AppHandle,
+    id: &str,
+    idle_only: bool,
+    f: impl FnOnce(&mut Reader<Tls>, &MailAccount, &mut Option<LastRaw>) -> Result<T, ImapError>,
+) -> Result<Option<T>, String> {
     let (account, mut saved) = account_of(app, id)?;
     let slot = {
         let readers = app.state::<MailReaders>();
         let mut map = readers.slots.lock().unwrap_or_else(|e| e.into_inner());
         map.entry(id.to_owned()).or_default().clone()
     };
-    let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+    let mut slot = if idle_only {
+        match slot.try_lock() {
+            Ok(slot) => slot,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
+        }
+    } else {
+        slot.lock().unwrap_or_else(|e| e.into_inner())
+    };
     // Conta trocada ou conexão parada há tempo e morta: abre outra.
     let stale = match slot.conn.as_mut() {
         Some(conn) if !same_server(&conn.account, &account) => true,
@@ -244,7 +271,7 @@ fn with_reader_cached<T>(
     if broken {
         slot.conn = None;
     }
-    result.map_err(|e| describe(&e))
+    result.map(Some).map_err(|e| describe(&e))
 }
 
 /// A mensagem inteira: a guardada da última abertura ou baixada agora (e
@@ -284,13 +311,51 @@ async fn blocking<T: Send + 'static>(
 
 pub async fn folders(app: AppHandle, id: String, refresh: bool) -> Result<Vec<Folder>, String> {
     blocking(move || {
-        let (folders, account) = with_reader(&app, &id, |r, account| {
+        let (mut folders, account) = with_reader(&app, &id, |r, account| {
             Ok((r.folders(refresh)?, account.clone()))
         })?;
+        gmail_inbox(&app, &id, &account, &mut folders);
         crate::mail_cache::put_folders(&app, &id, &account, &folders);
         Ok(folders)
     })
     .await
+}
+
+/// Tempo de uma rodada de `STATUS` sem `LIST-STATUS` (spec 40, R2).
+const COUNT_BUDGET: Duration = Duration::from_secs(3);
+
+/// Não lidas por pasta (spec 40): uma rodada curta na conexão de leitura.
+/// Conexão ocupada com uma ação da pessoa: a rodada pula (`None`).
+pub async fn folder_counts(app: AppHandle, id: String) -> Result<Option<Vec<Folder>>, String> {
+    blocking(move || {
+        let Some((mut folders, account)) = with_reader_idle(&app, &id, |r, account| {
+            Ok((r.folder_counts(COUNT_BUDGET)?, account.clone()))
+        })?
+        else {
+            return Ok(None);
+        };
+        gmail_inbox(&app, &id, &account, &mut folders);
+        crate::mail_cache::put_counts(&app, &id, &account, &folders);
+        Ok(Some(folders))
+    })
+    .await
+}
+
+/// Gmail só com a aba Principal (spec 40, R5): a Caixa de Entrada mostra o
+/// contador da conta. O lock do estado só por um instante, depois de soltar
+/// o da conexão.
+fn gmail_inbox(app: &AppHandle, id: &str, account: &MailAccount, folders: &mut [Folder]) {
+    if !account.primary_only() {
+        return;
+    }
+    let count = app
+        .state::<AppState>()
+        .lock()
+        .mail
+        .get(id)
+        .filter(|l| l.status == crate::state::MailStatus::Ok)
+        .map(|l| l.unread);
+    core::with_inbox_count(folders, count);
 }
 
 /// Pastas e mais novas guardadas da última vez (spec 27), sem rede.
@@ -440,9 +505,12 @@ pub async fn list(
     validity: Option<u32>,
 ) -> Result<Page, String> {
     blocking(move || {
+        // Conversas (spec 40, R16): cabeçalhos extras só com a opção ligada.
+        let threads = app.state::<AppState>().lock().config.settings.mail_threads;
         // A primeira leva (`skip` 0) é uma lista nova, com a geração dela.
         // A seguinte continua a lista da tela: precisa ser da mesma geração.
         let result = with_reader(&app, &id, |r, account| {
+            r.set_threads(threads);
             let page = r.list_from(&folder, skip, &query, filter)?;
             if skip > 0 && !core::generation_matches(validity, page.validity) {
                 return Err(ImapError::Stale);

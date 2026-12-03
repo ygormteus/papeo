@@ -15,6 +15,7 @@ const COMMANDS: &[&str] = &[
     "mail_microsoft_login",
     "mail_microsoft_cancel",
     "mail_folders",
+    "mail_folder_counts",
     "mail_list",
     "mail_cached",
     "mail_search_global",

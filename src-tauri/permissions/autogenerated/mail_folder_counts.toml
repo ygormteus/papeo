@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mail-folder-counts"
+description = "Enables the mail_folder_counts command without any pre-configured scope."
+commands.allow = ["mail_folder_counts"]
+
+[[permission]]
+identifier = "deny-mail-folder-counts"
+description = "Denies the mail_folder_counts command without any pre-configured scope."
+commands.deny = ["mail_folder_counts"]

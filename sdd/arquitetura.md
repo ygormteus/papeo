@@ -318,7 +318,8 @@ onde o leitor abre o editor (`mail_compose`: `tab` padrão ou `window`;
 spec 38),
 resumo ao sair do silêncio (`silence_summary`), busca global no servidor
 de e-mail (`mail_global_search`, padrão ligado; arquivo antigo lê ligado;
-spec 47), tempo de uso
+spec 47), lista do leitor agrupada em conversas (`mail_threads`, padrão
+desligado, vai no backup e na sincronização; spec 40), tempo de uso
 (`usage_tracking`, padrão desligado e deste computador: restaurar backup não
 muda; spec 33), cartões do Início (`home_order` e `home_hidden`: ids em
 texto de `HOME_CARDS`; desconhecidos e repetidos saem no `sanitized`;
@@ -351,7 +352,7 @@ Todos ficam na pasta de dados do app (`app_config_dir`/`app_data_dir`).
 | `app_cache_dir/anexos/` | `attachment.rs` | Temporários da visualização de anexos (sites e e-mail), apagados ao fechar e ao abrir |
 | `mail-contacts.json` | `address_book.rs` | Em `app_local_data_dir`. Endereços que cada conta do leitor usou (nome, endereço, contagens, última vez), por `id` do serviço. Ilegível: começa vazio. Sai junto com o IMAP da conta (`mail::forget`). Fora do backup e da sincronização |
 | `usage.json` | `usage.rs` | Em `app_local_data_dir`, modo 0600 (spec 33). `version` 1 e segundos por dia local (`num_days_from_ce`) e `id` do serviço, só dos últimos 7 dias. Grava a cada 5 min se mudou e ao sair. Ilegível, maior que 256 KB ou de versão mais nova: começa vazio. Lock próprio, nunca junto do `AppState`. Poda os dias vencidos ao gravar, mesmo com a opção desligada. Sai a conta removida, com dados apagados ou que não volta no backup restaurado; "Apagar histórico" e "Esqueci o PIN" apagam o arquivo e a sobra `usage.tmp-papeo`. Fora do backup e da sincronização |
-| `mail-cache/<id>.json` | `mail_cache.rs` | Em `app_local_data_dir`, modo 0600 (spec 27). `version` 1 e `account` (`usuário@servidor:porta`): de outra versão, de outra conta ou ilegível é ignorado e regravado. Pastas e as 50 mais novas (sem busca) de até 8 pastas usadas há pouco, para o leitor abrir na hora; cada lista guarda a UIDVALIDITY (`validity`, opcional): a tela manda a geração da lista em cada ação por UID e, se a pasta mudou (ou a lista é de antes do campo), a lista daquela pasta sai do arquivo (`drop_list`) e a tela recarrega (spec 09, R15). Sai com `mail::forget`. Fora do backup e da sincronização |
+| `mail-cache/<id>.json` | `mail_cache.rs` | Em `app_local_data_dir`, modo 0600 (spec 27). `version` 1 e `account` (`usuário@servidor:porta`): de outra versão, de outra conta ou ilegível é ignorado e regravado. Pastas (com o número de não lidas da última rodada, `unseen`, opcional; spec 40) e as 50 mais novas (sem busca) de até 8 pastas usadas há pouco, para o leitor abrir na hora; com "Agrupar em conversas", cada mensagem leva também `messageId`, `inReplyTo`, `references` (até 40) e `thread` (`X-GM-THRID`), todos opcionais e omitidos quando vazios (arquivo antigo lê sem eles e fica plano até a lista nova); cada lista guarda a UIDVALIDITY (`validity`, opcional): a tela manda a geração da lista em cada ação por UID e, se a pasta mudou (ou a lista é de antes do campo), a lista daquela pasta sai do arquivo (`drop_list`) e a tela recarrega (spec 09, R15). Sai com `mail::forget`. Fora do backup e da sincronização |
 | `recent-docs.json` | `docs.rs` | Documentos recentes do editor e do leitor de PDF (spec 35 R30, R31; spec 36 R11; o tipo vem da extensão): lista `{path, at}` (caminho absoluto, segundos Unix), até 20, o mais novo primeiro, gravada inteira com `write_atomic` sob o lock próprio da lista (nunca junto do `AppState`). Ilegível: começa vazia. Entra ao abrir ou salvar arquivo do disco no editor; anexos não entram. "Esqueci o PIN" apaga. Fora do backup e da sincronização |
 | `pdf-positions.json` | `pdf_positions.rs` | Posição de leitura do leitor de PDF (spec 36 R9): mapa caminho → `{page, zoom, at}` (página base 0, zoom de 0,25 a 8, segundos Unix), até 200 arquivos (os de uso mais antigo saem), gravado inteiro com `write_atomic` sob o lock próprio. Ilegível: vazio; entrada com zoom fora da faixa é descartada. Só neste computador: fora do backup e da sincronização; apagado por "Esqueci o PIN" |
 | `signatures.bin` | `pdf_signatures.rs` | Assinaturas visuais guardadas do editor de PDF (spec 37 R18), na pasta local do app: JSON `{nonce, data}` (base64) do XChaCha20-Poly1305 (`papeo_core::sync::seal`, dados associados `papeo/pdf-signatures/v1`) sobre `{version, items: [{id, mark}]}`, até 5, a mais nova primeiro; imagem até 2 MB em base64. Chave aleatória de 32 bytes no cofre de senhas (`secrets`, id `pdf-signatures`), criada na primeira gravação. Sem arquivo: lista vazia; arquivo que não abre (chave ausente ou ilegível no cofre, conteúdo estragado): `signaturesUnreadable` e nada é gravado por cima, até a pessoa apagar as guardadas (`pdf_signature_delete` com `id` nulo); item inválido é descartado na leitura (a imagem é decodificada só ao guardar). No macOS a chave fica num arquivo 0600 da mesma pasta: a cifra protege a cópia isolada do `signatures.bin`, não quem lê a pasta inteira. Gravado com `write_private` (0600) sob lock próprio; lista vazia apaga o arquivo. Só neste computador: fora do backup e da sincronização; "Esqueci o PIN" apaga o arquivo e a chave |
@@ -367,7 +368,7 @@ aceito e documentado nas notas da versão.
 
 ### 7.1 Comandos e ACL
 
-Os 195 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
+Os 196 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
 `generate_handler!` (`lib.rs`). As duas listas são mantidas à mão. Cada
 janela só chama o que sua capability libera:
 
@@ -571,6 +572,14 @@ desligado até medir os seletores em conta real
   vigia. É testada com `NOOP` depois de 30 s parada e fechada depois de
   20 min. E-mail acima de 512 KB com partes abre aos pedaços (spec 28):
   `BODYSTRUCTURE`, cabeçalho de cada parte, texto e imagens do corpo; o
+  número de não lidas por pasta (spec 40, `mail_folder_counts`) vem de um
+  `LIST ... RETURN (STATUS (UNSEEN))` com `LIST-STATUS` ou de até 12
+  `STATUS` em rodízio (3 s por rodada), ao abrir, depois da lista e a cada
+  5 min com o leitor à vista, e pula se a conexão de leitura estiver
+  ocupada; no Gmail só com a aba Principal, a Caixa de Entrada usa o
+  contador da conta. Com `mail_threads`, o `FETCH` da lista pede também
+  `MESSAGE-ID IN-REPLY-TO REFERENCES` (e `X-GM-THRID` no Gmail), e a tela
+  agrupa as mensagens carregadas (`src/lib/mail/threads.ts`); o
   anexo baixa a mensagem inteira quando pedido. Filtros (`UNSEEN`,
   `FLAGGED`, anexo) são buscas no servidor; mover e excluir devolvem os
   UIDs do `[COPYUID]` e a UIDVALIDITY do destino (`Moved {uids,
@@ -802,7 +811,7 @@ Resumo; os detalhes e o histórico ficam nas especificações.
 | `cargo test -p papeo-core` (≈ 92 testes) e `cargo test -p papeo --lib` | local, Autoteste, Build |
 | clippy `-D warnings` macOS | local |
 | clippy `-D warnings` Windows (com e sem `selftest`) | `clippy-windows.yml` (push na `main` e PRs) |
-| `pnpm check`, `pnpm build`, `pnpm test` (10 scripts Node: shim, voz, e-mail, diagnóstico dos sites, ACL, tarefas, datas, notas, respostas prontas, índice das configurações) | local, Autoteste |
+| `pnpm check`, `pnpm build`, `pnpm test` (scripts Node: shim, voz, e-mail, diagnóstico dos sites, ACL, tarefas, datas, notas, respostas prontas, índice das configurações, cartões do Início, PDF, idioma e conversas do leitor) | local, Autoteste |
 | Autoteste no app (`--features selftest`): links, não lidas, prévia, anexo | `selftest.yml` (macOS e Windows), antes de cada versão |
 
 Uma versão é uma tag `v*`: cria o rascunho, roda o Autoteste e gera os

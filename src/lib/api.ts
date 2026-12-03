@@ -350,6 +350,8 @@ export interface Settings {
   mailUndoSecs: number;
   /** Onde o leitor abre o editor: abas no leitor ou janela própria (spec 38). */
   mailCompose: "tab" | "window";
+  /** Lista do leitor agrupada em conversas (spec 40). */
+  mailThreads: boolean;
   /** Resumo do que chegou durante o não perturbe (spec 17). */
   silenceSummary: boolean;
   /** Tempo de uso por conta (spec 33). */
@@ -542,6 +544,7 @@ export const EMPTY_SNAPSHOT: Snapshot = {
     diagnostics: false,
     mailUndoSecs: 5,
     mailCompose: "tab",
+    mailThreads: false,
     silenceSummary: true,
     usageTracking: false,
     mailGlobalSearch: true,
@@ -592,6 +595,8 @@ export const api = {
   /** Desiste do login da Microsoft aberto no navegador. */
   mailMicrosoftCancel: () => invoke<void>("mail_microsoft_cancel"),
   mailFolders: (id: string, refresh = false) => invoke<MailFolder[]>("mail_folders", { id, refresh }),
+  /** Não lidas por pasta (spec 40); `null`: a conexão estava ocupada. */
+  mailFolderCounts: (id: string) => invoke<MailFolder[] | null>("mail_folder_counts", { id }),
   /** Até 50 mensagens depois das `skip` mais novas (rolagem infinita). */
   /** `validity`: geração da lista na tela (UIDVALIDITY), conferida a
    * partir da segunda leva; outra geração dá erro `isStaleMail`. */
@@ -776,6 +781,7 @@ export const api = {
         | "diagnostics"
         | "mailUndoSecs"
         | "mailCompose"
+        | "mailThreads"
         | "silenceSummary"
         | "usageTracking"
         | "mailGlobalSearch"
@@ -947,6 +953,8 @@ export interface MailFolder {
   name: string;
   depth: number;
   role?: MailRole | null;
+  /** Não lidas (spec 40); ausente enquanto o servidor não disse. */
+  unseen?: number | null;
 }
 
 export interface MailAddr {
@@ -967,6 +975,12 @@ export interface MailSummary {
   size: number;
   preview: string;
   hasAttachments: boolean;
+  /** Cabeçalhos de conversa (spec 40): só com "Agrupar em conversas". */
+  messageId?: string;
+  inReplyTo?: string;
+  references?: string[];
+  /** `X-GM-THRID` do Gmail. */
+  thread?: string | null;
 }
 
 /** UIDVALIDITY da pasta quando a lista foi lida (RFC 9051 §2.3.1.1): a

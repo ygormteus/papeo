@@ -406,6 +406,10 @@ pub struct Folder {
     /// Nível na árvore (0 = raiz).
     pub depth: u32,
     pub role: Option<Role>,
+    /// Não lidas (spec 40): `None` enquanto o servidor não disse, ou se a
+    /// pasta não conta (Lixeira, Rascunhos, "Todos os e-mails").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unseen: Option<u32>,
 }
 
 /// Papel pela marcação do servidor (RFC 6154) ou, na falta, pelo nome.
@@ -487,6 +491,7 @@ pub(crate) fn parse_list(responses: &[Response]) -> Vec<Folder> {
             name,
             depth,
             role: None,
+            unseen: None,
         });
         candidates.push(candidate);
     }
@@ -577,6 +582,17 @@ pub struct Summary {
     pub size: u32,
     pub preview: String,
     pub has_attachments: bool,
+    /// Cabeçalhos de conversa (spec 40, R16): só com "Agrupar em conversas"
+    /// ligado; lista guardada antes deles fica sem (R17).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub message_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub in_reply_to: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<String>,
+    /// `X-GM-THRID` do Gmail (número do servidor, como texto).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -656,6 +672,25 @@ fn summary(items: &HashMap<String, &Tok>) -> Option<Summary> {
                     .is_some_and(|s| s.eq_ignore_ascii_case("mixed"))
         });
     }
+    // Conversa (spec 40, R16): só vêm quando pedidos.
+    if let Some(v) = header_field(header, "Message-ID") {
+        out.message_id = message_ids(&v, 1).pop().unwrap_or_default();
+    }
+    if let Some(v) = header_field(header, "In-Reply-To") {
+        out.in_reply_to = message_ids(&v, 1).pop().unwrap_or_default();
+    }
+    if let Some(v) = header_field(header, "References") {
+        let mut end = v.len().min(REFERENCES_BYTES);
+        while !v.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.references = message_ids(&v[..end], REFERENCES_MAX);
+    }
+    out.thread = items
+        .get("X-GM-THRID")
+        .and_then(|t| t.text())
+        .filter(|t| !t.is_empty() && t.len() <= 30 && t.bytes().all(|b| b.is_ascii_digit()))
+        .map(Cow::into_owned);
     if out.date == 0 {
         out.date = items
             .get("INTERNALDATE")
@@ -664,6 +699,66 @@ fn summary(items: &HashMap<String, &Tok>) -> Option<Summary> {
             .unwrap_or(0);
     }
     Some(out)
+}
+
+/// `References` lido até este tamanho e esta quantidade de ids (spec 40, R16).
+const REFERENCES_BYTES: usize = 2048;
+const REFERENCES_MAX: usize = 40;
+
+/// Ids `<...>` de um cabeçalho (`Message-ID`, `In-Reply-To`,
+/// `References`), até `max`; id longo demais ou com espaço é ignorado.
+fn message_ids(value: &str, max: usize) -> Vec<String> {
+    value
+        .split('<')
+        .skip(1)
+        .filter_map(|p| p.split_once('>').map(|(id, _)| id.trim()))
+        .filter(|id| !id.is_empty() && id.len() <= 250 && !id.chars().any(char::is_whitespace))
+        .take(max)
+        .map(|id| format!("<{id}>"))
+        .collect()
+}
+
+/// Pasta que mostra o número de não lidas (spec 40, R1).
+pub fn counts_unseen(role: Option<Role>) -> bool {
+    !matches!(role, Some(Role::Trash | Role::Drafts | Role::All))
+}
+
+/// Pastas consultadas por rodada sem `LIST-STATUS` (spec 40, R2).
+pub const COUNT_BATCH: usize = 12;
+
+/// Lê `* STATUS <pasta> (UNSEEN n ...)`: pasta (como o servidor escreve) →
+/// não lidas.
+fn parse_status(responses: &[Response]) -> HashMap<String, u32> {
+    let mut out = HashMap::new();
+    for response in responses {
+        let toks = tokens(response);
+        let Some([name, Tok::List(items), ..]) = untagged(&toks, "STATUS") else {
+            continue;
+        };
+        let Some(name) = name.text() else {
+            continue;
+        };
+        let mut iter = items.iter();
+        while let (Some(key), Some(value)) = (iter.next(), iter.next()) {
+            if key.text().is_some_and(|k| k.eq_ignore_ascii_case("UNSEEN")) {
+                if let Some(n) = value.number() {
+                    out.insert(name.into_owned(), n);
+                }
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Caixa de Entrada do Gmail só com a aba Principal (spec 40, R5): o
+/// número dela é o contador da conta (spec 09, R8), não o `UNSEEN`.
+pub fn with_inbox_count(folders: &mut [Folder], account_count: Option<u32>) {
+    if let Some(n) = account_count {
+        for f in folders.iter_mut().filter(|f| f.role == Some(Role::Inbox)) {
+            f.unseen = Some(n);
+        }
+    }
 }
 
 /// Texto numa linha só, sem espaços repetidos, até `max` caracteres.
@@ -1526,6 +1621,10 @@ pub struct Reader<S: Transport> {
     gmail: bool,
     selected: Option<Selected>,
     folders: Option<Vec<Folder>>,
+    /// Pede os cabeçalhos de conversa na lista (spec 40, R14/R16).
+    threads: bool,
+    /// Próxima pasta do rodízio de `STATUS` (spec 40, R2).
+    count_cursor: usize,
 }
 
 impl<S: Transport> Reader<S> {
@@ -1539,6 +1638,8 @@ impl<S: Transport> Reader<S> {
             gmail,
             selected: None,
             folders: None,
+            threads: false,
+            count_cursor: 0,
         })
     }
 
@@ -1554,15 +1655,81 @@ impl<S: Transport> Reader<S> {
         self.imap.logout();
     }
 
-    /// Pastas da conta (guardadas até `refresh`).
+    /// Liga ou desliga os cabeçalhos de conversa na lista (spec 40).
+    pub fn set_threads(&mut self, on: bool) {
+        self.threads = on;
+    }
+
+    /// Pastas da conta (guardadas até `refresh`). Os números de não lidas
+    /// já lidos continuam até a próxima rodada (spec 40).
     pub fn folders(&mut self, refresh: bool) -> ImapResult<Vec<Folder>> {
         if refresh || self.folders.is_none() {
             let responses = self
                 .imap
                 .command(vec![Part::Text("LIST \"\" \"*\"".into())])?;
-            self.folders = Some(parse_list(&responses));
+            let mut fresh = parse_list(&responses);
+            if let Some(old) = &self.folders {
+                for f in &mut fresh {
+                    f.unseen = old.iter().find(|o| o.path == f.path).and_then(|o| o.unseen);
+                }
+            }
+            self.folders = Some(fresh);
         }
         Ok(self.folders.clone().unwrap_or_default())
+    }
+
+    /// Não lidas por pasta (spec 40, R2): com `LIST-STATUS`, um comando só
+    /// (que também atualiza as pastas); sem ele, `STATUS` de até
+    /// `COUNT_BATCH` pastas em rodízio, parando quando `budget` passa. As
+    /// que ficaram de fora mantêm o número anterior. Pasta que recusa o
+    /// `STATUS` fica sem número (R6).
+    pub fn folder_counts(&mut self, budget: std::time::Duration) -> ImapResult<Vec<Folder>> {
+        if self.has_cap("LIST-STATUS") {
+            let responses = self.imap.command(vec![Part::Text(
+                "LIST \"\" \"*\" RETURN (STATUS (UNSEEN))".into(),
+            )])?;
+            let counts = parse_status(&responses);
+            let mut folders = parse_list(&responses);
+            for f in &mut folders {
+                f.unseen = counts_unseen(f.role)
+                    .then(|| counts.get(&f.path).copied())
+                    .flatten();
+            }
+            self.folders = Some(folders.clone());
+            return Ok(folders);
+        }
+        let mut folders = self.folders(false)?;
+        let eligible: Vec<usize> = (0..folders.len())
+            .filter(|&i| counts_unseen(folders[i].role))
+            .collect();
+        let n = eligible.len();
+        let start = std::time::Instant::now();
+        let mut done = 0;
+        let mut failure = None;
+        while done < COUNT_BATCH.min(n) && start.elapsed() < budget {
+            let i = eligible[(self.count_cursor + done) % n];
+            let path = folders[i].path.clone();
+            let mut parts = vec![Part::Text("STATUS".into())];
+            push_string(&mut parts, &path);
+            parts.push(Part::Text("(UNSEEN)".into()));
+            match self.imap.command(parts) {
+                Ok(responses) => folders[i].unseen = parse_status(&responses).get(&path).copied(),
+                Err(ImapError::Rejected(_) | ImapError::Protocol(_)) => folders[i].unseen = None,
+                Err(e) => {
+                    failure = Some(e);
+                    break;
+                }
+            }
+            done += 1;
+        }
+        if n > 0 {
+            self.count_cursor = (self.count_cursor + done) % n;
+        }
+        self.folders = Some(folders.clone());
+        match failure {
+            Some(e) => Err(e),
+            None => Ok(folders),
+        }
     }
 
     /// Caminho da pasta com o papel `role`, se houver.
@@ -1724,8 +1891,15 @@ impl<S: Transport> Reader<S> {
 
     fn fetch_summaries(&mut self, set: &str, by_uid: bool) -> ImapResult<Vec<Summary>> {
         let command = if by_uid { "UID FETCH" } else { "FETCH" };
+        // Conversas (spec 40, R16): mais cabeçalhos no mesmo FETCH, só com a
+        // opção ligada.
+        let (gm, extra) = match (self.threads, self.gmail && self.has_cap("X-GM-EXT-1")) {
+            (false, _) => ("", ""),
+            (true, true) => (" X-GM-THRID", " MESSAGE-ID IN-REPLY-TO REFERENCES"),
+            (true, false) => ("", " MESSAGE-ID IN-REPLY-TO REFERENCES"),
+        };
         let responses = self.imap.command(vec![Part::Text(format!(
-            "{command} {set} (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] BODY.PEEK[TEXT]<0.2048>)"
+            "{command} {set} (UID FLAGS INTERNALDATE RFC822.SIZE{gm} BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE CONTENT-TYPE CONTENT-TRANSFER-ENCODING{extra})] BODY.PEEK[TEXT]<0.2048>)"
         ))])?;
         let mut out: Vec<Summary> = responses
             .iter()
@@ -2870,6 +3044,239 @@ mod tests {
         let page = reader.list_from("INBOX", 0, "", Filter::Unread).unwrap();
         assert_eq!(page.total, 0);
         server.join().unwrap();
+    }
+
+    /// Responde o CAPABILITY com `caps` (spec 40).
+    fn caps(r: &mut BufReader<TcpStream>, w: &mut TcpStream, caps: &str) {
+        let (tag, cmd) = read(r);
+        assert_eq!(cmd, "CAPABILITY");
+        w.write_all(format!("* CAPABILITY IMAP4rev1 {caps}\r\n{tag} OK\r\n").as_bytes())
+            .unwrap();
+    }
+
+    #[test]
+    fn folder_counts_uses_list_status() {
+        let (stream, server) = fake_server(|r, w| {
+            caps(r, w, "LIST-STATUS");
+            let (tag, cmd) = read(r);
+            assert_eq!(cmd, "LIST \"\" \"*\" RETURN (STATUS (UNSEEN))");
+            w.write_all(
+                format!(
+                    "* LIST () \"/\" INBOX\r\n* STATUS INBOX (UNSEEN 4)\r\n\
+                     * LIST (\\Trash) \"/\" Lixeira\r\n* STATUS Lixeira (UNSEEN 9)\r\n\
+                     * LIST () \"/\" \"Listas\"\r\n* STATUS \"Listas\" (UNSEEN 0)\r\n{tag} OK\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        });
+        let mut reader = Reader::new(Imap::connect(stream).unwrap(), false).unwrap();
+        let folders = reader
+            .folder_counts(std::time::Duration::from_secs(3))
+            .unwrap();
+        let count = |p: &str| folders.iter().find(|f| f.path == p).unwrap().unseen;
+        assert_eq!(count("INBOX"), Some(4));
+        // Lixeira não conta (R1).
+        assert_eq!(count("Lixeira"), None);
+        assert_eq!(count("Listas"), Some(0));
+        drop(reader);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn folder_counts_rotates_twelve_at_a_time() {
+        let (stream, server) = fake_server(|r, w| {
+            caps(r, w, "");
+            let (tag, cmd) = read(r);
+            assert_eq!(cmd, "LIST \"\" \"*\"");
+            let mut list = String::new();
+            for i in 0..15 {
+                list.push_str(&format!("* LIST () \"/\" P{i:02}\r\n"));
+            }
+            list.push_str("* LIST (\\Drafts) \"/\" Rascunhos\r\n");
+            w.write_all(format!("{list}{tag} OK\r\n").as_bytes())
+                .unwrap();
+            let mut asked = Vec::new();
+            // Primeira rodada: 12; a segunda continua de onde parou.
+            for _ in 0..24 {
+                let (tag, cmd) = read(r);
+                let name = cmd
+                    .strip_prefix("STATUS \"")
+                    .and_then(|c| c.strip_suffix("\" (UNSEEN)"))
+                    .unwrap()
+                    .to_owned();
+                w.write_all(format!("* STATUS \"{name}\" (UNSEEN 1)\r\n{tag} OK\r\n").as_bytes())
+                    .unwrap();
+                asked.push(name);
+            }
+            assert!(!asked.iter().any(|n| n == "Rascunhos"));
+            assert_eq!(
+                &asked[..12],
+                &(0..12).map(|i| format!("P{i:02}")).collect::<Vec<_>>()[..]
+            );
+            assert_eq!(asked[12], "P12");
+            assert_eq!(asked[15], "P00");
+        });
+        let mut reader = Reader::new(Imap::connect(stream).unwrap(), false).unwrap();
+        let budget = std::time::Duration::from_secs(3);
+        let first = reader.folder_counts(budget).unwrap();
+        assert_eq!(first.iter().filter(|f| f.unseen.is_some()).count(), 12);
+        let second = reader.folder_counts(budget).unwrap();
+        // A pasta que ficou de fora na primeira entra na segunda; as já
+        // contadas mantêm o número.
+        assert_eq!(second.iter().filter(|f| f.unseen.is_some()).count(), 15);
+        assert!(second
+            .iter()
+            .find(|f| f.path == "Rascunhos")
+            .unwrap()
+            .unseen
+            .is_none());
+        drop(reader);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn status_refusal_is_silent() {
+        let (stream, server) = fake_server(|r, w| {
+            caps(r, w, "");
+            let (tag, cmd) = read(r);
+            assert_eq!(cmd, "LIST \"\" \"*\"");
+            w.write_all(
+                format!("* LIST () \"/\" INBOX\r\n* LIST () \"/\" Velha\r\n{tag} OK\r\n")
+                    .as_bytes(),
+            )
+            .unwrap();
+            let (tag, cmd) = read(r);
+            assert_eq!(cmd, "STATUS \"INBOX\" (UNSEEN)");
+            w.write_all(format!("* STATUS INBOX (UNSEEN 2)\r\n{tag} OK\r\n").as_bytes())
+                .unwrap();
+            let (tag, cmd) = read(r);
+            assert_eq!(cmd, "STATUS \"Velha\" (UNSEEN)");
+            w.write_all(format!("{tag} NO [NONEXISTENT] nope\r\n").as_bytes())
+                .unwrap();
+        });
+        let mut reader = Reader::new(Imap::connect(stream).unwrap(), false).unwrap();
+        let folders = reader
+            .folder_counts(std::time::Duration::from_secs(3))
+            .unwrap();
+        assert_eq!(folders[0].unseen, Some(2));
+        assert_eq!(folders[1].unseen, None);
+        drop(reader);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn gmail_inbox_uses_account_count() {
+        let mut folders = vec![
+            Folder {
+                path: "INBOX".into(),
+                name: "Caixa de Entrada".into(),
+                depth: 0,
+                role: Some(Role::Inbox),
+                unseen: Some(40),
+            },
+            Folder {
+                path: "[Gmail]/Enviados".into(),
+                name: "Enviados".into(),
+                depth: 1,
+                role: Some(Role::Sent),
+                unseen: Some(1),
+            },
+        ];
+        with_inbox_count(&mut folders, None);
+        assert_eq!(folders[0].unseen, Some(40));
+        with_inbox_count(&mut folders, Some(3));
+        assert_eq!(folders[0].unseen, Some(3));
+        assert_eq!(folders[1].unseen, Some(1));
+    }
+
+    #[test]
+    fn fetch_asks_thread_headers_only_when_enabled() {
+        let (stream, server) = fake_server(|r, w| {
+            caps(r, w, "X-GM-EXT-1");
+            for want_thread in [false, true] {
+                let (tag, cmd) = read(r);
+                assert_eq!(cmd, "SELECT \"INBOX\"");
+                w.write_all(format!("* 1 EXISTS\r\n{tag} OK\r\n").as_bytes())
+                    .unwrap();
+                let (tag, cmd) = read(r);
+                assert_eq!(
+                    cmd.contains("MESSAGE-ID IN-REPLY-TO REFERENCES"),
+                    want_thread,
+                    "{cmd}"
+                );
+                assert_eq!(cmd.contains("X-GM-THRID"), want_thread, "{cmd}");
+                w.write_all(format!("{tag} OK\r\n").as_bytes()).unwrap();
+            }
+        });
+        let mut reader = Reader::new(Imap::connect(stream).unwrap(), true).unwrap();
+        reader.list("INBOX", 0, "").unwrap();
+        reader.set_threads(true);
+        reader.list("INBOX", 0, "").unwrap();
+        drop(reader);
+        server.join().unwrap();
+        // Fora do Gmail, só os cabeçalhos.
+        let (stream, server) = fake_server(|r, w| {
+            caps(r, w, "");
+            let (tag, _) = read(r);
+            w.write_all(format!("* 1 EXISTS\r\n{tag} OK\r\n").as_bytes())
+                .unwrap();
+            let (tag, cmd) = read(r);
+            assert!(
+                cmd.contains("REFERENCES") && !cmd.contains("X-GM-THRID"),
+                "{cmd}"
+            );
+            w.write_all(format!("{tag} OK\r\n").as_bytes()).unwrap();
+        });
+        let mut reader = Reader::new(Imap::connect(stream).unwrap(), false).unwrap();
+        reader.set_threads(true);
+        reader.list("INBOX", 0, "").unwrap();
+        drop(reader);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn reads_gm_thrid() {
+        let header = b"Subject: Re: oi\r\nMessage-ID: <b@x>\r\nIn-Reply-To: <a@x>\r\nReferences: <a@x>\r\n\r\n";
+        let r = response(
+            "* 1 FETCH (UID 7 X-GM-THRID 1278455344230334865 FLAGS () BODY[HEADER.FIELDS (SUBJECT MESSAGE-ID)] {0} BODY[TEXT]<0> {0})",
+            &[header, b""],
+        );
+        let toks = tokens(&r);
+        let s = summary(&fetch_items(&toks).unwrap()).unwrap();
+        assert_eq!(s.thread.as_deref(), Some("1278455344230334865"));
+        assert_eq!(s.message_id, "<b@x>");
+        assert_eq!(s.in_reply_to, "<a@x>");
+        assert_eq!(s.references, ["<a@x>"]);
+        // Valor que não é número do servidor: ignorado.
+        let r = response(
+            "* 1 FETCH (UID 7 X-GM-THRID abc FLAGS () BODY[HEADER.FIELDS (SUBJECT)] {0})",
+            &[b"Subject: x\r\n\r\n"],
+        );
+        let toks = tokens(&r);
+        assert_eq!(summary(&fetch_items(&toks).unwrap()).unwrap().thread, None);
+    }
+
+    #[test]
+    fn references_are_limited() {
+        let many: String = (0..100)
+            .map(|i| format!("<id{i}@exemplo.com.br> "))
+            .collect();
+        let header = format!("Subject: x\r\nReferences: {many}\r\n\r\n");
+        let r = response(
+            "* 1 FETCH (UID 7 FLAGS () BODY[HEADER.FIELDS (SUBJECT REFERENCES)] {0})",
+            &[header.as_bytes()],
+        );
+        let toks = tokens(&r);
+        let s = summary(&fetch_items(&toks).unwrap()).unwrap();
+        // 2 KB lidos, no máximo 40 ids; o resto é ignorado.
+        assert!(s.references.len() <= 40, "{}", s.references.len());
+        assert_eq!(s.references.len(), 40);
+        assert_eq!(s.references[0], "<id0@exemplo.com.br>");
+        let short = message_ids(&many[..200], 40);
+        assert!(short.len() < 10);
+        // Id com espaço ou vazio não entra.
+        assert_eq!(message_ids("<a b> <> <c@d>", 5), ["<c@d>"]);
     }
 
     #[test]

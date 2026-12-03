@@ -7,7 +7,10 @@
     FolderInput,
     Globe,
     Inbox,
+    ChevronDown,
+    ChevronRight,
     LoaderCircle,
+    ListTree,
     Mail,
     MailOpen,
     Paperclip,
@@ -22,8 +25,9 @@
   } from "@lucide/svelte";
   import { t, tk } from "../i18n.svelte";
   import type { MailFilter, MailFolder, MailSummary } from "../api";
-  import { folderName } from "./folders";
+  import { folderName, unseenOf } from "./folders";
   import { when, who } from "./format";
+  import type { MailThread } from "./threads";
 
   let {
     folders,
@@ -65,6 +69,13 @@
     ondragend,
     onclickitem,
     ontoggleflag,
+    threads = null,
+    expanded = () => false,
+    threadOn = null,
+    grouping = false,
+    accountUnread = 0,
+    onclickthread = () => {},
+    ontogglethreads = () => {},
     children,
   }: {
     folders: MailFolder[];
@@ -110,6 +121,17 @@
     ondragend: () => void;
     onclickitem: (e: MouseEvent, uid: number) => void;
     ontoggleflag: (m: MailSummary) => void;
+    /** Conversas (spec 40): `null` mostra a lista plana. */
+    threads?: MailThread[] | null;
+    expanded?: (t: MailThread) => boolean;
+    /** Conversa escolhida (as ações valem para todas as mensagens dela). */
+    threadOn?: string | null;
+    /** "Agrupar em conversas" ligado. */
+    grouping?: boolean;
+    /** Contador da conta, para a Caixa de Entrada antes da primeira rodada. */
+    accountUnread?: number;
+    onclickthread?: (e: MouseEvent, t: MailThread) => void;
+    ontogglethreads?: () => void;
     /** Abas dos editores abertos (embaixo da lista, em janela estreita). */
     children?: Snippet;
   } = $props();
@@ -130,7 +152,10 @@
 <section class="list" aria-label={t("Mensagens")}>
   <div class="narrow-bar">
     <select value={folder} onchange={(e) => onchoosefolder(e.currentTarget.value)} aria-label={t("Pasta")}>
-      {#each folders as f (f.path)}<option value={f.path}>{"  ".repeat(Math.min(f.depth, 4))}{folderName(f)}</option>{/each}
+      {#each folders as f (f.path)}
+        {@const n = unseenOf(f, accountUnread)}
+        <option value={f.path}>{"  ".repeat(Math.min(f.depth, 4))}{folderName(f)}{n ? ` (${n})` : ""}</option>
+      {/each}
     </select>
     <button class="icon-btn" onclick={() => oncompose()} aria-label={t("Escrever")} title={t("Escrever")}><PenLine size={15} /></button>
     <button class="icon-btn" onclick={onsignature} aria-label={t("Assinatura")} title={t("Assinatura")}><Signature size={15} /></button>
@@ -147,6 +172,17 @@
         <CheckCheck size={15} />
       </button>
     {/if}
+    <button
+      type="button"
+      class="icon-btn ghost"
+      class:active={grouping}
+      onclick={ontogglethreads}
+      aria-pressed={grouping}
+      aria-label={t("Agrupar em conversas")}
+      title={t("Agrupar em conversas")}
+    >
+      <ListTree size={15} />
+    </button>
     <button type="button" class="icon-btn ghost" onclick={onrefresh} aria-label={t("Atualizar")} title={t("Atualizar")}>
       <RefreshCw size={15} class={loading ? "spin" : ""} />
     </button>
@@ -173,7 +209,7 @@
       <button class="icon-btn" onclick={() => onmarkpicked("seen", true)} title={t("Marcar como lidas")} aria-label={t("Marcar como lidas")}><MailOpen size={15} /></button>
       <button class="icon-btn" onclick={() => onmarkpicked("seen", false)} title={t("Marcar como não lidas")} aria-label={t("Marcar como não lidas")}><Mail size={15} /></button>
       <button class="icon-btn" onclick={() => onmarkpicked("flagged", true)} title={t("Marcar com estrela")} aria-label={t("Marcar com estrela")}><Star size={15} /></button>
-      {#if confirmDelete}<span class="confirm">{t("Clique de novo para excluir de vez")}</span>{/if}
+      {#if confirmDelete}<span class="confirm">{permanent ? t("Clique de novo para excluir de vez") : t("Clique de novo para excluir a conversa inteira")}</span>{/if}
     </div>
   {/if}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -187,8 +223,8 @@
     {:else if !messages.length && !loading}
       <li class="empty">{searched ? t("Nada encontrado.") : t("Nenhuma mensagem.")}</li>
     {/if}
-    {#each messages as m (m.uid)}
-      <li>
+    {#snippet row(m: MailSummary, nested: boolean)}
+      <li class:nested>
         <button
           class="item"
           class:unread={!m.seen}
@@ -218,7 +254,50 @@
           <Star size={14} />
         </button>
       </li>
-    {/each}
+    {/snippet}
+    {#if threads}
+      {#each threads as th (th.key)}
+        {#if th.messages.length === 1}
+          {@render row(th.latest, false)}
+        {:else}
+          {@const open = expanded(th)}
+          {@const m = th.latest}
+          <li class="thread" class:open>
+            <button
+              class="item"
+              class:unread={th.unread}
+              class:on={threadOn === th.key}
+              class:picked={threadOn === th.key}
+              aria-expanded={open}
+              draggable="true"
+              ondragstart={(e) => ondragstart(e, m.uid)}
+              {ondragend}
+              onclick={(e) => onclickthread(e, th)}
+              title={t("Conversa com {n} mensagens", { n: th.messages.length })}
+            >
+              <span class="line">
+                {#if open}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}
+                <span class="who">{current?.role === "sent" || current?.role === "drafts" ? t("Para: {valor}", { valor: who(m.to[0]) }) : who(m.from)}</span>
+                <span class="n" aria-label={t("{n} mensagens", { n: th.messages.length })}>{th.messages.length}</span>
+                {#if th.attachments}<Paperclip size={12} />{/if}
+                <span class="date">{when(m.date)}</span>
+              </span>
+              <span class="subject">{m.subject || t("(sem assunto)")}</span>
+              <span class="preview">{m.preview}</span>
+            </button>
+            {#if th.flagged}<span class="star on static" aria-hidden="true"><Star size={14} /></span>{/if}
+          </li>
+          {#if open}
+            {#each th.messages as c (c.uid)}{@render row(c, true)}{/each}
+            {#if messages.length < total}
+              <li class="nested hint">{t("Mais mensagens desta conversa podem aparecer ao rolar a lista.")}</li>
+            {/if}
+          {/if}
+        {/if}
+      {/each}
+    {:else}
+      {#each messages as m (m.uid)}{@render row(m, false)}{/each}
+    {/if}
     {#if messages.length && messages.length < total && !error}
       {#if moreError}
         <li class="more error" role="alert">
@@ -451,6 +530,41 @@
   }
   .item.picked {
     box-shadow: inset 3px 0 0 var(--accent, var(--text));
+  }
+  /* Conversas (spec 40). */
+  .n {
+    flex: none;
+    min-width: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--bg-hover);
+    color: var(--text-muted);
+    font-size: 11px;
+    font-weight: 600;
+    text-align: center;
+  }
+  .thread.open {
+    border-bottom-style: dashed;
+  }
+  .items li.nested .item {
+    padding-left: 32px;
+    background: var(--bg-subtle);
+  }
+  .items li.nested .item:hover {
+    background: var(--bg-hover);
+  }
+  .items li.nested.hint {
+    padding: 6px 12px 8px 32px;
+    font-size: 12px;
+    color: var(--text-faint);
+    background: var(--bg-subtle);
+  }
+  .star.static {
+    cursor: default;
+    pointer-events: none;
+  }
+  .icon-btn.active {
+    color: var(--primary);
   }
   .more {
     display: flex;

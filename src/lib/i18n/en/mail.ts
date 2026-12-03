@@ -288,6 +288,13 @@ const en: Record<string, string> = {
   "E-mails em edição": "Emails being written",
   "Voltar à leitura": "Back to reading",
   "Leitura": "Reading",
+  // Spec 40: não lidas por pasta e conversas.
+  "{pasta}: {n} não lidas": "{pasta}: {n} unread",
+  "Agrupar em conversas": "Group into conversations",
+  "Clique de novo para excluir a conversa inteira": "Click again to delete the whole conversation",
+  "Conversa com {n} mensagens": "Conversation with {n} messages",
+  "Mais mensagens desta conversa podem aparecer ao rolar a lista.": "More messages from this conversation may appear as you scroll the list.",
+  "No leitor de e-mail, as respostas de uma mesma conversa ficam numa linha só, com o número de mensagens. Vale para a lista de cada pasta, sem busca nem filtro.": "In the email reader, replies in the same conversation share one line, with the number of messages. Applies to each folder's list, without search or filters.",
 };
 
 export default en;

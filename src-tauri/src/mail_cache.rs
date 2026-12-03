@@ -76,6 +76,11 @@ pub fn put_folders(app: &AppHandle, id: &str, account: &MailAccount, folders: &[
     update(app, id, account, |c| c.set_folders(folders.to_vec()));
 }
 
+/// Pastas com os números de uma rodada de não lidas (spec 40, R7).
+pub fn put_counts(app: &AppHandle, id: &str, account: &MailAccount, folders: &[Folder]) {
+    update(app, id, account, |c| c.set_counts(folders.to_vec()));
+}
+
 pub fn put_list(app: &AppHandle, id: &str, account: &MailAccount, folder: &str, page: &Page) {
     update(app, id, account, |c| c.set_list(folder, page));
 }

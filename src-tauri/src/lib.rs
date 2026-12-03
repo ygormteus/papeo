@@ -614,6 +614,7 @@ pub fn run() {
             commands::mail_microsoft_login,
             commands::mail_microsoft_cancel,
             commands::mail_folders,
+            commands::mail_folder_counts,
             commands::mail_list,
             commands::mail_cached,
             commands::mail_search_global,

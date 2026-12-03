@@ -821,6 +821,7 @@ pub struct Preferences {
     diagnostics: Option<bool>,
     mail_undo_secs: Option<u8>,
     mail_compose: Option<papeo_core::ComposeMode>,
+    mail_threads: Option<bool>,
     silence_summary: Option<bool>,
     usage_tracking: Option<bool>,
     home_order: Option<Vec<String>>,
@@ -909,6 +910,9 @@ pub async fn set_preferences(
         }
         if let Some(v) = prefs.mail_compose {
             s.mail_compose = v;
+        }
+        if let Some(v) = prefs.mail_threads {
+            s.mail_threads = v;
         }
         if let Some(v) = prefs.reload_above_mb {
             s.reload_above_mb = v;
@@ -1597,6 +1601,17 @@ pub async fn mail_reveal(
         }),
     );
     Ok(snap)
+}
+
+/// Não lidas por pasta (spec 40). `None`: a conexão estava ocupada e a
+/// rodada pulou.
+#[tauri::command]
+pub async fn mail_folder_counts(
+    app: AppHandle,
+    id: String,
+) -> CmdResult<Option<Vec<papeo_core::mailbox::Folder>>> {
+    ensure_unlocked(&app)?;
+    crate::mailbox::folder_counts(app, id).await
 }
 
 /// Lista guardada da última vez (spec 27), para mostrar antes do servidor.

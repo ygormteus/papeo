@@ -65,6 +65,19 @@
       onchange={(v) => run(api.setPreferences({ mailGlobalSearch: v }))}
     />
   </div>
+  <div class="row">
+    <div class="text">
+      <span class="label">{t("Agrupar em conversas")}</span>
+      <span class="hint">
+        {t("No leitor de e-mail, as respostas de uma mesma conversa ficam numa linha só, com o número de mensagens. Vale para a lista de cada pasta, sem busca nem filtro.")}
+      </span>
+    </div>
+    <Switch
+      checked={settings.mailThreads}
+      label={t("Agrupar em conversas")}
+      onchange={(v) => run(api.setPreferences({ mailThreads: v }))}
+    />
+  </div>
   <div class="row signatures">
     <div class="text">
       <span class="label">{t("Assinaturas")}</span>

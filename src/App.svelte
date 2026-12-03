@@ -1123,6 +1123,8 @@
           reveal={mailReveal?.id === service.id ? mailReveal : null}
           undoSecs={snap.settings.mailUndoSecs}
           composeMode={snap.settings.mailCompose}
+          mailThreads={snap.settings.mailThreads}
+          onthreads={(on: boolean) => void run(api.setPreferences({ mailThreads: on }))}
           onsite={() => run(api.mailShowSite(service.id, true))}
           onconfigure={() => (mailingId = service.id)}
           ontoast={(text, action) => showToast({ text, action }, action ? 8000 : 4000)}
