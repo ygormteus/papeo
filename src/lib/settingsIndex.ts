@@ -48,6 +48,8 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     keywords: "busca global procurar e-mail email imap servidor rede pesquisar",
   },
   { tab: "geral", label: "Desfazer envio", keywords: "e-mail email cancelar enviar espera arrependimento" },
+  { tab: "geral", label: "Agrupar em conversas", keywords: "e-mail email conversa thread respostas cadeia agrupar" },
+  { tab: "geral", label: "Ler e-mail sem rede", keywords: "e-mail email offline sem rede sem internet avião guardar cópia cifrada" },
   { tab: "notificacoes", label: "Resumo ao sair do silêncio", keywords: "não perturbe perdi mensagens chegaram enquanto" },
   { tab: "notificacoes", label: "Silenciar todas as notificações", keywords: "não perturbe dnd mudo silêncio pausar" },
   { tab: "notificacoes", label: "Horário silencioso todos os dias", keywords: "não perturbe noite dormir agenda" },

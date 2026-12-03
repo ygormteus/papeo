@@ -301,6 +301,9 @@ pub async fn set_mail_account(
             return Err(err);
         }
     }
+    // Outro servidor, porta ou usuário: o guardado sem rede da conta antiga
+    // sai (spec 42, R18).
+    crate::mail_offline::forget_if_moved(&app, &id, previous.as_ref(), &account);
     // Salvar de novo tenta já, mesmo com a mesma senha.
     crate::mail::restart(&app, &id);
     if slept && !sleeps {
@@ -426,6 +429,7 @@ pub async fn mail_microsoft_login(
         crate::mail::sync(&app);
         return Err(err);
     }
+    crate::mail_offline::forget_if_moved(&app, &id, previous.as_ref(), &account);
     // Conta removida, com os dados apagados ou recuperação do PIN enquanto
     // gravava: o `forget`/a limpeza do cofre pode ter vindo antes desta
     // gravação (o contador sobe antes de a recuperação apagar o cofre).
@@ -821,6 +825,8 @@ pub struct Preferences {
     diagnostics: Option<bool>,
     mail_undo_secs: Option<u8>,
     mail_compose: Option<papeo_core::ComposeMode>,
+    mail_threads: Option<bool>,
+    mail_offline: Option<bool>,
     silence_summary: Option<bool>,
     usage_tracking: Option<bool>,
     home_order: Option<Vec<String>>,
@@ -910,6 +916,12 @@ pub async fn set_preferences(
         if let Some(v) = prefs.mail_compose {
             s.mail_compose = v;
         }
+        if let Some(v) = prefs.mail_threads {
+            s.mail_threads = v;
+        }
+        if let Some(v) = prefs.mail_offline {
+            s.mail_offline = v;
+        }
         if let Some(v) = prefs.reload_above_mb {
             s.reload_above_mb = v;
             *s = std::mem::take(s).sanitized();
@@ -942,6 +954,20 @@ pub async fn set_preferences(
     }
     if prefs.open_links == Some(papeo_core::LinkTarget::Browser) {
         crate::preview::close(&app);
+    }
+    // "Ler e-mail sem rede" desligado (a tela já confirmou): tudo o que foi
+    // guardado sai (spec 42, R19).
+    if prefs.mail_offline == Some(false) {
+        let handle = app.clone();
+        tauri::async_runtime::spawn_blocking(move || crate::mail_offline::clear_all(&handle))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| {
+                trf(
+                    "Não deu para apagar as mensagens guardadas ({erro}).",
+                    &[("erro", &e)],
+                )
+            })?;
     }
     if let Some(v) = prefs.voice_capture {
         crate::webviews::set_voice_capture(&app, v);
@@ -1599,6 +1625,17 @@ pub async fn mail_reveal(
     Ok(snap)
 }
 
+/// Não lidas por pasta (spec 40). `None`: a conexão estava ocupada e a
+/// rodada pulou.
+#[tauri::command]
+pub async fn mail_folder_counts(
+    app: AppHandle,
+    id: String,
+) -> CmdResult<Option<Vec<papeo_core::mailbox::Folder>>> {
+    ensure_unlocked(&app)?;
+    crate::mailbox::folder_counts(app, id).await
+}
+
 /// Lista guardada da última vez (spec 27), para mostrar antes do servidor.
 #[tauri::command]
 pub async fn mail_cached(
@@ -1607,6 +1644,59 @@ pub async fn mail_cached(
 ) -> CmdResult<papeo_core::mail_cache::MailCache> {
     ensure_unlocked(&app)?;
     crate::mailbox::cached(app, id).await
+}
+
+/// UIDs guardados para ler sem rede, por pasta e geração (spec 42, R9).
+#[tauri::command]
+pub async fn mail_offline_index(
+    app: AppHandle,
+    id: String,
+) -> CmdResult<Vec<papeo_core::mail_offline::StoredUids>> {
+    ensure_unlocked(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let account = app
+            .state::<AppState>()
+            .lock()
+            .service(&id)?
+            .mail
+            .clone()
+            .ok_or_else(|| tr("Esta conta não tem o e-mail por IMAP configurado.").to_string())?;
+        Ok(crate::mail_offline::index(&app, &id, &account))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Mensagens e bytes guardados por conta (spec 42, R20).
+#[tauri::command]
+pub async fn mail_offline_usage(app: AppHandle) -> CmdResult<Vec<crate::mail_offline::Usage>> {
+    ensure_unlocked(&app)?;
+    tauri::async_runtime::spawn_blocking(move || Ok(crate::mail_offline::usage(&app)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Apaga as mensagens guardadas de uma conta (spec 42, R20).
+#[tauri::command]
+pub async fn mail_offline_clear(app: AppHandle, id: String) -> CmdResult<()> {
+    ensure_unlocked(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::mail_offline::forget(&app, &id).map_err(|e| {
+            trf(
+                "Não deu para apagar as mensagens guardadas ({erro}).",
+                &[("erro", &e)],
+            )
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Adianta as mais novas da Caixa de Entrada para ler sem rede (spec 42, R3).
+#[tauri::command]
+pub async fn mail_prefetch(app: AppHandle, id: String) -> CmdResult<u32> {
+    ensure_unlocked(&app)?;
+    crate::mailbox::prefetch(app, id).await
 }
 
 #[tauri::command]
@@ -1697,6 +1787,21 @@ pub async fn mail_save_attachment(
     crate::mailbox::save_attachment(app, id, folder, uid, index, validity).await
 }
 
+/// Anexos da original para encaminhar (spec 42, R27–R29): guardados ou do
+/// servidor; sem rede, os não guardados voltam com a razão.
+#[tauri::command]
+pub async fn mail_forward_attachments(
+    app: AppHandle,
+    id: String,
+    folder: String,
+    uid: u32,
+    indices: Vec<u32>,
+    validity: Option<u32>,
+) -> CmdResult<Vec<crate::mailbox::ForwardAttachment>> {
+    ensure_unlocked(&app)?;
+    crate::mailbox::forward_attachments(app, id, folder, uid, indices, validity).await
+}
+
 /// Salva vários anexos numa pasta em Downloads (spec 24); devolve a pasta.
 #[tauri::command]
 pub async fn mail_save_attachments(
@@ -1783,6 +1888,56 @@ pub async fn mail_send_later(
     tauri::async_runtime::spawn_blocking(move || crate::outbox::hold(&app, id, draft))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// Agenda o envio (spec 41) para `at` (segundos Unix).
+#[tauri::command]
+pub async fn mail_schedule(
+    app: AppHandle,
+    id: String,
+    draft: crate::mailbox::Draft,
+    at: u64,
+) -> CmdResult<crate::scheduled::ScheduledView> {
+    ensure_unlocked(&app)?;
+    tauri::async_runtime::spawn_blocking(move || crate::scheduled::schedule(&app, id, draft, at))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Agendados da conta, pela hora (spec 41, R14).
+#[tauri::command]
+pub async fn mail_scheduled(
+    app: AppHandle,
+    id: String,
+) -> CmdResult<Vec<crate::scheduled::ScheduledView>> {
+    ensure_unlocked(&app)?;
+    crate::scheduled::list(&app, &id)
+}
+
+#[tauri::command]
+pub async fn mail_schedule_cancel(app: AppHandle, sched_id: String) -> CmdResult<()> {
+    ensure_unlocked(&app)?;
+    crate::scheduled::cancel(&app, &sched_id)
+}
+
+/// Editar um agendado: sai da fila e volta ao editor.
+#[tauri::command]
+pub async fn mail_schedule_edit(
+    app: AppHandle,
+    sched_id: String,
+) -> CmdResult<crate::mailbox::Draft> {
+    ensure_unlocked(&app)?;
+    crate::scheduled::edit(&app, &sched_id).map(|(_, d)| d)
+}
+
+/// Enviar agora: sai da fila e passa pela espera para desfazer (R17).
+#[tauri::command]
+pub async fn mail_schedule_now(app: AppHandle, sched_id: String) -> CmdResult<crate::outbox::Hold> {
+    ensure_unlocked(&app)?;
+    tauri::async_runtime::spawn_blocking(move || crate::scheduled::send_now(&app, &sched_id))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|(_, h)| h)
 }
 
 /// Desfaz um envio em espera; `None` se ele já saiu.

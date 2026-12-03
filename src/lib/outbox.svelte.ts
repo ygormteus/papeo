@@ -102,6 +102,15 @@ export async function queueSend(id: string, draft: MailDraft): Promise<string> {
   return hold.holdId;
 }
 
+/** Envio que entrou na espera por outro caminho ("Enviar agora" de um
+ * agendado, spec 41): a barra do "Desfazer" mostra. */
+export async function trackHold(id: string, subject: string, hold: { holdId: string; secs: number }) {
+  await startOutbox();
+  watched.add(id);
+  if (finished.has(hold.holdId) || outbox.pending.some((p) => p.holdId === hold.holdId)) return;
+  outbox.pending.push({ holdId: hold.holdId, id, subject, until: Date.now() + hold.secs * 1000 });
+}
+
 /** Desfaz; `false` se o e-mail já saiu. */
 export async function undoSend(holdId: string): Promise<boolean> {
   const p = outbox.pending.find((x) => x.holdId === holdId);

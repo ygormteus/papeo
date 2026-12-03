@@ -497,6 +497,11 @@ pub type ImapResult<T> = Result<T, ImapError>;
 /// a tela invalida o que guardou e recarrega (não repete a ação).
 pub const STALE_MARK: &str = "papeo-stale:";
 
+/// Começo do erro do leitor quando a conexão com o servidor falhou (sem
+/// rede, DNS, TLS, tempo esgotado): a tela mostra "Sem conexão" e o que
+/// está guardado (spec 42).
+pub const OFFLINE_MARK: &str = "papeo-offline:";
+
 /// Fluxo da conexão com o tempo máximo de espera ajustável.
 pub trait Transport: Read + Write {
     fn set_timeout(&mut self, timeout: Duration) -> io::Result<()>;

@@ -55,6 +55,8 @@ type LastRaw = (String, u32, Option<u32>, Arc<Vec<u8>>);
 #[derive(Default)]
 pub struct MailReaders {
     slots: Mutex<HashMap<String, Arc<Mutex<Slot>>>>,
+    /// Última rodada de não lidas por pasta de cada conta (spec 40).
+    counted: Mutex<HashMap<String, Instant>>,
 }
 
 /// Ação por UID com a geração (UIDVALIDITY) da lista ou mensagem de onde
@@ -70,6 +72,9 @@ fn stale_check<T>(
     if let Err(e) = &result {
         if e.starts_with(papeo_core::mail::STALE_MARK) {
             crate::mail_cache::drop_list(app, id, folder);
+            // A geração mudou: as guardadas para ler sem rede saem (spec 42,
+            // R11).
+            crate::mail_offline::drop_folder(app, id, folder);
         }
     }
     result
@@ -186,13 +191,44 @@ fn with_reader_cached<T>(
     id: &str,
     f: impl FnOnce(&mut Reader<Tls>, &MailAccount, &mut Option<LastRaw>) -> Result<T, ImapError>,
 ) -> Result<T, String> {
+    with_reader_slot(app, id, false, f).map(|r| r.expect("espera a conexão"))
+}
+
+/// Como `with_reader`, mas não espera uma conexão em uso: ocupada, `None`
+/// (a rodada de fundo pula e não atrasa a ação da pessoa; spec 40, R8).
+fn with_reader_idle<T>(
+    app: &AppHandle,
+    id: &str,
+    f: impl FnOnce(&mut Reader<Tls>, &MailAccount) -> Result<T, ImapError>,
+) -> Result<Option<T>, String> {
+    with_reader_slot(app, id, true, |r, account, _| f(r, account))
+}
+
+fn with_reader_slot<T>(
+    app: &AppHandle,
+    id: &str,
+    idle_only: bool,
+    f: impl FnOnce(&mut Reader<Tls>, &MailAccount, &mut Option<LastRaw>) -> Result<T, ImapError>,
+) -> Result<Option<T>, String> {
     let (account, mut saved) = account_of(app, id)?;
+    // Ação da pessoa: o adiantamento sem rede (spec 42, R3) cede.
+    if !idle_only {
+        crate::mail_offline::note_activity(app);
+    }
     let slot = {
         let readers = app.state::<MailReaders>();
         let mut map = readers.slots.lock().unwrap_or_else(|e| e.into_inner());
         map.entry(id.to_owned()).or_default().clone()
     };
-    let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+    let mut slot = if idle_only {
+        match slot.try_lock() {
+            Ok(slot) => slot,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
+        }
+    } else {
+        slot.lock().unwrap_or_else(|e| e.into_inner())
+    };
     // Conta trocada ou conexão parada há tempo e morta: abre outra.
     let stale = match slot.conn.as_mut() {
         Some(conn) if !same_server(&conn.account, &account) => true,
@@ -244,7 +280,7 @@ fn with_reader_cached<T>(
     if broken {
         slot.conn = None;
     }
-    result.map_err(|e| describe(&e))
+    result.map(Some).map_err(|e| describe(&e))
 }
 
 /// A mensagem inteira: a guardada da última abertura ou baixada agora (e
@@ -269,8 +305,15 @@ fn full_raw(
 fn describe(err: &ImapError) -> String {
     match err {
         ImapError::Auth(_) => tr("O servidor recusou o login. Confira a senha da conta.").into(),
+        // Sem conexão: a tela reconhece pela marca (spec 42).
+        ImapError::Io(_) => format!("{}{}", papeo_core::mail::OFFLINE_MARK, mail::describe(err)),
         other => mail::describe(other),
     }
+}
+
+/// O erro foi de conexão com o servidor (spec 42: só ele cai no guardado).
+fn is_offline(err: &str) -> bool {
+    err.starts_with(papeo_core::mail::OFFLINE_MARK)
 }
 
 /// Roda fora da thread dos comandos (a rede pode demorar).
@@ -284,13 +327,77 @@ async fn blocking<T: Send + 'static>(
 
 pub async fn folders(app: AppHandle, id: String, refresh: bool) -> Result<Vec<Folder>, String> {
     blocking(move || {
-        let (folders, account) = with_reader(&app, &id, |r, account| {
+        let (mut folders, account) = with_reader(&app, &id, |r, account| {
             Ok((r.folders(refresh)?, account.clone()))
         })?;
+        gmail_inbox(&app, &id, &account, &mut folders);
         crate::mail_cache::put_folders(&app, &id, &account, &folders);
+        // Leitor aberto com rede: sai o guardado sem leitura há 60 dias
+        // (spec 42, R5).
+        crate::mail_offline::prune(&app, &id, &account);
         Ok(folders)
     })
     .await
+}
+
+/// Tempo de uma rodada de `STATUS` sem `LIST-STATUS` (spec 40, R2).
+const COUNT_BUDGET: Duration = Duration::from_secs(3);
+/// Intervalo mínimo entre duas rodadas de não lidas da mesma conta (trocar
+/// de pasta várias vezes não repete a rodada no servidor).
+const COUNT_MIN_GAP: Duration = Duration::from_secs(30);
+
+/// A rodada de não lidas pode rodar agora (a anterior foi há 30 s ou mais).
+fn counts_due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|t| now.saturating_duration_since(t) >= COUNT_MIN_GAP)
+}
+
+/// Não lidas por pasta (spec 40): uma rodada curta na conexão de leitura.
+/// Conexão ocupada com uma ação da pessoa: a rodada pula (`None`).
+pub async fn folder_counts(app: AppHandle, id: String) -> Result<Option<Vec<Folder>>, String> {
+    blocking(move || {
+        let now = Instant::now();
+        {
+            let readers = app.state::<MailReaders>();
+            let mut counted = readers.counted.lock().unwrap_or_else(|e| e.into_inner());
+            if !counts_due(counted.get(&id).copied(), now) {
+                return Ok(None);
+            }
+            counted.insert(id.clone(), now);
+        }
+        let round = with_reader_idle(&app, &id, |r, account| {
+            Ok((r.folder_counts(COUNT_BUDGET)?, account.clone()))
+        });
+        let Ok(Some((mut folders, account))) = round else {
+            // Não rodou (conexão ocupada ou erro): a janela de 30 s não vale.
+            let readers = app.state::<MailReaders>();
+            let mut counted = readers.counted.lock().unwrap_or_else(|e| e.into_inner());
+            if counted.get(&id) == Some(&now) {
+                counted.remove(&id);
+            }
+            return round.map(|_| None);
+        };
+        gmail_inbox(&app, &id, &account, &mut folders);
+        crate::mail_cache::put_counts(&app, &id, &account, &folders);
+        Ok(Some(folders))
+    })
+    .await
+}
+
+/// Gmail só com a aba Principal (spec 40, R5): a Caixa de Entrada mostra o
+/// contador da conta. O lock do estado só por um instante, depois de soltar
+/// o da conexão.
+fn gmail_inbox(app: &AppHandle, id: &str, account: &MailAccount, folders: &mut [Folder]) {
+    if !account.primary_only() {
+        return;
+    }
+    let count = app
+        .state::<AppState>()
+        .lock()
+        .mail
+        .get(id)
+        .filter(|l| l.status == crate::state::MailStatus::Ok)
+        .map(|l| l.unread);
+    core::with_inbox_count(folders, count);
 }
 
 /// Pastas e mais novas guardadas da última vez (spec 27), sem rede.
@@ -440,9 +547,12 @@ pub async fn list(
     validity: Option<u32>,
 ) -> Result<Page, String> {
     blocking(move || {
+        // Conversas (spec 40, R16): cabeçalhos extras só com a opção ligada.
+        let threads = app.state::<AppState>().lock().config.settings.mail_threads;
         // A primeira leva (`skip` 0) é uma lista nova, com a geração dela.
         // A seguinte continua a lista da tela: precisa ser da mesma geração.
         let result = with_reader(&app, &id, |r, account| {
+            r.set_threads(threads);
             let page = r.list_from(&folder, skip, &query, filter)?;
             if skip > 0 && !core::generation_matches(validity, page.validity) {
                 return Err(ImapError::Stale);
@@ -452,6 +562,12 @@ pub async fn list(
         let (page, account) = stale_check(&app, &id, &folder, result)?;
         if skip == 0 && query.trim().is_empty() && filter == Filter::All {
             crate::mail_cache::put_list(&app, &id, &account, &folder, &page);
+            // Guardadas que a lista nova não trouxe na faixa dela, ou de
+            // outra geração da pasta (spec 42, R11, R12).
+            if let Some(validity) = page.validity {
+                let uids: Vec<u32> = page.messages.iter().map(|m| m.uid).collect();
+                crate::mail_offline::drop_missing(&app, &id, &account, &folder, validity, &uids);
+            }
         }
         let own = account.user;
         // Endereços conhecidos (spec 25): de quem escreveu e, nos enviados
@@ -493,9 +609,35 @@ pub async fn open(
             if let Some(raw) = opened.raw {
                 *last = Some((folder.clone(), uid, validity, Arc::new(raw)));
             }
-            Ok((opened.view, account.user.clone()))
+            Ok((opened.view, account.clone()))
         });
-        stale_check(&app, &id, &folder, result).map(|(view, own)| {
+        // Sem conexão: a cópia guardada, se houver (spec 42, R7); a marca de
+        // lida não vai para o servidor depois (R15).
+        let result = match result {
+            Err(err) if is_offline(&err) => {
+                match validity.and_then(|v| offline_copy(&app, &id, &folder, v, uid)) {
+                    Some(view) => return Ok(view),
+                    None => Err(err),
+                }
+            }
+            other => other,
+        };
+        stale_check(&app, &id, &folder, result).map(|(mut view, account)| {
+            let own = account.user.clone();
+            // Guarda para ler sem rede, depois de responder (spec 42, R1,
+            // R24). O adiantamento da lista (`peek`) não conta como aberta.
+            if let Some(v) = validity {
+                crate::mail_offline::mark_stored(&app, &id, &account, &folder, v, &mut view);
+                if !peek && crate::mail_offline::enabled(&app) {
+                    let (app, id, folder, view) =
+                        (app.clone(), id.clone(), folder.clone(), view.clone());
+                    std::thread::spawn(move || {
+                        if crate::mail_offline::put(&app, &id, &account, &folder, v, &view) {
+                            store_attachments(&app, &id, &account, &folder, v, &view, None);
+                        }
+                    });
+                }
+            }
             if !peek {
                 let how = if view
                     .from
@@ -600,6 +742,236 @@ pub async fn mark_all_read(app: AppHandle, id: String, folder: String) -> Result
     blocking(move || with_reader(&app, &id, |r, _| r.mark_all_seen(&folder))).await
 }
 
+/// A cópia guardada de uma mensagem (spec 42), sem rede.
+fn offline_copy(
+    app: &AppHandle,
+    id: &str,
+    folder: &str,
+    validity: u32,
+    uid: u32,
+) -> Option<MessageView> {
+    let (account, _) = account_of(app, id).ok()?;
+    crate::mail_offline::get(app, id, &account, folder, validity, uid)
+}
+
+/// Guarda os anexos que faltam da mensagem guardada (spec 42, R24): um
+/// baixar da mensagem inteira, só com a conexão livre (não atrasa a
+/// pessoa; ocupada, fica para a próxima abertura). No adiantamento
+/// (`prefetch` com o tamanho da mensagem no servidor), só se a mensagem
+/// inteira for pequena (`prefetch_fetch_fits`); senão, nada.
+fn store_attachments(
+    app: &AppHandle,
+    id: &str,
+    account: &MailAccount,
+    folder: &str,
+    validity: u32,
+    view: &MessageView,
+    prefetch: Option<u64>,
+) {
+    if prefetch.is_some_and(|size| !papeo_core::mail_offline::prefetch_fetch_fits(size)) {
+        return;
+    }
+    let prefetch = prefetch.is_some();
+    let missing = crate::mail_offline::missing_attachments(
+        app, id, account, folder, validity, view, prefetch,
+    );
+    if missing.is_empty() {
+        return;
+    }
+    let uid = view.uid;
+    let files = with_reader_slot(app, id, true, |r, _, last| {
+        r.check_validity(folder, Some(validity), false)?;
+        let raw = full_raw(r, last, folder, uid, Some(validity))?;
+        Ok(missing
+            .iter()
+            .filter_map(|&i| core::attachment(&raw, i).map(|f| (i, f)))
+            .collect::<Vec<_>>())
+    });
+    let Ok(Some(files)) = files else {
+        return;
+    };
+    for (index, (name, bytes)) in files {
+        crate::mail_offline::put_attachment(
+            app, id, account, folder, validity, uid, index, &name, &bytes,
+        );
+    }
+}
+
+/// Anexo guardado para ler sem rede, conferido (spec 42, R25): usado mesmo
+/// com rede. Sem cópia (ou conferência falhou): `None`, e quem chama baixa.
+fn stored_attachment(
+    app: &AppHandle,
+    id: &str,
+    folder: &str,
+    uid: u32,
+    index: u32,
+    validity: Option<u32>,
+) -> Option<(String, Vec<u8>)> {
+    let validity = validity?;
+    if !crate::mail_offline::enabled(app) {
+        return None;
+    }
+    let (account, _) = account_of(app, id).ok()?;
+    crate::mail_offline::attachment(app, id, &account, folder, validity, uid, index)
+}
+
+/// Adianta, com o leitor à vista, as mensagens mais novas da Caixa de
+/// Entrada que ainda não estão guardadas (spec 42, R3): uma por vez, sem
+/// marcar como lidas, só com a conexão livre e parando se a pessoa agir ou
+/// a conexão cair. Devolve quantas guardou.
+pub async fn prefetch(app: AppHandle, id: String) -> Result<u32, String> {
+    let Some(start) = crate::mail_offline::begin_prefetch(&app) else {
+        return Ok(0);
+    };
+    let result = blocking({
+        let app = app.clone();
+        move || Ok(prefetch_run(&app, &id, start))
+    })
+    .await;
+    crate::mail_offline::end_prefetch(&app);
+    result
+}
+
+fn prefetch_run(app: &AppHandle, id: &str, start: u64) -> u32 {
+    let listed = with_reader_idle(app, id, |r, account| {
+        let inbox = r.role_path(Role::Inbox)?.unwrap_or_else(|| "INBOX".into());
+        let page = r.list_from(&inbox, 0, "", Filter::All)?;
+        Ok((inbox, page, account.clone()))
+    });
+    let Ok(Some((inbox, page, account))) = listed else {
+        return 0;
+    };
+    let Some(validity) = page.validity else {
+        return 0;
+    };
+    let stored: Vec<u32> = crate::mail_offline::index(app, id, &account)
+        .into_iter()
+        .filter(|s| s.folder == inbox && s.validity == validity)
+        .flat_map(|s| s.uids)
+        .collect();
+    let mut saved = 0;
+    for m in page
+        .messages
+        .iter()
+        .take(papeo_core::mail_offline::PREFETCH)
+        .filter(|m| !stored.contains(&m.uid))
+    {
+        if crate::mail_offline::interrupted(app, start) {
+            break;
+        }
+        let opened = with_reader_idle(app, id, |r, _| {
+            r.check_validity(&inbox, Some(validity), false)?;
+            r.open_message(&inbox, m.uid, false, Some(m.size))
+        });
+        let Ok(Some(opened)) = opened else {
+            break;
+        };
+        if crate::mail_offline::put(app, id, &account, &inbox, validity, &opened.view) {
+            saved += 1;
+            if !crate::mail_offline::interrupted(app, start) {
+                store_attachments(
+                    app,
+                    id,
+                    &account,
+                    &inbox,
+                    validity,
+                    &opened.view,
+                    Some(u64::from(m.size)),
+                );
+            }
+        }
+    }
+    saved
+}
+
+/// Limite dos anexos do editor (o mesmo de `MailComposer.svelte`).
+const FORWARD_MAX_BYTES: u64 = 25 * 1024 * 1024;
+
+/// Anexo da original para o editor do encaminhamento (spec 42, R27–R29):
+/// conteúdo em base64 ou, indisponível, a razão.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ForwardAttachment {
+    pub index: u32,
+    pub name: Option<String>,
+    pub data: Option<String>,
+    pub missing: Option<String>,
+}
+
+/// Converte o resultado do núcleo para a tela; sem rede, a razão diz que o
+/// anexo não foi guardado para usar sem rede.
+pub(crate) fn forward_view(parts: Vec<core::ForwardPart>) -> Vec<ForwardAttachment> {
+    use base64::Engine;
+    parts
+        .into_iter()
+        .map(|(index, part)| match part {
+            Ok((name, bytes)) => ForwardAttachment {
+                index,
+                name: Some(name),
+                data: Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
+                missing: None,
+            },
+            Err(why) => ForwardAttachment {
+                index,
+                name: None,
+                data: None,
+                missing: Some(match why {
+                    core::ForwardMissing::TooBig => tr("Os anexos passam de 25 MB.").into(),
+                    core::ForwardMissing::NotFound => tr("Anexo não encontrado.").into(),
+                    core::ForwardMissing::Failed(e) if is_offline(&e) => {
+                        tr("Não foi guardado para usar sem rede.").into()
+                    }
+                    core::ForwardMissing::Failed(e) => e,
+                }),
+            },
+        })
+        .collect()
+}
+
+/// Anexos da mensagem para encaminhar (spec 42, R27–R29): a cópia guardada
+/// (conferida, R25) e, para os outros, uma busca no servidor. Sem rede, os
+/// não guardados voltam indisponíveis, com a razão, sem erro no todo.
+pub async fn forward_attachments(
+    app: AppHandle,
+    id: String,
+    folder: String,
+    uid: u32,
+    indices: Vec<u32>,
+    validity: Option<u32>,
+) -> Result<Vec<ForwardAttachment>, String> {
+    // Sem a geração, os UIDs não têm como ser conferidos: recusa.
+    if validity.is_none() {
+        return Err(mail::describe(&ImapError::Stale));
+    }
+    blocking(move || {
+        let parts = core::forward_parts(
+            &indices,
+            FORWARD_MAX_BYTES,
+            |i| stored_attachment(&app, &id, &folder, uid, i, validity),
+            |missing| {
+                let result = with_reader_cached(&app, &id, |r, _, last| {
+                    r.check_validity(&folder, validity, false)?;
+                    // Mensagem enorme: nem baixa (o tamanho vem do servidor,
+                    // sem os bytes). O limite do editor é conferido por anexo.
+                    let cached = last
+                        .as_ref()
+                        .is_some_and(|(f, u, v, _)| f == &folder && *u == uid && *v == validity);
+                    if !cached && !core::forward_fetch_fits(r.message_size(&folder, uid)?) {
+                        return Err(ImapError::Rejected(
+                            tr("A mensagem é grande demais para baixar os anexos.").into(),
+                        ));
+                    }
+                    let raw = full_raw(r, last, &folder, uid, validity)?;
+                    Ok(missing.iter().map(|&i| core::attachment(&raw, i)).collect())
+                });
+                stale_check(&app, &id, &folder, result)
+            },
+        );
+        Ok(forward_view(parts))
+    })
+    .await
+}
+
 /// Grava o anexo na pasta de downloads e devolve o caminho.
 pub async fn save_attachment(
     app: AppHandle,
@@ -610,13 +982,18 @@ pub async fn save_attachment(
     validity: Option<u32>,
 ) -> Result<String, String> {
     blocking(move || {
-        let result = with_reader_cached(&app, &id, |r, _, last| {
-            r.check_validity(&folder, validity, false)?;
-            let raw = full_raw(r, last, &folder, uid, validity)?;
-            core::attachment(&raw, index)
-                .ok_or_else(|| ImapError::Rejected(tr("Anexo não encontrado.").into()))
-        });
-        let (name, bytes) = stale_check(&app, &id, &folder, result)?;
+        let (name, bytes) = match stored_attachment(&app, &id, &folder, uid, index, validity) {
+            Some(file) => file,
+            None => {
+                let result = with_reader_cached(&app, &id, |r, _, last| {
+                    r.check_validity(&folder, validity, false)?;
+                    let raw = full_raw(r, last, &folder, uid, validity)?;
+                    core::attachment(&raw, index)
+                        .ok_or_else(|| ImapError::Rejected(tr("Anexo não encontrado.").into()))
+                });
+                stale_check(&app, &id, &folder, result)?
+            }
+        };
         let dir = crate::downloads::downloads_dir(&app);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let path = write_new(&dir, &name, &bytes, &crate::downloads::reserved(&app))?;
@@ -640,18 +1017,28 @@ pub async fn save_attachments(
         return Err(tr("Anexo não encontrado.").into());
     }
     blocking(move || {
-        let result = with_reader_cached(&app, &id, |r, _, last| {
-            r.check_validity(&folder, validity, false)?;
-            let raw = full_raw(r, last, &folder, uid, validity)?;
-            indices
-                .iter()
-                .map(|&i| {
-                    core::attachment(&raw, i)
-                        .ok_or_else(|| ImapError::Rejected(tr("Anexo não encontrado.").into()))
-                })
-                .collect::<Result<Vec<_>, _>>()
-        });
-        let files = stale_check(&app, &id, &folder, result)?;
+        let stored: Option<Vec<_>> = indices
+            .iter()
+            .map(|&i| stored_attachment(&app, &id, &folder, uid, i, validity))
+            .collect();
+        let files = match stored {
+            Some(files) => files,
+            None => {
+                let result = with_reader_cached(&app, &id, |r, _, last| {
+                    r.check_validity(&folder, validity, false)?;
+                    let raw = full_raw(r, last, &folder, uid, validity)?;
+                    indices
+                        .iter()
+                        .map(|&i| {
+                            core::attachment(&raw, i).ok_or_else(|| {
+                                ImapError::Rejected(tr("Anexo não encontrado.").into())
+                            })
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                });
+                stale_check(&app, &id, &folder, result)?
+            }
+        };
         let base = crate::downloads::downloads_dir(&app);
         // Pasta: o assunto sem barras nem pontos (o ponto viraria extensão).
         let name: String = subject
@@ -691,13 +1078,18 @@ pub async fn preview_attachment(
     validity: Option<u32>,
 ) -> Result<bool, String> {
     blocking(move || {
-        let result = with_reader_cached(&app, &id, |r, _, last| {
-            r.check_validity(&folder, validity, false)?;
-            let raw = full_raw(r, last, &folder, uid, validity)?;
-            core::attachment(&raw, index)
-                .ok_or_else(|| ImapError::Rejected(tr("Anexo não encontrado.").into()))
-        });
-        let (name, bytes) = stale_check(&app, &id, &folder, result)?;
+        let (name, bytes) = match stored_attachment(&app, &id, &folder, uid, index, validity) {
+            Some(file) => file,
+            None => {
+                let result = with_reader_cached(&app, &id, |r, _, last| {
+                    r.check_validity(&folder, validity, false)?;
+                    let raw = full_raw(r, last, &folder, uid, validity)?;
+                    core::attachment(&raw, index)
+                        .ok_or_else(|| ImapError::Rejected(tr("Anexo não encontrado.").into()))
+                });
+                stale_check(&app, &id, &folder, result)?
+            }
+        };
         crate::attachment::show_bytes(&app, &id, &name, &bytes)
     })
     .await
@@ -1073,85 +1465,112 @@ fn build_as(
 /// Envia por SMTP; guarda em Enviados (se o provedor não guarda sozinho) e
 /// marca a original como respondida.
 pub async fn send(app: AppHandle, id: String, draft: Draft) -> Result<(), String> {
-    blocking(move || {
-        let (account, mut saved) = account_of(&app, &id)?;
-        let email = build(&account, &draft)?;
-        let server = account.smtp();
-        let microsoft = account.auth == MailAuth::Microsoft;
-        if microsoft {
-            let slot = {
-                let readers = app.state::<MailReaders>();
-                let mut map = readers.slots.lock().unwrap_or_else(|e| e.into_inner());
-                map.entry(id.clone()).or_default().clone()
-            };
-            let mut access = slot.lock().unwrap_or_else(|e| e.into_inner()).send.clone();
-            let before = access.as_ref().map(|a| a.0.clone());
-            let token = |access: &mut mail::Access, saved: &mut Saved| {
-                mail::microsoft_token(
-                    &app,
-                    &id,
-                    saved,
-                    access,
-                    &Control::detached(),
-                    crate::microsoft::Scope::Send,
-                )
-                .map_err(|e| match e {
-                    ImapError::Auth(_) => {
-                        tr("Para enviar, entre de novo com a conta da Microsoft (o login antigo só liberava a leitura).").to_owned()
-                    }
-                    other => mail::describe(&other),
-                })
-            };
-            let first = token(&mut access, &mut saved)?;
-            // Usou o guardado (não acabou de renovar): só esse pode estar
-            // revogado sem a Microsoft ter avisado.
-            let reused = before.is_some() && access.as_ref().map(|a| &a.0) == before.as_ref();
-            let mut result = smtp_send(&server, &saved.user, &first, true, &email);
-            if matches!(result, Err(SmtpError::AuthRefused(_))) {
-                // Recusado: sai do guardado já, mesmo que renovar falhe
-                // abaixo (o próximo envio não tenta o mesmo de novo).
-                slot.lock().unwrap_or_else(|e| e.into_inner()).send = None;
-                access = None;
-                // Token guardado recusado no AUTH (revogado ou vencido
-                // durante o repouso): renova e tenta uma vez. A recusa do
-                // AUTH vem antes da mensagem, então repetir não duplica.
-                if reused {
-                    let fresh = token(&mut access, &mut saved)?;
-                    result = smtp_send(&server, &saved.user, &fresh, true, &email);
-                    if matches!(result, Err(SmtpError::AuthRefused(_))) {
-                        access = None;
-                    }
-                }
-            }
-            slot.lock().unwrap_or_else(|e| e.into_inner()).send = access;
-            result.map_err(SmtpError::text)?;
-        } else {
-            let secret = account.login_secret(&saved.secret);
-            smtp_send(&server, &saved.user, &secret, false, &email).map_err(SmtpError::text)?;
+    blocking(move || send_checked(app, id, draft).map_err(|f| f.text)).await
+}
+
+/// Falha de um envio. `unsure`: o SMTP não respondeu (tempo esgotado,
+/// conexão caída depois de começar), então a mensagem pode ter saído
+/// (spec 41: o agendado vira "pode ter sido enviado", não "Falhou").
+#[derive(Debug)]
+pub struct SendFailure {
+    pub text: String,
+    pub unsure: bool,
+}
+
+impl From<String> for SendFailure {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            unsure: false,
         }
-        note_recipients(&app, &id, &account.user, &draft);
-        let raw = email.formatted();
-        // Depois de enviado, o resto é melhor esforço: falhar aqui não
-        // desfaz o envio.
-        let _ = with_reader(&app, &id, |r, account| {
-            if !account.saves_sent() {
-                if let Some(sent) = r.role_path(Role::Sent)? {
-                    r.append(&sent, &raw)?;
+    }
+}
+
+impl From<&str> for SendFailure {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+/// Envia no thread de quem chama (o envio agendado já roda num thread
+/// próprio), dizendo se a falha deixa dúvida.
+pub fn send_checked(app: AppHandle, id: String, draft: Draft) -> Result<(), SendFailure> {
+    let (account, mut saved) = account_of(&app, &id)?;
+    let email = build(&account, &draft)?;
+    let server = account.smtp();
+    let microsoft = account.auth == MailAuth::Microsoft;
+    if microsoft {
+        let slot = {
+            let readers = app.state::<MailReaders>();
+            let mut map = readers.slots.lock().unwrap_or_else(|e| e.into_inner());
+            map.entry(id.clone()).or_default().clone()
+        };
+        let mut access = slot.lock().unwrap_or_else(|e| e.into_inner()).send.clone();
+        let before = access.as_ref().map(|a| a.0.clone());
+        let token = |access: &mut mail::Access, saved: &mut Saved| {
+            mail::microsoft_token(
+                &app,
+                &id,
+                saved,
+                access,
+                &Control::detached(),
+                crate::microsoft::Scope::Send,
+            )
+            .map_err(|e| match e {
+                ImapError::Auth(_) => {
+                    tr("Para enviar, entre de novo com a conta da Microsoft (o login antigo só liberava a leitura).").to_owned()
+                }
+                other => mail::describe(&other),
+            })
+        };
+        let first = token(&mut access, &mut saved)?;
+        // Usou o guardado (não acabou de renovar): só esse pode estar
+        // revogado sem a Microsoft ter avisado.
+        let reused = before.is_some() && access.as_ref().map(|a| &a.0) == before.as_ref();
+        let mut result = smtp_send(&server, &saved.user, &first, true, &email);
+        if matches!(result, Err(SmtpError::AuthRefused(_))) {
+            // Recusado: sai do guardado já, mesmo que renovar falhe
+            // abaixo (o próximo envio não tenta o mesmo de novo).
+            slot.lock().unwrap_or_else(|e| e.into_inner()).send = None;
+            access = None;
+            // Token guardado recusado no AUTH (revogado ou vencido
+            // durante o repouso): renova e tenta uma vez. A recusa do
+            // AUTH vem antes da mensagem, então repetir não duplica.
+            if reused {
+                let fresh = token(&mut access, &mut saved)?;
+                result = smtp_send(&server, &saved.user, &fresh, true, &email);
+                if matches!(result, Err(SmtpError::AuthRefused(_))) {
+                    access = None;
                 }
             }
-            if let (Some(folder), Some(uid)) = (&draft.reply_folder, draft.reply_uid) {
-                r.check_validity(folder, draft.reply_validity, true)?;
-                r.set_flags(folder, &[uid], &["\\Answered"], true)?;
+        }
+        slot.lock().unwrap_or_else(|e| e.into_inner()).send = access;
+        result.map_err(SmtpError::failure)?;
+    } else {
+        let secret = account.login_secret(&saved.secret);
+        smtp_send(&server, &saved.user, &secret, false, &email).map_err(SmtpError::failure)?;
+    }
+    note_recipients(&app, &id, &account.user, &draft);
+    let raw = email.formatted();
+    // Depois de enviado, o resto é melhor esforço: falhar aqui não
+    // desfaz o envio.
+    let _ = with_reader(&app, &id, |r, account| {
+        if !account.saves_sent() {
+            if let Some(sent) = r.role_path(Role::Sent)? {
+                r.append(&sent, &raw)?;
             }
-            Ok(())
-        });
-        // O rascunho deste e-mail sai do servidor (melhor esforço).
-        let _ = with_reader(&app, &id, |r, _| {
-            drop_draft(r, draft.draft_token.as_deref(), draft.replaces.as_ref())
-        });
+        }
+        if let (Some(folder), Some(uid)) = (&draft.reply_folder, draft.reply_uid) {
+            r.check_validity(folder, draft.reply_validity, true)?;
+            r.set_flags(folder, &[uid], &["\\Answered"], true)?;
+        }
         Ok(())
-    })
-    .await
+    });
+    // O rascunho deste e-mail sai do servidor (melhor esforço).
+    let _ = with_reader(&app, &id, |r, _| {
+        drop_draft(r, draft.draft_token.as_deref(), draft.replaces.as_ref())
+    });
+    Ok(())
 }
 
 /// Destinatários de um e-mail enviado entram nos endereços conhecidos.
@@ -1341,16 +1760,22 @@ pub async fn open_draft(
 }
 
 /// Falha do SMTP. `AuthRefused`: o servidor recusou o login (535), antes
-/// de receber a mensagem.
+/// de receber a mensagem. `Unsure`: sem resposta do servidor (pode ter
+/// sido depois do DATA).
 enum SmtpError {
     AuthRefused(String),
     Other(String),
+    Unsure(String),
 }
 
 impl SmtpError {
-    fn text(self) -> String {
+    fn failure(self) -> SendFailure {
         match self {
-            Self::AuthRefused(t) | Self::Other(t) => t,
+            Self::AuthRefused(text) | Self::Other(text) => SendFailure {
+                text,
+                unsure: false,
+            },
+            Self::Unsure(text) => SendFailure { text, unsure: true },
         }
     }
 }
@@ -1404,13 +1829,18 @@ fn smtp_send(
                 ))
             }
         } else {
-            SmtpError::Other(trf(
+            let text = trf(
                 "Não deu para falar com o servidor de envio ({servidor}): {erro}",
                 &[
                     ("servidor", &server.host),
                     ("erro", &papeo_core::clip(&e.to_string(), 200)),
                 ],
-            ))
+            );
+            if papeo_core::mail_schedule::smtp_unsure(e.is_transient(), e.is_client()) {
+                SmtpError::Unsure(text)
+            } else {
+                SmtpError::Other(text)
+            }
         }
     })
 }
@@ -1418,6 +1848,18 @@ fn smtp_send(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Baixo (g) da revisão: trocar de pasta não repete a rodada de não
+    /// lidas antes de 30 s.
+    #[test]
+    fn folder_counts_wait_thirty_seconds() {
+        let t = Instant::now();
+        assert!(counts_due(None, t));
+        let later = |s| t + Duration::from_secs(s);
+        assert!(!counts_due(Some(t), later(5)));
+        assert!(!counts_due(Some(t), later(29)));
+        assert!(counts_due(Some(t), later(30)));
+    }
 
     fn account() -> MailAccount {
         MailAccount {

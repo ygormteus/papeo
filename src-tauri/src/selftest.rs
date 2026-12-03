@@ -1639,6 +1639,7 @@ fn recovery_case(app: &AppHandle, id: &str) -> Result<(), String> {
     crate::address_book::init(app, base.join("mail-contacts.json"));
     crate::outbox::init(app, &base);
     crate::mail_cache::init(app, base.join("mail-cache"));
+    crate::mail_offline::init_test(app, base.join("mail-offline"));
     crate::talk::init(app);
     // Conta de e-mail sintética (porta fechada: nenhum servidor responde).
     let user = "autoteste@exemplo.invalid";
@@ -1689,6 +1690,9 @@ fn recovery_case(app: &AppHandle, id: &str) -> Result<(), String> {
     write(outbox.join("x.tmp-papeo"), "pela metade")?;
     std::fs::create_dir_all(base.join("mail-cache")).map_err(|e| e.to_string())?;
     write(base.join("mail-cache").join(format!("{id}.json")), "{}")?;
+    // E-mail guardado para ler sem rede (spec 42, R17).
+    std::fs::create_dir_all(base.join("mail-offline").join(id)).map_err(|e| e.to_string())?;
+    write(base.join("mail-offline").join(id).join("index.bin"), "{}")?;
     write(base.join("mail-contacts.json"), "{}")?;
     // Envio na espera (5 s) quando a recuperação acontece.
     let draft: crate::mailbox::Draft = serde_json::from_value(serde_json::json!({
@@ -1752,7 +1756,12 @@ fn recovery_case(app: &AppHandle, id: &str) -> Result<(), String> {
         if !left.is_empty() {
             return Err(format!("recuperação ({when}): fila ficou com {left:?}"));
         }
-        for gone in ["mail-secrets.json", "mail-contacts.json", "mail-cache"] {
+        for gone in [
+            "mail-secrets.json",
+            "mail-contacts.json",
+            "mail-cache",
+            "mail-offline",
+        ] {
             if base.join(gone).exists() {
                 return Err(format!("recuperação ({when}): {gone} ficou"));
             }

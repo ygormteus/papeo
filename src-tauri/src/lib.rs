@@ -15,6 +15,7 @@ mod lang;
 mod lock;
 mod mail;
 mod mail_cache;
+mod mail_offline;
 mod mailbox;
 mod memory;
 #[cfg(target_os = "macos")]
@@ -31,6 +32,7 @@ mod pdf_worker;
 mod popover;
 mod preview;
 mod reply;
+mod scheduled;
 mod secrets;
 #[cfg(feature = "selftest")]
 mod selftest;
@@ -46,6 +48,7 @@ mod talk;
 mod tray;
 mod updater;
 mod usage;
+mod vault_key;
 #[cfg(target_os = "macos")]
 mod webcrypto;
 mod webviews;
@@ -407,6 +410,8 @@ fn spawn_maintenance(app: AppHandle) {
                 }
             }
             organizer::tick(&app);
+            // Envio agendado (spec 41): também bloqueado.
+            scheduled::tick(&app);
             sync::tick(&app, woke);
             updater::tick(&app, started);
         }
@@ -588,7 +593,12 @@ pub fn run() {
                     app.path().app_local_data_dir()?.join("mail-contacts.json"),
                 );
                 outbox::init(handle, &app.path().app_local_data_dir()?);
+                scheduled::init(handle, &app.path().app_local_data_dir()?);
                 mail_cache::init(handle, app.path().app_local_data_dir()?.join("mail-cache"));
+                mail_offline::init(
+                    handle,
+                    app.path().app_local_data_dir()?.join("mail-offline"),
+                );
                 usage::init(handle, app.path().app_local_data_dir()?.join("usage.json"));
                 talk::init(handle);
                 notifications::init(handle);
@@ -614,6 +624,11 @@ pub fn run() {
             commands::mail_microsoft_login,
             commands::mail_microsoft_cancel,
             commands::mail_folders,
+            commands::mail_folder_counts,
+            commands::mail_offline_index,
+            commands::mail_offline_usage,
+            commands::mail_offline_clear,
+            commands::mail_prefetch,
             commands::mail_list,
             commands::mail_cached,
             commands::mail_search_global,
@@ -639,6 +654,7 @@ pub fn run() {
             commands::talk_upload,
             commands::mail_save_attachment,
             commands::mail_save_attachments,
+            commands::mail_forward_attachments,
             commands::mail_contacts,
             commands::mail_preview_attachment,
             commands::mail_signature,
@@ -655,6 +671,11 @@ pub fn run() {
             commands::mail_send_waiting,
             commands::mail_unsent,
             commands::mail_unsent_taken,
+            commands::mail_schedule,
+            commands::mail_scheduled,
+            commands::mail_schedule_cancel,
+            commands::mail_schedule_edit,
+            commands::mail_schedule_now,
             commands::dismiss_silence_summary,
             commands::set_mail_signature,
             commands::mail_show_site,

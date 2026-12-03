@@ -148,7 +148,8 @@ voz do WhatsApp).
 | `address_book.rs` | Endereços conhecidos do leitor de e-mail (spec 25): lock próprio, `mail-contacts.json` gravado a cada 15 s se mudou |
 | `outbox.rs` | Envios de e-mail em espera para desfazer (spec 16): fila na memória e em `outbox/` |
 | `microsoft.rs`, `drive.rs` | OAuth de app de computador (PKCE, loopback): Microsoft (IMAP/SMTP) e Google (Drive) |
-| `secrets.rs` | Senhas IMAP: arquivo 0600 (macOS) ou Gerenciador de Credenciais (Windows) |
+| `secrets.rs` | Senhas IMAP: arquivo 0600 (macOS) ou Gerenciador de Credenciais (Windows); `read_checked` separa "não existe" de "não deu para ler" |
+| `vault_key.rs` | Chave aleatória de 32 bytes no cofre para cifrar arquivos locais (e-mails guardados sem rede, spec 42; fila agendada, spec 41): só cria a chave quando o cofre diz que ela não existe; erro do cofre não troca a chave nem apaga nada |
 | `sync.rs`, `organizer.rs` | Sincronização das tarefas pelo Drive; tarefas, lembretes e anotações |
 | `updater.rs` | Consulta e instalação de versões (`tauri-plugin-updater`) |
 | `diag.rs` | Copiar diagnóstico (spec 48): erros recentes só na memória (área, código fixo e horário; 30 no máximo, recomeça ao abrir), resultado da última consulta de atualização, `diagnostic_report` (copia campos do estado sob o lock, solta antes de medir memória, tema e versão do WebView; monta e varre em `papeo_core::diagnostic`) e `diagnostic_save` (varre de novo e grava `.txt` escolhido no diálogo). Pontos de registro: `updater.rs`, `mail.rs`, `talk.rs`, `pdf.rs`, `sync.rs`. Mutex próprio, nunca junto de outro lock |
@@ -318,7 +319,10 @@ onde o leitor abre o editor (`mail_compose`: `tab` padrão ou `window`;
 spec 38),
 resumo ao sair do silêncio (`silence_summary`), busca global no servidor
 de e-mail (`mail_global_search`, padrão ligado; arquivo antigo lê ligado;
-spec 47), tempo de uso
+spec 47), lista do leitor agrupada em conversas (`mail_threads`, padrão
+desligado, vai no backup e na sincronização; spec 40), ler e-mail sem rede
+(`mail_offline`, padrão desligado; só o booleano vai no backup e na
+sincronização; desligar apaga o guardado; spec 42), tempo de uso
 (`usage_tracking`, padrão desligado e deste computador: restaurar backup não
 muda; spec 33), cartões do Início (`home_order` e `home_hidden`: ids em
 texto de `HOME_CARDS`; desconhecidos e repetidos saem no `sanitized`;
@@ -351,11 +355,13 @@ Todos ficam na pasta de dados do app (`app_config_dir`/`app_data_dir`).
 | `app_cache_dir/anexos/` | `attachment.rs` | Temporários da visualização de anexos (sites e e-mail), apagados ao fechar e ao abrir |
 | `mail-contacts.json` | `address_book.rs` | Em `app_local_data_dir`. Endereços que cada conta do leitor usou (nome, endereço, contagens, última vez), por `id` do serviço. Ilegível: começa vazio. Sai junto com o IMAP da conta (`mail::forget`). Fora do backup e da sincronização |
 | `usage.json` | `usage.rs` | Em `app_local_data_dir`, modo 0600 (spec 33). `version` 1 e segundos por dia local (`num_days_from_ce`) e `id` do serviço, só dos últimos 7 dias. Grava a cada 5 min se mudou e ao sair. Ilegível, maior que 256 KB ou de versão mais nova: começa vazio. Lock próprio, nunca junto do `AppState`. Poda os dias vencidos ao gravar, mesmo com a opção desligada. Sai a conta removida, com dados apagados ou que não volta no backup restaurado; "Apagar histórico" e "Esqueci o PIN" apagam o arquivo e a sobra `usage.tmp-papeo`. Fora do backup e da sincronização |
-| `mail-cache/<id>.json` | `mail_cache.rs` | Em `app_local_data_dir`, modo 0600 (spec 27). `version` 1 e `account` (`usuário@servidor:porta`): de outra versão, de outra conta ou ilegível é ignorado e regravado. Pastas e as 50 mais novas (sem busca) de até 8 pastas usadas há pouco, para o leitor abrir na hora; cada lista guarda a UIDVALIDITY (`validity`, opcional): a tela manda a geração da lista em cada ação por UID e, se a pasta mudou (ou a lista é de antes do campo), a lista daquela pasta sai do arquivo (`drop_list`) e a tela recarrega (spec 09, R15). Sai com `mail::forget`. Fora do backup e da sincronização |
+| `mail-cache/<id>.json` | `mail_cache.rs` | Em `app_local_data_dir`, modo 0600 (spec 27). `version` 1 e `account` (`usuário@servidor:porta`): de outra versão, de outra conta ou ilegível é ignorado e regravado. Pastas (com o número de não lidas da última rodada, `unseen`, opcional; spec 40) e as 50 mais novas (sem busca) de até 8 pastas usadas há pouco, para o leitor abrir na hora; com "Agrupar em conversas", cada mensagem leva também `messageId`, `inReplyTo`, `references` (até 40) e `thread` (`X-GM-THRID`), todos opcionais e omitidos quando vazios (arquivo antigo lê sem eles e fica plano até a lista nova); cada lista guarda a UIDVALIDITY (`validity`, opcional): a tela manda a geração da lista em cada ação por UID e, se a pasta mudou (ou a lista é de antes do campo), a lista daquela pasta sai do arquivo (`drop_list`) e a tela recarrega (spec 09, R15). Sai com `mail::forget`. Fora do backup e da sincronização |
 | `recent-docs.json` | `docs.rs` | Documentos recentes do editor e do leitor de PDF (spec 35 R30, R31; spec 36 R11; o tipo vem da extensão): lista `{path, at}` (caminho absoluto, segundos Unix), até 20, o mais novo primeiro, gravada inteira com `write_atomic` sob o lock próprio da lista (nunca junto do `AppState`). Ilegível: começa vazia. Entra ao abrir ou salvar arquivo do disco no editor; anexos não entram. "Esqueci o PIN" apaga. Fora do backup e da sincronização |
 | `pdf-positions.json` | `pdf_positions.rs` | Posição de leitura do leitor de PDF (spec 36 R9): mapa caminho → `{page, zoom, at}` (página base 0, zoom de 0,25 a 8, segundos Unix), até 200 arquivos (os de uso mais antigo saem), gravado inteiro com `write_atomic` sob o lock próprio. Ilegível: vazio; entrada com zoom fora da faixa é descartada. Só neste computador: fora do backup e da sincronização; apagado por "Esqueci o PIN" |
 | `signatures.bin` | `pdf_signatures.rs` | Assinaturas visuais guardadas do editor de PDF (spec 37 R18), na pasta local do app: JSON `{nonce, data}` (base64) do XChaCha20-Poly1305 (`papeo_core::sync::seal`, dados associados `papeo/pdf-signatures/v1`) sobre `{version, items: [{id, mark}]}`, até 5, a mais nova primeiro; imagem até 2 MB em base64. Chave aleatória de 32 bytes no cofre de senhas (`secrets`, id `pdf-signatures`), criada na primeira gravação. Sem arquivo: lista vazia; arquivo que não abre (chave ausente ou ilegível no cofre, conteúdo estragado): `signaturesUnreadable` e nada é gravado por cima, até a pessoa apagar as guardadas (`pdf_signature_delete` com `id` nulo); item inválido é descartado na leitura (a imagem é decodificada só ao guardar). No macOS a chave fica num arquivo 0600 da mesma pasta: a cifra protege a cópia isolada do `signatures.bin`, não quem lê a pasta inteira. Gravado com `write_private` (0600) sob lock próprio; lista vazia apaga o arquivo. Só neste computador: fora do backup e da sincronização; "Esqueci o PIN" apaga o arquivo e a chave |
 | `outbox/<id>.json` | `outbox.rs` | Em `app_local_data_dir`. E-mail em espera para desfazer (texto e anexos), modo 0600. Apagado quando o envio dá certo ou quando o e-mail volta ao editor (`mail_unsent_taken`); desfeito ou com falha fica até lá. Ao abrir, só sobra com mais de 30 dias ou de conteúdo inválido é apagada (nunca por conta nem por falha de leitura: a configuração pode ter vindo dos padrões). A de uma conta sai em `mail::forget` (conta removida, sem o IMAP, dados apagados); "Esqueci o PIN" apaga a pasta inteira (`outbox::forget_all`, inclusive órfãos e ilegíveis). Gravações da fila conferem, sob o lock da fila, que a entrada ainda está nela (`write_live`): nada volta depois de um `forget` (spec 16, R13). Nunca é enviado sozinho depois de reabrir. A espera (agendados) fica na memória do backend: `mail_send_waiting` e o evento `papeo://mail-outbox`. Fora do backup |
+| `mail-offline/<id>/` | `mail_offline.rs` | Em `app_local_data_dir`, arquivos 0600 (spec 42), só com "Ler e-mail sem rede" ligado. `index.bin` (índice da conta: `version` 1, `account` `usuário@servidor:porta`, entradas com pasta, UIDVALIDITY, UID, nome do arquivo, tamanhos, `savedAt`, `readAt` e anexos guardados com nome, tamanho e SHA-256), `<nome>.bin` por mensagem (`StoredMessage`: a `MessageView` já limpa, com `sanitizerVersion`) e `<nome>-<n>.bin` por anexo (até 10 MB; 2 MB no adiantamento). Tudo cifrado com XChaCha20-Poly1305 (`papeo_core::sync::seal`, dados associados `papeo/mail-offline/v1`) e chave aleatória no cofre (`mail-offline`; arquivo 0600 no macOS, Gerenciador de Credenciais no Windows). `nome` = 16 bytes aleatórios em hex, mantido ao guardar a mesma mensagem de novo; só o índice cifrado liga nome e mensagem (o nome da primeira versão, SHA-256 sem chave de pasta, geração e UID, ligável à lista da spec 27: entrada com ele sai na primeira leitura). Opção e conta conferidas sob o lock a cada leitura e gravação (desligar não é desfeito por gravação a caminho; desligada, nada é mostrado); cofre sem resposta: nada é lido, gravado nem apagado. Usuário, servidor ou porta trocados: a pasta da conta sai (`forget_if_moved`). Limites por conta: 200 mensagens e 200 MB (anexos incluídos), 2 MB por mensagem; saem primeiro as lidas há mais tempo; 60 dias sem leitura saem ao abrir o leitor com rede. Índice ilegível, de outra conta ou de outro formato: a pasta da conta é apagada antes de recomeçar; mensagem que não abre (chave, cifra, versão, conta, geração) sai. A geração da pasta mudou ou a lista nova não trouxe uma guardada da faixa dela: sai. Sai com `mail::forget`, "Apagar mensagens guardadas" e ao desligar a opção (todas as contas); "Esqueci o PIN" apaga a pasta e a chave (`mail_offline::forget_all`). Fora do backup e da sincronização |
+| `scheduled/<id>.json` | `scheduled.rs` | Em `app_local_data_dir`, modo 0600 (spec 41), cifrado com XChaCha20-Poly1305 (dados associados `papeo/mail-scheduled/v1`, chave `mail-scheduled` no cofre por `vault_key.rs`); arquivo em texto da primeira versão é lido e regravado cifrado; cofre sem resposta adia a leitura da pasta para o laço seguinte. E-mail agendado: `account`, `from` (usuário, servidor e porta ao agendar), `draft` (com `draftToken`), `at` (segundos Unix UTC), `created`, `sending`, `state` (`waiting`, `sending`, `late`, `maybeSent`, `failed`, `accountChanged`) e `error`, com `serde(default)` nos opcionais. Lido inteiro ao abrir (marca `sending` que sobrou vira `maybeSent`; gravação pela metade sai); nunca apagado por idade. Apagado no envio, no cancelar, no editar e no "Enviar agora"; a conta sai em `mail::forget`, tudo e a chave em "Esqueci o PIN" (`scheduled::forget_all`); `forget` de uma conta só apaga os arquivos (e sobras `.tmp-papeo`) dela. Gravações conferem, sob o lock da fila, que o item ainda está nela. Fora do backup e da sincronização |
 
 **Regra de compatibilidade:** todo campo novo precisa de `serde(default)` e
 de um teste que leia o arquivo antigo. Um **valor novo de enum** (por
@@ -367,7 +373,7 @@ aceito e documentado nas notas da versão.
 
 ### 7.1 Comandos e ACL
 
-Os 197 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
+Os 208 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
 `generate_handler!` (`lib.rs`). As duas listas são mantidas à mão. Cada
 janela só chama o que sua capability libera:
 
@@ -401,6 +407,7 @@ certa, em `api.ts` e em `devMock.ts`.
 | `papeo://mail-reveal` | abrir um e-mail no leitor a partir de um aviso (`uid` e `validity` da Caixa de Entrada em que o vigia o viu) ou da busca global (`mail_reveal`, spec 47: também `folder`, a pasta em que foi achado; geração diferente procura pelo assunto) |
 | `papeo://mail-send` | fim de um envio em espera: enviado, ou o erro com o e-mail de volta |
 | `papeo://mail-outbox` | a espera de envios da conta mudou (`{id}`): as janelas da conta releem `mail_send_waiting` |
+| `papeo://mail-scheduled` | a fila de envios agendados da conta mudou (`{id}`, spec 41): a `ui` e o leitor separado da conta releem `mail_scheduled` |
 | `papeo://talk-login` | fim do Login Flow v2 do Talk (`{id, ok, error}`) |
 | `papeo://talk-reveal` | abrir uma conversa do Talk no leitor a partir de um aviso (`{id, token}`) |
 | `papeo://talk-rooms` | lista de conversas de cada consulta do vigia do Talk (`{id, rooms}`), só para a `ui` e o leitor separado da conta e só desbloqueado; a tela não consulta por conta própria |
@@ -571,6 +578,14 @@ desligado até medir os seletores em conta real
   vigia. É testada com `NOOP` depois de 30 s parada e fechada depois de
   20 min. E-mail acima de 512 KB com partes abre aos pedaços (spec 28):
   `BODYSTRUCTURE`, cabeçalho de cada parte, texto e imagens do corpo; o
+  número de não lidas por pasta (spec 40, `mail_folder_counts`) vem de um
+  `LIST ... RETURN (STATUS (UNSEEN))` com `LIST-STATUS` ou de até 12
+  `STATUS` em rodízio (3 s por rodada), ao abrir, depois da lista e a cada
+  5 min com o leitor à vista, no mínimo 30 s entre rodadas da conta, e pula
+  se a conexão de leitura estiver ocupada; no Gmail só com a aba Principal, a Caixa de Entrada usa o
+  contador da conta. Com `mail_threads`, o `FETCH` da lista pede também
+  `MESSAGE-ID IN-REPLY-TO REFERENCES` (e `X-GM-THRID` no Gmail), e a tela
+  agrupa as mensagens carregadas (`src/lib/mail/threads.ts`); o
   anexo baixa a mensagem inteira quando pedido. Filtros (`UNSEEN`,
   `FLAGGED`, anexo) são buscas no servidor; mover e excluir devolvem os
   UIDs do `[COPYUID]` e a UIDVALIDITY do destino (`Moved {uids,
@@ -583,7 +598,22 @@ desligado até medir os seletores em conta real
   guardado na memória. Ao abrir, mostra as pastas e as mais novas guardadas em
   `mail-cache/` e troca pelas do servidor quando ele responde (spec 27);
   a lista rola sem fim, pedindo `mail_list` a partir de quantas já estão
-  na tela (`skip`), sem repetir UID. A mensagem abre num quadro isolado, sem scripts e com CSP
+  na tela (`skip`), sem repetir UID. Ler sem rede (spec 42): com
+  `mail_offline`, a mensagem aberta é guardada cifrada depois da resposta
+  (num thread, com os anexos de até 10 MB por uma conexão livre) e
+  `mail_prefetch` adianta as 20 mais novas da Caixa de Entrada (`peek`,
+  uma por vez, cedendo a qualquer ação da pessoa e parando com o app
+  bloqueado; anexos só de mensagem de até ~3,7 MB no servidor). Erro de conexão do
+  leitor chega com a marca `papeo-offline:`; `mail_open` então devolve a
+  cópia guardada (`offline`, `savedAt`), a lista guardada fica com o aviso
+  e os ícones (`mail_offline_index`) e as ações que mudam o servidor
+  ficam desabilitadas; anexo guardado é usado mesmo com rede, conferido
+  por tamanho e SHA-256. Encaminhar leva os anexos da original
+  (`mail_forward_attachments`: exige a geração; guardados primeiro, os
+  outros do servidor, sem baixar a mensagem se o `RFC822.SIZE` passa de
+  100 MB;
+  sem rede, os não guardados voltam com a razão e aparecem indisponíveis
+  no editor). A mensagem abre num quadro isolado, sem scripts e com CSP
   própria. Imagens de fora ficam bloqueadas até "Mostrar imagens".
   Corpo, prévia e assunto passam por `decode_text` (spec 38): UTF-8
   inválido vira Windows-1252, UTF-8 rotulado como Latin fica UTF-8 e o
@@ -600,6 +630,20 @@ desligado até medir os seletores em conta real
   conferido, guardado em `outbox/` e enviado no fim da espera por um thread
   próprio; quem tira a entrada da fila primeiro (o thread ou "Desfazer")
   vence. Sobras de uma sessão anterior voltam ao editor da conta.
+- **Envio agendado (spec 41):** "Agendar envio" no editor guarda o e-mail
+  em `scheduled/` (`scheduled.rs`, regras puras em
+  `papeo_core::mail_schedule`): de 1 min a 365 dias à frente, até 20 por
+  conta, sem a espera para desfazer. O laço de manutenção (`scheduled::tick`,
+  também bloqueado) envia num thread próprio o que venceu: até 30 min de
+  atraso envia (avisa se passou de 2 min), acima disso marca "Atrasado" e
+  avisa; sem rede (o SMTP não responde), espera; conta mudada marca "Conta
+  mudou"; a marca `sending` vai ao disco antes do SMTP e, se sobrar, vira
+  "Pode ter sido enviado" (nunca reenviado sozinho); falha fica "Falhou"
+  com aviso, e falha sem resposta do SMTP (tempo esgotado, conexão caída:
+  pode ter sido depois do `DATA`) também vira "Pode ter sido enviado";
+  reenviar esse pede um segundo clique. A fila em disco é cifrada. Pasta virtual "Agendados" no leitor (`mail_scheduled`,
+  `mail_schedule_cancel`, `mail_schedule_edit`, `mail_schedule_now`, este
+  pela espera da spec 16). O rascunho no servidor continua como cópia.
 - **Rascunhos (spec 18):** o editor salva na pasta Rascunhos do servidor
   10 s depois da última mudança, ao fechar e ao sair da tela. Cada
   rascunho tem um token que vira o `Message-ID`
@@ -650,7 +694,8 @@ oculta).
 - Atualiza o estado das contas: desconectada, ou "não responde" (só a
   visível, com a janela focada, sem sinal há 75 s).
 - Bloqueio automático por tempo ou ao esconder a janela.
-- Lembretes (`organizer::tick`), sincronização e atualização.
+- Lembretes (`organizer::tick`), envio agendado de e-mail
+  (`scheduled::tick`, spec 41), sincronização e atualização.
 - A cada 60 s, recarrega a conta acima do limite de memória (parada há
   10 min, no máximo 1 vez por hora, sem mídia).
 - **Volta do repouso:** salto de ≥ 5 min no relógio de parede. Espera a
@@ -693,6 +738,7 @@ oculta).
 | Prévia indiscreta | `notification_preview`: tudo, só remetente ou nada |
 | Arquivo baixado malicioso | `safe_file_name` (separadores, bidi, nomes reservados do Windows), nunca sobrescreve, marca de arquivo baixado (quarentena no macOS, `Zone.Identifier` no Windows); visualização sem HTML/SVG |
 | E-mail com HTML hostil | ammonia com lista curta de tags, `cid:` vira `data:`, quadro sem scripts e com CSP, imagens de fora só com clique |
+| E-mail guardado para ler sem rede (spec 42) e fila de envio agendado (spec 41) | Opção desligada por padrão (sem rede); cifra com chave no cofre (`vault_key.rs`); nomes de arquivo aleatórios (no macOS, arquivo 0600 na mesma pasta: não protege de quem lê a pasta inteira); limites, limpezas e "Esqueci o PIN"; comandos recusam com o app bloqueado; o HTML guardado é o já limpo e é descartado se a limpeza mudar (`SANITIZER_VERSION`); nada de assunto, remetente ou corpo no log |
 | Credenciais de e-mail | Arquivo 0600 (macOS) ou Gerenciador de Credenciais (Windows); `Debug` sem o segredo. Escolha consciente: as Chaves do macOS pediriam senha a cada versão (sem ID de equipe da Apple) |
 | Acesso ao Talk | Senha de app do Login Flow v2 (nunca a senha da pessoa), só para o servidor `https:` informado, conferido no login; no mesmo cofre; revogada ao desconectar ou remover a conta. Token de conversa e caminho de arquivo validados antes de virar URL; mensagens mostradas como texto |
 | Sincronização | Cifra de ponta a ponta (Argon2id + XChaCha20-Poly1305) com frase-senha; o Google só vê blobs cifrados |
@@ -761,7 +807,16 @@ qualquer domínio: a tela de visitante (`#body-login`) marca
   `SLACK_TEAMS_MEASURED` ↔ `SITE_REPLY_READY` do shim (mudam juntos).
 - Geração das ações do e-mail: parâmetro `validity` dos comandos `mail_*`
   por UID e a marca `papeo-stale:` do erro (`papeo_core::mail::STALE_MARK`,
-  `api.isStaleMail`).
+  `api.isStaleMail`); a marca `papeo-offline:` do erro de conexão do
+  leitor (`papeo_core::mail::OFFLINE_MARK`, `api.isOfflineMail`; spec 42).
+- E-mail guardado sem rede: `papeo_core::mail_offline` (formato e regras),
+  `MessageView`/`Attachment` com `Deserialize` e `serde(default)` (mudar
+  um campo muda o arquivo guardado; suba `VERSION` ou
+  `SANITIZER_VERSION` quando o antigo não servir).
+- Arquivos cifrados com chave do cofre (`vault_key.rs`): nomes
+  `mail-offline` e `mail-scheduled` e os dados associados
+  `papeo/mail-offline/v1` e `papeo/mail-scheduled/v1`; mudar um deles torna
+  os arquivos guardados e a fila agendada ilegíveis.
 
 ## 13. Decisões
 
@@ -803,7 +858,7 @@ Resumo; os detalhes e o histórico ficam nas especificações.
 | `cargo test -p papeo-core` (≈ 92 testes) e `cargo test -p papeo --lib` | local, Autoteste, Build |
 | clippy `-D warnings` macOS | local |
 | clippy `-D warnings` Windows (com e sem `selftest`) | `clippy-windows.yml` (push na `main` e PRs) |
-| `pnpm check`, `pnpm build`, `pnpm test` (10 scripts Node: shim, voz, e-mail, diagnóstico dos sites, ACL, tarefas, datas, notas, respostas prontas, índice das configurações) | local, Autoteste |
+| `pnpm check`, `pnpm build`, `pnpm test` (scripts Node: shim, voz, e-mail, diagnóstico dos sites, ACL, tarefas, datas, notas, respostas prontas, índice das configurações, cartões do Início, PDF, idioma e conversas do leitor) | local, Autoteste |
 | Autoteste no app (`--features selftest`): links, não lidas, prévia, anexo | `selftest.yml` (macOS e Windows), antes de cada versão |
 
 Uma versão é uma tag `v*`: cria o rascunho, roda o Autoteste e gera os

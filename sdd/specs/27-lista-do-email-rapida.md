@@ -13,9 +13,11 @@ espera de novo. Pastas longas são lidas em páginas de 50 com setas
 
 ## Fora do escopo
 
-- Guardar o corpo das mensagens ou anexos no disco (só a lista).
+- Guardar o corpo das mensagens ou anexos no disco (só a lista). Veio
+  depois, cifrado e opcional, na [spec 42](42-email-sem-rede.md).
 - Leitura sem rede: a lista guardada é só um adiantamento; ações
-  (abrir, mover, excluir) continuam pedindo o servidor.
+  (abrir, mover, excluir) continuam pedindo o servidor. Abrir sem rede
+  as mensagens guardadas é da [spec 42](42-email-sem-rede.md).
 - Guardar resultados de busca.
 
 ## Requisitos

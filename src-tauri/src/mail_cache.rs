@@ -24,18 +24,21 @@ pub fn init(app: &AppHandle, dir: PathBuf) {
 }
 
 /// Quem gravou: trocar usuário, servidor ou porta invalida o guardado.
-fn owner(account: &MailAccount) -> String {
+pub(crate) fn owner(account: &MailAccount) -> String {
     format!("{}@{}:{}", account.user, account.host, account.port)
 }
 
 fn path(app: &AppHandle, id: &str) -> Option<PathBuf> {
-    // O `id` vem só do formato gerado pelo app (`svc-` + hex); confere
-    // mesmo assim, porque vira nome de arquivo.
-    let ok = id.len() <= 40
-        && id.strip_prefix("svc-").is_some_and(|rest| {
-            !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric())
-        });
-    ok.then(|| app.state::<MailCaches>().dir.join(format!("{id}.json")))
+    valid_id(id).then(|| app.state::<MailCaches>().dir.join(format!("{id}.json")))
+}
+
+/// O `id` vem só do formato gerado pelo app (`svc-` + hex); confere mesmo
+/// assim, porque vira nome de arquivo ou pasta.
+pub(crate) fn valid_id(id: &str) -> bool {
+    id.len() <= 40
+        && id
+            .strip_prefix("svc-")
+            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
 /// A conta ainda usa o IMAP (o lock do estado só por um instante).
@@ -44,6 +47,15 @@ pub fn has_mail(app: &AppHandle, id: &str) -> bool {
         .lock()
         .service(id)
         .is_ok_and(|s| s.mail.is_some())
+}
+
+/// A conta `id` ainda usa o IMAP com este dono (`owner`): uma gravação que
+/// capturou a conta antes de trocar usuário, servidor ou porta não vale.
+pub(crate) fn mail_owned_by(app: &AppHandle, id: &str, owner_now: &str) -> bool {
+    app.state::<crate::state::AppState>()
+        .lock()
+        .service(id)
+        .is_ok_and(|s| s.mail.as_ref().is_some_and(|a| owner(a) == owner_now))
 }
 
 fn update(app: &AppHandle, id: &str, account: &MailAccount, f: impl FnOnce(&mut MailCache)) {
@@ -74,6 +86,11 @@ fn update(app: &AppHandle, id: &str, account: &MailAccount, f: impl FnOnce(&mut 
 
 pub fn put_folders(app: &AppHandle, id: &str, account: &MailAccount, folders: &[Folder]) {
     update(app, id, account, |c| c.set_folders(folders.to_vec()));
+}
+
+/// Pastas com os números de uma rodada de não lidas (spec 40, R7).
+pub fn put_counts(app: &AppHandle, id: &str, account: &MailAccount, folders: &[Folder]) {
+    update(app, id, account, |c| c.set_counts(folders.to_vec()));
 }
 
 pub fn put_list(app: &AppHandle, id: &str, account: &MailAccount, folder: &str, page: &Page) {

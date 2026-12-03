@@ -540,6 +540,23 @@ mod tests {
     }
 
     #[test]
+    fn backup_has_no_stored_messages() {
+        // Spec 42, R21: só a opção (booleano) vai no backup; as mensagens
+        // guardadas, a chave e o índice ficam fora do arquivo de configuração.
+        let dir = temp_dir();
+        let mut config = defaults();
+        config.settings.mail_offline = true;
+        let path = dir.join("backup.json");
+        export_backup(&path, &config, &Organizer::default()).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(json["settings"]["mailOffline"], true);
+        assert!(!text.contains("mail-offline") && !text.contains("index.bin"));
+        assert!(read_backup(&path, 0).unwrap().config.settings.mail_offline);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn backup_carries_tasks_and_notes() {
         use crate::organizer::{ContactRef, TaskInput};
         let dir = temp_dir();

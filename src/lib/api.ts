@@ -350,6 +350,10 @@ export interface Settings {
   mailUndoSecs: number;
   /** Onde o leitor abre o editor: abas no leitor ou janela própria (spec 38). */
   mailCompose: "tab" | "window";
+  /** Lista do leitor agrupada em conversas (spec 40). */
+  mailThreads: boolean;
+  /** Guardar, cifradas, as mensagens lidas para ler sem rede (spec 42). */
+  mailOffline: boolean;
   /** Resumo do que chegou durante o não perturbe (spec 17). */
   silenceSummary: boolean;
   /** Tempo de uso por conta (spec 33). */
@@ -542,6 +546,8 @@ export const EMPTY_SNAPSHOT: Snapshot = {
     diagnostics: false,
     mailUndoSecs: 5,
     mailCompose: "tab",
+    mailThreads: false,
+    mailOffline: false,
     silenceSummary: true,
     usageTracking: false,
     mailGlobalSearch: true,
@@ -592,6 +598,13 @@ export const api = {
   /** Desiste do login da Microsoft aberto no navegador. */
   mailMicrosoftCancel: () => invoke<void>("mail_microsoft_cancel"),
   mailFolders: (id: string, refresh = false) => invoke<MailFolder[]>("mail_folders", { id, refresh }),
+  /** Não lidas por pasta (spec 40); `null`: a conexão estava ocupada. */
+  mailFolderCounts: (id: string) => invoke<MailFolder[] | null>("mail_folder_counts", { id }),
+  /** Ler sem rede (spec 42): UIDs guardados, uso, apagar e adiantar. */
+  mailOfflineIndex: (id: string) => invoke<MailStoredUids[]>("mail_offline_index", { id }),
+  mailOfflineUsage: () => invoke<MailOfflineUsage[]>("mail_offline_usage"),
+  mailOfflineClear: (id: string) => invoke<void>("mail_offline_clear", { id }),
+  mailPrefetch: (id: string) => invoke<number>("mail_prefetch", { id }),
   /** Até 50 mensagens depois das `skip` mais novas (rolagem infinita). */
   /** `validity`: geração da lista na tela (UIDVALIDITY), conferida a
    * partir da segunda leva; outra geração dá erro `isStaleMail`. */
@@ -648,6 +661,9 @@ export const api = {
   ) => invoke<string>("mail_save_attachments", { id, folder, uid, indices, subject, validity }),
   /** Abre o anexo na janela de visualização (spec 21); `false`: tipo sem
    * visualização (salve em Downloads). */
+  /** Anexos da original para encaminhar (spec 42, R27–R29). */
+  mailForwardAttachments: (id: string, folder: string, uid: number, indices: number[], validity: MailValidity) =>
+    invoke<MailForwardAttachment[]>("mail_forward_attachments", { id, folder, uid, indices, validity }),
   mailPreviewAttachment: (id: string, folder: string, uid: number, index: number, validity: MailValidity) =>
     invoke<boolean>("mail_preview_attachment", { id, folder, uid, index, validity }),
   /** Endereços que a conta já usou e combinam com `query` (spec 25). */
@@ -681,6 +697,16 @@ export const api = {
   mailUnsent: (id: string) => invoke<MailUnsent[]>("mail_unsent", { id }),
   /** O e-mail guardado voltou ao editor: apaga o arquivo. */
   mailUnsentTaken: (holdId: string) => invoke<void>("mail_unsent_taken", { holdId }),
+  /** Agenda o envio (spec 41) para `at` (segundos Unix). */
+  mailSchedule: (id: string, draft: MailDraft, at: number) =>
+    invoke<MailScheduled>("mail_schedule", { id, draft, at }),
+  /** Agendados da conta, pela hora. */
+  mailScheduled: (id: string) => invoke<MailScheduled[]>("mail_scheduled", { id }),
+  mailScheduleCancel: (schedId: string) => invoke<void>("mail_schedule_cancel", { schedId }),
+  /** Tira da fila e devolve o e-mail para o editor. */
+  mailScheduleEdit: (schedId: string) => invoke<MailDraft>("mail_schedule_edit", { schedId }),
+  /** Tira da fila e envia agora, pela espera para desfazer. */
+  mailScheduleNow: (schedId: string) => invoke<MailHold>("mail_schedule_now", { schedId }),
   /** Assinatura: texto e, se houver, a formatada (spec 22); `html` nulo
    * guarda só o texto. */
   setMailSignature: (id: string, signature: string, html: string | null = null) =>
@@ -776,6 +802,8 @@ export const api = {
         | "diagnostics"
         | "mailUndoSecs"
         | "mailCompose"
+        | "mailThreads"
+        | "mailOffline"
         | "silenceSummary"
         | "usageTracking"
         | "mailGlobalSearch"
@@ -947,6 +975,8 @@ export interface MailFolder {
   name: string;
   depth: number;
   role?: MailRole | null;
+  /** Não lidas (spec 40); ausente enquanto o servidor não disse. */
+  unseen?: number | null;
 }
 
 export interface MailAddr {
@@ -967,6 +997,12 @@ export interface MailSummary {
   size: number;
   preview: string;
   hasAttachments: boolean;
+  /** Cabeçalhos de conversa (spec 40): só com "Agrupar em conversas". */
+  messageId?: string;
+  inReplyTo?: string;
+  references?: string[];
+  /** `X-GM-THRID` do Gmail. */
+  thread?: string | null;
 }
 
 /** UIDVALIDITY da pasta quando a lista foi lida (RFC 9051 §2.3.1.1): a
@@ -999,6 +1035,12 @@ export function isStaleMail(err: unknown): boolean {
   return typeof err === "string" && err.startsWith(STALE_MARK);
 }
 
+/** Marca do erro do leitor por falta de conexão com o servidor (spec 42). */
+const OFFLINE_MARK = "papeo-offline:";
+export function isOfflineMail(err: unknown): boolean {
+  return typeof err === "string" && err.startsWith(OFFLINE_MARK);
+}
+
 /** Resultado de mover/excluir: UIDs novos no destino (vazio se o servidor
  * não diz) e a geração do destino (para desfazer conferir). */
 export interface MailMoved {
@@ -1019,6 +1061,17 @@ export interface MailAttachment {
   name: string;
   mime: string;
   size: number;
+  /** Guardado para usar sem rede (spec 42, R26). */
+  stored?: boolean;
+}
+
+/** Anexo da original para o editor do encaminhamento (spec 42): conteúdo
+ * em base64 ou, indisponível, a razão. */
+export interface MailForwardAttachment {
+  index: number;
+  name?: string | null;
+  data?: string | null;
+  missing?: string | null;
 }
 
 export interface MailMessage {
@@ -1041,6 +1094,24 @@ export interface MailMessage {
   flagged: boolean;
   /** Sair da lista (`https:` ou `mailto:`), se o e-mail oferece. */
   unsubscribe?: string | null;
+  /** Cópia guardada, mostrada sem rede (spec 42, R7). */
+  offline?: boolean;
+  /** Quando a cópia foi guardada (segundos Unix). */
+  savedAt?: number | null;
+}
+
+/** UIDs guardados para ler sem rede de uma pasta, numa geração (spec 42). */
+export interface MailStoredUids {
+  folder: string;
+  validity: number;
+  uids: number[];
+}
+
+/** Mensagens e bytes guardados de uma conta (spec 42, R20). */
+export interface MailOfflineUsage {
+  id: string;
+  messages: number;
+  bytes: number;
 }
 
 export type MailFilter = "all" | "unread" | "flagged" | "attachments";
@@ -1118,6 +1189,24 @@ export function onMailSend(cb: (o: MailSendOutcome) => void): Promise<UnlistenFn
 }
 
 /** A espera de envios da conta mudou (em qualquer janela): reler. */
+/** Situação de um e-mail agendado (spec 41). */
+export type MailScheduledState = "waiting" | "sending" | "late" | "maybeSent" | "failed" | "accountChanged";
+
+export interface MailScheduled {
+  schedId: string;
+  subject: string;
+  to: string[];
+  /** Segundos Unix. */
+  at: number;
+  state: MailScheduledState;
+  error?: string | null;
+}
+
+/** A fila de agendados da conta mudou (spec 41). */
+export function onMailScheduled(cb: (id: string) => void): Promise<UnlistenFn> {
+  return listen<{ id: string }>("papeo://mail-scheduled", (e) => cb(e.payload.id));
+}
+
 export function onMailOutbox(cb: (id: string) => void): Promise<UnlistenFn> {
   return listen<{ id: string }>("papeo://mail-outbox", (e) => cb(e.payload.id));
 }
@@ -1504,6 +1593,7 @@ export const STATUS_LABEL: Record<ServiceStatus, string> = {
 
 export function errorMessage(err: unknown): string {
   if (isStaleMail(err)) return (err as string).slice(STALE_MARK.length);
+  if (isOfflineMail(err)) return (err as string).slice(OFFLINE_MARK.length);
   return typeof err === "string" ? err : err instanceof Error ? err.message : t("Algo deu errado.");
 }
 

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mail-schedule"
+description = "Enables the mail_schedule command without any pre-configured scope."
+commands.allow = ["mail_schedule"]
+
+[[permission]]
+identifier = "deny-mail-schedule"
+description = "Denies the mail_schedule command without any pre-configured scope."
+commands.deny = ["mail_schedule"]

@@ -9,14 +9,18 @@
   import MailList from "./mail/MailList.svelte";
   import MailMessageView from "./mail/MailMessage.svelte";
   import MailSending from "./mail/MailSending.svelte";
+  import MailScheduledList from "./mail/MailScheduled.svelte";
   import { forwardStart, mailtoStart, replyStart } from "./mail/compose";
+  import { FORWARD_MAX_BYTES, forwardFiles, forwardPick } from "./mail/forward";
   import { ROLE_ICON, folderName } from "./mail/folders";
   import { who } from "./mail/format";
-  import { loadUnsent, outbox, releaseReturned, startOutbox, takeReturned, undoSend } from "./outbox.svelte";
+  import { group, type MailThread } from "./mail/threads";
+  import { loadUnsent, outbox, releaseReturned, startOutbox, takeReturned, trackHold, undoSend } from "./outbox.svelte";
   import {
     api,
     errorMessage,
     isStaleMail,
+    isOfflineMail,
     type MailCache,
     type MailFilter,
     type MailFolder,
@@ -25,7 +29,9 @@
     type MailSummary,
     type MailValidity,
     type MailMoved,
+    type MailScheduled,
     type ServiceView,
+    onMailScheduled,
     type MenuItem,
   } from "./api";
 
@@ -34,6 +40,10 @@
     reveal,
     undoSecs,
     composeMode = "tab",
+    mailThreads = false,
+    mailOffline = false,
+    autostart = true,
+    onthreads,
     onsite,
     onconfigure,
     ontoast,
@@ -46,6 +56,14 @@
     undoSecs: number;
     /** Onde abrir o editor (spec 38): abas aqui ou janela própria. */
     composeMode?: "tab" | "window";
+    /** "Agrupar em conversas" (spec 40). */
+    mailThreads?: boolean;
+    /** "Ler e-mail sem rede" ligado (spec 42). */
+    mailOffline?: boolean;
+    /** O Papeo abre com o sistema (aviso dos agendados, spec 41 R22). */
+    autostart?: boolean;
+    /** Liga ou desliga o agrupamento (a preferência global). */
+    onthreads?: (on: boolean) => void;
     onsite: () => void;
     onconfigure: () => void;
     ontoast: (text: string, action?: { label: string; run: () => void }) => void;
@@ -82,6 +100,45 @@
   let messageGen: MailValidity = null;
   let opening = $state(false);
   let openError = $state("");
+  /** A última abertura falhou por falta de conexão e não havia cópia (R8). */
+  let openNeedsNet = $state(false);
+  // ---- Sem rede (spec 42)
+  /** A última ida ao servidor falhou por conexão (R9, R13). */
+  let offline = $state(false);
+  /** Mensagens guardadas para ler sem rede: chaves `pasta\0geração\0uid`. */
+  let storedKeys = $state<Set<string>>(new Set());
+  let storedSeq = 0;
+  async function loadStored() {
+    const id = service.id;
+    const seq = ++storedSeq;
+    if (!mailOffline) {
+      storedKeys = new Set();
+      return;
+    }
+    const list = await api.mailOfflineIndex(id).catch(() => null);
+    if (!list || seq !== storedSeq || id !== service.id) return;
+    storedKeys = new Set(list.flatMap((s) => s.uids.map((u) => `${s.folder}\u0000${s.validity}\u0000${u}`)));
+  }
+  /** Adianta as mais novas da Caixa de Entrada (R3), uma vez por leva. */
+  let prefetchingInbox = false;
+  function prefetchInbox() {
+    if (!mailOffline || prefetchingInbox || offline) return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    const id = service.id;
+    prefetchingInbox = true;
+    void api
+      .mailPrefetch(id)
+      .then((n) => {
+        if (n && id === service.id) void loadStored();
+      })
+      .catch(() => {})
+      .finally(() => (prefetchingInbox = false));
+  }
+  $effect(() => {
+    // Opção ligada ou desligada nas Preferências: refaz os ícones.
+    void mailOffline;
+    void loadStored();
+  });
   let showImages = $state(false);
   // Editores abertos (spec 38): ficam montados em abas enquanto a pessoa
   // lê outras mensagens; `shown` é o que está à vista (`null`: nenhum).
@@ -163,12 +220,198 @@
   async function loadFolders(refresh = false) {
     try {
       const list = await api.mailFolders(service.id, refresh);
-      folders = list;
+      // O número já mostrado continua até a próxima rodada (spec 40, R7).
+      const before = new Map(folders.map((f) => [f.path, f.unseen]));
+      folders = list.map((f) => (f.unseen == null && before.get(f.path) != null ? { ...f, unseen: before.get(f.path) } : f));
       if (!list.some((f) => f.path === folder)) {
         folder = list.find((f) => f.role === "inbox")?.path ?? list[0]?.path ?? "INBOX";
       }
     } catch (err) {
       error = errorMessage(err);
+    }
+  }
+
+  // ---- Não lidas por pasta (spec 40)
+
+  const COUNTS_EVERY = 5 * 60_000;
+  /** Uma rodada curta no servidor; erro ou conexão ocupada: nada muda (R6, R8). */
+  async function loadCounts() {
+    if (typeof document !== "undefined" && document.hidden) return;
+    const id = service.id;
+    try {
+      const list = await api.mailFolderCounts(id);
+      if (!list || id !== service.id) return;
+      const by = new Map(list.map((f) => [f.path, f.unseen ?? null]));
+      folders = folders.map((f) => (by.has(f.path) ? { ...f, unseen: by.get(f.path) } : f));
+    } catch {
+      // Sem número nesta rodada; a lista e as mensagens seguem.
+    }
+  }
+  // A cada 5 min enquanto o leitor está à vista (montado só desbloqueado).
+  $effect(() => {
+    if (unset || noPassword) return;
+    const timer = setInterval(() => void loadCounts(), COUNTS_EVERY);
+    return () => clearInterval(timer);
+  });
+  /** Ajuste local do número de `path` (R4); a rodada seguinte corrige. */
+  function bump(path: string | undefined, delta: number) {
+    if (!path || !delta) return;
+    folders = folders.map((f) =>
+      f.path === path && typeof f.unseen === "number" ? { ...f, unseen: Math.max(0, f.unseen + delta) } : f,
+    );
+  }
+
+  // ---- Conversas (spec 40)
+
+  /** Agrupada só na lista de uma pasta, sem busca nem filtro (R9, R15). */
+  const threads = $derived<MailThread[] | null>(mailThreads && !searched && filter === "all" ? group(messages, validity) : null);
+  /** Expandidas: por geração e UID (outra geração nunca reaproveita, R18). */
+  let expandedSet = $state(new Set<string>());
+  const expKey = (uid: number) => `${validity ?? ""}:${uid}`;
+  const isExpanded = (th: MailThread) => th.uids.some((u) => expandedSet.has(expKey(u)));
+  function setExpanded(th: MailThread, on: boolean) {
+    const next = new Set(expandedSet);
+    for (const u of th.uids) {
+      if (on) next.add(expKey(u));
+      else next.delete(expKey(u));
+    }
+    expandedSet = next;
+  }
+  /** Conversa escolhida: as escolhidas são exatamente as mensagens dela. */
+  const threadOn = $derived.by(() => {
+    if (!threads || picked.length < 2) return null;
+    const set = new Set(picked);
+    return threads.find((th) => th.uids.length === set.size && th.uids.every((u) => set.has(u)))?.key ?? null;
+  });
+  /** A seleção pega mais de uma mensagem e alguma é de uma conversa (uma
+   * ou várias conversas): excluir pede o segundo clique (R13). */
+  const pickedThreads = $derived.by(() => {
+    if (!threads || picked.length < 2) return false;
+    const set = new Set(picked);
+    return threads.some((th) => th.uids.length > 1 && th.uids.some((u) => set.has(u)));
+  });
+  /** Linhas na ordem da tela, para o teclado. */
+  const rows = $derived.by(() => {
+    if (!threads) return null;
+    const out: ({ uid: number; thread?: undefined } | { thread: MailThread; uid?: undefined })[] = [];
+    for (const th of threads) {
+      if (th.messages.length === 1) out.push({ uid: th.latest.uid });
+      else {
+        out.push({ thread: th });
+        if (isExpanded(th)) for (const m of th.messages) out.push({ uid: m.uid });
+      }
+    }
+    return out;
+  });
+  /** Clique numa conversa: expande ou recolhe e escolhe todas as mensagens
+   * dela para as ações (R12, R13). */
+  function clickThread(e: MouseEvent, th: MailThread) {
+    if (e.metaKey || e.ctrlKey || e.shiftKey) {
+      const base = picked.length ? picked : selected !== null ? [selected] : [];
+      const set = new Set(base);
+      const all = th.uids.every((u) => set.has(u));
+      picked = all ? base.filter((u) => !th.uids.includes(u)) : [...new Set([...base, ...th.uids])];
+      return;
+    }
+    selectThread(th);
+    setExpanded(th, !isExpanded(th));
+  }
+  function selectThread(th: MailThread) {
+    picked = [...th.uids];
+    anchor = cursor = th.latest.uid;
+  }
+  function toggleThreads() {
+    if (onthreads) onthreads(!mailThreads);
+    else api.setPreferences({ mailThreads: !mailThreads }).catch((err) => ontoast(errorMessage(err)));
+  }
+  /** Ligou o agrupamento: a lista nova traz os cabeçalhos de conversa (R16). */
+  // svelte-ignore state_referenced_locally
+  let threadsWere = mailThreads;
+  $effect(() => {
+    if (mailThreads === threadsWere) return;
+    threadsWere = mailThreads;
+    if (mailThreads && !unset && !noPassword) void loadList(true);
+  });
+
+  // ---- Envio agendado (spec 41)
+
+  let scheduledList = $state<MailScheduled[]>([]);
+  /** Pasta virtual "Agendados" à vista. */
+  let showScheduled = $state(false);
+  let schedBusy = $state("");
+  const schedWarn = $derived(!autostart || scheduledList.some((s) => s.state !== "waiting" && s.state !== "sending"));
+  let schedSeq = 0;
+  async function loadScheduled() {
+    const id = service.id;
+    const seq = ++schedSeq;
+    const list = await api.mailScheduled(id).catch(() => null);
+    if (!list || seq !== schedSeq || id !== service.id) return;
+    scheduledList = list;
+    if (!list.length) showScheduled = false;
+  }
+  $effect(() => {
+    if (unset || noPassword) return;
+    const id = service.id;
+    void loadScheduled();
+    let stop: (() => void) | undefined;
+    let gone = false;
+    void onMailScheduled((changed) => {
+      if (changed === id) void loadScheduled();
+    }).then((u) => {
+      if (gone) u();
+      else stop = u;
+    });
+    return () => {
+      gone = true;
+      stop?.();
+    };
+  });
+  function whenLabel(at: number) {
+    return new Date(at * 1000).toLocaleString(locale(), { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  }
+  function scheduledDone(key: number, at: number) {
+    dropDraft(key);
+    ontoast(t("Agendado para {quando}", { quando: whenLabel(at) }));
+    void loadScheduled();
+  }
+  async function schedAction(s: MailScheduled, kind: "now" | "edit" | "cancel") {
+    if (schedBusy) return;
+    schedBusy = s.schedId;
+    try {
+      if (kind === "cancel") {
+        await api.mailScheduleCancel(s.schedId);
+        ontoast(t("Agendamento cancelado."));
+      } else if (kind === "now") {
+        const hold = await api.mailScheduleNow(s.schedId);
+        await trackHold(service.id, s.subject, hold);
+      } else {
+        const d = await api.mailScheduleEdit(s.schedId);
+        showScheduled = false;
+        // Mesmo token do rascunho no servidor: agendar de novo não cria
+        // outro rascunho (R16).
+        openEditor({
+          to: d.to.join(", "),
+          cc: d.cc.join(", "),
+          bcc: d.bcc.join(", "),
+          subject: d.subject,
+          body: d.body,
+          bodyHtml: d.bodyHtml ?? null,
+          inReplyTo: d.inReplyTo ?? null,
+          references: d.references ?? [],
+          replyFolder: d.replyFolder ?? null,
+          replyUid: d.replyUid ?? null,
+          replyValidity: d.replyValidity ?? null,
+          attachments: d.attachments,
+          draftToken: d.draftToken ?? null,
+          replaces: d.replaces ?? null,
+          unsaved: true,
+        });
+      }
+    } catch (err) {
+      ontoast(errorMessage(err));
+    } finally {
+      schedBusy = "";
+      void loadScheduled();
     }
   }
 
@@ -238,8 +481,16 @@
       validity = gen;
       total = result.total;
       if (plain) recent.set(path, { path, total: result.total, messages: fresh, validity: gen });
+      offline = false;
+      void loadStored();
+      if (plain && current?.role === "inbox") prefetchInbox();
       return true;
     } catch (err) {
+      if (seq === listSeq && isOfflineMail(err)) {
+        // Sem rede: a lista guardada continua, com o aviso e os ícones (R9).
+        offline = true;
+        void loadStored();
+      }
       if (seq === listSeq && !quiet) error = errorMessage(err);
     } finally {
       if (seq === listSeq) loading = false;
@@ -302,6 +553,7 @@
       if (!messages.length && !searched) showRecent(folder);
       await loadFolders();
       if (loadedFor === id) await loadList();
+      if (loadedFor === id) await loadCounts();
     })();
   });
 
@@ -433,6 +685,7 @@
   });
 
   function chooseFolder(path: string) {
+    showScheduled = false;
     if (path === folder && !searched) return void loadList();
     folder = path;
     query = searched = "";
@@ -440,7 +693,9 @@
     picked = [];
     closeMessage();
     showRecent(path);
-    void loadList();
+    void loadList().then((ok) => {
+      if (ok) void loadCounts();
+    });
   }
 
   function search(e: SubmitEvent) {
@@ -472,6 +727,7 @@
     try {
       await api.mailMarkAllRead(service.id, path);
       if (path === folder) messages = messages.map((m) => ({ ...m, seen: true }));
+      bump(path, -(folders.find((f) => f.path === path)?.unseen ?? 0));
       ontoast(t("Todas marcadas como lidas."));
     } catch (err) {
       ontoast(errorMessage(err));
@@ -484,6 +740,7 @@
     message = null;
     messageGen = null;
     openError = "";
+    openNeedsNet = false;
     confirmDelete = false;
   }
 
@@ -600,6 +857,7 @@
     // chegue no meio fecha (e cancela) esta abertura.
     messageGen = gen;
     openError = "";
+    openNeedsNet = false;
     confirmDelete = false;
     const summary = sameList ? messages.find((m) => m.uid === uid) : undefined;
     // Imagens de fora: decide pela mensagem aberta (o mesmo remetente que o
@@ -617,8 +875,10 @@
       message = { ...cached, flagged: summary?.flagged ?? cached.flagged, seen: true };
       showImages = trusted(cached.from[0]?.email);
       opening = false;
-      if (summary && !summary.seen) {
+      // Sem rede, a marca de lida não vai depois em segredo (R15).
+      if (summary && !summary.seen && !offline) {
         messages = messages.map((m) => (m.uid === uid ? { ...m, seen: true } : m));
+        bump(path, -1);
         api.mailSetFlag(service.id, path, [uid], "seen", true, gen).catch((err) => {
           if (isStaleMail(err)) invalidate(path, err);
         });
@@ -630,11 +890,16 @@
     opening = true;
     try {
       const view = await api.mailOpen(service.id, path, uid, gen, false, summary?.size);
-      remember(view, k);
+      // Cópia guardada (sem rede, R7): não fica no adiantamento da tela nem
+      // marca como lida (R15).
+      if (!view.offline) remember(view, k);
       if (seq !== openSeq || folder !== path) return "cancel";
       message = view;
-      showImages = trusted(view.from[0]?.email);
+      offline = !!view.offline;
+      showImages = !view.offline && trusted(view.from[0]?.email);
+      if (view.offline) return "ok";
       if (validity === gen) {
+        if (summary && !summary.seen) bump(path, -1);
         messages = messages.map((m) => (m.uid === uid ? { ...m, seen: true } : m));
         void prefetchAfter(uid);
       }
@@ -644,6 +909,13 @@
       if (isStaleMail(err)) {
         invalidate(path, err);
         return "stale";
+      }
+      if (isOfflineMail(err)) {
+        // Não guardada: precisa de conexão (R8); a lista fica.
+        offline = true;
+        openNeedsNet = true;
+        openError = t("Esta mensagem precisa de conexão para abrir.");
+        return "error";
       }
       openError = errorMessage(err);
       return "error";
@@ -680,6 +952,10 @@
     const inList = gen === validity;
     const before = messages;
     const index = inList ? messages.findIndex((m) => gone.has(m.uid)) : -1;
+    // Não lidas que saem desta pasta e entram no destino (spec 40, R4).
+    const unread = inList ? before.filter((m) => gone.has(m.uid) && !m.seen).length : 0;
+    bump(path, -unread);
+    bump(target && rolePath(target), unread);
     if (inList) messages = messages.filter((m) => !gone.has(m.uid));
     total = Math.max(0, total - (before.length - messages.length));
     picked = [];
@@ -733,7 +1009,8 @@
   function remove(uid?: number) {
     const uids = targets(uid);
     if (!uids.length) return;
-    if (permanent && !confirmDelete) {
+    // Excluir de vez, ou conversas (uma ou várias, spec 40, R13): confirma.
+    if ((permanent || (uid === undefined && pickedThreads)) && !confirmDelete) {
       confirmDelete = true;
       return;
     }
@@ -831,6 +1108,10 @@
     // O valor de antes de cada uma, para desfazer só esta marcação.
     const was = new Map(messages.filter((m) => set.has(m.uid)).map((m) => [m.uid, m[flag]]));
     messages = messages.map((m) => (set.has(m.uid) ? { ...m, [flag]: on } : m));
+    if (flag === "seen") {
+      const changed = [...was.values()].filter((v) => v !== on).length;
+      bump(path, on ? -changed : changed);
+    }
     try {
       await api.mailSetFlag(service.id, path, uids, flag, on, gen);
     } catch (err) {
@@ -939,6 +1220,7 @@
     const path = folder;
     const inList = gen === validity;
     if (inList) messages = messages.map((x) => (x.uid === m.uid ? { ...x, [flag]: on } : x));
+    if (inList && flag === "seen") bump(path, on ? -1 : 1);
     if (message?.uid === m.uid && messageGen === gen && flag === "flagged") message = { ...message, flagged: on };
     try {
       await api.mailSetFlag(service.id, path, [m.uid], flag, on, gen);
@@ -1043,9 +1325,40 @@
     openEditor(replyStart(message, all, { me, signature, folder, gen: messageGen }));
   }
 
-  function forward() {
-    if (!message) return;
-    openEditor(forwardStart(message, signature));
+  let forwarding = $state(false);
+
+  /** Encaminha com os anexos da original (spec 42, R27–R29): os guardados
+   * valem sem rede; os que não vierem aparecem no editor com a razão. */
+  async function forward() {
+    if (!message || forwarding) return;
+    const m = message;
+    if (!m.attachments.length) {
+      openEditor(forwardStart(m, signature));
+      return;
+    }
+    if (composeMode === "tab" && drafts.length >= MAX_DRAFTS) {
+      ontoast(t("Feche um dos e-mails em edição antes de abrir outro."));
+      return;
+    }
+    forwarding = true;
+    // A conta pode mudar durante a busca (a mesma tela serve a outra conta):
+    // o resultado da anterior é descartado.
+    const id = service.id;
+    try {
+      // Pelo tamanho conhecido: o que passaria de 25 MB nem é pedido.
+      const { indices, tooBig } = forwardPick(m.attachments, FORWARD_MAX_BYTES);
+      const got = indices.length ? await api.mailForwardAttachments(id, folder, m.uid, indices, messageGen) : [];
+      if (id !== service.id) return;
+      const big = t("Os anexos passam de 25 MB.");
+      const all = [...got, ...tooBig.map((index) => ({ index, name: null, data: null, missing: big }))];
+      openEditor(forwardStart(m, signature, forwardFiles(m.attachments, all, errorMessage, t("Anexo não encontrado."))));
+    } catch (err) {
+      if (id !== service.id) return;
+      const reason = errorMessage(err);
+      openEditor(forwardStart(m, signature, { unavailable: m.attachments.map((a) => ({ name: a.name, reason })) }));
+    } finally {
+      forwarding = false;
+    }
   }
 
   function compose(to = "") {
@@ -1059,8 +1372,54 @@
     if (current?.role === "sent") void loadList(true);
   }
 
+  /** Teclado na lista agrupada (spec 40, R12): setas passam pelas linhas,
+   * Enter expande ou recolhe a conversa, `Esc` recolhe. */
+  function threadKey(e: KeyboardEvent): boolean {
+    if (!rows || !threads || e.shiftKey) return false;
+    const at = rows.findIndex((r) => (r.thread ? r.thread.key === threadOn : !threadOn && r.uid === selected));
+    const owner = (uid: number | null) => (uid === null ? undefined : threads!.find((th) => th.messages.length > 1 && th.uids.includes(uid)));
+    const go = (r: (typeof rows)[number] | undefined) => {
+      if (!r) return;
+      if (r.thread) {
+        selectThread(r.thread);
+      } else {
+        anchor = cursor = r.uid;
+        picked = [];
+        void openMessage(r.uid);
+      }
+    };
+    if (e.key === "ArrowDown" || e.key === "j") {
+      e.preventDefault();
+      go(rows[at + 1] ?? rows[0]);
+      return true;
+    }
+    if (e.key === "ArrowUp" || e.key === "k") {
+      e.preventDefault();
+      go(rows[at - 1]);
+      return true;
+    }
+    if (e.key === "Enter" || e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      const th = threadOn ? threads.find((x) => x.key === threadOn) : undefined;
+      if (!th) return false;
+      e.preventDefault();
+      setExpanded(th, e.key === "Enter" ? !isExpanded(th) : e.key === "ArrowRight");
+      return true;
+    }
+    if (e.key === "Escape") {
+      const th = threadOn ? threads.find((x) => x.key === threadOn) : owner(selected);
+      if (!th || !isExpanded(th)) return false;
+      e.preventDefault();
+      setExpanded(th, false);
+      closeMessage();
+      selectThread(th);
+      return true;
+    }
+    return false;
+  }
+
   function listKey(e: KeyboardEvent) {
     if (composing || (e.target as HTMLElement).closest("input, textarea")) return;
+    if (threadKey(e)) return;
     const index = messages.findIndex((m) => m.uid === selected);
     if (e.key === "ArrowDown" || e.key === "j") {
       e.preventDefault();
@@ -1105,11 +1464,12 @@
       case "/":
         return act(() => searchInput?.focus());
       case "e":
+        if (offline) return;
         if (any && hasArchive && current?.role !== "archive" && current?.role !== "all")
           act(() => moveTo(undefined, "role:archive", t("Arquivada.")));
         return;
       case "#":
-        if (any) act(() => remove());
+        if (any && !offline) act(() => remove());
         return;
       case "r":
         if (message && !picked.length) act(() => reply(false));
@@ -1121,6 +1481,7 @@
         if (message && !picked.length) act(forward);
         return;
       case "s":
+        if (offline) return;
         if (picked.length) act(() => markPicked("flagged", true));
         else if (message) {
           const m = messages.find((x) => x.uid === message!.uid);
@@ -1128,7 +1489,7 @@
         }
         return;
       case "u":
-        if (any) act(markUnread);
+        if (any && !offline) act(markUnread);
         return;
       case "Escape":
         if (picked.length) act(() => (picked = []));
@@ -1186,8 +1547,26 @@
       ondrop={drop}
       onsignature={() => (signing = true)}
       {onsite}
+      scheduled={scheduledList.length}
+      scheduledOn={showScheduled}
+      scheduledWarn={schedWarn}
+      onscheduled={() => {
+        showScheduled = true;
+        closeMessage();
+      }}
     />
 
+    {#if showScheduled && scheduledList.length}
+      <MailScheduledList
+        items={scheduledList}
+        {autostart}
+        busy={schedBusy}
+        onback={() => chooseFolder(folders.find((f) => f.role === "inbox")?.path ?? "INBOX")}
+        onsendnow={(s) => schedAction(s, "now")}
+        onedit={(s) => schedAction(s, "edit")}
+        oncancel={(s) => schedAction(s, "cancel")}
+      />
+    {:else}
     <MailList
       {folders}
       {folder}
@@ -1205,6 +1584,7 @@
       {hasJunk}
       {permanent}
       {confirmDelete}
+      wholeThread={threadOn !== null}
       bind:query
       bind:picked
       bind:searchInput
@@ -1223,14 +1603,24 @@
       onmarkpicked={markPicked}
       onkeydown={listKey}
       onretry={() => loadList()}
+      {offline}
+      stored={(uid) => storedKeys.has(`${folder}\u0000${validity ?? ""}\u0000${uid}`)}
       onloadmore={loadMore}
       ondragstart={dragStart}
       ondragend={() => (dropOn = null)}
       onclickitem={clickItem}
       ontoggleflag={(m) => toggle(m, "flagged")}
+      {threads}
+      expanded={isExpanded}
+      {threadOn}
+      grouping={mailThreads}
+      accountUnread={service.unread}
+      onclickthread={clickThread}
+      ontogglethreads={toggleThreads}
     >
       {#if drafts.length}{@render draftTabs()}{/if}
     </MailList>
+    {/if}
 
     <section class="view" aria-label={t("Mensagem")}>
       <!-- Editores em abas (spec 38): todos montados, só o da vez à vista;
@@ -1245,6 +1635,7 @@
             onsent={(queued) => sent(d.key, queued)}
             onpopout={(next) => popOutDraft(d.key, next)}
             onmeta={(m) => draftMeta(d.key, m)}
+            onscheduled={(at) => scheduledDone(d.key, at)}
             ondraftsaved={() => {
               if (current?.role === "drafts") void loadList(true);
             }}
@@ -1270,7 +1661,13 @@
           <div class="placeholder"><LoaderCircle size={20} class="spin" /></div>
         {/if}
       {:else if openError}
-        <div class="placeholder error" role="alert">{openError}</div>
+        <div class="placeholder error" class:offline={openNeedsNet} role="alert">
+          {openError}
+          {#if openNeedsNet && selected !== null}
+            {@const uid = selected}
+            <button class="btn" onclick={() => void loadList(true).then(() => openMessage(uid))}>{t("Tentar de novo")}</button>
+          {/if}
+        </div>
       {:else if message}
         {@const m = message}
         <MailMessageView
@@ -1283,6 +1680,7 @@
           hasPicked={picked.length > 0}
           {viewing}
           {savingAll}
+          {forwarding}
           bind:showImages
           {trusted}
           onclose={closeMessage}
@@ -1304,6 +1702,11 @@
           onsaveattachment={saveAttachment}
           ontrust={setTrust}
           onshortcut={shortcut}
+          {offline}
+          onretry={() => {
+            const uid = message?.uid;
+            if (uid != null) void loadList(true).then(() => openMessage(uid));
+          }}
         />
       {:else}
         <div class="placeholder">
@@ -1351,6 +1754,9 @@
   }
   .error {
     color: var(--danger);
+  }
+  .error.offline {
+    color: var(--warn-text);
   }
   .view {
     display: flex;

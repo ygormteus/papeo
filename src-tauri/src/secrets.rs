@@ -62,6 +62,19 @@ pub fn read(app: &AppHandle, id: &str) -> Option<Saved> {
     imp::load_one(&store, id)
 }
 
+/// Como [`read`], mas separa "não existe" (`Ok(None)`) de "não deu para
+/// ler agora" (`Err`: cofre preso, sem permissão, falha do sistema). Quem
+/// cria uma chave nova só pode fazer isso no primeiro caso: no segundo, a
+/// antiga pode estar lá e voltar (spec 42, M4 da revisão). Conteúdo
+/// estragado conta como "não existe" (não serve mais a ninguém).
+pub fn read_checked(app: &AppHandle, id: &str) -> Result<Option<Saved>, String> {
+    let store = app
+        .try_state::<SecretStore>()
+        .ok_or(tr("Cofre de senhas indisponível."))?;
+    let _guard = store.file.lock().unwrap_or_else(|e| e.into_inner());
+    imp::load_checked(&store, id)
+}
+
 pub fn write(app: &AppHandle, id: &str, saved: &Saved) -> Result<(), String> {
     let store = app
         .try_state::<SecretStore>()
@@ -222,6 +235,10 @@ mod imp {
         load(store).ok()?.remove(id)
     }
 
+    pub fn load_checked(store: &SecretStore, id: &str) -> Result<Option<Saved>, String> {
+        load(store).map(|mut all| all.remove(id))
+    }
+
     pub fn store_one(store: &SecretStore, id: &str, saved: &Saved) -> Result<(), String> {
         let mut all = load(store)?;
         all.insert(id.to_owned(), saved.clone());
@@ -330,11 +347,20 @@ mod imp {
     }
 
     fn read_part(target: &str) -> Option<Vec<u8>> {
+        read_part_checked(target).ok().flatten()
+    }
+
+    /// `Ok(None)`: a credencial não existe; `Err`: o sistema não deixou ler.
+    fn read_part_checked(target: &str) -> Result<Option<Vec<u8>>, String> {
         let mut cred: *mut CREDENTIALW = std::ptr::null_mut();
         // SAFETY: `cred` recebe memória do sistema, liberada com CredFree
         // depois de copiar o conteúdo.
         unsafe {
-            CredReadW(&HSTRING::from(target), CRED_TYPE_GENERIC, None, &mut cred).ok()?;
+            match CredReadW(&HSTRING::from(target), CRED_TYPE_GENERIC, None, &mut cred) {
+                Ok(()) => {}
+                Err(e) if not_found(&e) => return Ok(None),
+                Err(e) => return Err(e.to_string()),
+            }
             let (ptr, size) = ((*cred).CredentialBlob, (*cred).CredentialBlobSize);
             let blob = if ptr.is_null() || size == 0 {
                 Vec::new()
@@ -342,7 +368,7 @@ mod imp {
                 std::slice::from_raw_parts(ptr, size as usize).to_vec()
             };
             CredFree(cred as *const _);
-            Some(blob)
+            Ok(Some(blob))
         }
     }
 
@@ -441,6 +467,38 @@ mod imp {
             return None;
         }
         serde_json::from_slice(&bytes).ok()
+    }
+
+    /// Como `load_one`, com o erro do sistema separado de "não existe".
+    /// Partes que não batem (gravação interrompida) ou conteúdo estragado:
+    /// "não existe".
+    pub fn load_checked(_store: &SecretStore, id: &str) -> Result<Option<Saved>, String> {
+        let Some(mut bytes) = read_part_checked(&name(id, 0))? else {
+            return Ok(None);
+        };
+        if bytes.first() == Some(&b'{') {
+            return Ok(serde_json::from_slice(&bytes).ok());
+        }
+        let Some((want, len)) = super::header(&bytes) else {
+            return Ok(None);
+        };
+        let Some(start) = bytes.iter().position(|&b| b == b'\n') else {
+            return Ok(None);
+        };
+        bytes.drain(..start + 1);
+        for part in 1..PARTS_MAX {
+            if bytes.len() >= len {
+                break;
+            }
+            match read_part_checked(&name(id, part))? {
+                Some(more) => bytes.extend(more),
+                None => return Ok(None),
+            }
+        }
+        if bytes.len() != len || super::digest(&bytes) != want {
+            return Ok(None);
+        }
+        Ok(serde_json::from_slice(&bytes).ok())
     }
 
     pub fn store_one(_store: &SecretStore, id: &str, saved: &Saved) -> Result<(), String> {

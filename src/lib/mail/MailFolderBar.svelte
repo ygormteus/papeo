@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { CircleAlert, Folder, Globe, PenLine, Signature } from "@lucide/svelte";
+  import { CalendarClock, CircleAlert, Folder, Globe, PenLine, Signature } from "@lucide/svelte";
   import { t } from "../i18n.svelte";
   import type { MailFolder, ServiceView } from "../api";
-  import { ROLE_ICON, folderName } from "./folders";
+  import { ROLE_ICON, folderName, unseenOf } from "./folders";
 
   let {
     folders,
@@ -16,6 +16,10 @@
     ondrop,
     onsignature,
     onsite,
+    scheduled = 0,
+    scheduledOn = false,
+    scheduledWarn = false,
+    onscheduled = () => {},
   }: {
     folders: MailFolder[];
     /** Caminho da pasta aberta. */
@@ -30,6 +34,12 @@
     ondrop: (e: DragEvent, f: MailFolder) => void;
     onsignature: () => void;
     onsite: () => void;
+    /** Agendados da conta (spec 41): a pasta virtual só aparece com itens. */
+    scheduled?: number;
+    scheduledOn?: boolean;
+    /** Selo de atenção: algum precisa da pessoa, ou o app não abre sozinho. */
+    scheduledWarn?: boolean;
+    onscheduled?: () => void;
   } = $props();
 
   const status = $derived(mailStatus?.state);
@@ -42,10 +52,11 @@
   <ul>
     {#each folders as f (f.path)}
       {@const Icon = f.role ? ROLE_ICON[f.role] : Folder}
+      {@const n = unseenOf(f, unread)}
       <li>
         <button
           class="folder"
-          class:on={f.path === folder}
+          class:on={f.path === folder && !scheduledOn}
           class:drop={dropOn === f.path}
           style:padding-left="{10 + Math.min(f.depth, 4) * 12}px"
           onclick={() => onchoose(f.path)}
@@ -54,14 +65,24 @@
             if (dropOn === f.path) dropOn = null;
           }}
           ondrop={(e) => ondrop(e, f)}
-          title={folderName(f)}
+          title={n ? t("{pasta}: {n} não lidas", { pasta: folderName(f), n }) : folderName(f)}
         >
           <Icon size={15} />
           <span>{folderName(f)}</span>
-          {#if f.role === "inbox" && unread}<span class="count">{unread}</span>{/if}
+          {#if n}<span class="count" aria-label={t("{n} não lidas", { n })}>{n}</span>{/if}
         </button>
       </li>
     {/each}
+    {#if scheduled}
+      <li>
+        <button class="folder" class:on={scheduledOn} onclick={onscheduled} title={t("Agendados")}>
+          <CalendarClock size={15} />
+          <span>{t("Agendados")}</span>
+          {#if scheduledWarn}<span class="warn" aria-label={t("Precisa de atenção")}><CircleAlert size={13} /></span>{/if}
+          <span class="count muted">{scheduled}</span>
+        </button>
+      </li>
+    {/if}
   </ul>
   <div class="foot">
     {#if status === "offline" || status === "auth"}
@@ -124,6 +145,13 @@
     font-size: 12px;
     font-weight: 600;
     color: var(--primary);
+  }
+  .count.muted {
+    color: var(--text-muted);
+  }
+  .warn {
+    display: inline-flex;
+    color: var(--warn-text);
   }
   .foot {
     padding: 10px 12px;

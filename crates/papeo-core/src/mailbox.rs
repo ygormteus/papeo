@@ -406,6 +406,10 @@ pub struct Folder {
     /// Nível na árvore (0 = raiz).
     pub depth: u32,
     pub role: Option<Role>,
+    /// Não lidas (spec 40): `None` enquanto o servidor não disse, ou se a
+    /// pasta não conta (Lixeira, Rascunhos, "Todos os e-mails").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unseen: Option<u32>,
 }
 
 /// Papel pela marcação do servidor (RFC 6154) ou, na falta, pelo nome.
@@ -487,6 +491,7 @@ pub(crate) fn parse_list(responses: &[Response]) -> Vec<Folder> {
             name,
             depth,
             role: None,
+            unseen: None,
         });
         candidates.push(candidate);
     }
@@ -577,6 +582,17 @@ pub struct Summary {
     pub size: u32,
     pub preview: String,
     pub has_attachments: bool,
+    /// Cabeçalhos de conversa (spec 40, R16): só com "Agrupar em conversas"
+    /// ligado; lista guardada antes deles fica sem (R17).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub message_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub in_reply_to: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<String>,
+    /// `X-GM-THRID` do Gmail (número do servidor, como texto).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -656,6 +672,25 @@ fn summary(items: &HashMap<String, &Tok>) -> Option<Summary> {
                     .is_some_and(|s| s.eq_ignore_ascii_case("mixed"))
         });
     }
+    // Conversa (spec 40, R16): só vêm quando pedidos.
+    if let Some(v) = header_field(header, "Message-ID") {
+        out.message_id = message_ids(&v, 1).pop().unwrap_or_default();
+    }
+    if let Some(v) = header_field(header, "In-Reply-To") {
+        out.in_reply_to = message_ids(&v, 1).pop().unwrap_or_default();
+    }
+    if let Some(v) = header_field(header, "References") {
+        let mut end = v.len().min(REFERENCES_BYTES);
+        while !v.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.references = message_ids(&v[..end], REFERENCES_MAX);
+    }
+    out.thread = items
+        .get("X-GM-THRID")
+        .and_then(|t| t.text())
+        .filter(|t| !t.is_empty() && t.len() <= 30 && t.bytes().all(|b| b.is_ascii_digit()))
+        .map(Cow::into_owned);
     if out.date == 0 {
         out.date = items
             .get("INTERNALDATE")
@@ -664,6 +699,66 @@ fn summary(items: &HashMap<String, &Tok>) -> Option<Summary> {
             .unwrap_or(0);
     }
     Some(out)
+}
+
+/// `References` lido até este tamanho e esta quantidade de ids (spec 40, R16).
+const REFERENCES_BYTES: usize = 2048;
+const REFERENCES_MAX: usize = 40;
+
+/// Ids `<...>` de um cabeçalho (`Message-ID`, `In-Reply-To`,
+/// `References`), até `max`; id longo demais ou com espaço é ignorado.
+fn message_ids(value: &str, max: usize) -> Vec<String> {
+    value
+        .split('<')
+        .skip(1)
+        .filter_map(|p| p.split_once('>').map(|(id, _)| id.trim()))
+        .filter(|id| !id.is_empty() && id.len() <= 250 && !id.chars().any(char::is_whitespace))
+        .take(max)
+        .map(|id| format!("<{id}>"))
+        .collect()
+}
+
+/// Pasta que mostra o número de não lidas (spec 40, R1).
+pub fn counts_unseen(role: Option<Role>) -> bool {
+    !matches!(role, Some(Role::Trash | Role::Drafts | Role::All))
+}
+
+/// Pastas consultadas por rodada sem `LIST-STATUS` (spec 40, R2).
+pub const COUNT_BATCH: usize = 12;
+
+/// Lê `* STATUS <pasta> (UNSEEN n ...)`: pasta (como o servidor escreve) →
+/// não lidas.
+fn parse_status(responses: &[Response]) -> HashMap<String, u32> {
+    let mut out = HashMap::new();
+    for response in responses {
+        let toks = tokens(response);
+        let Some([name, Tok::List(items), ..]) = untagged(&toks, "STATUS") else {
+            continue;
+        };
+        let Some(name) = name.text() else {
+            continue;
+        };
+        let mut iter = items.iter();
+        while let (Some(key), Some(value)) = (iter.next(), iter.next()) {
+            if key.text().is_some_and(|k| k.eq_ignore_ascii_case("UNSEEN")) {
+                if let Some(n) = value.number() {
+                    out.insert(name.into_owned(), n);
+                }
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Caixa de Entrada do Gmail só com a aba Principal (spec 40, R5): o
+/// número dela é o contador da conta (spec 09, R8), não o `UNSEEN`.
+pub fn with_inbox_count(folders: &mut [Folder], account_count: Option<u32>) {
+    if let Some(n) = account_count {
+        for f in folders.iter_mut().filter(|f| f.role == Some(Role::Inbox)) {
+            f.unseen = Some(n);
+        }
+    }
 }
 
 /// Texto numa linha só, sem espaços repetidos, até `max` caracteres.
@@ -1020,18 +1115,23 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 // ---------------------------------------------------------------------------
 // Mensagem aberta
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Attachment {
     /// Posição entre os anexos (para baixar depois).
     pub index: u32,
     pub name: String,
     pub mime: String,
     pub size: u64,
+    /// Cópia guardada para ler sem rede (spec 42, R26); só na resposta.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stored: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+/// `Deserialize` com `default` (spec 42): a cópia guardada de uma versão
+/// anterior do próprio formato abre com os campos que faltarem vazios.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct MessageView {
     pub uid: u32,
     pub subject: String,
@@ -1054,6 +1154,12 @@ pub struct MessageView {
     /// Endereço para sair da lista (`List-Unsubscribe`): `https:` ou
     /// `mailto:` (spec 28).
     pub unsubscribe: Option<String>,
+    /// Mostrada da cópia guardada, sem rede (spec 42, R7); só na resposta.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub offline: bool,
+    /// Quando a cópia foi guardada (segundos Unix), com `offline`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_at: Option<i64>,
 }
 
 /// Monta a mensagem para a tela a partir do e-mail inteiro.
@@ -1135,6 +1241,7 @@ pub fn message_view(uid: u32, raw: &[u8]) -> MessageView {
                 .unwrap_or_else(|| "anexo".to_owned()),
             mime,
             size: size as u64,
+            stored: false,
         });
     }
     // Mensagem só com texto: a tela usa o texto puro.
@@ -1324,6 +1431,95 @@ pub fn attachment(raw: &[u8], index: u32) -> Option<(String, Vec<u8>)> {
     Some((name, part.decoded().into_owned()))
 }
 
+/// Teto do tamanho no servidor de uma mensagem baixada inteira para
+/// encaminhar (spec 42, R27).
+pub const FORWARD_FETCH_MAX_BYTES: u64 = 100 * 1024 * 1024;
+
+/// Baixar a mensagem inteira para encaminhar só vale até um teto fixo. O
+/// corte pelo limite do editor é por anexo (`forward_parts`): a mensagem pode
+/// ter um anexo grande que não foi pedido ao lado de um pequeno que foi.
+pub fn forward_fetch_fits(message_size: u64) -> bool {
+    message_size <= FORWARD_FETCH_MAX_BYTES
+}
+
+/// Anexos de uma mensagem encaminhada, no máximo (spec 42, R27).
+pub const FORWARD_MAX_PARTS: usize = 64;
+
+/// Por que um anexo da original não foi para o editor (spec 42, R28–R29).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForwardMissing {
+    /// Somado aos anteriores, passaria do limite do editor.
+    TooBig,
+    /// Não está na mensagem.
+    NotFound,
+    /// Sem cópia guardada e o servidor falhou: o erro dele.
+    Failed(String),
+}
+
+/// Um anexo do encaminhamento: o índice e o nome com o conteúdo, ou por que
+/// não veio.
+pub type ForwardPart = (u32, Result<(String, Vec<u8>), ForwardMissing>);
+
+/// Monta os anexos para encaminhar (spec 42, R27–R29): cada índice pedido
+/// (sem repetir, na ordem, até `FORWARD_MAX_PARTS`) vem da cópia guardada
+/// (`stored`, já conferida) ou, para os que faltam, de uma única busca no
+/// servidor (`fetch`, alinhada aos índices que recebe). Falha do servidor
+/// marca só os que faltavam; os guardados seguem. Na ordem pedida, o que
+/// somado passaria de `limit` bytes fica de fora (`TooBig`).
+pub fn forward_parts(
+    indices: &[u32],
+    limit: u64,
+    mut stored: impl FnMut(u32) -> Option<(String, Vec<u8>)>,
+    fetch: impl FnOnce(&[u32]) -> Result<Vec<Option<(String, Vec<u8>)>>, String>,
+) -> Vec<ForwardPart> {
+    let mut wanted: Vec<u32> = Vec::new();
+    for &i in indices {
+        if !wanted.contains(&i) && wanted.len() < FORWARD_MAX_PARTS {
+            wanted.push(i);
+        }
+    }
+    // Cada índice com o resultado, ainda vazio para os que vão ao servidor.
+    type Slot = (u32, Option<Result<(String, Vec<u8>), ForwardMissing>>);
+    let mut parts: Vec<Slot> = wanted.iter().map(|&i| (i, stored(i).map(Ok))).collect();
+    let missing: Vec<u32> = parts
+        .iter()
+        .filter(|(_, p)| p.is_none())
+        .map(|(i, _)| *i)
+        .collect();
+    if !missing.is_empty() {
+        let fetched = fetch(&missing);
+        for (pos, (_, part)) in parts.iter_mut().filter(|(_, p)| p.is_none()).enumerate() {
+            *part = Some(match &fetched {
+                Ok(files) => files
+                    .get(pos)
+                    .cloned()
+                    .flatten()
+                    .ok_or(ForwardMissing::NotFound),
+                Err(e) => Err(ForwardMissing::Failed(e.clone())),
+            });
+        }
+    }
+    let mut total = 0u64;
+    parts
+        .into_iter()
+        .map(|(i, part)| {
+            let part = match part.unwrap_or(Err(ForwardMissing::NotFound)) {
+                Ok((name, bytes)) => {
+                    let size = bytes.len() as u64;
+                    if total + size > limit {
+                        Err(ForwardMissing::TooBig)
+                    } else {
+                        total += size;
+                        Ok((name, bytes))
+                    }
+                }
+                Err(e) => Err(e),
+            };
+            (i, part)
+        })
+        .collect()
+}
+
 /// Atributos de uma tag HTML (`<body bgcolor="#eee" class=x>`), em
 /// minúsculas no nome. Lê só até o `>` da tag.
 fn tag_attributes(tag: &str) -> Vec<(String, String)> {
@@ -1430,6 +1626,11 @@ fn body_wrapper(html: &str) -> String {
 /// Limpa o HTML de um e-mail para mostrar num quadro isolado: tira scripts,
 /// formulários, eventos e endereços relativos; troca `cid:` pela imagem
 /// embutida. Diz se sobrou algo de fora (imagem, fonte ou estilo remoto).
+/// Versão das regras de limpeza do HTML: a cópia guardada para ler sem rede
+/// (spec 42) com outra versão é tratada como não guardada. Suba ao mudar o
+/// que `sanitize_html` deixa passar.
+pub const SANITIZER_VERSION: u32 = 1;
+
 pub fn sanitize_html(html: &str, inline: HashMap<String, String>) -> (String, bool) {
     let remote = Arc::new(AtomicBool::new(false));
     let seen_remote = remote.clone();
@@ -1526,6 +1727,10 @@ pub struct Reader<S: Transport> {
     gmail: bool,
     selected: Option<Selected>,
     folders: Option<Vec<Folder>>,
+    /// Pede os cabeçalhos de conversa na lista (spec 40, R14/R16).
+    threads: bool,
+    /// Próxima pasta do rodízio de `STATUS` (spec 40, R2).
+    count_cursor: usize,
 }
 
 impl<S: Transport> Reader<S> {
@@ -1539,6 +1744,8 @@ impl<S: Transport> Reader<S> {
             gmail,
             selected: None,
             folders: None,
+            threads: false,
+            count_cursor: 0,
         })
     }
 
@@ -1554,15 +1761,81 @@ impl<S: Transport> Reader<S> {
         self.imap.logout();
     }
 
-    /// Pastas da conta (guardadas até `refresh`).
+    /// Liga ou desliga os cabeçalhos de conversa na lista (spec 40).
+    pub fn set_threads(&mut self, on: bool) {
+        self.threads = on;
+    }
+
+    /// Pastas da conta (guardadas até `refresh`). Os números de não lidas
+    /// já lidos continuam até a próxima rodada (spec 40).
     pub fn folders(&mut self, refresh: bool) -> ImapResult<Vec<Folder>> {
         if refresh || self.folders.is_none() {
             let responses = self
                 .imap
                 .command(vec![Part::Text("LIST \"\" \"*\"".into())])?;
-            self.folders = Some(parse_list(&responses));
+            let mut fresh = parse_list(&responses);
+            if let Some(old) = &self.folders {
+                for f in &mut fresh {
+                    f.unseen = old.iter().find(|o| o.path == f.path).and_then(|o| o.unseen);
+                }
+            }
+            self.folders = Some(fresh);
         }
         Ok(self.folders.clone().unwrap_or_default())
+    }
+
+    /// Não lidas por pasta (spec 40, R2): com `LIST-STATUS`, um comando só
+    /// (que também atualiza as pastas); sem ele, `STATUS` de até
+    /// `COUNT_BATCH` pastas em rodízio, parando quando `budget` passa. As
+    /// que ficaram de fora mantêm o número anterior. Pasta que recusa o
+    /// `STATUS` fica sem número (R6).
+    pub fn folder_counts(&mut self, budget: std::time::Duration) -> ImapResult<Vec<Folder>> {
+        if self.has_cap("LIST-STATUS") {
+            let responses = self.imap.command(vec![Part::Text(
+                "LIST \"\" \"*\" RETURN (STATUS (UNSEEN))".into(),
+            )])?;
+            let counts = parse_status(&responses);
+            let mut folders = parse_list(&responses);
+            for f in &mut folders {
+                f.unseen = counts_unseen(f.role)
+                    .then(|| counts.get(&f.path).copied())
+                    .flatten();
+            }
+            self.folders = Some(folders.clone());
+            return Ok(folders);
+        }
+        let mut folders = self.folders(false)?;
+        let eligible: Vec<usize> = (0..folders.len())
+            .filter(|&i| counts_unseen(folders[i].role))
+            .collect();
+        let n = eligible.len();
+        let start = std::time::Instant::now();
+        let mut done = 0;
+        let mut failure = None;
+        while done < COUNT_BATCH.min(n) && start.elapsed() < budget {
+            let i = eligible[(self.count_cursor + done) % n];
+            let path = folders[i].path.clone();
+            let mut parts = vec![Part::Text("STATUS".into())];
+            push_string(&mut parts, &path);
+            parts.push(Part::Text("(UNSEEN)".into()));
+            match self.imap.command(parts) {
+                Ok(responses) => folders[i].unseen = parse_status(&responses).get(&path).copied(),
+                Err(ImapError::Rejected(_) | ImapError::Protocol(_)) => folders[i].unseen = None,
+                Err(e) => {
+                    failure = Some(e);
+                    break;
+                }
+            }
+            done += 1;
+        }
+        if n > 0 {
+            self.count_cursor = (self.count_cursor + done) % n;
+        }
+        self.folders = Some(folders.clone());
+        match failure {
+            Some(e) => Err(e),
+            None => Ok(folders),
+        }
     }
 
     /// Caminho da pasta com o papel `role`, se houver.
@@ -1724,8 +1997,15 @@ impl<S: Transport> Reader<S> {
 
     fn fetch_summaries(&mut self, set: &str, by_uid: bool) -> ImapResult<Vec<Summary>> {
         let command = if by_uid { "UID FETCH" } else { "FETCH" };
+        // Conversas (spec 40, R16): mais cabeçalhos no mesmo FETCH, só com a
+        // opção ligada.
+        let (gm, extra) = match (self.threads, self.gmail && self.has_cap("X-GM-EXT-1")) {
+            (false, _) => ("", ""),
+            (true, true) => (" X-GM-THRID", " MESSAGE-ID IN-REPLY-TO REFERENCES"),
+            (true, false) => ("", " MESSAGE-ID IN-REPLY-TO REFERENCES"),
+        };
         let responses = self.imap.command(vec![Part::Text(format!(
-            "{command} {set} (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] BODY.PEEK[TEXT]<0.2048>)"
+            "{command} {set} (UID FLAGS INTERNALDATE RFC822.SIZE{gm} BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE CONTENT-TYPE CONTENT-TRANSFER-ENCODING{extra})] BODY.PEEK[TEXT]<0.2048>)"
         ))])?;
         let mut out: Vec<Summary> = responses
             .iter()
@@ -1936,6 +2216,27 @@ impl<S: Transport> Reader<S> {
         view.seen = has_flag(flags.as_ref(), "\\Seen") || mark_seen;
         view.flagged = has_flag(flags.as_ref(), "\\Flagged");
         Ok(Some(Opened { view, raw: None }))
+    }
+
+    /// Tamanho da mensagem no servidor (`RFC822.SIZE`), sem baixar nada.
+    pub fn message_size(&mut self, path: &str, uid: u32) -> ImapResult<u64> {
+        self.ensure(path)?;
+        let responses = self.imap.command(vec![Part::Text(format!(
+            "UID FETCH {uid} (UID RFC822.SIZE)"
+        ))])?;
+        for r in &responses {
+            let toks = tokens(r);
+            let Some(items) = fetch_items(&toks) else {
+                continue;
+            };
+            if items.get("UID").and_then(|t| t.number()) != Some(uid) {
+                continue;
+            }
+            if let Some(size) = items.get("RFC822.SIZE").and_then(|t| t.number()) {
+                return Ok(u64::from(size));
+            }
+        }
+        Err(ImapError::Rejected(tr("mensagem não encontrada").into()))
     }
 
     /// E-mail inteiro (sem marcar como lido) e as marcações dele.
@@ -2872,6 +3173,239 @@ mod tests {
         server.join().unwrap();
     }
 
+    /// Responde o CAPABILITY com `caps` (spec 40).
+    fn caps(r: &mut BufReader<TcpStream>, w: &mut TcpStream, caps: &str) {
+        let (tag, cmd) = read(r);
+        assert_eq!(cmd, "CAPABILITY");
+        w.write_all(format!("* CAPABILITY IMAP4rev1 {caps}\r\n{tag} OK\r\n").as_bytes())
+            .unwrap();
+    }
+
+    #[test]
+    fn folder_counts_uses_list_status() {
+        let (stream, server) = fake_server(|r, w| {
+            caps(r, w, "LIST-STATUS");
+            let (tag, cmd) = read(r);
+            assert_eq!(cmd, "LIST \"\" \"*\" RETURN (STATUS (UNSEEN))");
+            w.write_all(
+                format!(
+                    "* LIST () \"/\" INBOX\r\n* STATUS INBOX (UNSEEN 4)\r\n\
+                     * LIST (\\Trash) \"/\" Lixeira\r\n* STATUS Lixeira (UNSEEN 9)\r\n\
+                     * LIST () \"/\" \"Listas\"\r\n* STATUS \"Listas\" (UNSEEN 0)\r\n{tag} OK\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        });
+        let mut reader = Reader::new(Imap::connect(stream).unwrap(), false).unwrap();
+        let folders = reader
+            .folder_counts(std::time::Duration::from_secs(3))
+            .unwrap();
+        let count = |p: &str| folders.iter().find(|f| f.path == p).unwrap().unseen;
+        assert_eq!(count("INBOX"), Some(4));
+        // Lixeira não conta (R1).
+        assert_eq!(count("Lixeira"), None);
+        assert_eq!(count("Listas"), Some(0));
+        drop(reader);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn folder_counts_rotates_twelve_at_a_time() {
+        let (stream, server) = fake_server(|r, w| {
+            caps(r, w, "");
+            let (tag, cmd) = read(r);
+            assert_eq!(cmd, "LIST \"\" \"*\"");
+            let mut list = String::new();
+            for i in 0..15 {
+                list.push_str(&format!("* LIST () \"/\" P{i:02}\r\n"));
+            }
+            list.push_str("* LIST (\\Drafts) \"/\" Rascunhos\r\n");
+            w.write_all(format!("{list}{tag} OK\r\n").as_bytes())
+                .unwrap();
+            let mut asked = Vec::new();
+            // Primeira rodada: 12; a segunda continua de onde parou.
+            for _ in 0..24 {
+                let (tag, cmd) = read(r);
+                let name = cmd
+                    .strip_prefix("STATUS \"")
+                    .and_then(|c| c.strip_suffix("\" (UNSEEN)"))
+                    .unwrap()
+                    .to_owned();
+                w.write_all(format!("* STATUS \"{name}\" (UNSEEN 1)\r\n{tag} OK\r\n").as_bytes())
+                    .unwrap();
+                asked.push(name);
+            }
+            assert!(!asked.iter().any(|n| n == "Rascunhos"));
+            assert_eq!(
+                &asked[..12],
+                &(0..12).map(|i| format!("P{i:02}")).collect::<Vec<_>>()[..]
+            );
+            assert_eq!(asked[12], "P12");
+            assert_eq!(asked[15], "P00");
+        });
+        let mut reader = Reader::new(Imap::connect(stream).unwrap(), false).unwrap();
+        let budget = std::time::Duration::from_secs(3);
+        let first = reader.folder_counts(budget).unwrap();
+        assert_eq!(first.iter().filter(|f| f.unseen.is_some()).count(), 12);
+        let second = reader.folder_counts(budget).unwrap();
+        // A pasta que ficou de fora na primeira entra na segunda; as já
+        // contadas mantêm o número.
+        assert_eq!(second.iter().filter(|f| f.unseen.is_some()).count(), 15);
+        assert!(second
+            .iter()
+            .find(|f| f.path == "Rascunhos")
+            .unwrap()
+            .unseen
+            .is_none());
+        drop(reader);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn status_refusal_is_silent() {
+        let (stream, server) = fake_server(|r, w| {
+            caps(r, w, "");
+            let (tag, cmd) = read(r);
+            assert_eq!(cmd, "LIST \"\" \"*\"");
+            w.write_all(
+                format!("* LIST () \"/\" INBOX\r\n* LIST () \"/\" Velha\r\n{tag} OK\r\n")
+                    .as_bytes(),
+            )
+            .unwrap();
+            let (tag, cmd) = read(r);
+            assert_eq!(cmd, "STATUS \"INBOX\" (UNSEEN)");
+            w.write_all(format!("* STATUS INBOX (UNSEEN 2)\r\n{tag} OK\r\n").as_bytes())
+                .unwrap();
+            let (tag, cmd) = read(r);
+            assert_eq!(cmd, "STATUS \"Velha\" (UNSEEN)");
+            w.write_all(format!("{tag} NO [NONEXISTENT] nope\r\n").as_bytes())
+                .unwrap();
+        });
+        let mut reader = Reader::new(Imap::connect(stream).unwrap(), false).unwrap();
+        let folders = reader
+            .folder_counts(std::time::Duration::from_secs(3))
+            .unwrap();
+        assert_eq!(folders[0].unseen, Some(2));
+        assert_eq!(folders[1].unseen, None);
+        drop(reader);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn gmail_inbox_uses_account_count() {
+        let mut folders = vec![
+            Folder {
+                path: "INBOX".into(),
+                name: "Caixa de Entrada".into(),
+                depth: 0,
+                role: Some(Role::Inbox),
+                unseen: Some(40),
+            },
+            Folder {
+                path: "[Gmail]/Enviados".into(),
+                name: "Enviados".into(),
+                depth: 1,
+                role: Some(Role::Sent),
+                unseen: Some(1),
+            },
+        ];
+        with_inbox_count(&mut folders, None);
+        assert_eq!(folders[0].unseen, Some(40));
+        with_inbox_count(&mut folders, Some(3));
+        assert_eq!(folders[0].unseen, Some(3));
+        assert_eq!(folders[1].unseen, Some(1));
+    }
+
+    #[test]
+    fn fetch_asks_thread_headers_only_when_enabled() {
+        let (stream, server) = fake_server(|r, w| {
+            caps(r, w, "X-GM-EXT-1");
+            for want_thread in [false, true] {
+                let (tag, cmd) = read(r);
+                assert_eq!(cmd, "SELECT \"INBOX\"");
+                w.write_all(format!("* 1 EXISTS\r\n{tag} OK\r\n").as_bytes())
+                    .unwrap();
+                let (tag, cmd) = read(r);
+                assert_eq!(
+                    cmd.contains("MESSAGE-ID IN-REPLY-TO REFERENCES"),
+                    want_thread,
+                    "{cmd}"
+                );
+                assert_eq!(cmd.contains("X-GM-THRID"), want_thread, "{cmd}");
+                w.write_all(format!("{tag} OK\r\n").as_bytes()).unwrap();
+            }
+        });
+        let mut reader = Reader::new(Imap::connect(stream).unwrap(), true).unwrap();
+        reader.list("INBOX", 0, "").unwrap();
+        reader.set_threads(true);
+        reader.list("INBOX", 0, "").unwrap();
+        drop(reader);
+        server.join().unwrap();
+        // Fora do Gmail, só os cabeçalhos.
+        let (stream, server) = fake_server(|r, w| {
+            caps(r, w, "");
+            let (tag, _) = read(r);
+            w.write_all(format!("* 1 EXISTS\r\n{tag} OK\r\n").as_bytes())
+                .unwrap();
+            let (tag, cmd) = read(r);
+            assert!(
+                cmd.contains("REFERENCES") && !cmd.contains("X-GM-THRID"),
+                "{cmd}"
+            );
+            w.write_all(format!("{tag} OK\r\n").as_bytes()).unwrap();
+        });
+        let mut reader = Reader::new(Imap::connect(stream).unwrap(), false).unwrap();
+        reader.set_threads(true);
+        reader.list("INBOX", 0, "").unwrap();
+        drop(reader);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn reads_gm_thrid() {
+        let header = b"Subject: Re: oi\r\nMessage-ID: <b@x>\r\nIn-Reply-To: <a@x>\r\nReferences: <a@x>\r\n\r\n";
+        let r = response(
+            "* 1 FETCH (UID 7 X-GM-THRID 1278455344230334865 FLAGS () BODY[HEADER.FIELDS (SUBJECT MESSAGE-ID)] {0} BODY[TEXT]<0> {0})",
+            &[header, b""],
+        );
+        let toks = tokens(&r);
+        let s = summary(&fetch_items(&toks).unwrap()).unwrap();
+        assert_eq!(s.thread.as_deref(), Some("1278455344230334865"));
+        assert_eq!(s.message_id, "<b@x>");
+        assert_eq!(s.in_reply_to, "<a@x>");
+        assert_eq!(s.references, ["<a@x>"]);
+        // Valor que não é número do servidor: ignorado.
+        let r = response(
+            "* 1 FETCH (UID 7 X-GM-THRID abc FLAGS () BODY[HEADER.FIELDS (SUBJECT)] {0})",
+            &[b"Subject: x\r\n\r\n"],
+        );
+        let toks = tokens(&r);
+        assert_eq!(summary(&fetch_items(&toks).unwrap()).unwrap().thread, None);
+    }
+
+    #[test]
+    fn references_are_limited() {
+        let many: String = (0..100)
+            .map(|i| format!("<id{i}@exemplo.com.br> "))
+            .collect();
+        let header = format!("Subject: x\r\nReferences: {many}\r\n\r\n");
+        let r = response(
+            "* 1 FETCH (UID 7 FLAGS () BODY[HEADER.FIELDS (SUBJECT REFERENCES)] {0})",
+            &[header.as_bytes()],
+        );
+        let toks = tokens(&r);
+        let s = summary(&fetch_items(&toks).unwrap()).unwrap();
+        // 2 KB lidos, no máximo 40 ids; o resto é ignorado.
+        assert!(s.references.len() <= 40, "{}", s.references.len());
+        assert_eq!(s.references.len(), 40);
+        assert_eq!(s.references[0], "<id0@exemplo.com.br>");
+        let short = message_ids(&many[..200], 40);
+        assert!(short.len() < 10);
+        // Id com espaço ou vazio não entra.
+        assert_eq!(message_ids("<a b> <> <c@d>", 5), ["<c@d>"]);
+    }
+
     #[test]
     fn reader_lists_pages_moves_and_deletes() {
         let (stream, server) = fake_server(|r, w| {
@@ -3206,5 +3740,92 @@ mod tests {
             .unwrap();
         drop(reader);
         server.join().unwrap();
+    }
+
+    /// Encaminhar com rede: os anexos vêm da original, numa só busca
+    /// (spec 42, R27).
+    #[test]
+    fn forward_takes_attachments_from_server() {
+        let raw = b"From: a@x\r\nSubject: s\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\noi\r\n--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=boleto.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERg==\r\n--b\r\nContent-Type: text/csv\r\nContent-Disposition: attachment; filename=lista.csv\r\n\r\na,b\r\n--b--\r\n";
+        let mut calls = 0;
+        let parts = forward_parts(
+            &[0, 1, 0, 9],
+            1024,
+            |_| None,
+            |missing| {
+                calls += 1;
+                assert_eq!(missing, &[0, 1, 9]);
+                Ok(missing.iter().map(|&i| attachment(raw, i)).collect())
+            },
+        );
+        assert_eq!(calls, 1);
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0], (0, Ok(("boleto.pdf".into(), b"%PDF".to_vec()))));
+        assert_eq!(parts[1].1.as_ref().unwrap().0, "lista.csv");
+        assert_eq!(parts[2], (9, Err(ForwardMissing::NotFound)));
+    }
+
+    /// Sem rede: o guardado vai; o que não está guardado fica indisponível
+    /// com o erro, sem impedir os demais (spec 42, R28).
+    #[test]
+    fn forward_offline_keeps_stored_and_marks_missing() {
+        let parts = forward_parts(
+            &[0, 1, 2],
+            1024,
+            |i| (i == 1).then(|| ("foto.jpg".to_owned(), vec![1, 2, 3])),
+            |missing| {
+                assert_eq!(missing, &[0, 2]);
+                Err("papeo-offline:Sem conexão".into())
+            },
+        );
+        assert_eq!(parts[1], (1, Ok(("foto.jpg".into(), vec![1, 2, 3]))));
+        for i in [0, 2] {
+            assert_eq!(
+                parts[i].1,
+                Err(ForwardMissing::Failed("papeo-offline:Sem conexão".into()))
+            );
+        }
+        // Tudo guardado: o servidor nem é chamado.
+        let all = forward_parts(
+            &[1],
+            1024,
+            |_| Some(("a".into(), vec![0])),
+            |_| panic!("não devia buscar"),
+        );
+        assert!(all[0].1.is_ok());
+    }
+
+    /// O limite do editor vale na ordem da mensagem (spec 42, R27).
+    /// Baixo (c) da revisão: mensagem enorme não é baixada para encaminhar;
+    /// re-checagem R1: um anexo grande não pedido (55 MB no servidor) não
+    /// impede encaminhar o pequeno.
+    #[test]
+    fn forward_fetch_is_cut_by_message_size() {
+        assert!(forward_fetch_fits(1024));
+        assert!(forward_fetch_fits(55 * 1024 * 1024));
+        assert!(forward_fetch_fits(FORWARD_FETCH_MAX_BYTES));
+        assert!(!forward_fetch_fits(FORWARD_FETCH_MAX_BYTES + 1));
+    }
+
+    #[test]
+    fn forward_respects_the_editor_limit() {
+        let sizes = [6usize, 5, 4];
+        let parts = forward_parts(
+            &[0, 1, 2],
+            10,
+            |i| Some((format!("f{i}"), vec![0; sizes[i as usize]])),
+            |_| Ok(Vec::new()),
+        );
+        assert!(parts[0].1.is_ok());
+        assert_eq!(parts[1].1, Err(ForwardMissing::TooBig));
+        assert!(parts[2].1.is_ok());
+        let many: Vec<u32> = (0..100).collect();
+        let parts = forward_parts(
+            &many,
+            u64::MAX,
+            |_| Some(("x".into(), vec![])),
+            |_| Ok(vec![]),
+        );
+        assert_eq!(parts.len(), FORWARD_MAX_PARTS);
     }
 }

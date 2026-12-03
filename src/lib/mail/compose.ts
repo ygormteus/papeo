@@ -54,7 +54,13 @@ export function replyStart(
   };
 }
 
-export function forwardStart(m: MailMessage, signature: string): ComposeStart {
+/** Encaminhamento de `m`; `files` são os anexos da original que vão
+ * (spec 42, R27) e `unavailable` os que não puderam ir, com a razão (R28). */
+export function forwardStart(
+  m: MailMessage,
+  signature: string,
+  files: Pick<ComposeStart, "attachments" | "unavailable"> = {},
+): ComposeStart {
   const head = [
     t("---------- Mensagem encaminhada ----------"),
     t("De: {valor}", { valor: m.from.map(addr).join(", ") }),
@@ -64,7 +70,7 @@ export function forwardStart(m: MailMessage, signature: string): ComposeStart {
   ]
     .filter(Boolean)
     .join("\n");
-  return { subject: prefixed(m.subject, t("Enc")), body: `${signature}\n\n${head}\n\n${m.text}` };
+  return { subject: prefixed(m.subject, t("Enc")), body: `${signature}\n\n${head}\n\n${m.text}`, ...files };
 }
 
 /** Editor para um `mailto:` de List-Unsubscribe (`target` começa por `mailto:`). */

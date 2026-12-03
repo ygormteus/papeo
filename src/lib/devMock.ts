@@ -319,6 +319,35 @@ export function installDevMock() {
     uid,
     validity,
   ) => void emit("papeo://mail-reveal", { id, query, uid, validity: validity === undefined ? gen("INBOX") : validity });
+  // Ler sem rede (spec 42): `papeoMockOffline()` no console simula a queda
+  // da conexão (`papeoMockOffline(false)` volta); as abertas com a opção
+  // ligada ficam guardadas e abrem sem rede.
+  type MockMessage = import("./api").MailMessage;
+  let mockOffline = false;
+  (window as unknown as { papeoMockOffline: (on?: boolean) => void }).papeoMockOffline = (on = true) => {
+    mockOffline = on;
+  };
+  const OFFLINE = "papeo-offline:Sem conexão com o servidor; tentando de novo.";
+  const needNet = () => {
+    if (mockOffline) throw OFFLINE;
+  };
+  const kept = new Map<string, { folder: string; validity: number; savedAt: number; view: MockMessage; atts: number[] }>();
+  const keptKey = (folder: unknown, uid: unknown) => `${String(folder)}\u0000${Number(uid)}`;
+  const keep = (folder: string, view: MockMessage, maxAttachment: number) => {
+    if (!settings.mailOffline) return;
+    const atts = view.attachments.filter((a) => a.size <= maxAttachment).map((a) => a.index);
+    kept.set(keptKey(folder, view.uid), { folder, validity: gen(folder), savedAt: Math.floor(Date.now() / 1000), view: structuredClone(view), atts });
+  };
+  const marked = (folder: unknown, view: MockMessage): MockMessage => {
+    const k = kept.get(keptKey(folder, view.uid));
+    return { ...view, attachments: view.attachments.map((a) => ({ ...a, stored: !!k?.atts.includes(a.index) })) };
+  };
+  /** Anexo guardado: abre sem rede; senão, precisa dela. */
+  const attachmentNet = (args: Record<string, unknown>, indices: number[]) => {
+    const k = kept.get(keptKey(args.folder, args.uid));
+    if (indices.every((i) => k?.atts.includes(i))) return;
+    needNet();
+  };
   const checkGen = (args: Record<string, unknown>) => {
     if ((args.validity ?? null) !== gen(args.folder)) throw "papeo-stale:A pasta mudou no servidor; a lista foi atualizada.";
   };
@@ -390,6 +419,40 @@ export function installDevMock() {
   const signatureHtml = new Map<string, string>();
   const drafts = new Map<string, import("./api").MailDraft>();
   let unsentTaken = false;
+  // Simula a espera do envio (spec 16); assunto com "falha" volta com erro.
+  const startHold = (id: string, draft: import("./api").MailDraft) => {
+    const holdId = Math.random().toString(16).slice(2).padEnd(24, "0").slice(0, 24);
+    const secs = settings.mailUndoSecs;
+    held.set(
+      holdId,
+      setTimeout(() => {
+        held.delete(holdId);
+        const fail = /falha/i.test(draft.subject);
+        void emit("papeo://mail-send", {
+          holdId,
+          id,
+          error: fail ? "O servidor recusou o envio (simulado)." : null,
+          draft: fail ? draft : null,
+        });
+      }, secs * 1000),
+    );
+    drafts.set(holdId, draft);
+    return { holdId, secs };
+  };
+  // Envio agendado (spec 41).
+  type MockScheduled = { id: string; draft: import("./api").MailDraft; view: import("./api").MailScheduled };
+  const scheduled: MockScheduled[] = [];
+  if (new URLSearchParams(location.search).has("demo")) {
+    const base = { cc: [], bcc: [], body: "Oi! Segue o combinado.", attachments: [] };
+    const tomorrow8 = new Date();
+    tomorrow8.setDate(tomorrow8.getDate() + 1);
+    tomorrow8.setHours(8, 0, 0, 0);
+    scheduled.push(
+      { id: "svc-d", draft: { ...base, to: ["ana.souza@exemplo.com"], subject: "Relatório da semana" }, view: { schedId: "a1a1a1a1a1a1a1a1a1a1a1a1", subject: "Relatório da semana", to: ["ana.souza@exemplo.com"], at: Math.floor(tomorrow8.getTime() / 1000), state: "waiting", error: null } },
+      { id: "svc-d", draft: { ...base, to: ["carlos@empresa.com.br"], subject: "Lembrete do pagamento" }, view: { schedId: "b2b2b2b2b2b2b2b2b2b2b2b2", subject: "Lembrete do pagamento", to: ["carlos@empresa.com.br"], at: Math.floor(Date.now() / 1000) - 3 * 3600, state: "late", error: null } },
+      { id: "svc-d", draft: { ...base, to: ["financeiro@empresa.com.br"], subject: "Nota fiscal de novembro" }, view: { schedId: "c3c3c3c3c3c3c3c3c3c3c3c3", subject: "Nota fiscal de novembro", to: ["financeiro@empresa.com.br"], at: Math.floor(Date.now() / 1000) - 2 * 3600, state: "maybeSent", error: "Não deu para falar com o servidor de envio (smtp.exemplo.com): tempo esgotado" } },
+    );
+  }
 
   // Planilhas (spec 35): modelo em memória em `sheet/mock.ts`.
   const sheetMock = createSheetMock();
@@ -579,8 +642,13 @@ export function installDevMock() {
         find().hibernateAfterMinutes = Number(args.minutes);
         return snap();
       case "mail_folders":
+        needNet();
         return mailbox.folders;
+      case "mail_folder_counts":
+        needNet();
+        return mailbox.counts();
       case "mail_list": {
+        needNet();
         const q = String(args.query ?? "").toLowerCase();
         const all = mailbox.messages(String(args.folder)).filter(
           (m) => !q || `${m.subject} ${m.from.name} ${m.preview}`.toLowerCase().includes(q),
@@ -617,19 +685,57 @@ export function installDevMock() {
         void emit("papeo://mail-reveal", { id: s.id, query: args.subject, uid: args.uid, validity: args.validity, folder: args.folder });
         return snap();
       }
-      case "mail_open":
+      case "mail_open": {
+        if (mockOffline) {
+          const k = kept.get(keptKey(args.folder, args.uid));
+          if (!k || k.validity !== args.validity) throw OFFLINE;
+          return { ...marked(args.folder, k.view), offline: true, savedAt: k.savedAt };
+        }
         checkGen(args);
-        return mailbox.open(String(args.folder), Number(args.uid));
+        const view = mailbox.open(String(args.folder), Number(args.uid));
+        if (!args.peek) keep(String(args.folder), view, 10 * 1024 * 1024);
+        return marked(args.folder, view);
+      }
+      case "mail_offline_index": {
+        const by = new Map<string, { folder: string; validity: number; uids: number[] }>();
+        for (const k of kept.values()) {
+          const g = by.get(`${k.folder}\u0000${k.validity}`) ?? { folder: k.folder, validity: k.validity, uids: [] };
+          g.uids.push(k.view.uid);
+          by.set(`${k.folder}\u0000${k.validity}`, g);
+        }
+        return settings.mailOffline ? [...by.values()] : [];
+      }
+      case "mail_offline_usage":
+        return kept.size ? [{ id: "svc-d", messages: kept.size, bytes: kept.size * 38_000 + [...kept.values()].reduce((n, k) => n + k.atts.length * 182_000, 0) }] : [];
+      case "mail_offline_clear":
+        kept.clear();
+        return undefined;
+      case "mail_prefetch": {
+        if (!settings.mailOffline || mockOffline) return 0;
+        let n = 0;
+        for (const m of mailbox.messages("INBOX").slice(0, 20)) {
+          if (kept.has(keptKey("INBOX", m.uid))) continue;
+          const seen = m.seen;
+          const view = mailbox.open("INBOX", m.uid);
+          m.seen = seen;
+          keep("INBOX", { ...view, seen }, 2 * 1024 * 1024);
+          n++;
+        }
+        return n;
+      }
       case "mail_set_flag":
+        needNet();
         checkGen(args);
         mailbox.flag(String(args.folder), args.uids as number[], String(args.flag), Boolean(args.on));
         return undefined;
       case "mail_move":
       case "mail_delete":
+        needNet();
         checkGen(args);
         mailbox.remove(String(args.folder), args.uids as number[]);
         return { uids: [], validity: null };
       case "mail_mark_all_read":
+        needNet();
         return undefined;
       // Leitor do Talk (spec 29): conversas de exemplo, sem servidor.
       case "talk_login":
@@ -689,7 +795,8 @@ export function installDevMock() {
       case "talk_file":
         return "/Users/voce/Downloads/arquivo";
       case "mail_save_attachment":
-        checkGen(args);
+        attachmentNet(args, [Number(args.index)]);
+        if (!mockOffline) checkGen(args);
         return "/Users/voce/Downloads/anexo.pdf";
       case "mail_contacts": {
         const q = String(args.query).trim().toLowerCase();
@@ -702,10 +809,29 @@ export function installDevMock() {
         return q ? known.filter((a) => a.name.toLowerCase().includes(q) || a.email.includes(q)) : [];
       }
       case "mail_save_attachments":
-        checkGen(args);
+        attachmentNet(args, args.indices as number[]);
+        if (!mockOffline) checkGen(args);
         return `/Users/voce/Downloads/${String(args.subject || "Anexos")}`;
+      case "mail_forward_attachments": {
+        // Encaminhar com os anexos (spec 42, R27–R29): guardado vai sem
+        // rede; o resto, só com ela. O conteúdo é de mentira, do tamanho
+        // listado (até 25 MB somados).
+        const k = kept.get(keptKey(args.folder, args.uid));
+        if (!mockOffline) checkGen(args);
+        const view = mockOffline ? k?.view : mailbox.open(String(args.folder), Number(args.uid));
+        let total = 0;
+        return (args.indices as number[]).map((index) => {
+          const a = view?.attachments.find((x) => x.index === index);
+          if (!a) return { index, missing: "Anexo não encontrado." };
+          if (mockOffline && !k?.atts.includes(index)) return { index, missing: "Não foi guardado para usar sem rede." };
+          if (total + a.size > 25 * 1024 * 1024) return { index, missing: "Os anexos passam de 25 MB." };
+          total += a.size;
+          return { index, name: a.name, data: "A".repeat(Math.ceil(a.size / 3) * 4) };
+        });
+      }
       case "mail_preview_attachment":
-        checkGen(args);
+        attachmentNet(args, [Number(args.index)]);
+        if (!mockOffline) checkGen(args);
         // Sem a janela nativa no navegador: finge que abriu.
         return true;
       case "mail_reveal_file":
@@ -754,27 +880,9 @@ export function installDevMock() {
           replaces: { folder: String(args.folder), uid: Number(args.uid) },
         };
       case "mail_send_later": {
-        // Simula a espera; assunto com "falha" volta com erro.
         const draft = args.draft as import("./api").MailDraft;
         if (!draft.to.length && !draft.cc.length && !draft.bcc.length) throw "Informe para quem enviar.";
-        const holdId = Math.random().toString(16).slice(2).padEnd(24, "0").slice(0, 24);
-        const id = String(args.id);
-        const secs = settings.mailUndoSecs;
-        held.set(
-          holdId,
-          setTimeout(() => {
-            held.delete(holdId);
-            const fail = /falha/i.test(draft.subject);
-            void emit("papeo://mail-send", {
-              holdId,
-              id,
-              error: fail ? "O servidor recusou o envio (simulado)." : null,
-              draft: fail ? draft : null,
-            });
-          }, secs * 1000),
-        );
-        drafts.set(holdId, draft);
-        return { holdId, secs };
+        return startHold(String(args.id), draft);
       }
       case "mail_send_cancel": {
         const holdId = String(args.holdId);
@@ -787,6 +895,33 @@ export function installDevMock() {
       case "mail_send_waiting":
         // A lista desta janela já vem de `queueSend`; o mock não tem outras.
         return [];
+      // Envio agendado (spec 41): fila só na memória. `?demo` traz dois
+      // exemplos no Gmail (um atrasado).
+      case "mail_schedule": {
+        const draft = args.draft as import("./api").MailDraft;
+        if (!draft.to.length && !draft.cc.length && !draft.bcc.length) throw "Informe para quem enviar.";
+        const at = Number(args.at);
+        if (at < now() + 60) throw "Escolha uma hora pelo menos 1 minuto à frente.";
+        const id = String(args.id);
+        if (scheduled.filter((x) => x.id === id).length >= 20) throw "Esta conta já tem 20 e-mails agendados. Envie ou cancele um antes de agendar outro.";
+        const item = { id, draft, view: { schedId: Math.random().toString(16).slice(2).padEnd(24, "0").slice(0, 24), subject: draft.subject, to: [...draft.to, ...draft.cc, ...draft.bcc], at, state: "waiting" as const, error: null } };
+        scheduled.push(item);
+        void emit("papeo://mail-scheduled", { id });
+        return item.view;
+      }
+      case "mail_scheduled":
+        return scheduled.filter((x) => x.id === args.id).map((x) => x.view).sort((a, b) => a.at - b.at);
+      case "mail_schedule_cancel":
+      case "mail_schedule_edit":
+      case "mail_schedule_now": {
+        const i = scheduled.findIndex((x) => x.view.schedId === args.schedId);
+        if (i < 0) throw "Este e-mail agendado não existe mais.";
+        const [item] = scheduled.splice(i, 1);
+        void emit("papeo://mail-scheduled", { id: item.id });
+        if (cmd === "mail_schedule_edit") return item.draft;
+        if (cmd === "mail_schedule_now") return startHold(item.id, item.draft);
+        return undefined;
+      }
       case "mail_unsent":
         // `?naoenviado`: um e-mail que sobrou da sessão anterior.
         if (new URLSearchParams(location.search).has("naoenviado") && !unsentTaken) {
@@ -905,6 +1040,7 @@ export function installDevMock() {
         return snap();
       case "set_preferences":
         settings = { ...settings, ...(args.prefs as Partial<Settings>) };
+        if (settings.mailOffline === false) kept.clear();
         return snap();
       case "set_quick_replies":
         settings = { ...settings, quickReplies: args.replies as Settings["quickReplies"] };
@@ -1223,12 +1359,51 @@ function mockMailbox() {
       size: 4000 + i * 100,
       preview: "Olá! Segue o que combinamos. Qualquer dúvida, me avise que eu explico melhor.",
       hasAttachments: i % 4 === 1,
+      messageId: `<m${1000 - i}@exemplo.com>`,
+    })),
+  );
+  // Uma conversa de 3 mensagens (spec 40): 993 → 997 → 1000.
+  {
+    const inbox = boxes.get("INBOX")!;
+    const at = (uid: number) => inbox.find((m) => m.uid === uid)!;
+    const chain = [993, 997, 1000];
+    chain.forEach((uid, k) => {
+      const m = at(uid);
+      m.subject = k ? "Re: Orçamento do jardim" : "Orçamento do jardim";
+      m.from = k === 1 ? { name: "Você", email: "voce@exemplo.com" } : { name: "Ana Souza", email: "contato0@exemplo.com" };
+      if (k) {
+        m.inReplyTo = `<m${chain[k - 1]}@exemplo.com>`;
+        m.references = chain.slice(0, k).map((u) => `<m${u}@exemplo.com>`);
+      }
+    });
+  }
+  boxes.set(
+    "Projetos",
+    Array.from({ length: 3 }, (_, i) => ({
+      uid: 50 - i,
+      from: { name: "Equipe Papeo", email: "equipe@exemplo.com" },
+      to: [{ name: "Você", email: "voce@exemplo.com" }],
+      subject: `Etapa ${3 - i} do projeto`,
+      date: nowSecs - i * 86400,
+      seen: i === 2,
+      flagged: false,
+      answered: false,
+      size: 3000,
+      preview: "Resumo da etapa.",
+      hasAttachments: false,
     })),
   );
   const list = (folder: string) => boxes.get(folder) ?? [];
   return {
     folders,
     messages: list,
+    /** Não lidas por pasta (spec 40), como o `STATUS` devolve. */
+    counts(): import("./api").MailFolder[] {
+      return folders.map((f) => ({
+        ...f,
+        unseen: f.role === "trash" || f.role === "drafts" || f.role === "all" ? null : list(f.path).filter((m) => !m.seen).length,
+      }));
+    },
     open(folder: string, uid: number): import("./api").MailMessage {
       const m = list(folder).find((x) => x.uid === uid);
       if (!m) throw "Mensagem não encontrada.";
@@ -1249,7 +1424,14 @@ function mockMailbox() {
             : null,
         hasRemote: uid % 2 === 0,
         text: `Olá!\n\nSegue o que combinamos.\n\n${m.from.name}`,
-        attachments: m.hasAttachments ? [{ index: 0, name: "proposta.pdf", mime: "application/pdf", size: 182_000 }] : [],
+        // Múltiplos de 3 têm também um vídeo grande (acima de 10 MB: não é
+        // guardado para ler sem rede; encaminhar sem rede o mostra indisponível).
+        attachments: m.hasAttachments
+          ? [
+              { index: 0, name: "proposta.pdf", mime: "application/pdf", size: 182_000 },
+              ...(uid % 3 === 0 ? [{ index: 1, name: "apresentacao.mp4", mime: "video/mp4", size: 12_400_000 }] : []),
+            ]
+          : [],
         seen: true,
         flagged: m.flagged,
       };

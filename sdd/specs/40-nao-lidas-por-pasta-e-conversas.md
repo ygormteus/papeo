@@ -1,6 +1,6 @@
 # 40 — Não lidas por pasta e conversas agrupadas
 
-- **Estado:** aprovada
+- **Estado:** implementada (conferência no app nativo pendente)
 - **Versão:** —
 - **Relacionadas:** 09 (e-mail), 27 (lista rápida), 28 (leitor completo),
   25 (contatos e pastas), 38 (leitor fiel)
@@ -43,7 +43,9 @@ baixa hoje. Esta especificação propõe versões com custo limitado.
   seguinte, em rodízio.
 - **R3.** O Papeo deve atualizar os números ao abrir o leitor, depois de
   carregar a lista da pasta, e a cada 5 min enquanto o leitor da conta
-  estiver à vista e o app desbloqueado. Com o leitor escondido, a conta
+  estiver à vista e o app desbloqueado, com no mínimo 30 s entre duas
+  rodadas da mesma conta (trocar de pasta várias vezes não repete a
+  rodada; nesse meio tempo valem os ajustes locais de R4). Com o leitor escondido, a conta
   hibernada ou o app bloqueado, o Papeo não deve contar.
 - **R4.** Quando a pessoa marcar mensagens como lidas ou não lidas, mover,
   arquivar ou excluir na pasta aberta, o Papeo deve ajustar o número da
@@ -73,8 +75,10 @@ baixa hoje. Esta especificação propõe versões com custo limitado.
   servidores, quando o `Message-ID` de uma aparece no `In-Reply-To` ou no
   `References` da outra, direta ou por uma cadeia de mensagens carregadas;
   (c) sem nenhum desses cabeçalhos, o mesmo assunto sem prefixos de resposta
-  (`Re:`, `Fwd:`, `RES:`, `ENC:`, `AW:` e semelhantes) e com datas a até 30
-  dias uma da outra.
+  (`Re:`, `Fwd:`, `RES:`, `ENC:`, `AW:` e semelhantes) e com data até 30
+  dias depois da primeira mensagem da conversa (a janela não encadeia de
+  mensagem em mensagem: um assunto repetido todo mês não vira uma conversa
+  só).
 - **R11.** O Papeo deve agrupar só as mensagens já carregadas da pasta aberta;
   carregar a leva seguinte (spec 27, R5) deve atualizar a conversa já
   mostrada sem pular a rolagem nem repetir mensagem.
@@ -85,8 +89,9 @@ baixa hoje. Esta especificação propõe versões com custo limitado.
 - **R13.** Quando a pessoa agir (arquivar, spam, excluir, mover, lida/não
   lida, estrela) sobre uma linha de conversa selecionada, o Papeo deve aplicá-la
   a todas as mensagens carregadas da conversa, num comando só por UID,
-  com a geração da lista (spec 09 R15). Excluir uma conversa com mais de uma
-  mensagem deve pedir confirmação.
+  com a geração da lista (spec 09 R15). Excluir uma seleção com mais de uma
+  mensagem em que alguma seja de conversa (uma conversa inteira ou várias)
+  deve pedir confirmação.
 - **R14.** Onde "Agrupar em conversas" estiver desligado (padrão), o Papeo
   deve mostrar a lista plana de hoje, sem baixar os cabeçalhos extras (R16).
 - **R15.** Enquanto houver busca ou filtro rápido ativo, o Papeo deve mostrar
@@ -146,9 +151,15 @@ decisão anotada no item.
     `Reader::folder_counts(&mut self, budget)` com `LIST-STATUS` ou
     `STATUS`, rodízio de 12 pastas. `parse_list` e o leitor de `FETCH` leem
     o `LIST-STATUS` e o `X-GM-THRID`.
-  - `crates/papeo-core/src/mail_threads.rs` (novo, puro e testável):
-    `group(&[Summary]) -> Vec<Thread>` (união por cadeia de ids, `X-GM-THRID`
-    e assunto normalizado), `normalize_subject`.
+  - `src/lib/mail/threads.ts` (novo, puro e testável em Node):
+    `group(messages, validity) -> MailThread[]` (união por cadeia de ids,
+    `X-GM-THRID` e assunto normalizado), `normalizeSubject`. *Mudança na
+    implementação (2026-12-02):* a versão anterior desta spec punha o
+    agrupamento em `crates/papeo-core/src/mail_threads.rs`; mas o que se
+    agrupa é a lista da tela, feita de várias levas (R11), e levar todas ao
+    backend a cada rolagem seria uma ida e volta sem ganho. O núcleo só lê
+    os cabeçalhos; os testes do agrupamento ficam em
+    `tests/mail-threads.test.mjs` com os mesmos nomes da Tarefa 5.
   - `src-tauri/src/mailbox.rs`: comando `folder_counts(app, id)` ao lado de
     `folders`/`list`, por `with_reader` dentro de `blocking` (`spawn_blocking`);
     o Gmail usa o valor de `MailLive.unread` para a Caixa de Entrada (R5).
@@ -198,50 +209,50 @@ decisão anotada no item.
 
 ## Tarefas
 
-1. [ ] Leitura de `LIST-STATUS`/`STATUS` e `folder_counts` com rodízio e
+1. [x] Leitura de `LIST-STATUS`/`STATUS` e `folder_counts` com rodízio e
    orçamento (R1, R2, R6, R8) — testes `folder_counts_uses_list_status`,
    `folder_counts_rotates_twelve_at_a_time`, `status_refusal_is_silent`
    (servidor IMAP falso).
-2. [ ] `Folder.unseen` e arquivo antigo (R7, R17) — teste
+2. [x] `Folder.unseen` e arquivo antigo (R7, R17) — teste
    `old_cache_without_counts_is_read`.
-3. [ ] Contador do Gmail igual ao da conta (R5) — teste `gmail_inbox_uses_account_count`.
-4. [ ] Cabeçalhos de conversa no `FETCH` e leitura do `X-GM-THRID` (R16) —
+3. [x] Contador do Gmail igual ao da conta (R5) — teste `gmail_inbox_uses_account_count`.
+4. [x] Cabeçalhos de conversa no `FETCH` e leitura do `X-GM-THRID` (R16) —
    testes `fetch_asks_thread_headers_only_when_enabled`,
    `reads_gm_thrid`, `references_are_limited`.
-5. [ ] `mail_threads::group` (R10, R11, R18) — testes `groups_by_references_chain`,
+5. [x] `group` em `src/lib/mail/threads.ts` (R10, R11, R18) — testes `groups_by_references_chain`,
    `groups_by_gm_thrid`, `groups_by_subject_within_30_days`,
    `empty_subject_never_groups`, `new_generation_drops_groups`.
-6. [ ] `mail_folder_counts` em `COMMANDS`, capability, `api.ts`, `devMock.ts`
+6. [x] `mail_folder_counts` em `COMMANDS`, capability, `api.ts`, `devMock.ts`
    — `capabilities.test.mjs` e `pnpm check`.
-7. [ ] Números nas pastas, temporizador, ajuste local (R3, R4) — conferência no
+7. [x] Números nas pastas, temporizador, ajuste local (R3, R4) — conferência no
    navegador (`?demo`, 1280×800 e 390×844, claro e escuro) e no app.
-8. [ ] Linha de conversa, expandir, teclado, ações em grupo (R9, R12–R15) —
+8. [x] Linha de conversa, expandir, teclado, ações em grupo (R9, R12–R15) —
    conferência no navegador e no app; teste do agrupamento no núcleo.
-9. [ ] Preferência `mail_threads` (R14) — teste `mail_threads_defaults_to_false`.
-10. [ ] Textos pt/en (R19) — catálogos em `src/lib/i18n/en/` e
+9. [x] Preferência `mail_threads` (R14) — teste `mail_threads_defaults_to_false`.
+10. [x] Textos pt/en (R19) — catálogos em `src/lib/i18n/en/` e
     `crates/papeo-core/src/i18n/en_*.rs`.
-11. [ ] Atualizar `sdd/arquitetura.md` (§5.2, §6, §7.1) e a tabela abaixo.
+11. [x] Atualizar `sdd/arquitetura.md` (§5.2, §6, §7.1) e a tabela abaixo.
 
 ## Verificação
 
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
-| R1 | | | |
-| R2 | | | |
-| R3 | | | |
-| R4 | | | |
-| R5 | | | |
-| R6 | | | |
-| R7 | | | |
-| R8 | | | |
-| R9 | | | |
-| R10 | | | |
-| R11 | | | |
-| R12 | | | |
-| R13 | | | |
-| R14 | | | |
-| R15 | | | |
-| R16 | | | |
-| R17 | | | |
-| R18 | | | |
-| R19 | | | |
+| R1 | Contador ao lado da pasta, só > 0 e fora de Lixeira/Rascunhos/Todos (`unseenOf`, `counts_unseen`); `folder_counts_uses_list_status` (Lixeira sem número); navegador `?demo`: Caixa de Entrada 4, Projetos 2, Lixeira e Rascunhos sem número | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
+| R2 | `folder_counts_uses_list_status`, `folder_counts_rotates_twelve_at_a_time` (12 por rodada, a seguinte continua do 13º), orçamento de 3 s (`COUNT_BUDGET`) | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
+| R3 | Rodada depois da primeira lista e de trocar de pasta, e `setInterval` de 5 min só com o leitor montado (só desbloqueado e à vista) e a página visível; no mínimo 30 s por conta (`folder_counts_wait_thirty_seconds`; antes disso o comando devolve `null`; rodada que não roda, por conexão ocupada ou erro, não gasta a janela); não verificado no app nativo | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
+| R4 | `bump` em abrir, lida/não lida, mover, arquivar, excluir e marcar todas; navegador `?demo`: abrir a não lida da conversa baixou a Caixa de Entrada de 4 para 3 | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
+| R5 | `gmail_inbox_uses_account_count` (núcleo) e `gmail_inbox` no backend (lê `MailLive.unread` com o vigia em `Ok`); não verificado com Gmail real | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
+| R6 | `status_refusal_is_silent` (NO na pasta: sem número, sem erro); a tela ignora erro da rodada | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
+| R7 | `old_cache_without_counts_is_read` (número vai e volta, `set_folders` mantém o guardado até a rodada, `set_counts` vale como vier) | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
+| R8 | Rodada por `with_reader_idle` (`try_lock`: conexão ocupada, a rodada pula e devolve `null`); cada rodada é 1 `LIST-STATUS` ou até 12 `STATUS` curtos | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
+| R9 | Linha de conversa com remetente/assunto da mais nova, número, negrito e clipe (`MailList.svelte`); navegador `?demo`: conversa de 3 | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
+| R10 | `tests/mail-threads.test.mjs`: `groups_by_gm_thrid`, `groups_by_references_chain`, `groups_by_subject_within_30_days`, `subject_window_from_first`, `empty_subject_never_groups` | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
+| R11 | `tests/mail-threads.test.mjs` (mais levas: a ordem fica, sem repetir) | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
+| R12 | Clique expande/recolhe (`aria-expanded`); setas, Enter, `Esc` (`threadKey`); navegador `?demo`: Enter expande, `Esc` recolhe, seta abre a mensagem filha | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
+| R13 | Clique na conversa escolhe todas as mensagens (`picked`) e as ações em grupo usam os comandos por UID com a geração; excluir uma ou várias conversas pede confirmação (`pickedThreads`; navegador: "Clique de novo para excluir a conversa inteira"; conversa de 3 mais uma mensagem com Ctrl: "Click again to delete the 4 messages" e o segundo Enter moveu as 4, 1280×800 e 390×844 claro) | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
+| R14 | `mail_threads_defaults_to_false`; `fetch_asks_thread_headers_only_when_enabled` | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
+| R15 | `threads` só sem busca e com filtro "Todas" (`MailReader.svelte`) | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
+| R16 | `fetch_asks_thread_headers_only_when_enabled`, `reads_gm_thrid`, `references_are_limited` | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
+| R17 | `old_cache_without_counts_is_read`; `tests/mail-threads.test.mjs` (lista sem os campos novos fica plana) | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
+| R18 | `new_generation_drops_groups` (chave e expansão levam a geração) | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |
+| R19 | `tests/i18n.test.mjs` (frases novas em `src/lib/i18n/en/mail.ts`) | não verificado | testes do núcleo e Node no Windows; app nativo não verificado |

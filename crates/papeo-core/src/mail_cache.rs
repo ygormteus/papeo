@@ -51,7 +51,21 @@ impl MailCache {
             .unwrap_or_else(|| MailCache::new(account))
     }
 
-    pub fn set_folders(&mut self, folders: Vec<Folder>) {
+    /// Pastas lidas do servidor; o número de não lidas guardado continua
+    /// até a próxima rodada (spec 40, R7).
+    pub fn set_folders(&mut self, mut folders: Vec<Folder>) {
+        for f in folders.iter_mut().filter(|f| f.unseen.is_none()) {
+            f.unseen = self
+                .folders
+                .iter()
+                .find(|o| o.path == f.path)
+                .and_then(|o| o.unseen);
+        }
+        self.set_counts(folders);
+    }
+
+    /// Pastas com os números de uma rodada (spec 40): valem como vieram.
+    pub fn set_counts(&mut self, folders: Vec<Folder>) {
         // Pasta que sumiu do servidor sai também da lista guardada.
         self.lists
             .retain(|l| folders.iter().any(|f| f.path == l.path));
@@ -91,6 +105,7 @@ mod tests {
             name: path.into(),
             depth: 0,
             role: None,
+            unseen: None,
         }
     }
 
@@ -132,6 +147,32 @@ mod tests {
         cache.set_list("INBOX", &page(80));
         assert_eq!(cache.lists[0].messages.len(), PAGE_SIZE as usize);
         assert_eq!(cache.lists[0].total, 80);
+    }
+
+    /// Arquivo de antes da spec 40: pastas sem `unseen`, mensagens sem ids
+    /// de conversa. Lê sem erro e sem números (R7, R17).
+    #[test]
+    fn old_cache_without_counts_is_read() {
+        let old = br#"{"version":1,"account":"a@x:993","folders":[{"path":"INBOX","name":"Caixa de Entrada","depth":0,"role":"inbox"}],"lists":[{"path":"INBOX","total":1,"messages":[{"uid":3,"from":{"name":"","email":"a@b.c"},"to":[],"subject":"oi","date":1,"seen":false,"flagged":false,"answered":false,"size":10,"preview":"","hasAttachments":false}],"validity":7}]}"#;
+        let cache = MailCache::read(Some(old), "a@x:993");
+        assert_eq!(cache.folders.len(), 1);
+        assert_eq!(cache.folders[0].unseen, None);
+        let m = &cache.lists[0].messages[0];
+        assert_eq!(m.uid, 3);
+        assert!(m.message_id.is_empty() && m.references.is_empty() && m.thread.is_none());
+        // Número novo vai e volta; campos vazios não são gravados.
+        let mut cache = cache;
+        cache.folders[0].unseen = Some(5);
+        let bytes = serde_json::to_vec(&cache).unwrap();
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        assert!(text.contains(r#""unseen":5"#) && !text.contains("messageId"));
+        assert_eq!(MailCache::read(Some(&bytes), "a@x:993"), cache);
+        // Pastas de novo do servidor, sem números: o guardado continua até
+        // a rodada, que vale como vier.
+        cache.set_folders(vec![folder("INBOX")]);
+        assert_eq!(cache.folders[0].unseen, Some(5));
+        cache.set_counts(vec![folder("INBOX")]);
+        assert_eq!(cache.folders[0].unseen, None);
     }
 
     #[test]

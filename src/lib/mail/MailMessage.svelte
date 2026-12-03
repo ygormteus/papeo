@@ -9,9 +9,13 @@
     FolderInput,
     Image,
     Inbox,
+    LoaderCircle,
     MailOpen,
     MailX,
     Paperclip,
+    HardDriveDownload,
+    RefreshCw,
+    WifiOff,
     Reply,
     ReplyAll,
     Trash2,
@@ -32,6 +36,7 @@
     hasPicked,
     viewing,
     savingAll,
+    forwarding = false,
     showImages = $bindable(),
     trusted,
     onclose,
@@ -50,6 +55,8 @@
     onsaveattachment,
     ontrust,
     onshortcut,
+    offline = false,
+    onretry = () => {},
   }: {
     message: MailMessage;
     /** Papel da pasta aberta. */
@@ -63,6 +70,8 @@
     /** Índice do anexo abrindo (`null`: nenhum). */
     viewing: number | null;
     savingAll: boolean;
+    /** Buscando os anexos para encaminhar (spec 42, R27). */
+    forwarding?: boolean;
     showImages: boolean;
     trusted: (email: string | undefined) => boolean;
     onclose: () => void;
@@ -83,7 +92,20 @@
     ontrust: (email: string, on: boolean) => void;
     /** Atalhos de teclado valem com o foco no corpo do e-mail também. */
     onshortcut: (e: KeyboardEvent) => void;
+    /** Sem conexão com o servidor (spec 42): o que muda o servidor fica
+     * desabilitado, com a razão na dica (R13). */
+    offline?: boolean;
+    /** "Tentar de novo" do aviso da cópia guardada. */
+    onretry?: () => void;
   } = $props();
+
+  const noNet = $derived(offline || !!message.offline);
+  const why = $derived(t("Sem conexão com o servidor."));
+  /** Dica: a razão quando desabilitado sem rede. */
+  const tip = (label: string) => (noNet ? `${label} — ${why}` : label);
+  const savedAt = $derived(
+    message.savedAt ? new Date(message.savedAt * 1000).toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" }) : "",
+  );
 
   let frame: HTMLIFrameElement | undefined = $state();
 
@@ -132,33 +154,37 @@
   <button class="icon-btn ghost back" onclick={onclose} aria-label={t("Voltar à lista")}><ArrowLeft size={17} /></button>
   <button class="btn" onclick={() => onreply(false)}><Reply size={15} /> {t("Responder")}</button>
   <button class="icon-btn" onclick={() => onreply(true)} title={t("Responder a todos")} aria-label={t("Responder a todos")}><ReplyAll size={16} /></button>
-  <button class="icon-btn" onclick={() => onforward()} title={t("Encaminhar")} aria-label={t("Encaminhar")}><Forward size={16} /></button>
+  <button class="icon-btn" onclick={() => onforward()} disabled={forwarding} aria-busy={forwarding} title={t("Encaminhar")} aria-label={t("Encaminhar")}>
+    {#if forwarding}<LoaderCircle size={16} class="spin" />{:else}<Forward size={16} />{/if}
+  </button>
   <span class="sep"></span>
   {#if hasArchive && role !== "archive" && role !== "all"}
-    <button class="icon-btn" onclick={() => onmove(m.uid, "role:archive", t("Arquivada."))} title={t("Arquivar")} aria-label={t("Arquivar")}><Archive size={16} /></button>
+    <button class="icon-btn" disabled={noNet} onclick={() => onmove(m.uid, "role:archive", t("Arquivada."))} title={tip(t("Arquivar"))} aria-label={t("Arquivar")}><Archive size={16} /></button>
   {/if}
   {#if role === "junk"}
-    <button class="icon-btn" onclick={() => onmove(m.uid, "role:inbox", t("Movida para a Caixa de Entrada."))} title={t("Não é spam")} aria-label={t("Não é spam")}><Inbox size={16} /></button>
+    <button class="icon-btn" disabled={noNet} onclick={() => onmove(m.uid, "role:inbox", t("Movida para a Caixa de Entrada."))} title={tip(t("Não é spam"))} aria-label={t("Não é spam")}><Inbox size={16} /></button>
   {:else if hasJunk}
-    <button class="icon-btn" onclick={() => onmove(m.uid, "role:junk", t("Movida para o Spam."))} title={t("Spam")} aria-label={t("Marcar como spam")}><Ban size={16} /></button>
+    <button class="icon-btn" disabled={noNet} onclick={() => onmove(m.uid, "role:junk", t("Movida para o Spam."))} title={tip(t("Spam"))} aria-label={t("Marcar como spam")}><Ban size={16} /></button>
   {/if}
   <button
     class="icon-btn"
     class:danger={confirmDelete}
+    disabled={noNet}
     onclick={() => onremove(m.uid)}
-    title={permanent ? (confirmDelete ? t("Clique de novo para excluir de vez") : t("Excluir de vez")) : t("Excluir")}
+    title={tip(permanent ? (confirmDelete ? t("Clique de novo para excluir de vez") : t("Excluir de vez")) : t("Excluir"))}
     aria-label={permanent ? t("Excluir de vez") : t("Excluir")}
   >
     <Trash2 size={16} />
   </button>
   {#if confirmDelete && !hasPicked}<span class="confirm">{t("Clique de novo para excluir de vez")}</span>{/if}
-  <button class="icon-btn" onclick={(e) => onchoosemove(e, m.uid)} title={t("Mover para…")} aria-label={t("Mover para…")}><FolderInput size={16} /></button>
-  <button class="icon-btn" onclick={() => onmarkunread()} title={t("Marcar como não lida")} aria-label={t("Marcar como não lida")}><MailOpen size={16} /></button>
+  <button class="icon-btn" disabled={noNet} onclick={(e) => onchoosemove(e, m.uid)} title={tip(t("Mover para…"))} aria-label={t("Mover para…")}><FolderInput size={16} /></button>
+  <button class="icon-btn" disabled={noNet} onclick={() => onmarkunread()} title={tip(t("Marcar como não lida"))} aria-label={t("Marcar como não lida")}><MailOpen size={16} /></button>
   <button
     class="icon-btn"
     class:pressed={m.flagged}
+    disabled={noNet}
     onclick={() => ontoggleflag(m.uid)}
-    title={t("Estrela")}
+    title={tip(t("Estrela"))}
     aria-label={t("Estrela")}
     aria-pressed={m.flagged}
   >
@@ -166,6 +192,13 @@
   </button>
 </div>
 <div class="scroll">
+  {#if m.offline}
+    <div class="offline" role="status">
+      <WifiOff size={15} />
+      <span>{t("Sem conexão — mostrando a cópia guardada em {data}", { data: savedAt })}</span>
+      <button class="link-btn" onclick={() => onretry()}><RefreshCw size={13} /> {t("Tentar de novo")}</button>
+    </div>
+  {/if}
   <header class="head">
     <h2>{m.subject || t("(sem assunto)")}</h2>
     <div class="meta">
@@ -177,7 +210,8 @@
       <span class="date">{m.date ? new Date(m.date * 1000).toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" }) : ""}</span>
     </div>
     {#if m.unsubscribe}
-      <button class="link-btn unsubscribe" onclick={() => onunsubscribe(m.unsubscribe!)} title={m.unsubscribe}>
+      {@const byMail = /^mailto:/i.test(m.unsubscribe)}
+      <button class="link-btn unsubscribe" disabled={noNet && byMail} onclick={() => onunsubscribe(m.unsubscribe!)} title={noNet && byMail ? why : m.unsubscribe}>
         <MailX size={13} /> {t("Descadastrar desta lista")}
       </button>
     {/if}
@@ -189,7 +223,7 @@
   {#if m.attachments.length > 1}
     <div class="all-attachments">
       <span>{t("{n} anexos", { n: m.attachments.length })}</span>
-      <button class="link-btn" onclick={() => onsaveall()} disabled={savingAll}>
+      <button class="link-btn" onclick={() => onsaveall()} disabled={savingAll || (noNet && m.attachments.some((a) => !a.stored))} title={noNet && m.attachments.some((a) => !a.stored) ? why : undefined}>
         <Download size={13} />
         {t("Baixar todos")}
       </button>
@@ -198,16 +232,19 @@
   {#if m.attachments.length}
     <ul class="attachments">
       {#each m.attachments as a (a.index)}
+        {@const off = noNet && !a.stored}
         <li class="attachment" class:busy={viewing === a.index}>
-          <button class="open" onclick={() => onopenattachment(a.index)} title={t("Abrir {nome}", { nome: a.name })}>
+          <button class="open" disabled={off} onclick={() => onopenattachment(a.index)} title={off ? t("Anexo não guardado: precisa de conexão.") : t("Abrir {nome}", { nome: a.name })}>
             <Paperclip size={14} />
             <span class="name">{a.name}</span>
             <span class="size">{size(a.size)}</span>
+            {#if a.stored}<span class="stored" title={t("Guardado para ler sem rede")} aria-label={t("Guardado para ler sem rede")}><HardDriveDownload size={13} /></span>{/if}
           </button>
           <button
             class="save"
+            disabled={off}
             onclick={() => onsaveattachment(a.index)}
-            title={t("Salvar em Downloads")}
+            title={off ? t("Anexo não guardado: precisa de conexão.") : t("Salvar em Downloads")}
             aria-label={t("Salvar {nome} em Downloads", { nome: a.name })}
           >
             <Download size={14} />
@@ -221,7 +258,7 @@
     {#if m.hasRemote && !showImages}
       <div class="images">
         <Image size={15} /> {t("Imagens de fora bloqueadas (protegem você de rastreamento).")}
-        <button class="link-btn" onclick={() => (showImages = true)}>{t("Mostrar imagens")}</button>
+        <button class="link-btn" disabled={noNet} title={noNet ? why : undefined} onclick={() => (showImages = true)}>{t("Mostrar imagens")}</button>
         {#if sender}
           <button class="link-btn" onclick={() => ontrust(sender, true)}>{t("Sempre mostrar de {endereco}", { endereco: sender })}</button>
         {/if}
@@ -260,6 +297,22 @@
   }
   .toolbar .back {
     display: none;
+  }
+  .offline {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 12px 20px 0;
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-size: 13px;
+    color: var(--warn-text);
+    background: var(--warn-bg);
+  }
+  .stored {
+    display: inline-flex;
+    color: var(--text-muted);
   }
   .sep {
     flex: 1;
