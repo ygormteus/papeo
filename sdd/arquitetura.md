@@ -218,7 +218,9 @@ ficam com o valor gravado (R14).
 ### 4.2 Interface (`src/`)
 
 `main.ts` escolhe o componente raiz por `window.__PAPEO_VIEW` ou pelo hash
-da URL:
+da URL e o importa com `import()`: cada janela baixa só o código da própria
+tela (spec 39). As demais raízes (`reader`, `compose`, `pdf`, `sheet`,
+`documents`) seguem o mesmo caminho:
 
 | Valor | Raiz | Janela |
 |---|---|---|
@@ -231,7 +233,11 @@ da URL:
 `Sidebar`, `Topbar`, `Home`, `Settings`, `Tasks`, `ContactPanel`,
 `MailReader`/`MailComposer`, `LockScreen`, `WhatsNew`, os diálogos
 (`AddServiceDialog`, `CustomizeDialog`, `MailDialog`, `CommandPalette`,
-`ContextMenu`, `ConfirmDialog`) e o atalho de teclado global. Também há
+`ContextMenu`, `ConfirmDialog`) e o atalho de teclado global. Leitores,
+Configurações, Tarefas, Documentos e os diálogos maiores vêm por
+`lazy()` (`lazy.svelte.ts`): carregam na primeira vez que aparecem ou com
+o app ocioso. `MailReader` se divide em `src/lib/mail/` e `Settings` em
+`src/lib/settings/` (uma seção por arquivo). Também há
 módulos TypeScript puros (`when.ts`, `tasks.ts`, `quickReplies.ts`,
 `notes.ts`, `settingsIndex.ts`), testados em `tests/`.
 
@@ -240,7 +246,8 @@ comando, os tipos do `Snapshot` e as assinaturas de eventos.
 
 Idioma (spec 20): `i18n.svelte.ts` (`t`, `tk`, `locale`, `setLang`) com o
 catálogo inglês em `i18n/en/*.ts`, um arquivo por área, a frase em
-português como chave. `App` e `Popover` seguem `Snapshot.lang`; as barras
+português como chave, baixado só quando o inglês é usado (`main.ts` espera
+`i18nReady` antes de montar). `App` e `Popover` seguem `Snapshot.lang`; as barras
 de prévia e de anexo leem `window.__PAPEO_LANG` ao abrir.
 `tests/i18n.test.mjs` confere que toda frase marcada (interface e Rust)
 tem inglês. Trocar o idioma (`set_preferences` com `language`) aplica o
@@ -708,7 +715,7 @@ Resumo; os detalhes e o histórico ficam nas especificações.
 | 2 | Muita coisa só verificada por compilação no Windows | Defeito chega a quem usa | `clippy-windows.yml` a cada push; Autoteste no Windows a cada versão |
 | 3 | Valor de enum desconhecido invalida o `services.json` inteiro | Voltar de versão perde a lista (fica em `.corrompido`) | Documentado; **possível:** variante `Unknown` com preservação |
 | 4 | `spawn_maintenance` concentra muitas responsabilidades | Difícil de testar e de mudar | **Proposta:** dividir em tarefas com intervalos próprios |
-| 5 | Arquivos grandes: `commands.rs`, `App.svelte`, `Settings.svelte`, `MailReader.svelte`, `mail.rs`/`mailbox.rs` do núcleo | Conflitos e revisão difícil | **Proposta:** dividir por assunto |
+| 5 | Arquivos grandes: `commands.rs`, `App.svelte`, `mail.rs`/`mailbox.rs` do núcleo | Conflitos e revisão difícil | **Proposta:** dividir por assunto (`Settings.svelte` e `MailReader.svelte` divididos na spec 39) |
 | 6 | Trabalho lento segurando lock, thread principal ou runtime | Travadas curtas com muitas contas | [Spec 15](specs/15-fluidez.md): medição de memória em lote, nome de download e junção da sincronização fora do lock, backup em `spawn_blocking`. Restam gravações pequenas do estado nos comandos `async` |
 | 7 | `devMock.ts` pode divergir do backend | Interface testada contra um backend que não existe | Teste de ACL cobre os nomes; **possível:** conferir as formas do `Snapshot` |
 | 8 | `organizer.json` inválido: se renomear falhar, o vazio grava por cima | Perda das tarefas num disco problemático | **Possível:** mesmo cuidado do `load_guarded` |

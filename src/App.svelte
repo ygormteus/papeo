@@ -17,29 +17,30 @@
     Trash2,
     UserPlus,
   } from "@lucide/svelte";
-  import AddServiceDialog from "./lib/AddServiceDialog.svelte";
   import CommandPalette from "./lib/CommandPalette.svelte";
   import type { SettingsTarget } from "./lib/settingsIndex";
   import ContactPanel from "./lib/ContactPanel.svelte";
   import TaskList, { type TaskActions } from "./lib/TaskList.svelte";
-  import Tasks from "./lib/Tasks.svelte";
-  import Documents from "./lib/Documents.svelte";
   import { groupOf } from "./lib/tasks";
   import { minuteTick } from "./lib/when";
   import ConfirmDialog from "./lib/ConfirmDialog.svelte";
   import ContextMenu from "./lib/ContextMenu.svelte";
-  import CustomizeDialog from "./lib/CustomizeDialog.svelte";
-  import MailDialog from "./lib/MailDialog.svelte";
-  import MailReader from "./lib/MailReader.svelte";
-  import TalkReader from "./lib/TalkReader.svelte";
   import Home from "./lib/Home.svelte";
   import LockScreen from "./lib/LockScreen.svelte";
-  import Settings from "./lib/Settings.svelte";
   import Sidebar from "./lib/Sidebar.svelte";
   import Topbar from "./lib/Topbar.svelte";
   import HomeStats from "./lib/HomeStats.svelte";
-  import WhatsNew from "./lib/WhatsNew.svelte";
-  import { bundledNotes } from "./lib/bundledNotes";
+  import { lazy, onLazyError, preloadWhenIdle } from "./lib/lazy.svelte";
+  // Telas e diálogos carregados sob demanda (spec 39).
+  const addServiceDialog = lazy(() => import("./lib/AddServiceDialog.svelte"));
+  const tasksPage = lazy(() => import("./lib/Tasks.svelte"));
+  const documentsPage = lazy(() => import("./lib/Documents.svelte"));
+  const customizeDialog = lazy(() => import("./lib/CustomizeDialog.svelte"));
+  const mailDialog = lazy(() => import("./lib/MailDialog.svelte"));
+  const mailReader = lazy(() => import("./lib/MailReader.svelte"));
+  const talkReader = lazy(() => import("./lib/TalkReader.svelte"));
+  const settingsPage = lazy(() => import("./lib/Settings.svelte"));
+  const whatsNewDialog = lazy(() => import("./lib/WhatsNew.svelte"));
   import {
     EMPTY_ORGANIZER,
     EMPTY_SNAPSHOT,
@@ -148,12 +149,20 @@
     mode: "available" | "installed";
   } | null>(null);
 
-  function showNotes(mode: "available" | "installed") {
+  // Notas embutidas só carregam quando vão aparecer (spec 39).
+  const loadNotes = () => import("./lib/bundledNotes").then((m) => m.bundledNotes);
+
+  async function showNotes(mode: "available" | "installed") {
     if (mode === "available" && snap.update.state === "available") {
       whatsNew = { version: snap.update.version, notes: snap.update.notes ?? null, notesEn: snap.update.notesEn ?? null, mode };
     } else if (mode === "installed") {
       const v = snap.appVersion;
-      whatsNew = { version: v, notes: bundledNotes(v), notesEn: bundledNotes(v, "en"), mode };
+      try {
+        const bundledNotes = await loadNotes();
+        whatsNew = { version: v, notes: bundledNotes(v), notesEn: bundledNotes(v, "en"), mode };
+      } catch (err) {
+        showError(err);
+      }
     }
   }
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -693,6 +702,17 @@
   }
 
   onMount(() => {
+    // Diálogo que não carregou: fecha (senão a webview fica escondida sem
+    // nada para fechar) e mostra o erro. Abrir de novo tenta outra vez.
+    onLazyError((err) => {
+      addOpen = false;
+      customizing = null;
+      mailingId = null;
+      mailStart = null;
+      whatsNew = null;
+      showError(err);
+    });
+    preloadWhenIdle();
     const unlisten = [
       onState((s) => (snap = fresher(s, snap))),
       onOrganizer((o) => {
@@ -751,11 +771,16 @@
         // por versão). Instalação nova não mostra: ainda não viu o aviso das
         // atualizações.
         if (s.appVersion && store.get("papeo.notesSeen") !== s.appVersion) {
-          const notes = bundledNotes(s.appVersion);
-          if (notes && s.settings.updates.noticeSeen) {
-            whatsNew = { version: s.appVersion, notes, notesEn: bundledNotes(s.appVersion, "en"), mode: "installed" };
-          }
-          store.set("papeo.notesSeen", s.appVersion);
+          const version = s.appVersion;
+          store.set("papeo.notesSeen", version);
+          loadNotes()
+            .then((bundledNotes) => {
+              const notes = bundledNotes(version);
+              if (notes && s.settings.updates.noticeSeen) {
+                whatsNew = { version, notes, notesEn: bundledNotes(version, "en"), mode: "installed" };
+              }
+            })
+            .catch(showError);
         }
       })
       .catch(showError);
@@ -864,14 +889,14 @@
         <!-- Zoom da conta também no leitor (letras e tudo, como no site). -->
         <div class="reader-zoom" style:zoom={service.zoom}>
         {#if service.kind === "nextcloud"}
-        <TalkReader
+        <talkReader.component
           {service}
           reveal={talkReveal?.id === service.id ? talkReveal : null}
           onsite={() => run(api.mailShowSite(service.id, true))}
           ontoast={(text, action) => showToast({ text, action }, action ? 8000 : 4000)}
         />
         {:else}
-        <MailReader
+        <mailReader.component
           {service}
           {focused}
           reveal={mailReveal?.id === service.id ? mailReveal : null}
@@ -937,7 +962,7 @@
           {/if}
         </div>
       {:else if page === "settings"}
-        <Settings
+        <settingsPage.component
           {snap}
           {run}
           onrestore={(path, preview) => (restoring = { path, ...preview })}
@@ -945,9 +970,9 @@
           target={settingsTarget}
         />
       {:else if page === "tasks"}
-        <Tasks {org} services={snap.services} actions={taskActions} {now} oncreate={createTask} />
+        <tasksPage.component {org} services={snap.services} actions={taskActions} {now} oncreate={createTask} />
       {:else if page === "documents"}
-        <Documents />
+        <documentsPage.component />
       {:else}
         <Home
           {snap}
@@ -1016,7 +1041,7 @@
 {/if}
 
 {#if addOpen}
-  <AddServiceDialog onclose={() => (addOpen = false)} onsubmit={addService} />
+  <addServiceDialog.component onclose={() => (addOpen = false)} onsubmit={addService} />
 {/if}
 
 {#if paletteOpen}
@@ -1088,7 +1113,7 @@
 
 {#if customizing}
   {@const target = customizing}
-  <CustomizeDialog
+  <customizeDialog.component
     service={target}
     onclose={() => (customizing = null)}
     onsubmit={async (name, color, emoji, media, context) => {
@@ -1102,7 +1127,7 @@
 
 {#if mailing}
   {@const target = mailing}
-  <MailDialog
+  <mailDialog.component
     service={target}
     initial={mailStart}
     onclose={() => {
@@ -1136,7 +1161,7 @@
   <!-- Trocar de "instalada" para "disponível" com o modal aberto recria o
        componente (a versão selecionada no histórico recomeça). -->
   {#key `${whatsNew.mode}-${whatsNew.version}`}
-  <WhatsNew
+  <whatsNewDialog.component
     version={whatsNew.version}
     notes={whatsNew.notes}
     notesEn={whatsNew.notesEn}

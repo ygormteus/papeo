@@ -1,15 +1,6 @@
 import { mount } from "svelte";
 import "./app.css";
-import App from "./App.svelte";
-import Popover from "./lib/Popover.svelte";
-import PreviewBar from "./lib/PreviewBar.svelte";
-import AttachmentBar from "./lib/AttachmentBar.svelte";
-import DetachedReader from "./lib/DetachedReader.svelte";
-import ComposeWindow from "./lib/ComposeWindow.svelte";
-import Sheet from "./lib/Sheet.svelte";
-import Pdf from "./lib/Pdf.svelte";
-import Documents from "./lib/Documents.svelte";
-import { setLang } from "./lib/i18n.svelte";
+import { i18nReady, setLang } from "./lib/i18n.svelte";
 
 if (import.meta.env.DEV && !("__TAURI_INTERNALS__" in window)) {
   const { installDevMock } = await import("./lib/devMock");
@@ -39,25 +30,27 @@ const sheet = view === "sheet" || location.hash === "#sheet";
 const pdf = view === "pdf" || location.hash === "#pdf";
 const documents = view === "documents";
 
-const app = mount(
-  popover
-    ? Popover
-    : preview
-      ? PreviewBar
-      : attachment
-        ? AttachmentBar
-        : reader
-          ? DetachedReader
-          : compose
-            ? ComposeWindow
-            : pdf
-            ? Pdf
+// Cada janela baixa só o código da própria tela (spec 39): a mini janela e as
+// barras de prévia e de anexo não carregam o app inteiro.
+const { default: Root } = await (popover
+  ? import("./lib/Popover.svelte")
+  : preview
+    ? import("./lib/PreviewBar.svelte")
+    : attachment
+      ? import("./lib/AttachmentBar.svelte")
+      : reader
+        ? import("./lib/DetachedReader.svelte")
+        : compose
+          ? import("./lib/ComposeWindow.svelte")
+          : pdf
+            ? import("./lib/Pdf.svelte")
             : sheet
-            ? Sheet
-            : documents
-              ? Documents
-              : App,
-  { target: document.getElementById("app")! },
-);
+              ? import("./lib/Sheet.svelte")
+              : documents
+                ? import("./lib/Documents.svelte")
+                : import("./App.svelte"));
+
+await i18nReady;
+const app = mount(Root, { target: document.getElementById("app")! });
 
 export default app;
