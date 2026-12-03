@@ -170,6 +170,19 @@ fn merged_cells_block_the_area() {
 }
 
 #[test]
+fn merge_over_a_spill_is_refused_without_clearing() {
+    let mut wb = blank();
+    formula(&mut wb, 1, 2, "SEQUENCE(3)");
+    wb.set(0, 2, 1, Input::Number(7.0)).unwrap();
+    assert!(matches!(
+        wb.merge(0, (2, 1, 2, 3)),
+        Err(Error::Blocked(Blocked::Spill))
+    ));
+    assert_eq!(cv(&wb, 2, 1), CellValue::Number(7.0));
+    assert_eq!(cv(&wb, 2, 2), CellValue::Number(2.0));
+}
+
+#[test]
 fn area_past_the_sheet_or_too_big_shows_spill() {
     let mut wb = blank();
     formula(&mut wb, 1_048_575, 1, "SEQUENCE(3)");
@@ -180,6 +193,7 @@ fn area_past_the_sheet_or_too_big_shows_spill() {
     // R8: mais de 1 milhão de células, sem alocar.
     formula(&mut wb, 1, 1, "SEQUENCE(1000000,1000)");
     assert_eq!(cv(&wb, 1, 1), CellValue::Error("#SPILL!"));
+    assert_eq!(wb.spill_blocked(0, 1, 1), Some(SpillWhy::Size));
     formula(&mut wb, 1, 1, "SEQUENCE(1001,1000)");
     assert_eq!(wb.spill_blocked(0, 1, 1), Some(SpillWhy::Size));
 }

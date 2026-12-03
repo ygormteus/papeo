@@ -16,6 +16,9 @@ hoje, feitas no Excel 365, usam isso o tempo todo.
 
 ## Fora do escopo
 
+- Fórmula comum que calcula com matriz sem derramar (por exemplo
+  `=SOMA(A1:A3*B1:B3)`) sai sem `cm`, como antes desta spec; o Excel 365
+  pode abri-la como `@A1:A3`. Limite conhecido, anterior a esta spec.
 - `.ods`: o app não lê nem grava `.ods` (spec 35, fora do escopo); esta
   especificação não muda isso.
 - Fórmulas de matriz antigas (Ctrl+Shift+Enter, `t="array"` sem `cm`):

@@ -107,7 +107,14 @@ fn sequence(ev: &mut Eval, args: &[Expr]) -> Value {
     }
     // Acima do teto não aloca: derramada, dá `#DESPEJAR!` (R8); dentro de
     // outra função, fica não calculada (R14).
-    if rows * cols > MAX_ARRAY_CELLS as f64 {
+    // No topo, o teto é o da área derramada (1 milhão): nem aloca o que
+    // passaria dele.
+    let cap = if ev.is_top() {
+        crate::calc::MAX_SPILL_CELLS as f64
+    } else {
+        MAX_ARRAY_CELLS as f64
+    };
+    if rows * cols > cap {
         return if ev.is_top() {
             Value::Error(ErrorKind::Spill)
         } else {

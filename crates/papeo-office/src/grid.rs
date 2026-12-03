@@ -2,13 +2,16 @@
 //! 1 milhão de células). Uma célula ocupa 16 bytes; fórmula e valor guardado
 //! ficam numa tabela à parte; textos numa arena só.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Textos concatenados num buffer único, indexados por (início, tamanho).
 #[derive(Default)]
 pub(crate) struct Arena {
     buf: String,
     spans: Vec<(u32, u32)>,
+    /// Textos de áreas derramadas (spec 45): recalcular devolve o mesmo
+    /// índice em vez de crescer a arena a cada edição.
+    interned: HashMap<Box<str>, u32>,
 }
 
 impl Arena {
@@ -30,6 +33,16 @@ impl Arena {
         fits.then(|| self.push(s))
     }
 
+    /// Como `try_push`, mas o mesmo texto devolve sempre o mesmo índice.
+    pub fn try_intern(&mut self, s: &str) -> Option<u32> {
+        if let Some(&i) = self.interned.get(s) {
+            return Some(i);
+        }
+        let i = self.try_push(s)?;
+        self.interned.insert(s.into(), i);
+        Some(i)
+    }
+
     pub fn get(&self, i: u32) -> &str {
         match self.spans.get(i as usize) {
             Some(&(s, n)) => self.buf.get(s as usize..(s + n) as usize).unwrap_or(""),
@@ -43,7 +56,9 @@ impl Arena {
     }
 
     pub fn heap_bytes(&self) -> usize {
-        self.buf.capacity() + self.spans.capacity() * std::mem::size_of::<(u32, u32)>()
+        self.buf.capacity()
+            + self.spans.capacity() * std::mem::size_of::<(u32, u32)>()
+            + self.interned.keys().map(|k| k.len() + 24).sum::<usize>()
     }
 }
 

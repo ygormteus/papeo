@@ -500,6 +500,19 @@ impl Calc {
                 break;
             }
         }
+        // Passadas esgotadas: quem ainda lê áreas que mudaram fica marcado
+        // como não calculado, nunca com valor velho sem aviso.
+        if !next.is_empty() {
+            let mut readers = Vec::new();
+            for &cell in &next {
+                self.index.query(cell, &mut readers);
+            }
+            for id in readers {
+                self.values.remove(&id);
+                self.uncalculated.insert(id);
+                self.stale.insert(id);
+            }
+        }
         self.queried.clear();
         self.spill_changed.clear();
     }
@@ -723,6 +736,12 @@ impl Calc {
                 if spills {
                     self.unspill(book, id);
                     self.blocked.remove(&id);
+                    // Matriz recusada pela própria função (acima do teto, R8):
+                    // a dica diz o motivo.
+                    if v == Value::Error(ErrorKind::Spill) {
+                        self.blocked
+                            .insert(id, (Range::cell(id.0, id.1, id.2), SpillWhy::Size));
+                    }
                 }
                 self.values.insert(id, v);
                 self.uncalculated.remove(&id);

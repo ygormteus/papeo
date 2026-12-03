@@ -1034,7 +1034,15 @@ impl Workbook {
         {
             return Err(Error::Blocked(Blocked::ArrayFormula));
         }
+        // Área derramada (spec 45): recusa antes de limpar qualquer célula.
         let s = &self.sheets[sheet];
+        if s.grid
+            .spills
+            .iter()
+            .any(|(&(a1, b1), &(a2, b2))| hit(&(a1, b1, a2, b2)))
+        {
+            return Err(Error::Blocked(Blocked::Spill));
+        }
         let mut clear = Vec::new();
         for row in s.grid.rows.iter().filter(|r| (r1..=r2).contains(&r.r)) {
             for c in &row.cells {

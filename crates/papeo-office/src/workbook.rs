@@ -411,23 +411,24 @@ impl Workbook {
                     Some(Cell::new(c16, style, Kind::Number, n.to_bits())),
                     Edit::new(Input::Number(*n), style),
                 ),
-                Value::Text(t) => match s.grid.texts.try_push(t) {
+                // Arena cheia: a célula fica vazia, nunca com o valor antigo.
+                Value::Text(t) => match s.grid.texts.try_intern(t) {
                     Some(i) => (
                         Some(Cell::new(c16, style, Kind::Text, u64::from(i))),
                         Edit::new(Input::Text(t.to_string()), style),
                     ),
-                    None => continue,
+                    None => (None, Edit::new(Input::Clear, style)),
                 },
                 Value::Bool(b) => (
                     Some(Cell::new(c16, style, Kind::Bool, u64::from(*b))),
                     Edit::plain(OutValue::Bool(*b), style),
                 ),
-                Value::Error(k) => match s.grid.texts.try_push(k.en()) {
+                Value::Error(k) => match s.grid.texts.try_intern(k.en()) {
                     Some(i) => (
                         Some(Cell::new(c16, style, Kind::Error, u64::from(i))),
                         Edit::plain(OutValue::Error(k.en()), style),
                     ),
-                    None => continue,
+                    None => (None, Edit::new(Input::Clear, style)),
                 },
                 Value::Empty | Value::Array(_) => (
                     (style != 0).then(|| Cell::new(c16, style, Kind::Empty, 0)),
@@ -915,11 +916,24 @@ impl Workbook {
         let mut created = None;
         if needs_metadata {
             let dir = dir_of(&self.workbook_part);
-            let mut part = format!("{dir}/metadata.xml");
+            // Pasta na raiz do pacote: sem barra no começo do nome.
+            let name = |n: u32| {
+                let file = if n == 1 {
+                    "metadata.xml".to_string()
+                } else {
+                    format!("metadata{n}.xml")
+                };
+                if dir.is_empty() {
+                    file
+                } else {
+                    format!("{dir}/{file}")
+                }
+            };
+            let mut part = name(1);
             let mut n = 1;
             while pkg.has(&part) || changed.contains_key(&part) {
                 n += 1;
-                part = format!("{dir}/metadata{n}.xml");
+                part = name(n);
             }
             let rels = rels_name(&self.workbook_part);
             let rel_xml = match changed.get(&rels) {
