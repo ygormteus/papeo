@@ -19,6 +19,7 @@ import {
 import { addDays, dateKey, groupOf, startOfDay } from "./tasks";
 import { createSheetMock } from "./sheet/mock";
 import { createPdfMock } from "./pdf/mock";
+import { SPLIT_MAX_PANES, equalRatios, fitRatios, isCollapsed, sideDir, type SplitDir, type SplitSide } from "./splitLayout";
 
 const DEFAULT_URL: Record<string, string> = {
   whatsapp: "https://web.whatsapp.com/",
@@ -120,12 +121,33 @@ export function installDevMock() {
   let update: Snapshot["update"] = params.has("update")
     ? { state: "available", version: nextVersion, notes: notes020 }
     : { state: "idle" };
-  // `?abrir=svc-d`: começa com a conta aberta; `?dividida`: e-mail e Talk lado a lado.
+  // `?abrir=svc-d`: começa com a conta aberta; `?dividida`: e-mail e Talk lado a lado;
+  // `?dividida=linhas`: um sobre o outro; `?dividida=3`: e-mail, Talk e WhatsApp (spec 44).
   let active: string | null = params.get("abrir");
-  let split: { left: string; right: string; ratio: number } | null = params.has("dividida")
-    ? { left: "svc-d", right: "svc-f", ratio: 0.55 }
-    : null;
-  if (split) active = split.left;
+  const splitParam = params.get("dividida");
+  let split: { dir: SplitDir; panes: string[]; ratios: number[] } | null =
+    splitParam === null
+      ? null
+      : splitParam === "3"
+        ? { dir: "columns", panes: ["svc-d", "svc-f", "svc-a"], ratios: equalRatios(3) }
+        : { dir: splitParam === "linhas" ? "rows" : "columns", panes: ["svc-d", "svc-f"], ratios: [0.55] };
+  if (split) active = split.panes[0];
+  let area = { width: 1020, height: 764 };
+  // A conta sai da tela: só o painel dela sai (spec 44, R11).
+  const leaveSplit = (id: string) => {
+    if (!split) return;
+    const i = split.panes.indexOf(id);
+    if (i < 0) return;
+    const shares = [...split.ratios, 1].map((r, k, all) => r - (k ? all[k - 1] : 0));
+    shares.splice(i, 1);
+    split.panes.splice(i, 1);
+    const total = shares.reduce((a, b) => a + b, 0);
+    let acc = 0;
+    split.ratios = fitRatios(shares.slice(0, -1).map((x) => (acc += x / total)), split.panes.length);
+    const next = split.panes[Math.min(i, split.panes.length - 1)];
+    if (split.panes.length < 2) split = null;
+    if (active === id) active = next;
+  };
   // `?uso`: tempo de uso ligado, com alguns dias de exemplo (spec 33).
   let usage: UsageView = { today: [], week: [] };
   if (params.has("uso")) {
@@ -311,7 +333,10 @@ export function installDevMock() {
       tasks: locked ? { overdue: 0, today: 0 } : counts(),
       services: list,
       active,
-      split,
+      split: split && {
+        ...structuredClone(split),
+        collapsed: isCollapsed(split.dir, split.panes.length, split.dir === "columns" ? area.width : area.height),
+      },
       totalUnread: list.filter((s) => s.inMode).reduce((n, s) => n + s.unread, 0),
       settings: structuredClone(settings),
       dndActive: (settings.dndUntil ?? 0) > now(),
@@ -426,17 +451,37 @@ export function installDevMock() {
       case "plugin:opener|open_url":
         window.open(String(args.url), "_blank", "noopener");
         return null;
-      case "split_open": {
+      case "split_open":
+      case "split_place": {
         const id = String(args.id);
-        const left = args.left === true;
-        const ratio = Math.min(0.75, Math.max(0.25, Number(args.ratio) || 0.5));
-        if (split) {
-          const other = left ? split.right : split.left;
-          if (other === id) split = { ...split, left: split.right, right: split.left };
-          else split = left ? { ...split, left: id } : { ...split, right: id };
-        } else {
+        const side: SplitSide = args.side ? (args.side as SplitSide) : args.left === true ? "left" : "right";
+        const ratios = args.ratios ? (args.ratios as number[]) : args.ratio !== undefined ? [Number(args.ratio)] : [];
+        const pane = typeof args.pane === "number" ? args.pane : null;
+        const front = side === "left" || side === "top";
+        if (services.find((s) => s.id === id)?.detached) throw "Volte a conta para a janela principal antes de dividir a tela.";
+        if (!split) {
           if (!active || active === id) throw "Abra outra conta antes de dividir a tela.";
-          split = left ? { left: id, right: active, ratio } : { left: active, right: id, ratio };
+          split = { dir: sideDir(side), panes: front ? [id, active] : [active, id], ratios: fitRatios(ratios, 2) };
+        } else {
+          const n = split.panes.length;
+          const from = split.panes.indexOf(id);
+          if (pane !== null && pane < n) {
+            if (from >= 0) [split.panes[from], split.panes[pane]] = [split.panes[pane], split.panes[from]];
+            else split.panes[pane] = id;
+          } else if (from >= 0) {
+            split.panes.splice(from, 1);
+            if (front) split.panes.unshift(id);
+            else split.panes.push(id);
+            if (n === 2 && split.dir !== sideDir(side)) {
+              split.dir = sideDir(side);
+              split.ratios = fitRatios(ratios.length ? ratios : split.ratios, 2);
+            }
+          } else {
+            if (n >= SPLIT_MAX_PANES) throw "A tela já está dividida em três.";
+            if (front) split.panes.unshift(id);
+            else split.panes.push(id);
+            split.ratios = fitRatios(ratios, n + 1);
+          }
         }
         active = id;
         return snap();
@@ -447,13 +492,28 @@ export function installDevMock() {
       case "split_close":
         split = null;
         return snap();
+      case "split_dir":
+        if (split) {
+          split.dir = args.dir === "rows" ? "rows" : "columns";
+          split.ratios = fitRatios(args.ratios ?? split.ratios, split.panes.length);
+        }
+        return snap();
       case "split_ratio":
-        if (split) split.ratio = Math.min(0.75, Math.max(0.25, Number(args.ratio) || 0.5));
+        if (split) split.ratios = fitRatios([Number(args.ratio), ...split.ratios.slice(1)], split.panes.length);
         return null;
+      case "split_ratios":
+        if (split && Array.isArray(args.ratios) && args.ratios.length + 1 === split.panes.length) {
+          split.ratios = fitRatios(args.ratios, split.panes.length);
+        }
+        return null;
+      case "set_content_area": {
+        const a = args.area as { width: number; height: number } | undefined;
+        if (a) area = { width: a.width, height: a.height };
+        return null;
+      }
       case "activate_service":
-        if (split && args.id && split.left !== args.id && split.right !== args.id) {
-          if (split.left === active) split.left = String(args.id);
-          else split.right = String(args.id);
+        if (split && args.id && !split.panes.includes(String(args.id))) {
+          split.panes[Math.max(0, split.panes.indexOf(active ?? ""))] = String(args.id);
         } else if (!args.id) split = null;
         active = (args.id as string | null) ?? null;
         if (active) {
@@ -478,6 +538,7 @@ export function installDevMock() {
       }
       case "remove_service":
         services.splice(services.indexOf(find()), 1);
+        leaveSplit(String(args.id));
         if (active === args.id) active = null;
         return snap();
       case "customize_service": {
@@ -809,7 +870,9 @@ export function installDevMock() {
         const s = find();
         s.loaded = false;
         s.status = "sleeping";
-        if (active === args.id) active = null;
+        const wasSplit = !!split?.panes.includes(String(args.id));
+        leaveSplit(String(args.id));
+        if (active === args.id && !wasSplit) active = null;
         return snap();
       }
       case "set_dnd": {

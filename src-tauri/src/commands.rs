@@ -552,7 +552,8 @@ pub async fn attach_service(app: AppHandle, id: String, configure: Option<bool>)
     Ok(snap)
 }
 
-/// Tela dividida (spec 30): `id` ao lado da conta aberta.
+/// Tela dividida lado a lado (spec 30; compatibilidade): `id` ao lado da
+/// conta aberta.
 #[tauri::command]
 pub async fn split_open(
     app: AppHandle,
@@ -572,6 +573,37 @@ pub async fn split_close(app: AppHandle) -> CmdResult {
 #[tauri::command]
 pub async fn split_ratio(app: AppHandle, ratio: f64) -> CmdResult<()> {
     crate::webviews::split_ratio(&app, ratio);
+    Ok(())
+}
+
+/// Tela dividida (spec 44): `id` no lado pedido (`left`, `right`, `top`,
+/// `bottom`) ou no painel `pane`; `ratios`, as proporções guardadas para a
+/// combinação que resulta.
+#[tauri::command]
+pub async fn split_place(
+    app: AppHandle,
+    id: String,
+    side: crate::state::SplitSide,
+    ratios: Option<Vec<f64>>,
+    pane: Option<usize>,
+) -> CmdResult {
+    crate::webviews::split_place(&app, &id, side, ratios, pane)
+}
+
+/// Lado a lado (`columns`) ou um sobre o outro (`rows`), sem recarregar.
+#[tauri::command]
+pub async fn split_dir(
+    app: AppHandle,
+    dir: crate::state::SplitDir,
+    ratios: Option<Vec<f64>>,
+) -> CmdResult {
+    Ok(crate::webviews::split_dir(&app, dir, ratios))
+}
+
+/// Todos os divisores (arraste e teclado), sem publicar.
+#[tauri::command]
+pub async fn split_ratios(app: AppHandle, ratios: Vec<f64>) -> CmdResult<()> {
+    crate::webviews::split_ratios(&app, &ratios);
     Ok(())
 }
 

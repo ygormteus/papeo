@@ -51,63 +51,243 @@ impl Default for Area {
     }
 }
 
-/// Largura do divisor entre as metades da tela dividida (px lógicos).
+/// Largura do divisor entre os painéis da tela dividida (px lógicos).
 pub const SPLIT_GAP: f64 = 6.0;
-/// Faixa no alto de cada metade (marca qual está em foco), fora da webview.
+/// Faixa no alto de cada painel (marca qual está em foco), fora da webview.
 pub const SPLIT_BAR: f64 = 3.0;
-const SPLIT_MIN: f64 = 0.25;
-const SPLIT_MAX: f64 = 0.75;
+/// Painéis no máximo (spec 44, R5).
+pub const SPLIT_MAX_PANES: usize = 3;
+/// Fração mínima de cada painel (spec 44, R6).
+const SPLIT_MIN_SHARE: f64 = 0.2;
+/// Tamanho mínimo de um painel: largura em colunas, altura em linhas.
+const SPLIT_MIN_COL: f64 = 320.0;
+const SPLIT_MIN_ROW: f64 = 240.0;
 
-/// Tela dividida (spec 30): duas contas lado a lado; `active` é sempre
-/// uma das duas (a em foco).
-#[derive(Debug, Clone, Serialize)]
+/// Orientação da tela dividida (spec 44, R1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Split {
-    pub left: String,
-    pub right: String,
-    /// Fração da largura da metade esquerda.
-    pub ratio: f64,
+pub enum SplitDir {
+    /// Lado a lado.
+    Columns,
+    /// Um sobre o outro.
+    Rows,
 }
 
-impl Split {
-    pub fn clamp_ratio(ratio: f64) -> f64 {
-        if ratio.is_finite() {
-            ratio.clamp(SPLIT_MIN, SPLIT_MAX)
-        } else {
-            0.5
+/// Onde pôr uma conta ao dividir (botão, menu ou arraste).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SplitSide {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl SplitSide {
+    pub fn dir(self) -> SplitDir {
+        match self {
+            Self::Left | Self::Right => SplitDir::Columns,
+            Self::Top | Self::Bottom => SplitDir::Rows,
         }
     }
 
-    pub fn has(&self, id: &str) -> bool {
-        self.left == id || self.right == id
-    }
-
-    /// Retângulos (esquerda, direita) dentro da área do conteúdo. O mesmo
-    /// cálculo está em `App.svelte` (`paneRects`).
-    pub fn panes(&self, area: Area) -> (Area, Area) {
-        let usable = (area.width - SPLIT_GAP).max(0.0);
-        let left_w = (usable * self.ratio).round();
-        let right_x = left_w + SPLIT_GAP;
-        let below = Area {
-            y: area.y + SPLIT_BAR,
-            height: (area.height - SPLIT_BAR).max(1.0),
-            ..area
-        };
-        (
-            Area {
-                width: left_w,
-                ..below
-            },
-            Area {
-                x: area.x + right_x,
-                width: (area.width - right_x).max(0.0),
-                ..below
-            },
-        )
+    /// Antes dos outros painéis (à esquerda ou em cima).
+    pub fn front(self) -> bool {
+        matches!(self, Self::Left | Self::Top)
     }
 }
 
-/// Sinais de vida enviados pelo site (via `notification_shim.js`).
+/// Tela dividida (specs 30 e 44): 2 ou 3 contas em colunas ou linhas;
+/// `active` é sempre uma delas (a em foco).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Split {
+    pub dir: SplitDir,
+    /// Contas na ordem da tela (esquerda→direita ou cima→baixo).
+    pub panes: Vec<String>,
+    /// Fração acumulada até cada divisor (`panes.len() - 1` valores).
+    pub ratios: Vec<f64>,
+}
+
+/// A tela dividida como a interface a vê (`Snapshot.split`).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitView {
+    pub dir: SplitDir,
+    pub panes: Vec<String>,
+    pub ratios: Vec<f64>,
+    /// A área é pequena demais: só o painel em foco aparece (R12).
+    pub collapsed: bool,
+}
+
+impl Split {
+    pub fn new(dir: SplitDir, panes: Vec<String>, ratios: &[f64]) -> Self {
+        let ratios = Self::fit_ratios(ratios, panes.len());
+        Self { dir, panes, ratios }
+    }
+
+    pub fn has(&self, id: &str) -> bool {
+        self.panes.iter().any(|p| p == id)
+    }
+
+    pub fn index(&self, id: &str) -> Option<usize> {
+        self.panes.iter().position(|p| p == id)
+    }
+
+    /// Divisão igual para `n` painéis.
+    pub fn equal(n: usize) -> Vec<f64> {
+        (1..n.max(1)).map(|i| i as f64 / n as f64).collect()
+    }
+
+    /// Proporções pedidas, validadas para `n` painéis (R6, R19): número
+    /// certo de valores finitos, com cada painel em pelo menos 20%; senão,
+    /// a divisão igual.
+    pub fn fit_ratios(ratios: &[f64], n: usize) -> Vec<f64> {
+        if ratios.len() + 1 != n || ratios.iter().any(|r| !r.is_finite()) {
+            return Self::equal(n);
+        }
+        Self::clamp_shares(ratios, SPLIT_MIN_SHARE)
+    }
+
+    /// Cada painel com pelo menos `min` (fração): da esquerda para a
+    /// direita, cada divisor fica entre o anterior + `min` e o espaço de que
+    /// os painéis seguintes precisam.
+    fn clamp_shares(ratios: &[f64], min: f64) -> Vec<f64> {
+        let n = ratios.len() + 1;
+        if min * n as f64 > 1.0 {
+            return Self::equal(n);
+        }
+        let mut prev = 0.0;
+        ratios
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let hi = 1.0 - (n - 1 - i) as f64 * min;
+                let r = r.clamp(prev + min, hi);
+                prev = r;
+                r
+            })
+            .collect()
+    }
+
+    /// Comprimento total no eixo da divisão.
+    fn length(&self, area: Area) -> f64 {
+        match self.dir {
+            SplitDir::Columns => area.width,
+            SplitDir::Rows => area.height,
+        }
+    }
+
+    fn min_px(&self) -> f64 {
+        match self.dir {
+            SplitDir::Columns => SPLIT_MIN_COL,
+            SplitDir::Rows => SPLIT_MIN_ROW,
+        }
+    }
+
+    /// A área não comporta o leiaute (R12): falta espaço para o mínimo de
+    /// cada painel mais os divisores.
+    pub fn collapsed(&self, area: Area) -> bool {
+        let n = self.panes.len() as f64;
+        self.length(area) < n * self.min_px() + (n - 1.0) * SPLIT_GAP
+    }
+
+    /// Proporções valendo na área: as guardadas, com o mínimo em pixels de
+    /// cada painel (R6).
+    pub fn clamp_ratios(&self, area: Area) -> Vec<f64> {
+        let n = self.panes.len();
+        let usable = (self.length(area) - SPLIT_GAP * (n as f64 - 1.0)).max(1.0);
+        let min = SPLIT_MIN_SHARE.max(self.min_px() / usable);
+        let ratios = Self::fit_ratios(&self.ratios, n);
+        if min * n as f64 > 1.0 {
+            ratios
+        } else {
+            Self::clamp_shares(&ratios, min)
+        }
+    }
+
+    /// Retângulos de cada painel dentro da área do conteúdo, na ordem de
+    /// `panes`. O mesmo cálculo está em `App.svelte` (`paneRects`): o
+    /// divisor `i` começa em `round(útil × ratios[i]) + i × SPLIT_GAP`.
+    pub fn rects(&self, area: Area) -> Vec<Area> {
+        let n = self.panes.len();
+        let len = self.length(area);
+        let usable = (len - SPLIT_GAP * (n as f64 - 1.0)).max(0.0);
+        let ratios = self.clamp_ratios(area);
+        let mut out = Vec::with_capacity(n);
+        let mut start = 0.0;
+        for i in 0..n {
+            let end = match ratios.get(i) {
+                Some(r) => (usable * r).round() + i as f64 * SPLIT_GAP,
+                None => len,
+            };
+            let size = (end - start).max(0.0);
+            out.push(match self.dir {
+                SplitDir::Columns => Area {
+                    x: area.x + start,
+                    y: area.y + SPLIT_BAR,
+                    width: size,
+                    height: (area.height - SPLIT_BAR).max(1.0),
+                },
+                SplitDir::Rows => Area {
+                    x: area.x,
+                    y: area.y + start + SPLIT_BAR,
+                    width: area.width,
+                    height: (size - SPLIT_BAR).max(1.0),
+                },
+            });
+            start = end + SPLIT_GAP;
+        }
+        out
+    }
+
+    /// Tira um painel e redistribui as proporções entre os que ficam.
+    pub fn remove(&mut self, index: usize) {
+        if index >= self.panes.len() {
+            return;
+        }
+        let mut shares = self.shares();
+        shares.remove(index);
+        self.panes.remove(index);
+        let total: f64 = shares.iter().sum();
+        let mut acc = 0.0;
+        let ratios: Vec<f64> = shares
+            .iter()
+            .take(shares.len().saturating_sub(1))
+            .map(|s| {
+                acc += s / total.max(f64::EPSILON);
+                acc
+            })
+            .collect();
+        self.ratios = Self::fit_ratios(&ratios, self.panes.len());
+    }
+
+    /// Fração de cada painel.
+    fn shares(&self) -> Vec<f64> {
+        let mut prev = 0.0;
+        let mut out: Vec<f64> = self
+            .ratios
+            .iter()
+            .map(|r| {
+                let s = r - prev;
+                prev = *r;
+                s
+            })
+            .collect();
+        out.push(1.0 - prev);
+        out
+    }
+
+    pub fn view(&self, area: Area) -> SplitView {
+        SplitView {
+            dir: self.dir,
+            panes: self.panes.clone(),
+            ratios: self.ratios.clone(),
+            collapsed: self.collapsed(area),
+        }
+    }
+}
+
+// Sinais de vida enviados pelo site (via `notification_shim.js`).
 #[derive(Debug, Clone, Copy)]
 pub struct Health {
     pub created: Instant,
@@ -326,7 +506,7 @@ impl Inner {
     /// A conta abre no leitor de e-mail do Papeo (IMAP configurado), não no
     /// site. Sem senha ou com erro, o leitor mostra o problema e oferece o
     /// site.
-    /// Na janela principal: a em foco ou a outra metade da tela dividida.
+    /// Na janela principal: a em foco ou outro painel da tela dividida.
     pub fn in_main(&self, id: &str) -> bool {
         self.active.as_deref() == Some(id) || self.split.as_ref().is_some_and(|s| s.has(id))
     }
@@ -336,28 +516,35 @@ impl Inner {
         self.in_main(id) || self.detached.contains(id)
     }
 
-    /// A conta sai da tela (removida, hibernada, dados apagados): a tela
-    /// dividida fecha e a outra metade fica em foco.
+    /// A conta sai da tela (removida, hibernada, dados apagados, separada):
+    /// só o painel dela sai (spec 44, R11); com um painel só, a divisão
+    /// fecha. Se ela estava em foco, o painel vizinho fica em foco.
     pub fn leave_split(&mut self, id: &str) {
-        let Some(split) = self.split.take_if(|s| s.has(id)) else {
+        let Some(split) = self.split.as_mut() else {
             return;
         };
+        let Some(index) = split.index(id) else {
+            return;
+        };
+        split.remove(index);
+        let next = split.panes[index.min(split.panes.len() - 1)].clone();
+        if split.panes.len() < 2 {
+            self.split = None;
+        }
         if self.active.as_deref() == Some(id) {
-            let other = if split.left == id {
-                split.right
-            } else {
-                split.left
-            };
-            self.active = Some(other);
+            self.active = Some(next);
         }
     }
 
-    /// Onde a webview da conta aparece (se está à vista).
+    /// Onde a webview da conta aparece (se está à vista). Na divisão
+    /// recolhida (R12), só a em foco, na área toda.
     pub fn pane_area(&self, id: &str) -> Option<Area> {
         match &self.split {
             Some(split) if split.has(id) => {
-                let (left, right) = split.panes(self.area);
-                Some(if split.left == id { left } else { right })
+                if split.collapsed(self.area) {
+                    return (self.active.as_deref() == Some(id)).then_some(self.area);
+                }
+                split.rects(self.area).get(split.index(id)?).copied()
             }
             _ => (self.active.as_deref() == Some(id)).then_some(self.area),
         }
@@ -537,7 +724,7 @@ impl Inner {
         if self.window_focused && !self.overlay {
             shown.extend(self.active.iter().cloned());
             if let Some(split) = &self.split {
-                shown.extend([split.left.clone(), split.right.clone()]);
+                shown.extend(split.panes.iter().cloned());
             }
         }
         shown.extend(self.detached_focus.iter().cloned());
@@ -597,6 +784,73 @@ impl Inner {
                 })
             })
             .collect()
+    }
+
+    /// Põe `id` na tela dividida (spec 44, R2–R5): sem divisão, ao lado
+    /// da conta em foco; com 2 painéis, acrescenta o terceiro na orientação
+    /// atual; `pane` troca a conta daquele painel (ou a posição, se `id` já
+    /// está na divisão). Nunca uma conta repetida, separada ou um quarto
+    /// painel. `ratios`: as proporções guardadas para a nova combinação.
+    pub fn split_place(
+        &mut self,
+        id: &str,
+        side: SplitSide,
+        ratios: Option<&[f64]>,
+        pane: Option<usize>,
+    ) -> Result<(), String> {
+        self.service(id)?;
+        if self.detached.contains(id) {
+            return Err(
+                tr("Volte a conta para a janela principal antes de dividir a tela.").into(),
+            );
+        }
+        let other = self
+            .active
+            .clone()
+            .filter(|a| a != id && !self.detached.contains(a));
+        let Some(split) = self.split.as_mut() else {
+            let other = other.ok_or(tr("Abra outra conta antes de dividir a tela."))?;
+            let panes = if side.front() {
+                vec![id.to_owned(), other]
+            } else {
+                vec![other, id.to_owned()]
+            };
+            self.split = Some(Split::new(side.dir(), panes, ratios.unwrap_or(&[])));
+            return Ok(());
+        };
+        let n = split.panes.len();
+        match (split.index(id), pane.filter(|&p| p < n)) {
+            // Solta sobre outro painel: troca de lugar com ele.
+            (Some(from), Some(to)) => split.panes.swap(from, to),
+            // Conta de fora sobre um painel: ocupa o lugar dele.
+            (None, Some(to)) => split.panes[to] = id.to_owned(),
+            // Já na divisão: só muda de posição. Com 2 painéis, o lado da
+            // outra orientação troca também a orientação (R4).
+            (Some(from), None) => {
+                let moved = split.panes.remove(from);
+                if side.front() {
+                    split.panes.insert(0, moved);
+                } else {
+                    split.panes.push(moved);
+                }
+                if n == 2 && split.dir != side.dir() {
+                    split.dir = side.dir();
+                    split.ratios = Split::fit_ratios(ratios.unwrap_or(&split.ratios), n);
+                }
+            }
+            (None, None) => {
+                if n >= SPLIT_MAX_PANES {
+                    return Err(tr("A tela já está dividida em três.").into());
+                }
+                if side.front() {
+                    split.panes.insert(0, id.to_owned());
+                } else {
+                    split.panes.push(id.to_owned());
+                }
+                split.ratios = Split::fit_ratios(ratios.unwrap_or(&[]), n + 1);
+            }
+        }
+        Ok(())
     }
 
     /// Resposta rápida oferecida para a conta: mensageiro conhecido e
@@ -865,7 +1119,7 @@ pub enum LockMethod {
 pub struct Snapshot {
     pub services: Vec<ServiceView>,
     pub active: Option<String>,
-    pub split: Option<Split>,
+    pub split: Option<SplitView>,
     pub total_unread: u32,
     pub settings: Settings,
     pub dnd_active: bool,
@@ -1024,7 +1278,7 @@ pub fn snapshot(app: &AppHandle) -> Snapshot {
     Snapshot {
         services,
         active: inner.active.clone(),
-        split: inner.split.clone(),
+        split: inner.split.as_ref().map(|s| s.view(inner.area)),
         total_unread,
         dnd_active: inner
             .config
@@ -1123,25 +1377,212 @@ mod tests {
     use super::*;
     use papeo_core::{Service, ServiceKind};
 
-    #[test]
-    fn split_panes_divide_the_area() {
-        let area = Area {
+    fn area(width: f64, height: f64) -> Area {
+        Area {
             x: 100.0,
             y: 50.0,
-            width: 1006.0,
-            height: 700.0,
+            width,
+            height,
+        }
+    }
+
+    fn split(dir: SplitDir, ids: &[&str], ratios: &[f64]) -> Split {
+        Split::new(dir, ids.iter().map(|s| s.to_string()).collect(), ratios)
+    }
+
+    #[test]
+    fn split_panes_divide_the_area() {
+        // Duas colunas: os mesmos retângulos da spec 30 (R18).
+        let area = area(1006.0, 700.0);
+        let s = split(SplitDir::Columns, &["a", "b"], &[0.5]);
+        let r = s.rects(area);
+        assert_eq!(
+            (r[0].x, r[0].width, r[0].y, r[0].height),
+            (100.0, 500.0, 53.0, 697.0)
+        );
+        assert_eq!((r[1].x, r[1].width), (606.0, 500.0));
+        assert_eq!(r[0].width + SPLIT_GAP + r[1].width, area.width);
+        // Proporções inválidas valem a divisão igual (R19); o mínimo é 20%.
+        assert_eq!(Split::fit_ratios(&[f64::NAN], 2), vec![0.5]);
+        assert_eq!(Split::fit_ratios(&[0.9, 0.1], 2), vec![0.5]);
+        assert_eq!(Split::fit_ratios(&[0.95], 2), vec![0.8]);
+        assert_eq!(Split::fit_ratios(&[0.1, 0.15], 3), vec![0.2, 0.4]);
+    }
+
+    #[test]
+    fn split_in_rows_and_three_panes() {
+        // Duas linhas: a faixa de foco no alto de cada uma.
+        let a = area(800.0, 606.0);
+        let r = split(SplitDir::Rows, &["a", "b"], &[0.5]).rects(a);
+        assert_eq!(
+            (r[0].x, r[0].y, r[0].width, r[0].height),
+            (100.0, 53.0, 800.0, 297.0)
+        );
+        assert_eq!((r[1].y, r[1].height), (359.0, 297.0));
+        // Três colunas iguais: 2 divisores de 6 px.
+        let wide = area(1212.0, 700.0);
+        let r = split(SplitDir::Columns, &["a", "b", "c"], &[]).rects(wide);
+        let xs: Vec<(f64, f64)> = r.iter().map(|p| (p.x - 100.0, p.width)).collect();
+        assert_eq!(xs, vec![(0.0, 400.0), (406.0, 400.0), (812.0, 400.0)]);
+        // Três linhas.
+        let tall = area(800.0, 900.0);
+        let r = split(SplitDir::Rows, &["a", "b", "c"], &[0.3, 0.6]).rects(tall);
+        let total: f64 = r.iter().map(|p| p.height + SPLIT_BAR).sum::<f64>() + 2.0 * SPLIT_GAP;
+        assert_eq!(total, 900.0);
+    }
+
+    #[test]
+    fn split_minimum_and_collapsed() {
+        // Mínimo em pixels (R6): 320 px por coluna, mesmo com 20%.
+        let a = area(1006.0, 700.0);
+        let s = split(SplitDir::Columns, &["a", "b"], &[0.2]);
+        assert!(s.rects(a)[0].width >= 320.0);
+        // Janela mínima (R13): ~700×540 comporta 2 colunas e 2 linhas…
+        let min = area(700.0, 540.0);
+        assert!(!split(SplitDir::Columns, &["a", "b"], &[]).collapsed(min));
+        assert!(!split(SplitDir::Rows, &["a", "b"], &[]).collapsed(min));
+        // …mas nenhuma divisão em 3 (R12).
+        assert!(split(SplitDir::Columns, &["a", "b", "c"], &[]).collapsed(min));
+        assert!(split(SplitDir::Rows, &["a", "b", "c"], &[]).collapsed(min));
+        assert!(!split(SplitDir::Columns, &["a", "b", "c"], &[]).collapsed(area(1000.0, 540.0)));
+        assert!(
+            split(SplitDir::Rows, &["a", "b"], &[])
+                .view(area(700.0, 480.0))
+                .collapsed
+        );
+    }
+
+    fn inner_with(n: usize) -> (Inner, Vec<String>) {
+        let services: Vec<Service> = (0..n)
+            .map(|_| Service::new(ServiceKind::Whatsapp, None, None).unwrap())
+            .collect();
+        let ids = services.iter().map(|s| s.id.clone()).collect();
+        let config = Config {
+            services,
+            ..Config::default()
         };
-        let split = Split {
-            left: "a".into(),
-            right: "b".into(),
-            ratio: 0.5,
-        };
-        let (l, r) = split.panes(area);
-        assert_eq!((l.x, l.width, l.y, l.height), (100.0, 500.0, 53.0, 697.0));
-        assert_eq!((r.x, r.width), (606.0, 500.0));
-        assert_eq!(l.width + SPLIT_GAP + r.width, area.width);
-        assert_eq!(Split::clamp_ratio(0.9), 0.75);
-        assert_eq!(Split::clamp_ratio(f64::NAN), 0.5);
+        (Inner::new(config), ids)
+    }
+
+    #[test]
+    fn leaving_a_pane_keeps_the_others() {
+        let (mut inner, ids) = inner_with(3);
+        inner.locked = false;
+        inner.area = area(1212.0, 700.0);
+        inner.split = Some(Split::new(SplitDir::Columns, ids.clone(), &[0.2, 0.6]));
+        inner.active = Some(ids[1].clone());
+        assert!(ids
+            .iter()
+            .all(|id| inner.on_screen(id) && inner.in_main(id)));
+        assert!(ids.iter().all(|id| inner.pane_area(id).is_some()));
+        // Sai o painel em foco (3 → 2): o vizinho fica em foco e as
+        // proporções se renormalizam (20% e 40% → 1/3 e 2/3).
+        inner.leave_split(&ids[1]);
+        let s = inner.split.clone().unwrap();
+        assert_eq!(s.panes, vec![ids[0].clone(), ids[2].clone()]);
+        assert!((s.ratios[0] - 0.2 / 0.6).abs() < 1e-9);
+        assert_eq!(inner.active.as_deref(), Some(ids[2].as_str()));
+        assert!(!inner.on_screen(&ids[1]));
+        // Sai outro (2 → 1): a divisão fecha e a outra conta fica em foco.
+        inner.leave_split(&ids[2]);
+        assert!(inner.split.is_none());
+        assert_eq!(inner.active.as_deref(), Some(ids[0].as_str()));
+        // Conta fora da divisão: nada muda.
+        inner.leave_split(&ids[1]);
+        assert_eq!(inner.active.as_deref(), Some(ids[0].as_str()));
+    }
+
+    #[test]
+    fn collapsed_split_shows_only_the_focused_pane() {
+        let (mut inner, ids) = inner_with(3);
+        inner.area = area(700.0, 540.0);
+        inner.split = Some(Split::new(SplitDir::Columns, ids.clone(), &[]));
+        inner.active = Some(ids[0].clone());
+        // Recolhida: os de trás ficam ocultos, mas continuam na tela (R14).
+        assert_eq!(inner.pane_area(&ids[0]).map(|a| a.width), Some(700.0));
+        assert!(inner.pane_area(&ids[1]).is_none());
+        assert!(inner.on_screen(&ids[1]) && inner.on_screen(&ids[2]));
+    }
+
+    #[test]
+    fn split_place_validates_and_places() {
+        let (mut inner, ids) = inner_with(4);
+        let [a, b, c, d] = [&ids[0], &ids[1], &ids[2], &ids[3]];
+        // Sem conta aberta: não divide.
+        assert!(inner.split_place(a, SplitSide::Right, None, None).is_err());
+        inner.active = Some(a.clone());
+        // A mesma conta em foco não divide com ela mesma.
+        assert!(inner.split_place(a, SplitSide::Right, None, None).is_err());
+        // Conta separada não entra (R5).
+        inner.detached.insert(d.clone());
+        assert!(inner.split_place(d, SplitSide::Right, None, None).is_err());
+        // Conta inexistente também não.
+        assert!(inner
+            .split_place("svc-nada", SplitSide::Right, None, None)
+            .is_err());
+        // Em cima: linhas, com a proporção guardada.
+        inner
+            .split_place(b, SplitSide::Top, Some(&[0.4]), None)
+            .unwrap();
+        let s = inner.split.clone().unwrap();
+        assert_eq!(
+            (s.dir, s.panes.clone()),
+            (SplitDir::Rows, vec![b.clone(), a.clone()])
+        );
+        assert_eq!(s.ratios, vec![0.4]);
+        // Terceiro painel na orientação atual, mesmo pedido de lado (R3).
+        inner.split_place(c, SplitSide::Right, None, None).unwrap();
+        let s = inner.split.clone().unwrap();
+        assert_eq!(s.dir, SplitDir::Rows);
+        assert_eq!(s.panes, vec![b.clone(), a.clone(), c.clone()]);
+        assert_eq!(s.ratios.len(), 2);
+        // Quarto painel: recusado; repetida só muda de lugar (R5).
+        inner.detached.clear();
+        assert!(inner.split_place(d, SplitSide::Bottom, None, None).is_err());
+        inner.split_place(c, SplitSide::Top, None, None).unwrap();
+        assert_eq!(
+            inner.split.as_ref().unwrap().panes,
+            vec![c.clone(), b.clone(), a.clone()]
+        );
+        // Sobre um painel (3 abertos): troca a conta dele, sem mudar o leiaute.
+        inner
+            .split_place(d, SplitSide::Left, None, Some(1))
+            .unwrap();
+        let s = inner.split.clone().unwrap();
+        assert_eq!(s.panes, vec![c.clone(), d.clone(), a.clone()]);
+        assert_eq!(s.dir, SplitDir::Rows);
+        // Uma da divisão sobre outro painel: trocam de lugar.
+        inner
+            .split_place(a, SplitSide::Left, None, Some(0))
+            .unwrap();
+        assert_eq!(
+            inner.split.as_ref().unwrap().panes,
+            vec![a.clone(), d.clone(), c.clone()]
+        );
+        // Com 2 painéis, o lado da outra orientação troca a orientação (R4).
+        inner.leave_split(c);
+        inner.split_place(a, SplitSide::Right, None, None).unwrap();
+        let s = inner.split.clone().unwrap();
+        assert_eq!(
+            (s.dir, s.panes),
+            (SplitDir::Columns, vec![d.clone(), a.clone()])
+        );
+    }
+
+    #[test]
+    fn every_pane_marks_its_chat_seen() {
+        let (mut inner, ids) = inner_with(3);
+        inner.locked = false;
+        let past = now_secs() - 60;
+        for id in &ids {
+            inner.push_recent(id, "Ana", incoming(past));
+            inner.current_chat.insert(id.clone(), "Ana".into());
+        }
+        inner.split = Some(Split::new(SplitDir::Rows, ids.clone(), &[]));
+        inner.active = Some(ids[0].clone());
+        inner.window_focused = true;
+        inner.mark_seen();
+        assert_eq!(unread(&inner), [false, false, false]);
     }
 
     fn inner_with_service() -> (Inner, String) {

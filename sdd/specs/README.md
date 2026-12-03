@@ -34,7 +34,7 @@ Como escrever e o ciclo de cada uma: [`../README.md`](../README.md). Modelo:
 | 27 | [Lista do e-mail rápida e rolagem infinita](27-lista-do-email-rapida.md) | implementada (0.17.0) |
 | 28 | [Leitor de e-mail mais rápido e mais completo](28-leitor-de-email-mais-rapido-e-completo.md) | implementada (0.17.0) |
 | 29 | [Leitor do Nextcloud Talk](29-leitor-do-talk.md) | implementada (0.17.0) |
-| 30 | [Tela dividida](30-tela-dividida.md) | implementada (0.17.0) |
+| 30 | [Tela dividida](30-tela-dividida.md) | implementada (0.17.0); estendida pela 44 |
 | 31 | [Formatação no editor de e-mail](31-formatacao-no-editor.md) | implementada (0.17.0) |
 | 32 | [Conta em janela separada](32-janela-separada.md) | implementada (0.18.0) |
 | 33 | [Tempo de uso por conta](33-tempo-de-uso.md) | implementada (0.19.0) |
@@ -48,7 +48,7 @@ Como escrever e o ciclo de cada uma: [`../README.md`](../README.md). Modelo:
 | 41 | [Envio agendado de e-mail](41-envio-agendado.md) | aprovada |
 | 42 | [Ler e-mail sem rede](42-email-sem-rede.md) | aprovada |
 | 43 | [Resposta rápida no Talk, Slack e Teams](43-resposta-rapida-talk-slack-teams.md) | aprovada |
-| 44 | [Tela dividida em cima/embaixo e com três painéis](44-tela-dividida-vertical-e-tres-paineis.md) | aprovada |
+| 44 | [Tela dividida em cima/embaixo e com três painéis](44-tela-dividida-vertical-e-tres-paineis.md) | implementada (conferência no app nativo pendente) |
 | 45 | [Matrizes dinâmicas nas planilhas](45-matrizes-dinamicas.md) | aprovada |
 | 46 | [PDF protegido por senha](46-pdf-protegido-por-senha.md) | aprovada |
 | 47 | [Busca global](47-busca-global.md) | implementada (conferência no app nativo pendente) |

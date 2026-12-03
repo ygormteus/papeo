@@ -457,14 +457,25 @@ que esconde a webview ativa para o HTML aparecer; popovers da barra lateral
 precisam caber nela. Bloqueio e leitor de e-mail também escondem as
 webviews (`apply_layout`).
 
-**Tela dividida** (spec 30): `Inner.split {left, right, ratio}` (só na
-memória; vai no `Snapshot.split`). `apply_layout` põe cada uma das duas no
-retângulo de `Split::panes` (área dividida pela proporção, divisor de 6 px,
-faixa de 3 px no alto); `App.svelte` repete o cálculo para o divisor e os
-leitores. `active` é a metade em foco; `Inner::on_screen` responde "está à
-vista" (avisos, hibernação, "não responde", não lidas vistas). Comandos
-`split_open` (com `left` para o lado), `split_close`, `split_ratio`; a proporção fica no
-`localStorage` da interface.
+**Tela dividida** (specs 30 e 44): `Inner.split = Split {dir, panes,
+ratios}` (só na memória): 2 ou 3 contas em colunas (`columns`) ou linhas
+(`rows`); `ratios` é a fração acumulada até cada divisor. Vai no
+`Snapshot.split` como `SplitView {dir, panes, ratios, collapsed}`.
+`apply_layout` põe cada conta no retângulo de `Split::rects` (divisores de
+6 px, faixa de foco de 3 px no alto de cada painel, mínimo de 20% e de
+320 px por coluna ou 240 px por linha); sem espaço para isso a divisão
+fica recolhida (`collapsed`): só o painel em foco aparece, os outros
+continuam "na tela". `src/lib/splitLayout.ts` repete o cálculo para os
+divisores e os leitores. `active` é o painel em foco; `Inner::on_screen`
+responde "está à vista" (avisos, hibernação, "não responde", não lidas
+vistas) para todos os painéis. `Inner::leave_split` tira só o painel da
+conta que sai (com 1 painel, fecha). `Inner::split_place` concentra as
+regras (máximo de 3, sem repetida, sem separada). Comandos `split_place`
+(lado `left|right|top|bottom` ou painel), `split_dir`, `split_ratios`,
+`split_close` e, por compatibilidade, `split_open`/`split_ratio`. A
+orientação usada por último e as proporções por combinação ficam no
+`localStorage` da interface (`papeo.splitLayout`; `papeo.splitRatio`
+continua sendo lida e escrita para 2 colunas).
 
 **Janela separada** (spec 32): `Inner.detached` (só na memória),
 `detached_focus` e `detached_hidden` (bloqueio). `apply_layout` não mexe
@@ -687,6 +698,11 @@ qualquer domínio: a tela de visitante (`#body-login`) marca
   `src/lib/api.ts`, `src/lib/devMock.ts`.
 - Estado e locks: `state.rs`, `webviews.rs`, `notify.rs`, `tray.rs`,
   `downloads.rs`, `sheets.rs` (registro dos documentos e saída do app).
+- `Snapshot.split` (`SplitView {dir, panes, ratios, collapsed}`, spec 44)
+  e o cálculo dos painéis, repetido em `Split::rects` (Rust) e
+  `src/lib/splitLayout.ts` (interface): mudar um exige mudar o outro
+  (`tests/split-layout.test.mjs` e os testes de `state.rs` usam os mesmos
+  números).
 - Leitor de PDF: `pdf.rs` (registro e esquema `papeo-pdf`), `pdf_worker.rs`
   (quadros app↔trabalhador; os dois lados vêm do mesmo executável) e a CSP
   (`img-src` com `papeo-pdf:`/`http://papeo-pdf.localhost`).

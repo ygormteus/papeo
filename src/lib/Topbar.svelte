@@ -17,6 +17,7 @@
     PanelLeft,
     Plus,
     RotateCw,
+    Rows2,
     Search,
     Snowflake,
     Sun,
@@ -54,6 +55,10 @@
     ondiagnostics,
     onunsplit,
     onsplit,
+    splitDir,
+    onsplitdir,
+    splitCollapsed = false,
+    splitMemory,
     ondetach,
   }: {
     active: ServiceView | null;
@@ -83,6 +88,13 @@
     onunsplit?: () => void;
     /** Conta aberta sem divisão: "Dividir tela" (escolher a outra conta). */
     onsplit?: (x: number, y: number) => void;
+    /** Divisão em 2: orientação atual, para "Trocar para…" (spec 44, R4). */
+    splitDir?: "columns" | "rows";
+    onsplitdir?: () => void;
+    /** Divisão recolhida por falta de espaço (spec 44, R12). */
+    splitCollapsed?: boolean;
+    /** Memória somada dos painéis (spec 44, R15), na dica de "Fechar divisão". */
+    splitMemory?: string;
     /** Abrir a conta aberta numa janela separada (spec 32). */
     ondetach?: () => void;
   } = $props();
@@ -253,8 +265,25 @@
       <AppWindow size={17} />
     </button>
   {/if}
+  {#if splitCollapsed}
+    <span class="alert" role="status" title={t("Divisão recolhida: janela pequena")}>
+      <span class="alert-text">{t("Divisão recolhida: janela pequena")}</span>
+    </span>
+  {/if}
+  {#if splitDir && onsplitdir}
+    {@const label = splitDir === "columns" ? t("Trocar para um sobre o outro") : t("Trocar para lado a lado")}
+    <button class="icon-btn" onclick={onsplitdir} title={label} aria-label={label}>
+      {#if splitDir === "columns"}<Rows2 size={17} />{:else}<Columns2 size={17} />{/if}
+    </button>
+  {/if}
   {#if onunsplit}
-    <button class="icon-btn on" onclick={onunsplit} title={t("Fechar divisão (fica {nome})", { nome: active?.name ?? "" })} aria-label={t("Fechar divisão")}>
+    {@const closeLabel = t("Fechar divisão (fica {nome})", { nome: active?.name ?? "" })}
+    <button
+      class="icon-btn on"
+      onclick={onunsplit}
+      title={splitMemory ? `${closeLabel} · ${splitMemory}` : closeLabel}
+      aria-label={splitMemory ? `${t("Fechar divisão")} · ${splitMemory}` : t("Fechar divisão")}
+    >
       <Columns2 size={17} />
     </button>
   {/if}

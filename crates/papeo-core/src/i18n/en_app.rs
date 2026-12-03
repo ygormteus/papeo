@@ -243,6 +243,8 @@ pub(super) fn get(pt: &str) -> Option<&'static str> {
             "Resposta inesperada do Nextcloud." => "Unexpected response from Nextcloud.",
             "Esta conta não é do Nextcloud." => "This account isn't a Nextcloud one.",
             "Abra outra conta antes de dividir a tela." => "Open another account before splitting the screen.",
+            "Volte a conta para a janela principal antes de dividir a tela." => "Bring the account back to the main window before splitting the screen.",
+            "A tela já está dividida em três." => "The screen is already split in three.",
             "O endereço do Nextcloud precisa começar com https://." => "The Nextcloud address must start with https://.",
             "Este servidor não ofereceu o login do Nextcloud." => "This server didn't offer the Nextcloud login.",
             "O servidor mandou um login de outro endereço; nada foi aberto." => "The server sent a login for another address; nothing was opened.",
