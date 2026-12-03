@@ -4,6 +4,10 @@
 - **Versão:** 0.17.0
 - **Relacionadas:** 01 (contas), 02 (não lidas), 09/29 (leitores), 12
   (hibernação)
+- **Estendida pela 44:** linhas (um sobre o outro), até 3 painéis e
+  proporções em `papeo.splitLayout`; o `Split {left, right, ratio}`
+  descrito aqui virou `{dir, panes, ratios}` (R1 desta spec continua
+  valendo como o caso de 2 colunas).
 
 ## Problema
 

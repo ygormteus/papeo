@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { setLang, t, locale } from "./lib/i18n.svelte";
+  import { setLang, t, tk, locale } from "./lib/i18n.svelte";
   import { onMount } from "svelte";
   import {
     ArrowDown,
@@ -8,11 +8,13 @@
     BellOff,
     AppWindow,
     CalendarClock,
+    Check,
     Columns2,
     LogOut,
     MailCheck,
     Palette,
     RotateCw,
+    Rows2,
     Snowflake,
     Trash2,
     UserPlus,
@@ -30,7 +32,23 @@
   import Sidebar from "./lib/Sidebar.svelte";
   import Topbar from "./lib/Topbar.svelte";
   import HomeStats from "./lib/HomeStats.svelte";
+  import { home, watchMemory } from "./lib/homeState.svelte";
   import { lazy, onLazyError, preloadWhenIdle } from "./lib/lazy.svelte";
+  import {
+    SPLIT_GAP,
+    dragRatio,
+    edgeRatio,
+    evenNeighbors,
+    isCollapsed,
+    loadLayout,
+    nudgeRatio,
+    paneSpans,
+    saveLayout,
+    savedRatios,
+    sideDir,
+    type SplitDir,
+    type SplitSide,
+  } from "./lib/splitLayout";
   // Telas e diálogos carregados sob demanda (spec 39).
   const addServiceDialog = lazy(() => import("./lib/AddServiceDialog.svelte"));
   const tasksPage = lazy(() => import("./lib/Tasks.svelte"));
@@ -64,6 +82,8 @@
     onState,
     fresher,
     inSidebar,
+    isMac,
+    formatBytes,
     type ChatLink,
     type Contact,
     type Organizer,
@@ -176,104 +196,255 @@
 
   const active = $derived(snap.services.find((s) => s.id === snap.active) ?? null);
 
-  // Tela dividida (spec 30): as duas contas e a proporção (a arrastada vale
-  // até o backend confirmar). Mesmo cálculo de `Split::panes` no Rust.
-  const SPLIT_GAP = 6;
-  const RATIO_KEY = "papeo.splitRatio";
-  const savedRatio = () => {
+  // Tela dividida (specs 30 e 44): 2 ou 3 contas em colunas ou linhas. As
+  // proporções arrastadas valem até o backend confirmar; o cálculo é o de
+  // `Split::rects` no Rust (`splitLayout.ts`).
+  const localStore = (() => {
     try {
-      const n = Number(localStorage.getItem(RATIO_KEY));
-      return n >= 0.25 && n <= 0.75 ? n : 0.5;
+      return localStorage;
     } catch {
-      return 0.5;
+      return null;
     }
-  };
-  let dragRatio = $state<number | null>(null);
+  })();
+  let layout = $state(loadLayout(localStore));
+  let dragRatios = $state<number[] | null>(null);
   let contentWidth = $state(0);
-  const splitPanes = $derived.by(() => {
+  let contentHeight = $state(0);
+  const splitLength = $derived(snap.split?.dir === "rows" ? contentHeight : contentWidth);
+  // Recolhida (R12): calculado aqui também, para não esperar o backend.
+  const splitCollapsed = $derived(
+    !!snap.split && contentWidth > 0 && isCollapsed(snap.split.dir, snap.split.panes.length, splitLength),
+  );
+  type Pane = { service: ServiceView; x: number; y: number; width: number; height: number; single: boolean; hidden: boolean };
+  const splitRatios = $derived(
+    snap.split ? (dragRatios?.length === snap.split.panes.length - 1 ? dragRatios : snap.split.ratios) : [],
+  );
+  const splitPanes = $derived.by((): Pane[] | null => {
     const split = snap.split;
     if (!split) return null;
-    const left = snap.services.find((s) => s.id === split.left);
-    const right = snap.services.find((s) => s.id === split.right);
-    if (!left || !right) return null;
-    const ratio = dragRatio ?? split.ratio;
-    const leftW = Math.round(Math.max(0, contentWidth - SPLIT_GAP) * ratio);
-    return [
-      { service: left, x: 0, width: leftW, single: false },
-      { service: right, x: leftW + SPLIT_GAP, width: Math.max(0, contentWidth - leftW - SPLIT_GAP), single: false },
-    ];
+    const services = split.panes.map((id) => snap.services.find((s) => s.id === id));
+    if (services.some((s) => !s)) return null;
+    const n = services.length;
+    const spans = paneSpans(split.dir, splitRatios, n, splitLength);
+    return services.map((service, i) => {
+      const { start, size } = spans[i];
+      // Recolhida: só a em foco, na área toda; as outras continuam montadas.
+      if (splitCollapsed) {
+        const shown = service!.id === snap.active;
+        return { service: service!, x: 0, y: 0, width: contentWidth, height: contentHeight, single: true, hidden: !shown };
+      }
+      return split.dir === "columns"
+        ? { service: service!, x: start, y: 0, width: size, height: contentHeight, single: false, hidden: false }
+        : { service: service!, x: 0, y: start, width: contentWidth, height: size, single: false, hidden: false };
+    });
   });
-  // Uma conta só com o leitor: a mesma lista (uma metade inteira), para o
+  // Divisores entre os painéis vizinhos (R6).
+  const dividers = $derived.by(() => {
+    const split = snap.split;
+    if (!split || !splitPanes || splitCollapsed) return [];
+    const spans = paneSpans(split.dir, splitRatios, split.panes.length, splitLength);
+    return spans.slice(0, -1).map((s, i) => ({ index: i, at: s.start + s.size, ratio: splitRatios[i] ?? 0.5 }));
+  });
+  // Uma conta só com o leitor: a mesma lista (um painel inteiro), para o
   // leitor não recomeçar ao abrir ou fechar a divisão.
   const panes = $derived(
-    splitPanes ?? (active?.reader ? [{ service: active, x: 0, width: contentWidth, single: true }] : null),
+    splitPanes ??
+      (active?.reader
+        ? [{ service: active, x: 0, y: 0, width: contentWidth, height: contentHeight, single: true, hidden: false }]
+        : null),
   );
 
-  function openBeside(service: ServiceView, left = false) {
-    run(api.splitOpen(service.id, savedRatio(), left));
+  /** Põe a conta na divisão (lado ou painel), com as proporções guardadas da combinação que resulta (R7). */
+  function placeAccount(service: ServiceView, side: SplitSide, pane?: number) {
+    const split = snap.split;
+    const inSplit = !!split?.panes.includes(service.id);
+    const dir: SplitDir = !split || (inSplit && split.panes.length === 2 && pane === undefined) ? sideDir(side) : split.dir;
+    const n = !split ? 2 : inSplit || pane !== undefined ? split.panes.length : split.panes.length + 1;
+    const ratios = savedRatios(layout, dir, n);
+    // Última orientação usada neste computador (R2).
+    if (layout.dir !== dir) layout = { ...saveLayout(localStore, layout, dir, ratios) };
+    run(api.splitPlace(service.id, side, ratios, pane));
+  }
+  const pickSide = (dir: SplitDir): SplitSide => (dir === "rows" ? "bottom" : "right");
+  /** Troca lado a lado ↔ um sobre o outro (R4), com as proporções guardadas da nova combinação. */
+  function toggleDir() {
+    const split = snap.split;
+    if (!split) return;
+    const dir: SplitDir = split.dir === "columns" ? "rows" : "columns";
+    const ratios = savedRatios(layout, dir, split.panes.length);
+    layout = { ...saveLayout(localStore, layout, dir, ratios) };
+    run(api.splitDir(dir, ratios));
   }
 
-  // Escolher a conta da outra metade (botão da barra, menu da conta).
+  // Escolher a conta do outro painel (botão da barra, menu da conta). Sem
+  // divisão, a orientação também é escolhida aqui (a última vale de início).
   let splitPicker = $state<{ x: number; y: number } | null>(null);
+  let pickDir = $state<SplitDir>("columns");
+  function openPicker(x: number, y: number) {
+    pickDir = snap.split?.dir ?? layout.dir;
+    splitPicker = { x, y };
+  }
   function pickerItems(): MenuItem[] {
     const split = snap.split;
     const others = snap.services.filter(
-      (s) => s.inMode && s.id !== snap.active && !(split && (split.left === s.id || split.right === s.id)),
+      (s) => s.inMode && !s.detached && s.id !== snap.active && !split?.panes.includes(s.id),
     );
     if (!others.length) return [{ label: t("Adicione outra conta para dividir a tela"), icon: UserPlus, run: openAdd }];
-    return others.map((s) => ({ label: s.name, icon: Columns2, run: () => openBeside(s) }));
+    const at = splitPicker;
+    const reopen = (dir: SplitDir) => () => {
+      pickDir = dir;
+      splitPicker = at;
+    };
+    const orientation: MenuItem[] = split
+      ? []
+      : [
+          { label: tk("Lado a lado"), icon: pickDir === "columns" ? Check : Columns2, run: reopen("columns") },
+          { label: tk("Um sobre o outro"), icon: pickDir === "rows" ? Check : Rows2, run: reopen("rows") },
+        ];
+    return [
+      ...orientation,
+      ...others.map((s) => ({
+        label: s.name,
+        icon: pickDir === "rows" ? Rows2 : Columns2,
+        run: () => placeAccount(s, pickSide(pickDir)),
+      })),
+    ];
   }
   async function splitWith(service: ServiceView, x: number, y: number) {
     if (snap.active !== service.id && !(await run(api.activate(service.id)))) return;
-    splitPicker = { x, y };
+    openPicker(x, y);
   }
 
-  // Conta arrastada da barra lateral: as metades viram áreas de soltar
+  // Conta arrastada da barra lateral: áreas de soltar por cima do conteúdo
   // (as webviews somem durante o arraste para a interface receber o soltar).
+  // Sem divisão: os 4 lados; com 2 painéis: os 2 lados da orientação atual
+  // (terceiro painel ou nova posição); com 3: um por painel (troca a conta).
+  type Drop = { key: string; side: SplitSide | "here"; pane?: number; label: string };
   let draggingId = $state<string | null>(null);
-  let dropSide = $state<"left" | "right" | "here" | null>(null);
-  const dropZones = $derived.by((): ("left" | "right" | "here")[] => {
+  let dropKey = $state<string | null>(null);
+  const SIDE_LABELS: Record<SplitSide | "here", string> = {
+    left: tk("Abrir à esquerda"),
+    right: tk("Abrir à direita"),
+    top: tk("Abrir em cima"),
+    bottom: tk("Abrir embaixo"),
+    here: tk("Abrir aqui"),
+  };
+  const dropZones = $derived.by((): Drop[] => {
     if (!draggingId) return [];
-    if (snap.active && (snap.split || draggingId !== snap.active)) return ["left", "right"];
-    return ["here"];
+    const dragged = snap.services.find((s) => s.id === draggingId);
+    if (dragged?.detached) return [];
+    const zone = (side: SplitSide | "here", pane?: number): Drop => ({
+      key: pane === undefined ? side : `pane-${pane}`,
+      side,
+      pane,
+      label: SIDE_LABELS[side],
+    });
+    const split = snap.split;
+    if (split && split.panes.length >= 3) {
+      const side: SplitSide = split.dir === "rows" ? "top" : "left";
+      return split.panes.map((_, i) => ({ ...zone(side, i), label: SIDE_LABELS.here }));
+    }
+    if (split) return split.dir === "rows" ? [zone("top"), zone("bottom")] : [zone("left"), zone("right")];
+    if (snap.active && draggingId !== snap.active) return [zone("left"), zone("right"), zone("top"), zone("bottom")];
+    return [zone("here")];
   });
-  /** Lado sob o cursor durante o arraste (pelo ponto: a barra lateral prende o ponteiro). */
-  function sideAt(x: number, y: number) {
-    const zone = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-drop-side]");
-    return (zone?.dataset.dropSide as "left" | "right" | "here" | undefined) ?? null;
+  const dropRows = $derived(!!snap.split && snap.split.dir === "rows");
+  /** Área sob o cursor durante o arraste (pelo ponto: a barra lateral prende o ponteiro). */
+  function zoneAt(x: number, y: number) {
+    const el = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-drop-side]");
+    return el?.dataset.dropKey ?? null;
   }
   function dropAccount(id: string, x: number, y: number) {
-    const side = sideAt(x, y);
-    dropSide = null;
+    const key = zoneAt(x, y);
+    dropKey = null;
     const service = snap.services.find((s) => s.id === id);
-    if (!side) return;
-    if (!service) return;
-    if (side === "here") run(api.activate(id));
-    else openBeside(service, side === "left");
+    const zone = dropZones.find((z) => z.key === key);
+    if (!zone || !service) return;
+    if (zone.side === "here") run(api.activate(id));
+    else placeAccount(service, zone.side, zone.pane);
   }
 
-  /** Clique numa metade com leitor do Papeo: ela fica em foco. */
+  /** Clique num painel com leitor do Papeo: ele fica em foco. */
   function focusPane(id: string) {
     if (snap.active !== id) run(api.activate(id));
   }
 
+  /** Foco para o painel vizinho na direção do leiaute (R10). */
+  function focusNeighbor(key: string): boolean {
+    const split = snap.split;
+    if (!split || !snap.active) return false;
+    const back = split.dir === "columns" ? "ArrowLeft" : "ArrowUp";
+    const fwd = split.dir === "columns" ? "ArrowRight" : "ArrowDown";
+    if (key !== back && key !== fwd) return false;
+    const i = split.panes.indexOf(snap.active);
+    const next = split.panes[i + (key === fwd ? 1 : -1)];
+    if (next) run(api.activate(next));
+    return true;
+  }
+
+  // Memória somada dos painéis (R15), medida só enquanto há divisão: vai
+  // na dica de "Fechar divisão" (abrir as Configurações fecha a divisão).
+  const splitIds = $derived(snap.split?.panes ?? []);
+  const splitting = $derived(splitIds.length > 0);
+  $effect(() => (splitting ? watchMemory() : undefined));
+  const splitMemory = $derived(
+    splitting && home.memory
+      ? t("Os {n} painéis usam {memoria}", {
+          n: splitIds.length,
+          memoria: formatBytes(splitIds.reduce((sum, id) => sum + (home.memory?.services[id] ?? 0), 0)),
+        })
+      : undefined,
+  );
+
+  // Aviso de memória com 3 painéis, uma vez cada vez que o terceiro abre (R15).
+  let warnedThree = false;
+  $effect(() => {
+    const three = (snap.split?.panes.length ?? 0) >= 3;
+    if (!three) warnedThree = false;
+    else if (!warnedThree) {
+      warnedThree = true;
+      showToast({ text: t("Cada painel mantém a conta ativa e usa memória") }, 6000);
+    }
+  });
+
   let ratioFrame = 0;
   let dragSeq = 0;
-  function dragDivider(e: PointerEvent) {
-    if (!content || e.button !== 0) return;
+  /** Guarda e confirma as proporções; fica a arrastada até o estado do backend trazer a mesma. */
+  function commitRatios(ratios: number[]) {
+    const split = snap.split;
+    if (!split) return;
     const seq = ++dragSeq;
+    dragRatios = ratios;
+    layout = { ...saveLayout(localStore, layout, split.dir, ratios) };
+    api
+      .splitRatios(ratios)
+      .then(() => api.getState())
+      .then((s) => (snap = fresher(s, snap)))
+      .catch(() => {})
+      // Outro arraste já começou: o valor é dele.
+      .finally(() => seq === dragSeq && (dragRatios = null));
+  }
+  function dragDivider(e: PointerEvent, index: number) {
+    const split = snap.split;
+    if (!content || !split || e.button !== 0) return;
+    ++dragSeq;
     const handle = e.currentTarget as HTMLElement;
     handle.setPointerCapture(e.pointerId);
-    // Por dentro da moldura da conta (a mesma origem das metades).
-    const left = content.getBoundingClientRect().left + content.clientLeft;
-    const width = content.clientWidth;
+    const rows = split.dir === "rows";
+    const n = split.panes.length;
+    // Por dentro da moldura da conta (a mesma origem dos painéis).
+    const r = content.getBoundingClientRect();
+    const origin = rows ? r.top + content.clientTop : r.left + content.clientLeft;
+    const length = rows ? content.clientHeight : content.clientWidth;
+    const start = [...splitRatios];
+    let moved = false;
     const move = (ev: PointerEvent) => {
-      const ratio = Math.min(0.75, Math.max(0.25, (ev.clientX - left - SPLIT_GAP / 2) / Math.max(1, width - SPLIT_GAP)));
-      dragRatio = ratio;
+      moved = true;
+      dragRatios = dragRatio(split.dir, dragRatios ?? start, n, length, index, (rows ? ev.clientY : ev.clientX) - origin);
       if (ratioFrame) return;
       ratioFrame = requestAnimationFrame(() => {
         ratioFrame = 0;
-        if (dragRatio !== null) api.splitRatio(dragRatio).catch(() => {});
+        if (dragRatios) api.splitRatios(dragRatios).catch(() => {});
       });
     };
     const up = () => {
@@ -281,26 +452,37 @@
       handle.removeEventListener("pointerup", up);
       handle.removeEventListener("pointercancel", up);
       handle.removeEventListener("lostpointercapture", up);
-      const ratio = dragRatio;
-      if (ratio === null) return;
-      try {
-        localStorage.setItem(RATIO_KEY, String(ratio));
-      } catch {
-        /* só a proporção deste computador */
-      }
-      // Fica a arrastada até o próximo estado do backend trazer a mesma.
-      api
-        .splitRatio(ratio)
-        .then(() => api.getState())
-        .then((s) => (snap = fresher(s, snap)))
-        .catch(() => {})
-        // Outro arraste já começou: o valor é dele.
-        .finally(() => seq === dragSeq && (dragRatio = null));
+      if (moved && dragRatios) commitRatios(dragRatios);
     };
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", up);
     handle.addEventListener("pointercancel", up);
     handle.addEventListener("lostpointercapture", up);
+  }
+  /** Teclado no divisor (R8, R9): setas no eixo 2% (10% com Shift), Home/End, Enter divide igual. */
+  function dividerKey(e: KeyboardEvent, index: number) {
+    const split = snap.split;
+    if (!split) return;
+    const n = split.panes.length;
+    const rows = split.dir === "rows";
+    const back = rows ? "ArrowUp" : "ArrowLeft";
+    const fwd = rows ? "ArrowDown" : "ArrowRight";
+    let next: number[] | null = null;
+    if ((e.key === back || e.key === fwd) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const step = e.shiftKey ? 0.1 : 0.02;
+      next = nudgeRatio(split.dir, splitRatios, n, splitLength, index, e.key === fwd ? step : -step);
+    } else if (e.key === "Home" || e.key === "End") {
+      next = edgeRatio(split.dir, splitRatios, n, splitLength, index, e.key === "End");
+    } else if (e.key === "Enter") {
+      next = evenNeighbors(split.dir, splitRatios, n, splitLength, index);
+    }
+    if (!next) return;
+    e.preventDefault();
+    commitRatios(next);
+  }
+  function evenDivider(index: number) {
+    const split = snap.split;
+    if (split) commitRatios(evenNeighbors(split.dir, splitRatios, split.panes.length, splitLength, index));
   }
   // Outra conta do mesmo serviço: o risco de responder pela conta errada.
   const twin = $derived(
@@ -598,10 +780,16 @@
         run: () =>
           run(api.addService(service.kind, undefined, keepsUrl(service.kind) ? service.url : undefined, !!service.mail || !!service.talk)),
       },
-      ...(snap.split && [snap.split.left, snap.split.right].includes(service.id)
+      ...(snap.split?.panes.includes(service.id) || service.detached || (snap.split?.panes.length ?? 0) >= 3
         ? []
         : snap.active && snap.active !== service.id
-          ? [{ label: t("Abrir em tela dividida"), icon: Columns2, run: () => openBeside(service) }]
+          ? [
+              {
+                label: t("Abrir em tela dividida"),
+                icon: (snap.split?.dir ?? layout.dir) === "rows" ? Rows2 : Columns2,
+                run: () => placeAccount(service, pickSide(snap.split?.dir ?? layout.dir)),
+              },
+            ]
           : [
               {
                 label: t("Dividir a tela com…"),
@@ -679,6 +867,13 @@
   }
 
   function keydown(e: KeyboardEvent) {
+    // Foco entre os painéis da tela dividida (spec 44, R10): ⌘⌥ + seta no
+    // macOS, Ctrl+Alt + seta no Windows (com Shift também, se o driver de
+    // vídeo usar Ctrl+Alt+seta para girar a tela).
+    if (e.altKey && (isMac ? e.metaKey : e.ctrlKey) && e.key.startsWith("Arrow")) {
+      if (!modalOpen && !snap.locked && focusNeighbor(e.key)) e.preventDefault();
+      return;
+    }
     const mod = e.metaKey || e.ctrlKey;
     if (!mod || e.altKey || modalOpen || snap.locked || dialogOpen()) return;
     const key = e.key.toLowerCase();
@@ -839,9 +1034,9 @@
     onmove={(id, to) => run(api.moveService(id, to))}
     ondragaccount={(id) => {
       draggingId = id;
-      if (!id) dropSide = null;
+      if (!id) dropKey = null;
     }}
-    ondragpoint={(x, y) => (dropSide = sideAt(x, y))}
+    ondragpoint={(x, y) => (dropKey = zoneAt(x, y))}
     ondropaccount={dropAccount}
     onupdate={() => run(api.installUpdate())}
     onnotes={() => showNotes("available")}
@@ -871,7 +1066,11 @@
       diagnostics={snap.settings.diagnostics}
       ondiagnostics={() => openSettings({ tab: "sistema", label: "Modo de diagnóstico" })}
       onunsplit={snap.split ? () => run(api.splitClose()) : undefined}
-      onsplit={active && !snap.split ? (x, y) => (splitPicker = { x, y }) : undefined}
+      onsplit={active && !active.detached && (snap.split?.panes.length ?? 0) < 3 ? openPicker : undefined}
+      splitDir={snap.split?.panes.length === 2 ? snap.split.dir : undefined}
+      onsplitdir={toggleDir}
+      splitCollapsed={splitCollapsed}
+      {splitMemory}
       ondetach={active ? () => active && run(api.detachService(active.id)) : undefined}
     />
     {#snippet homeStats()}
@@ -884,21 +1083,23 @@
       style:--frame={frame}
       bind:this={content}
       bind:clientWidth={contentWidth}
+      bind:clientHeight={contentHeight}
       aria-live="polite"
     >
       {#if dropZones.length}
-        <div class="dropzones">
-          {#each dropZones as side (side)}
+        <div class="dropzones" class:rows={dropRows} class:cross={dropZones.length === 4}>
+          {#each dropZones as zone (zone.key)}
             <div
               class="dropzone"
-              class:over={dropSide === side}
+              class:over={dropKey === zone.key}
               role="region"
-              data-drop-side={side}
-              aria-label={side === "left" ? t("Abrir à esquerda") : side === "right" ? t("Abrir à direita") : t("Abrir aqui")}
+              data-drop-side={zone.side}
+              data-drop-key={zone.key}
+              aria-label={t(zone.label)}
             >
               <span>
-                <Columns2 size={20} />
-                {side === "left" ? t("Abrir à esquerda") : side === "right" ? t("Abrir à direita") : t("Abrir aqui")}
+                {#if zone.side === "top" || zone.side === "bottom"}<Rows2 size={20} />{:else}<Columns2 size={20} />{/if}
+                {t(zone.label)}
               </span>
             </div>
           {/each}
@@ -938,9 +1139,12 @@
           <div
             class="pane"
             class:single={pane.single}
+            class:gone={pane.hidden}
             class:focused
-            style:left="{pane.x}px"
+            style:left={pane.single ? undefined : `${pane.x}px`}
+            style:top={pane.single ? undefined : `${pane.y}px`}
             style:width={pane.single ? undefined : `${pane.width}px`}
+            style:height={pane.single ? undefined : `${pane.height}px`}
             onpointerdown={() => !pane.single && focusPane(pane.service.id)}
             role="group"
             aria-label={pane.service.name}
@@ -960,17 +1164,30 @@
             </div>
           </div>
         {/each}
-        {#if splitPanes}
-        <div
-          class="divider"
-          style:left="{splitPanes[0].width}px"
-          style:width="{SPLIT_GAP}px"
-          role="separator"
-          aria-orientation="vertical"
-          aria-label={t("Divisor da tela dividida")}
-          onpointerdown={dragDivider}
-        ></div>
-        {/if}
+        {#each dividers as d (d.index)}
+          {@const rows = snap.split?.dir === "rows"}
+          <!-- Divisor focável é um controle (ARIA "separator" com valor); o Svelte o trata como estático. -->
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+          <div
+            class="divider"
+            class:rows
+            style:left={rows ? undefined : `${d.at}px`}
+            style:top={rows ? `${d.at}px` : undefined}
+            style:width={rows ? undefined : `${SPLIT_GAP}px`}
+            style:height={rows ? `${SPLIT_GAP}px` : undefined}
+            role="separator"
+            tabindex="0"
+            aria-orientation={rows ? "horizontal" : "vertical"}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(d.ratio * 100)}
+            aria-label={t("Divisor da tela dividida")}
+            title={t("Arraste, use as setas ou dê duplo clique para dividir igual")}
+            onpointerdown={(e) => dragDivider(e, d.index)}
+            ondblclick={() => evenDivider(d.index)}
+            onkeydown={(e) => dividerKey(e, d.index)}
+          ></div>
+        {/each}
       {:else if active}
         <div class="placeholder">
           {#if menuCovers && !modalOpen}
@@ -1349,11 +1566,11 @@
     inset: 0;
   }
 
-  /* Tela dividida (spec 30). */
+  /* Tela dividida (specs 30 e 44). */
   .pane {
     position: absolute;
-    top: 0;
-    bottom: 0;
+    /* O leitor de um painel estreito não invade o vizinho. */
+    overflow: hidden;
     /* A faixa tem a altura de `SPLIT_BAR` (o site começa logo abaixo). */
     border-top: 3px solid var(--border);
   }
@@ -1363,8 +1580,12 @@
   }
 
   .pane.single {
+    inset: 0;
     border-top: 0;
-    right: 0;
+  }
+
+  .pane.gone {
+    display: none;
   }
 
   .pane-body {
@@ -1382,14 +1603,43 @@
     background: color-mix(in srgb, var(--bg) 82%, transparent);
   }
 
+  .dropzones.rows {
+    flex-direction: column;
+  }
+
+  /* Sem divisão: os 4 lados em cruz (o meio fica livre). */
+  .dropzones.cross {
+    display: grid;
+    grid-template: ". top ." 1fr "left . right" 1fr ". bottom ." 1fr / 1fr 1fr 1fr;
+  }
+
+  .cross [data-drop-side="left"] {
+    grid-area: left;
+  }
+
+  .cross [data-drop-side="right"] {
+    grid-area: right;
+  }
+
+  .cross [data-drop-side="top"] {
+    grid-area: top;
+  }
+
+  .cross [data-drop-side="bottom"] {
+    grid-area: bottom;
+  }
+
   .dropzone {
     flex: 1;
     display: grid;
     place-items: center;
+    min-width: 0;
+    min-height: 0;
     border: 2px dashed var(--border);
     border-radius: 12px;
     color: var(--text-muted);
     font-weight: 600;
+    text-align: center;
     transition: background 0.12s, border-color 0.12s;
   }
 
@@ -1415,8 +1665,18 @@
     touch-action: none;
   }
 
+  .divider.rows {
+    top: auto;
+    bottom: auto;
+    left: 0;
+    right: 0;
+    cursor: row-resize;
+  }
+
   .divider:hover,
-  .divider:active {
+  .divider:active,
+  .divider:focus-visible {
     background: var(--accent);
+    outline: none;
   }
 </style>

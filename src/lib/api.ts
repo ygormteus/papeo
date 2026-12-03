@@ -3,6 +3,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { Component } from "svelte";
 import { locale, t, tk } from "./i18n.svelte";
 import { setTranslator } from "./tasks";
+import type { SplitDir, SplitSide } from "./splitLayout";
+export type { SplitDir, SplitSide } from "./splitLayout";
 
 // `tasks.ts` também roda no Node (testes): recebe o tradutor daqui.
 setTranslator(t, locale);
@@ -406,12 +408,16 @@ export interface DownloadEntry {
   at: number;
 }
 
-/** Tela dividida: duas contas lado a lado; `active` é uma das duas. */
+/** Tela dividida (specs 30 e 44): 2 ou 3 contas; `active` é uma delas. */
 export interface Split {
-  left: string;
-  right: string;
-  /** Fração da largura da metade esquerda (0,25–0,75). */
-  ratio: number;
+  /** Lado a lado (`columns`) ou um sobre o outro (`rows`). */
+  dir: SplitDir;
+  /** Contas na ordem da tela. */
+  panes: string[];
+  /** Fração acumulada até cada divisor (`panes.length - 1` valores). */
+  ratios: number[];
+  /** Área pequena demais: só o painel em foco aparece. */
+  collapsed: boolean;
 }
 
 export interface Snapshot {
@@ -471,8 +477,10 @@ export interface RecentChat {
   at: number;
   /** Mais antiga primeiro; vazia com a prévia "só remetente". */
   messages: ChatMessage[];
-  /** WhatsApp/Telegram: dá para responder pela mini janela. */
+  /** WhatsApp/Telegram, e o Talk conectado ao leitor (spec 43): dá para responder pela mini janela. */
   canReply: boolean;
+  /** Conversa exata para abrir e responder (`talk:<token>` no Talk); sem valor, pelo nome. */
+  open?: string;
   /** Mensagem recebida depois da última vez que a conversa foi vista. */
   unread: boolean;
 }
@@ -719,8 +727,8 @@ export const api = {
   openChat: (id: string, query: string, exact: boolean) =>
     invoke<Snapshot>("open_chat", { id, query, exact }),
   /** Resposta rápida: o site envia sem o app vir para frente. */
-  sendReply: (id: string, chat: string, text: string) =>
-    invoke<Snapshot>("send_reply", { id, chat, text }),
+  sendReply: (id: string, chat: string, text: string, open?: string) =>
+    invoke<Snapshot>("send_reply", { id, chat, text, open: open ?? null }),
   /** Mini janela → app: mostra a janela e, se pedido, a conta/conversa. */
   showApp: (id: string | null = null, chat: string | null = null) =>
     invoke<Snapshot>("show_app", { id, chat }),
@@ -738,6 +746,11 @@ export const api = {
   splitOpen: (id: string, ratio: number, left = false) => invoke<Snapshot>("split_open", { id, ratio, left }),
   splitClose: () => invoke<Snapshot>("split_close"),
   splitRatio: (ratio: number) => invoke<void>("split_ratio", { ratio }),
+  /** Põe a conta num lado (ou no painel `pane`); `ratios`: as guardadas para a combinação. */
+  splitPlace: (id: string, side: SplitSide, ratios?: number[], pane?: number) =>
+    invoke<Snapshot>("split_place", { id, side, ratios: ratios ?? null, pane: pane ?? null }),
+  splitDir: (dir: SplitDir, ratios?: number[]) => invoke<Snapshot>("split_dir", { dir, ratios: ratios ?? null }),
+  splitRatios: (ratios: number[]) => invoke<void>("split_ratios", { ratios }),
   /** `null` desliga; 0 = até reativar; n = por n minutos. */
   setDnd: (minutes: number | null) => invoke<Snapshot>("set_dnd", { minutes }),
   setQuietHours: (quietHours: QuietHours) => invoke<Snapshot>("set_quiet_hours", { quietHours }),
@@ -1199,8 +1212,7 @@ export function inSidebar(snap: Snapshot, s: ServiceView): boolean {
     s.inMode ||
     s.id === snap.active ||
     !!s.detached ||
-    snap.split?.left === s.id ||
-    snap.split?.right === s.id
+    !!snap.split?.panes.includes(s.id)
   );
 }
 

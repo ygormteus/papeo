@@ -82,8 +82,7 @@ export function onScreen(snap: Snapshot, s: { id: string; detached?: boolean }):
   return (
     s.id === snap.active ||
     !!s.detached ||
-    snap.split?.left === s.id ||
-    snap.split?.right === s.id
+    !!snap.split?.panes.includes(s.id)
   );
 }
 

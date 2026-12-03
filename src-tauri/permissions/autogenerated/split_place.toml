@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-split-place"
+description = "Enables the split_place command without any pre-configured scope."
+commands.allow = ["split_place"]
+
+[[permission]]
+identifier = "deny-split-place"
+description = "Denies the split_place command without any pre-configured scope."
+commands.deny = ["split_place"]

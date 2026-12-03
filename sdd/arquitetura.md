@@ -351,7 +351,7 @@ aceito e documentado nas notas da versão.
 
 ### 7.1 Comandos e ACL
 
-Os 192 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
+Os 195 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
 `generate_handler!` (`lib.rs`). As duas listas são mantidas à mão. Cada
 janela só chama o que sua capability libera:
 
@@ -410,6 +410,10 @@ O shim substitui `window.Notification`, `permissions.query`,
   `focus: true` (só com `loggedOut`) vai quando a página ganha foco: na
   tela dividida, essa metade fica em foco (spec 30).
 
+As tabelas de seletores dos mensageiros são indexadas por
+`messengerHost()` (domínio do WhatsApp/Telegram, ou `slack`/`teams` quando
+`SITE_REPLY_READY` os liga, spec 43).
+
 E expõe ao backend (`eval`): `__papeoOpenChat`, `__papeoReply`,
 `__papeoReplyStatus` e `__papeoReplyCancel`. Para o `voice_enhance.js`, expõe
 `__papeoAudioKeep(ctx)`, que impede a suspensão do contexto da limpeza.
@@ -457,14 +461,25 @@ que esconde a webview ativa para o HTML aparecer; popovers da barra lateral
 precisam caber nela. Bloqueio e leitor de e-mail também escondem as
 webviews (`apply_layout`).
 
-**Tela dividida** (spec 30): `Inner.split {left, right, ratio}` (só na
-memória; vai no `Snapshot.split`). `apply_layout` põe cada uma das duas no
-retângulo de `Split::panes` (área dividida pela proporção, divisor de 6 px,
-faixa de 3 px no alto); `App.svelte` repete o cálculo para o divisor e os
-leitores. `active` é a metade em foco; `Inner::on_screen` responde "está à
-vista" (avisos, hibernação, "não responde", não lidas vistas). Comandos
-`split_open` (com `left` para o lado), `split_close`, `split_ratio`; a proporção fica no
-`localStorage` da interface.
+**Tela dividida** (specs 30 e 44): `Inner.split = Split {dir, panes,
+ratios}` (só na memória): 2 ou 3 contas em colunas (`columns`) ou linhas
+(`rows`); `ratios` é a fração acumulada até cada divisor. Vai no
+`Snapshot.split` como `SplitView {dir, panes, ratios, collapsed}`.
+`apply_layout` põe cada conta no retângulo de `Split::rects` (divisores de
+6 px, faixa de foco de 3 px no alto de cada painel, mínimo de 20% e de
+320 px por coluna ou 240 px por linha); sem espaço para isso a divisão
+fica recolhida (`collapsed`): só o painel em foco aparece, os outros
+continuam "na tela". `src/lib/splitLayout.ts` repete o cálculo para os
+divisores e os leitores. `active` é o painel em foco; `Inner::on_screen`
+responde "está à vista" (avisos, hibernação, "não responde", não lidas
+vistas) para todos os painéis. `Inner::leave_split` tira só o painel da
+conta que sai (com 1 painel, fecha). `Inner::split_place` concentra as
+regras (máximo de 3, sem repetida, sem separada). Comandos `split_place`
+(lado `left|right|top|bottom` ou painel), `split_dir`, `split_ratios`,
+`split_close` e, por compatibilidade, `split_open`/`split_ratio`. A
+orientação usada por último e as proporções por combinação ficam no
+`localStorage` da interface (`papeo.splitLayout`; `papeo.splitRatio`
+continua sendo lida e escrita para 2 colunas).
 
 **Janela separada** (spec 32): `Inner.detached` (só na memória),
 `detached_focus` e `detached_hidden` (bloqueio). `apply_layout` não mexe
@@ -511,6 +526,22 @@ tentar de novo, para não mandar a mensagem duas vezes.
 
 O shim nunca escreve por cima de um rascunho, recusa conversa com nome
 repetido e confere o nome no cabeçalho antes de enviar.
+
+**Talk pela API** (spec 43): conta Nextcloud com o leitor conectado
+(`ServiceKind::replies_by_api`) responde sem página. `notify::deliver`
+guarda cada mensagem do vigia nas recentes com a chave `talk:<token>`
+(`RecentChat.key`, que vira `RecentView.open`; duas salas de mesmo nome
+ficam separadas). `reply::send_talk` acha o token nas recentes (pelo
+`open` recebido ou, pelo nome, só se único), confere o bloqueio e
+`Inner::can_reply` (vigia em `Ok`), solta o lock e chama
+`talk::quick_reply`: `POST chat/{token}` com prazo de 40 s (sem resposta
+= "incerto", sem nova tentativa) e depois `chat/{token}/read`. Falhas:
+`talk_auth` (reconectar), `talk_down`, `send`, `unsure`.
+
+**Slack e Teams** (spec 43): o shim tem as tabelas deles
+(`messengerHost()`, campo de fio recusado com `thread`), mas tudo fica
+desligado até medir os seletores em conta real
+(`papeo_core::SLACK_TEAMS_MEASURED` e `SITE_REPLY_READY` no shim).
 
 ### 8.5 E-mail
 
@@ -687,6 +718,11 @@ qualquer domínio: a tela de visitante (`#body-login`) marca
   `src/lib/api.ts`, `src/lib/devMock.ts`.
 - Estado e locks: `state.rs`, `webviews.rs`, `notify.rs`, `tray.rs`,
   `downloads.rs`, `sheets.rs` (registro dos documentos e saída do app).
+- `Snapshot.split` (`SplitView {dir, panes, ratios, collapsed}`, spec 44)
+  e o cálculo dos painéis, repetido em `Split::rects` (Rust) e
+  `src/lib/splitLayout.ts` (interface): mudar um exige mudar o outro
+  (`tests/split-layout.test.mjs` e os testes de `state.rs` usam os mesmos
+  números).
 - Leitor de PDF: `pdf.rs` (registro e esquema `papeo-pdf`), `pdf_worker.rs`
   (quadros app↔trabalhador; os dois lados vêm do mesmo executável) e a CSP
   (`img-src` com `papeo-pdf:`/`http://papeo-pdf.localhost`).
@@ -697,6 +733,10 @@ qualquer domínio: a tela de visitante (`#body-login`) marca
   frase em português exige mudar a chave no catálogo.
 - Script injetado: `notification_shim.js` (e os testes
   `tests/*-shim.test.mjs`).
+- Recentes e resposta rápida: `RecentView` (`open` = `talk:<token>` no
+  Talk, spec 43), comando `send_reply(id, chat, text, open?)`,
+  `ServiceKind::supports_chat`/`replies_by_api`/`can_chat` (lista única) e
+  `SLACK_TEAMS_MEASURED` ↔ `SITE_REPLY_READY` do shim (mudam juntos).
 - Geração das ações do e-mail: parâmetro `validity` dos comandos `mail_*`
   por UID e a marca `papeo-stale:` do erro (`papeo_core::mail::STALE_MARK`,
   `api.isStaleMail`).

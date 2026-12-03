@@ -1,6 +1,6 @@
 # 44 — Tela dividida em cima/embaixo e com três painéis
 
-- **Estado:** aprovada
+- **Estado:** implementada (conferência no app nativo pendente)
 - **Versão:** —
 - **Relacionadas:** 30 (tela dividida), 32 (janela separada), 12
   (memória, hibernação), 33 (tempo de uso), 05 (bloqueio), 02 (não lidas)
@@ -155,6 +155,15 @@ decisão anotada no item.
 - [x] **Contar o tempo de uso de todos os painéis visíveis?**
   **Recomendação:** não (a spec 33 já decidiu: conta o em foco).
 
+- [x] **Onde mostrar a memória somada (R15).** Abrir as Configurações
+  volta ao Início e fecha a divisão (`openSettings` → `activate(null)`),
+  então uma linha em Configurações → Sistema nunca apareceria com os
+  painéis abertos. **Decisão na implementação (2026-12-02):** a soma vai
+  na dica e no rótulo do botão "Fechar divisão" ("Os 3 painéis usam
+  1,1 GB"), medida pelo mesmo `get_memory` a cada 10 s só enquanto há
+  divisão; a tabela por conta da spec 12 continua no Início. Revisar se o
+  produto preferir outro lugar.
+
 ## Design
 
 - **Estado** (`src-tauri/src/state.rs`, só memória): `Split` (hoje
@@ -185,7 +194,10 @@ decisão anotada no item.
 - **Comandos** (`src-tauri/src/commands.rs`, `lib.rs`, `build.rs`
   `COMMANDS`): `split_open(id, ratio, left)` continua para a divisão
   lado a lado (compatibilidade com `api.ts` e `devMock.ts` atuais);
-  novos `split_place(id, side)`, `split_dir(dir)` e `split_ratios(ratios)`;
+  novos `split_place(id, side, ratios?, pane?)`, `split_dir(dir, ratios?)`
+  e `split_ratios(ratios)` (os opcionais levam as proporções guardadas da
+  combinação que resulta, R7, e o painel sob o cursor de R3; a regra fica
+  em `Inner::split_place`, testável sem janela);
   `split_ratio(ratio)` continua como o primeiro divisor. Capability
   `default` (interface local); **nada** na `services` (sites `svc-*`
   continuam só com `service_notify` e `service_status`). Regerar
@@ -238,7 +250,9 @@ decisão anotada no item.
   em `App.svelte` continua protegendo contra estado velho no fim do arraste.
 - **Segurança e privacidade:** só interface local; ids da divisão são
   conferidos contra `config.services` e contra `detached` (R5), e o
-  máximo de 3 vale no backend, não só na interface. Webviews `svc-*` não
+  máximo de 3 vale no backend, não só na interface. Conta separada é
+  recusada ("Volte a conta para a janela principal antes de dividir a
+  tela."), em vez de voltar sozinha como fazia o `split_open` da spec 30. Webviews `svc-*` não
   ganham comando nem permissão. As proporções são números validados
   (`is_finite`, intervalo).
 - **Plataformas:** divisores e teclado iguais; os atalhos de foco usam ⌘⌥ no
@@ -257,54 +271,54 @@ decisão anotada no item.
 
 ## Tarefas
 
-1. [ ] `Split` generalizado e `Split::panes`/`clamp_ratios` (R1, R6, R12,
+1. [x] `Split` generalizado e `Split::panes`/`clamp_ratios` (R1, R6, R12,
    R18) — testes em `state.rs`: 2 colunas idêntico a
    `split_panes_divide_the_area`, 2 e 3 linhas, 3 colunas, mínimos, área
    pequena (`collapsed`).
-2. [ ] `in_main`, `on_screen`, `pane_area`, `mark_seen`, `leave_split` por
+2. [x] `in_main`, `on_screen`, `pane_area`, `mark_seen`, `leave_split` por
    `panes` (R11, R14, R17) — testes: sair um painel de 3 deixa 2; de 2
    fecha; `mark_seen` nos três.
-3. [ ] `split_place`, `split_dir`, `split_ratios` e compatibilidade de
+3. [x] `split_place`, `split_dir`, `split_ratios` e compatibilidade de
    `split_open`/`split_ratio`; validação (3 no máximo, sem repetida, sem
    separada) (R3–R5) — testes em `webviews.rs`/`state.rs` e
    `tests/capabilities.test.mjs`.
-4. [ ] Interface: orientação, áreas de soltar com 4 lados, divisores e
+4. [x] Interface: orientação, áreas de soltar com 4 lados, divisores e
    teclado, atalhos de foco, aviso de recolhida (R2–R4, R8–R10, R12) —
    `pnpm check`, mock `?demo` (1280×800 e 960×600, claro e escuro,
    teclado, Playwright com arraste por ponteiro).
-5. [ ] Persistência `papeo.splitLayout` e leitura de `papeo.splitRatio`
+5. [x] Persistência `papeo.splitLayout` e leitura de `papeo.splitRatio`
    (R7, R19) — teste de `src/lib` (função pura de leitura, entradas
    inválidas e antigas).
-6. [ ] Aviso de 3 painéis e memória somada (R15) — conferência no app e
+6. [x] Aviso de 3 painéis e memória somada (R15) — conferência no app e
    mock.
-7. [ ] Tempo de uso com 3 painéis (R16) — teste em `usage.rs`/`papeo_core::usage`
+7. [x] Tempo de uso com 3 painéis (R16) — teste em `usage.rs`/`papeo_core::usage`
    (`usage_tick` com o painel em foco mudando).
-8. [ ] Bloqueio e janela separada com a divisão (R5, R20) — testes de
+8. [x] Bloqueio e janela separada com a divisão (R5, R20) — testes de
    `leave_split` na separação e `apply_layout` com `locked`.
-9. [ ] Textos pt/en; `arquitetura.md`; nota na spec 30 (R1) —
+9. [x] Textos pt/en; `arquitetura.md`; nota na spec 30 (R1) —
    `tests/i18n.test.mjs`.
 
 ## Verificação
 
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
-| R1 | | | |
-| R2 | | | |
-| R3 | | | |
-| R4 | | | |
-| R5 | | | |
-| R6 | | | |
-| R7 | | | |
-| R8 | | | |
-| R9 | | | |
-| R10 | | | |
-| R11 | | | |
-| R12 | | | |
-| R13 | | | |
-| R14 | | | |
-| R15 | | | |
-| R16 | | | |
-| R17 | | | |
-| R18 | | | |
-| R19 | | | |
-| R20 | | | |
+| R1 | testes `state.rs` `split_in_rows_and_three_panes`, `split_place_validates_and_places`; mock `?demo&dividida=3` e `?dividida=linhas` (1280×800, claro/escuro) | não verificado | não verificado |
+| R2 | `placeAccount`/`openPicker` (`App.svelte`): menu com "Lado a lado"/"Um sobre o outro" e a última orientação de `papeo.splitLayout`; arraste por ponteiro no mock com as 4 áreas em cruz ("Abrir embaixo" → 2 linhas) | não verificado | não verificado |
+| R3 | teste `split_place_validates_and_places` (terceiro na orientação atual; painel sob o cursor troca a conta); mock: "Dividir a tela" com 2 painéis acrescentou o Telegram; arraste sobre o painel do meio trocou a conta | não verificado | não verificado |
+| R4 | botão "Trocar para lado a lado/um sobre o outro" (`toggleDir` → `split_dir`); mock: linhas → colunas sem recarregar os leitores; teste (2 painéis, lado da outra orientação) | não verificado | não verificado |
+| R5 | teste `split_place_validates_and_places` (quarto painel, repetida, separada, inexistente recusados); interface oferece só contas livres | não verificado | não verificado |
+| R6 | testes `split_minimum_and_collapsed` e `tests/split-layout.test.mjs` (20%, 320/240 px); mock 1280×800: 3 colunas de 336 px, divisores de 6 px | não verificado | não verificado |
+| R7 | `tests/split-layout.test.mjs` (`parseLayout`/`saveLayout` por combinação); mock: `papeo.splitLayout` gravado após teclado e troca de orientação | não verificado | não verificado |
+| R8 | `tests/split-layout.test.mjs` (`evenNeighbors`); mock: Enter no divisor voltou a 33% | não verificado | não verificado |
+| R9 | mock: divisor com `role="separator"`, `tabindex=0`, `aria-orientation`, `aria-valuenow`; setas/Shift/Home/End respeitando o mínimo (35% máx. e 32% mín. com 3 colunas em 1020 px) | não verificado | não verificado |
+| R10 | mock: Ctrl+Alt+→ passou o foco ao painel seguinte; Shift aceito (não testado contra driver Intel); macOS ⌘⌥ só com o foco na interface (sem item no menu nativo) | não verificado | não verificado |
+| R11 | teste `leaving_a_pane_keeps_the_others` (3 → 2 renormalizado, 2 → fecha, foco no vizinho) | não verificado | não verificado |
+| R12 | teste `collapsed_split_shows_only_the_focused_pane`; mock 960×600 com 3 colunas: só o painel em foco e o aviso "Divisão recolhida: janela pequena" | não verificado | não verificado |
+| R13 | teste `split_minimum_and_collapsed` (700×540: 2 colunas e 2 linhas cabem, 3 recolhem); mock 960×600 com 2 linhas | não verificado | não verificado |
+| R14 | testes `leaving_a_pane_keeps_the_others`/`collapsed_split…` (`on_screen` de todos os painéis, inclusive recolhidos); `memory.rs`/`hibernate` usam `on_screen` (sem mudança) | não verificado | não verificado |
+| R15 | mock: aviso único ao chegar a 3 painéis; memória somada na dica de "Fechar divisão" ("The 3 panes use 1.1 GB") — ver Perguntas | não verificado | não verificado |
+| R16 | teste `papeo_core::usage::split_counts_only_the_focused_pane` | não verificado | não verificado |
+| R17 | teste `every_pane_marks_its_chat_seen` | não verificado | não verificado |
+| R18 | teste `split_panes_divide_the_area` (mesmos retângulos da spec 30) e o espelho em `tests/split-layout.test.mjs`; sem divisão, nenhuma medição extra (`watchMemory` só com divisão) | não verificado | não verificado |
+| R19 | `tests/split-layout.test.mjs` (chave antiga como `columns2`, inválida vale 50%) | não verificado | não verificado |
+| R20 | sem mudança: `apply_layout` continua escondendo tudo com `locked`/`overlay`; **não verificado** no app nativo | não verificado | não verificado |

@@ -389,6 +389,26 @@ mod tests {
     }
 
     #[test]
+    fn split_counts_only_the_focused_pane() {
+        // Tela dividida em 3 (spec 44, R16): só o painel em foco soma, e a
+        // troca de foco vale na volta seguinte; nunca dois ao mesmo tempo.
+        let mut m = UsageMeter::default();
+        for (now, focused) in [(15, "a"), (30, "b"), (45, "b"), (60, "c")] {
+            let p = UsageProbe {
+                active: Some(focused),
+                ..probe()
+            };
+            m.tick(now, 100, 15, usage_tick(&p));
+        }
+        let mut totals = m.log.totals(100, 1);
+        totals.sort();
+        assert_eq!(
+            totals,
+            vec![("a".into(), 15), ("b".into(), 30), ("c".into(), 15)]
+        );
+    }
+
+    #[test]
     fn forget_and_clear() {
         let mut m = UsageMeter::default();
         m.tick(15, 100, 15, UsageTick::Count("a"));

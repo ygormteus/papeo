@@ -68,7 +68,12 @@ fn signature(snap: &Snapshot) -> String {
         .recent
         .iter()
         .take(MENU_RECENT)
-        .map(|m| format!("{}|{}|{}|{}", m.service_id, m.title, m.body, m.at))
+        .map(|m| {
+            format!(
+                "{}|{}|{:?}|{}|{}",
+                m.service_id, m.title, m.open, m.body, m.at
+            )
+        })
         .collect();
     format!(
         "{:?}#{}#{:?}#{:?}#{}#{}#{}#{}#{}",
@@ -130,7 +135,11 @@ fn build_menu(app: &AppHandle, snap: &Snapshot) -> tauri::Result<(Menu<Wry>, Cha
                 label.push_str(&format!("  ({})", name_of(&m.service_id)));
             }
             items.push(Box::new(item(app, &format!("tray:chat:{i}"), &label)?));
-            chats.push((m.service_id.clone(), m.chat.clone()));
+            // Talk (spec 43): pelo token da sala, não pelo nome.
+            chats.push((
+                m.service_id.clone(),
+                m.open.clone().unwrap_or_else(|| m.chat.clone()),
+            ));
         }
     }
 

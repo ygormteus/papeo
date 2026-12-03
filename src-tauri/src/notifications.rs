@@ -179,7 +179,7 @@ fn replied(id: &str, text: String) {
         return;
     };
     std::thread::spawn(move || {
-        if let Err(err) = crate::reply::send(&app, &target.service_id, &chat, &text) {
+        if let Err(err) = crate::reply::send(&app, &target.service_id, &chat, &text, None) {
             let retry = Target {
                 reply: false,
                 later: false,
@@ -204,6 +204,16 @@ fn later(id: &str) {
         if app.state::<crate::state::AppState>().lock().locked {
             return;
         }
+        // Talk (spec 43): o aviso leva o token; a tarefa fica com o nome da
+        // sala (abrir pela tarefa acha o token de novo nas recentes).
+        let chat = match chat.strip_prefix(crate::talk::OPEN_PREFIX) {
+            Some(_) => app
+                .state::<crate::state::AppState>()
+                .lock()
+                .recent_title(&target.service_id, &chat)
+                .unwrap_or(chat),
+            None => chat,
+        };
         let at = crate::state::now_secs() + crate::organizer::SNOOZE_SECS;
         if let Err(err) = crate::organizer::add_reply_later(&app, &target.service_id, &chat, at) {
             let retry = Target {

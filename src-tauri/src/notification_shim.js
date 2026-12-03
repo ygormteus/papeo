@@ -103,6 +103,19 @@
     if (document.head?.hasAttribute("data-requesttoken")) return "nextcloud";
     return host;
   };
+  // Mensageiros em que o Papeo abre conversas e responde pela página: a
+  // chave das tabelas de seletores abaixo. Slack e Teams (spec 43) usam o
+  // mesmo fluxo, mas só depois de medir os seletores em conta real
+  // (WKWebView e WebView2): até lá ficam desligados aqui e em
+  // `papeo_core::SLACK_TEAMS_MEASURED` (ligar os dois juntos).
+  const SITE_REPLY_READY = { slack: false, teams: false };
+  const TEAMS_HOSTS = ["teams.microsoft.com", "teams.live.com", "teams.cloud.microsoft"];
+  const messengerHost = () => {
+    const host = location.hostname;
+    if (host === "web.whatsapp.com" || host === "web.telegram.org") return host;
+    const key = host === "app.slack.com" ? "slack" : TEAMS_HOSTS.includes(host) ? "teams" : null;
+    return key && SITE_REPLY_READY[key] ? key : null;
+  };
   const visible = (el) => Boolean(el && el.getClientRects?.().length);
   const firstVisible = (sel, root = document) => [...root.querySelectorAll(sel)].find(visible) || null;
 
@@ -651,7 +664,7 @@
         return undefined;
       }
     }
-    const sel = CHAT_HEADER[location.hostname];
+    const sel = CHAT_HEADER[messengerHost()];
     if (!sel) return undefined;
     try {
       const el = document.querySelector(sel);
@@ -773,13 +786,19 @@
       'input[role="textbox"][aria-label]',
     ],
     "web.telegram.org": ["#telegram-search-input", ".SearchInput input", "input.input-search-input"],
+    // Spec 43 — CANDIDATOS NÃO MEDIDOS (sem conta real ainda): só valem com
+    // `SITE_REPLY_READY` ligado, depois de conferidos.
+    slack: ['[data-qa="top_nav_search"]', 'input[data-qa="search_input"]'],
+    teams: ['#ms-searchux-input', 'input[data-tid="searchInputField"]'],
   };
   const CHAT_TITLES = {
     "web.whatsapp.com": "#pane-side span[title]",
     "web.telegram.org": ".chat-list .ListItem .fullName, .search-section .ListItem .fullName, .chatlist .peer-title",
+    slack: '[data-qa="channel_sidebar_name_button"] .p-channel_sidebar__name, [data-qa="channel_sidebar"] .p-channel_sidebar__name',
+    teams: '[data-tid="chat-list-item-title"], [data-tid="simple-collab-dnd-rail"] [data-tid*="title"]',
   };
   const findSearchBox = () => {
-    for (const sel of SEARCH_BOX[location.hostname] || []) {
+    for (const sel of SEARCH_BOX[messengerHost()] || []) {
       const el = document.querySelector(sel);
       if (el) return el;
     }
@@ -805,7 +824,7 @@
   };
   const fold = (s) => s.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
   const chatTitles = () => {
-    const sel = CHAT_TITLES[location.hostname];
+    const sel = CHAT_TITLES[messengerHost()];
     if (!sel) return [];
     return [...document.querySelectorAll(sel)].map((el) => ({
       el,
@@ -896,7 +915,7 @@
     const mail = MAIL_SEARCH[site()];
     // Assunto longo chega encurtado ("…"): busca só o começo.
     if (name && mail) return openMail(mail, name.replace(/\s*…$/, ""));
-    if (!name || !SEARCH_BOX[location.hostname]) return;
+    if (!name || !SEARCH_BOX[messengerHost()]) return;
     let tries = 0;
     const step = () => {
       if (exact && openMatch(name, true)) return;
@@ -922,13 +941,20 @@
   // confere o nome no cabeçalho, escreve no campo do próprio site e envia.
   // Nunca envia para outra conversa nem por cima de um rascunho. O Papeo
   // acompanha pelo `__papeoReplyStatus`; nada além disso volta ao app.
+  // Slack e Teams: CANDIDATOS NÃO MEDIDOS (spec 43, tarefa 1). O campo é
+  // o da conversa principal; o do painel de fio (thread) tem seletor
+  // próprio em `THREAD_PANE` e é recusado.
   const CHAT_HEADER = {
     "web.whatsapp.com": '#main header span[title], #main header span[dir="auto"]',
     "web.telegram.org": ".MiddleHeader .fullName, .chat-info .peer-title, .ChatInfo .fullName",
+    slack: '[data-qa="channel_name"], .p-view_header__channel_title',
+    teams: '[data-tid="chat-header-title"], [data-tid="chat-title"]',
   };
   const COMPOSER = {
     "web.whatsapp.com": ['#main footer [contenteditable="true"][role="textbox"]', '#main footer [contenteditable="true"]'],
     "web.telegram.org": ["#editable-message-text", '.input-message-input[contenteditable="true"]'],
+    slack: ['.p-workspace__primary_view [data-qa="message_input"] [contenteditable="true"]'],
+    teams: ['[data-tid="ckeditor"][contenteditable="true"]:not([data-tid*="reply"])'],
   };
   const SEND_BUTTON = {
     "web.whatsapp.com": [
@@ -937,6 +963,14 @@
       '#main footer [data-icon*="send"]',
     ],
     "web.telegram.org": [".Composer button.send", "button.btn-send", ".btn-send"],
+    slack: ['.p-workspace__primary_view [data-qa="texty_send_button"]'],
+    teams: ['[data-tid="newMessageCommands-send"]'],
+  };
+  // Painel de fio (thread) aberto ao lado: um campo dentro dele nunca é o
+  // da conversa (R12).
+  const THREAD_PANE = {
+    slack: '.p-flexpane, [data-qa="threads_flexpane"]',
+    teams: '[data-tid="right-rail"], [data-tid="thread-pane"]',
   };
   // Diagnóstico dos sites (spec 14): o Papeo pergunta se os pontos de apoio
   // usados acima existem na página. Só presença (true/false); null = não dá
@@ -947,6 +981,8 @@
   const CHAT_OPEN = {
     "web.whatsapp.com": () => Boolean(document.querySelector("#main")),
     "web.telegram.org": () => (location.hash || "").length > 1,
+    slack: () => Boolean(document.querySelector(CHAT_HEADER.slack)),
+    teams: () => Boolean(document.querySelector(CHAT_HEADER.teams)),
   };
   const has = (sel) => Boolean(document.querySelector(sel));
   // Cada ponto só é julgado quando a tela em que ele vive está aberta: a
@@ -1002,7 +1038,8 @@
   };
   const probes = () => {
     if (Date.now() - shimStart < PROBE_WARMUP || document.readyState !== "complete") return undefined;
-    const check = PROBES[site()];
+    const messenger = messengerHost();
+    const check = PROBES[site()] || (messenger ? () => messengerProbes(messenger) : null);
     if (!check || loggedOut()) return undefined;
     try {
       return check();
@@ -1028,7 +1065,7 @@
     }
   };
   const headerIs = (name) => {
-    const sel = CHAT_HEADER[location.hostname];
+    const sel = CHAT_HEADER[messengerHost()];
     if (!sel) return false;
     return [...document.querySelectorAll(sel)].some(
       (el) => (el.getAttribute("title") || el.textContent || "").trim() === name,
@@ -1062,10 +1099,10 @@
   // novo pedido não duplica a mensagem.
   const deliver = async (job) => {
     const { key, name, text, deadline } = job;
-    const host = location.hostname;
+    const host = messengerHost();
     const stop = () => cancelled.has(key) || Date.now() > deadline;
     const left = () => Math.max(0, deadline - Date.now());
-    if (!COMPOSER[host]) return "unsupported";
+    if (!host || !COMPOSER[host]) return "unsupported";
     if (stop()) return "timeout";
     if (ambiguous(name)) return "ambiguous";
     if (!headerIs(name)) {
@@ -1076,6 +1113,9 @@
     }
     const box = await waitFor(() => first(COMPOSER[host]), Math.min(5000, left()));
     if (!box) return stop() ? "timeout" : "composer";
+    // Campo de um fio (thread), ou o fio com o foco: não é a conversa (R12).
+    const thread = THREAD_PANE[host];
+    if (thread && (box.closest?.(thread) || document.activeElement?.closest?.(thread))) return "thread";
     if (textOf(box)) return "draft";
     if (stop()) return "timeout";
     insertLines(box, text);

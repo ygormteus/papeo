@@ -1,6 +1,6 @@
 # 43 — Resposta rápida, conversas recentes e abrir conversa no Talk, Slack e Teams
 
-- **Estado:** aprovada
+- **Estado:** implementada (conferência no app nativo pendente; Slack e Teams desligados até a medição dos seletores)
 - **Versão:** —
 - **Relacionadas:** 02 (notificações), 03 (resposta rápida), 14 (diagnóstico
   dos sites), 19 (Slack e Teams), 26 (Nextcloud Talk), 29 (leitor do Talk),
@@ -131,6 +131,16 @@ decisão anotada no item.
 - [x] **Texto das recentes do Talk** (mensagens do vigia) vem com "autor:
   texto". **Recomendação:** manter, como já vai na notificação.
 
+- [x] **Slack e Teams sem medição (2026-12-02).** A implementação foi
+  feita sem sessão logada no Slack nem no Teams. Conforme o gate da
+  tarefa 1, o fluxo deles está pronto (tabelas por site, `messengerHost()`,
+  recusa do campo de fio, testes com DOM falso), mas **desligado**:
+  `papeo_core::SLACK_TEAMS_MEASURED = false` (fora de `supports_chat()` e
+  de `probes_for`) e `SITE_REPLY_READY = { slack: false, teams: false }`
+  no shim. Os seletores do shim estão marcados como "CANDIDATOS NÃO
+  MEDIDOS". Ligar os dois juntos só com a tabela de medição (macOS e
+  Windows, trabalho e pessoal) e conferindo R17 (nome da notificação).
+
 ## Design
 
 - **Módulos e funções existentes tocados:**
@@ -204,8 +214,10 @@ decisão anotada no item.
   R1); `key` e `open` não vão a disco, backup, sincronização nem
   `services.json`. Nenhum campo novo em `Settings`. Arquivos antigos: sem
   efeito.
-- **Comandos e permissões:** nenhum comando novo; `send_reply` e `open_chat`
-  ganham um parâmetro opcional (`open`), em `COMMANDS` (`build.rs`) e na
+- **Comandos e permissões:** nenhum comando novo; `send_reply` ganha o
+  parâmetro opcional `open` (na implementação, `open_chat` não precisou:
+  a interface passa `open ?? chat` como `query`, e o backend reconhece o
+  prefixo `talk:`; pelo nome, o token sai das recentes), em `COMMANDS` (`build.rs`) e na
   capability `default`/`popover` já existentes; `api.ts` e `devMock.ts`
   atualizados. A capability `services` não muda: os sites `svc-*` só têm
   `service_notify` e `service_status` (probes só booleanos). O Talk nem
@@ -245,45 +257,49 @@ decisão anotada no item.
    envio, busca, lista; campo do fio) em macOS e Windows; anotar o nome
    que a notificação traz (R11, R12, R17). Prova: tabela no PR com
    capturas sem dados reais; sem ela, nada de `supports_chat()` para o tipo.
-2. [ ] Núcleo: `can_chat()`/`replies_by_api()`, probes de Slack e Teams
+   **Pendente:** sem conta logada na implementação; Slack e Teams ficam
+   desligados (ver Perguntas).
+2. [x] Núcleo: `can_chat()`/`replies_by_api()`, probes de Slack e Teams
    (R14, R15) — testes em `service.rs` (todos os tipos) e `probes.rs`
    (ausência 10 min, 3 relatórios).
-3. [ ] Shim: tabelas por site e `messengerHost()` (R11, R12, R16) — testes
+3. [x] Shim: tabelas por site e `messengerHost()` (R11, R12, R16) — testes
    `tests/notification-shim.test.mjs` (envio, rascunho, nome diferente,
    campo de fio) e `tests/probes-shim.test.mjs`.
-4. [ ] Estado: `RecentChat.key`, `RecentView.open`, `can_reply` do Talk
+4. [x] Estado: `RecentChat.key`, `RecentView.open`, `can_reply` do Talk
    (R3, R6, R8) — testes em `state.rs` (duas salas de mesmo nome, Talk com
    senha recusada).
-5. [ ] `reply::send` pela API do Talk e códigos de falha (R7, R9, R4, R5) —
+5. [x] `reply::send` pela API do Talk e códigos de falha (R7, R9, R4, R5) —
    teste com servidor local (como `upload_body_goes_with_content_length`):
    corpo, `Authorization`, texto devolvido em erro, 40 s.
-6. [ ] `open_chat` pelo token (R10) — teste do evento `talk-reveal`;
+6. [x] `open_chat` pelo token (R10) — teste do evento `talk-reveal`;
    interface (`RecentChats`, `QuickReplies`, `Popover`, `tray`), `api.ts`,
    `devMock.ts`, i18n pt/en (R1, R2) — `pnpm check`, `tests/i18n.test.mjs`,
    `tests/quick-replies.test.mjs` e mock `?demo`.
 7. [ ] Diagnóstico dos sites com Slack e Teams; relatório sem nomes (R18) —
    `tests/probes-shim.test.mjs` e conferência do texto copiado.
-8. [ ] `arquitetura.md` (§7.3, §12) e `docs/CONTEXTO.md`.
+   **Pendente** com a tarefa 1 (os pontos deles só entram com a medição).
+8. [x] `arquitetura.md` (§7.3, §8.4, §12). O `docs/CONTEXTO.md` não está
+   versionado neste repositório; nada a atualizar aqui.
 
 ## Verificação
 
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
-| R1 | | | |
-| R2 | | | |
-| R3 | | | |
-| R4 | | | |
-| R5 | | | |
-| R6 | | | |
-| R7 | | | |
-| R8 | | | |
-| R9 | | | |
-| R10 | | | |
-| R11 | | | |
-| R12 | | | |
-| R13 | | | |
-| R14 | | | |
-| R15 | | | |
-| R16 | | | |
-| R17 | | | |
-| R18 | | | |
+| R1 | Talk: `can_reply` (`talk_rooms_reply_by_the_api_only_while_connected`), recentes com "Responder" no mock `?demo` (resposta foi para a sala certa); "Lembrar em 1 h" pelo `can_chat()` (aviso do Talk grava o nome da sala). Slack/Teams: **pendente da medição** (desligados) | não verificado | não verificado |
+| R2 | `talk_rooms_reply…` (bloqueado: recentes vazias); `send_talk` confere o bloqueio no lock antes da rede; notificação sem "Responder" com prévia oculta (`shows_chat`) | não verificado | não verificado |
+| R3 | Talk: `talk_rooms_reply…` e `reply::talk_room_comes_from_the_recents` (duas salas "Equipe" pelo token; pelo nome só se único, senão "ambiguous"); mock com as duas salas. Slack/Teams: `tests/site-reply-shim.test.mjs` (nome repetido) — desligados | não verificado | não verificado |
+| R4 | `send_talk` grava a mensagem "minha" pela chave (`push_recent_keyed`, que marca vista) e `quick_reply` faz `chat/{token}/read` até a mensagem enviada; mock: "You: Combinado" na sala respondida | não verificado | não verificado |
+| R5 | `talk::quick_reply_posts_to_the_room` (corpo só `{"message": …}`, para a sala do token, `Authorization` Basic com a senha de app); nenhum log do texto; cliente só `https:` | não verificado | não verificado |
+| R6 | `notify::deliver` guarda `talk:<token>` como chave da recente; `RecentView.open`; teste `talk_rooms_reply…` | não verificado | não verificado |
+| R7 | `reply::send_talk` → `talk::quick_reply` (sem `ensure_loaded`, sem webview); teste com servidor local `quick_reply_posts_to_the_room` | não verificado | não verificado |
+| R8 | `can_reply` falso com `Auth`, `NoPassword`, `Offline` (teste); envio recusado com "Reconecte o Talk para responder." (`QuickFail::Auth`, teste `quick_reply_failures_are_told_apart`) | não verificado | não verificado |
+| R9 | `quick_reply_failures_are_told_apart` (prazo → "unsure", sem nova tentativa; fora → `talk_down`); prazo de 40 s (`QUICK_TIMEOUT`); a interface mantém o texto no campo em erro (`RecentChats`) | não verificado | não verificado |
+| R10 | `webviews::open_chat`: `talk:<token>` (ou o nome, pelo token das recentes) emite `papeo://talk-reveal`; `RecentChats` abre com `open ?? chat`; bandeja abre pelo `open` | não verificado | não verificado |
+| R11 | `tests/site-reply-shim.test.mjs` com a chave ligada (Slack e os 3 endereços do Teams) — **desligado** até a medição; seletores não medidos | não verificado | não verificado |
+| R12 | `tests/site-reply-shim.test.mjs` (rascunho, campo de fio → "thread", nome repetido, cabeçalho diferente) — desligado; seletores não medidos | não verificado | não verificado |
+| R13 | sem mudança: conta desconectada (spec 19) já esconde "Responder" pelo diagnóstico; Slack/Teams desligados — **não verificado** | não verificado | não verificado |
+| R14 | `probes_for` só com `SLACK_TEAMS_MEASURED` (teste `slack_and_teams_probes_follow_the_measurement`); shim usa `messengerProbes(messengerHost())` — **pendente da medição** | não verificado | não verificado |
+| R15 | regra da spec 14 (`ProbeTracker::can_reply`) já vale para qualquer tipo em `probes_for` — **pendente da medição** | não verificado | não verificado |
+| R16 | `tests/site-reply-shim.test.mjs` (outro domínio: "unsupported"); `reply::send` mantém `same_site` antes de `__papeoReply` | não verificado | não verificado |
+| R17 | **não verificado**: depende de medir o nome que a notificação do Slack/Teams traz | não verificado | não verificado |
+| R18 | **não verificado**: sem pontos de Slack/Teams enquanto desligados; o relatório da spec 14 continua só com booleanos | não verificado | não verificado |

@@ -1,7 +1,8 @@
 //! Criação, posicionamento e ciclo de vida das webviews dos serviços.
 
 use crate::state::{
-    publish, AppState, Area, DownloadState, Health, Snapshot, MAIN_WINDOW, UI_WEBVIEW,
+    publish, AppState, Area, DownloadState, Health, Snapshot, Split, SplitDir, SplitSide,
+    MAIN_WINDOW, UI_WEBVIEW,
 };
 use papeo_core::i18n::tr;
 use papeo_core::{MediaPolicy, Service};
@@ -377,7 +378,7 @@ pub fn restart(app: &AppHandle, id: &str) -> Result<bool, String> {
         }
         let service = inner.service(id)?.clone();
         // Na janela principal (a separada recebe a webview pelo `adopt`).
-        let shown = inner.in_main(id) && !inner.overlay && !inner.locked;
+        let shown = inner.shown_in_main(id) && !inner.overlay && !inner.locked;
         // A página nova volta a informar o contador (ou o título).
         inner.page_unread.remove(id);
         inner.last_reload.insert(id.to_owned(), Instant::now());
@@ -487,15 +488,12 @@ pub fn activate(app: &AppHandle, id: Option<String>) -> Result<Snapshot, String>
         };
         let now = Instant::now();
         let prev = inner.active.take();
-        // Tela dividida: conta que não é uma das duas troca a metade em
-        // foco; uma das duas só muda o foco; o Início fecha a divisão.
+        // Tela dividida: conta fora da divisão troca o painel em foco; uma
+        // dos painéis só muda o foco; o Início fecha a divisão.
         match (&id, inner.split.as_mut()) {
             (Some(new), Some(split)) if !split.has(new) => {
-                if prev.as_deref() == Some(split.left.as_str()) {
-                    split.left = new.clone();
-                } else {
-                    split.right = new.clone();
-                }
+                let at = prev.as_deref().and_then(|p| split.index(p)).unwrap_or(0);
+                split.panes[at] = new.clone();
             }
             (None, Some(_)) => inner.split = None,
             _ => {}
@@ -541,53 +539,34 @@ pub fn activate(app: &AppHandle, id: Option<String>) -> Result<Snapshot, String>
     Ok(publish(app))
 }
 
-/// Tela dividida (spec 30): `id` à direita da conta aberta, em foco.
+/// Tela dividida (specs 30 e 44): põe `id` no lado pedido (ou no painel
+/// `pane`) e a deixa em foco. As regras ficam em `Inner::split_place`.
+pub fn split_place(
+    app: &AppHandle,
+    id: &str,
+    side: SplitSide,
+    ratios: Option<Vec<f64>>,
+    pane: Option<usize>,
+) -> Result<Snapshot, String> {
+    app.state::<AppState>()
+        .lock()
+        .split_place(id, side, ratios.as_deref(), pane)?;
+    activate(app, Some(id.to_owned()))
+}
+
+/// Compatibilidade (spec 30): `id` à esquerda ou à direita, lado a lado.
 pub fn split_open(
     app: &AppHandle,
     id: &str,
     ratio: f64,
     left_side: bool,
 ) -> Result<Snapshot, String> {
-    // Separada: volta para a janela principal antes de dividir.
-    crate::detach::attach_quiet(app, id);
-    let state = app.state::<AppState>();
-    {
-        let mut inner = state.lock();
-        inner.service(id)?;
-        let active = inner.active.clone();
-        match inner.split.as_mut() {
-            // Já dividida: `id` vai para o lado pedido (trocando de lado se
-            // já estava no outro); a proporção continua.
-            Some(split) => {
-                let (side, other) = if left_side {
-                    (&mut split.left, &split.right)
-                } else {
-                    (&mut split.right, &split.left)
-                };
-                if other == id {
-                    std::mem::swap(&mut split.left, &mut split.right);
-                } else {
-                    *side = id.to_owned();
-                }
-            }
-            None => {
-                let other = active
-                    .filter(|a| a != id)
-                    .ok_or(tr("Abra outra conta antes de dividir a tela."))?;
-                let (left, right) = if left_side {
-                    (id.to_owned(), other)
-                } else {
-                    (other, id.to_owned())
-                };
-                inner.split = Some(crate::state::Split {
-                    left,
-                    right,
-                    ratio: crate::state::Split::clamp_ratio(ratio),
-                });
-            }
-        }
-    }
-    activate(app, Some(id.to_owned()))
+    let side = if left_side {
+        SplitSide::Left
+    } else {
+        SplitSide::Right
+    };
+    split_place(app, id, side, Some(vec![ratio]), None)
 }
 
 /// Volta a uma conta só (a em foco).
@@ -597,15 +576,41 @@ pub fn split_close(app: &AppHandle) -> Snapshot {
     publish(app)
 }
 
-/// Divisor arrastado: só reposiciona (sem publicar a cada quadro).
-pub fn split_ratio(app: &AppHandle, ratio: f64) {
+/// Troca a orientação sem recarregar as contas (spec 44, R4).
+pub fn split_dir(app: &AppHandle, dir: SplitDir, ratios: Option<Vec<f64>>) -> Snapshot {
     if let Some(split) = app.state::<AppState>().lock().split.as_mut() {
-        split.ratio = crate::state::Split::clamp_ratio(ratio);
+        let n = split.panes.len();
+        split.dir = dir;
+        split.ratios = Split::fit_ratios(ratios.as_deref().unwrap_or(&split.ratios), n);
+    }
+    apply_layout(app);
+    publish(app)
+}
+
+/// Divisores arrastados: só reposiciona (sem publicar a cada quadro).
+/// Proporções de outro número de painéis (estado velho) são ignoradas.
+pub fn split_ratios(app: &AppHandle, ratios: &[f64]) {
+    if let Some(split) = app.state::<AppState>().lock().split.as_mut() {
+        if ratios.len() + 1 == split.panes.len() {
+            split.ratios = Split::fit_ratios(ratios, split.panes.len());
+        }
     }
     apply_layout(app);
 }
 
-/// A página da metade de trás ganhou foco (clique): vira a em foco.
+/// Compatibilidade (spec 30): só o primeiro divisor.
+pub fn split_ratio(app: &AppHandle, ratio: f64) {
+    if let Some(split) = app.state::<AppState>().lock().split.as_mut() {
+        let mut ratios = split.ratios.clone();
+        if let Some(first) = ratios.first_mut() {
+            *first = ratio;
+        }
+        split.ratios = Split::fit_ratios(&ratios, split.panes.len());
+    }
+    apply_layout(app);
+}
+
+/// A página de um painel de trás ganhou foco (clique): vira a em foco.
 pub fn split_focus(app: &AppHandle, id: &str) {
     let changed = {
         let state = app.state::<AppState>();
@@ -642,11 +647,22 @@ pub fn open_chat(app: &AppHandle, id: &str, query: &str, exact: bool) -> Result<
         .lock()
         .service(id)
         .is_ok_and(|s| s.kind == papeo_core::ServiceKind::Nextcloud);
-    if let Some(token) = query
-        .strip_prefix(crate::talk::OPEN_PREFIX)
-        .filter(|_| nextcloud)
-    {
-        if app.state::<AppState>().lock().reader(id) {
+    // Pelo nome (tarefa "Responder depois", spec 43, R10): o token vem das
+    // recentes, se só uma sala tem esse nome.
+    let token = if nextcloud {
+        match query.strip_prefix(crate::talk::OPEN_PREFIX) {
+            Some(token) => Some(token.to_owned()),
+            None => app
+                .state::<AppState>()
+                .lock()
+                .recent_key(id, &query)
+                .and_then(|k| k.strip_prefix(crate::talk::OPEN_PREFIX).map(str::to_owned)),
+        }
+    } else {
+        None
+    };
+    if nextcloud && (token.is_some() || query.starts_with(crate::talk::OPEN_PREFIX)) {
+        if let Some(token) = token.filter(|_| app.state::<AppState>().lock().reader(id)) {
             let _ = app.emit(
                 crate::talk::REVEAL_EVENT,
                 serde_json::json!({ "id": id, "token": token }),

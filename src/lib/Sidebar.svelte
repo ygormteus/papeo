@@ -330,7 +330,7 @@
       <button
         class="item account"
         class:active={snap.active === service.id}
-        class:beside={snap.split !== null && snap.active !== service.id && (snap.split.left === service.id || snap.split.right === service.id)}
+        class:beside={!!snap.split?.panes.includes(service.id) && snap.active !== service.id}
         class:asleep={asleep(service)}
         class:dragging={dragId === service.id}
         class:drop-target={overIndex === i && dragId !== service.id}
