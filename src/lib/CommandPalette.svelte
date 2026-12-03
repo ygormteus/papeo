@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import { sheetError } from "./sheet/errors";
+  import { mergeWithPasswords } from "./pdfMerge";
   import { t, tk } from "./i18n.svelte";
   import { Activity, ChevronDown, CirclePlus, FileSpreadsheet, FileStack, FileText, FolderOpen, House, Info, ListTodo, Mail, MessageCircle, MessagesSquare, NotebookPen, Search, Settings, SquareCheck } from "@lucide/svelte";
   import Modal from "./Modal.svelte";
@@ -429,7 +430,7 @@
       { key: "sheet-new", kind: "sheet", group: "Papeo", label: tk("Nova planilha"), run: () => launch(sheetApi.newSheet()) },
       { key: "sheet-open", kind: "open-sheet", group: "Papeo", label: tk("Abrir planilha…"), run: () => launch(sheetApi.openSheet()) },
       { key: "pdf-open", kind: "open-pdf", group: "Papeo", label: tk("Abrir PDF…"), run: () => launch(sheetApi.openPdf()) },
-      { key: "pdf-merge", kind: "merge-pdf", group: "Papeo", label: tk("Juntar PDFs…"), run: () => launch(sheetApi.mergePdfs()) },
+      { key: "pdf-merge", kind: "merge-pdf", group: "Papeo", label: tk("Juntar PDFs…"), run: () => launch(mergeWithPasswords()) },
       { key: "diagnostic", kind: "diagnostic", group: "Papeo", label: tk("Copiar diagnóstico"), run: ondiagnostic },
     ];
     // Grupos da busca global na ordem do R3.

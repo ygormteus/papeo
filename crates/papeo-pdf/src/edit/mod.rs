@@ -19,10 +19,12 @@ mod field;
 mod font;
 mod geom;
 mod pages;
+mod protect;
 mod retext;
 mod stamp;
 
 pub use pages::{extract, merge, MAX_PAGES, MAX_SIDE};
+pub use protect::{apply as protect, Protect, MAX_PASSWORD};
 pub use retext::{backgrounds, TextRun, MAX_REPLACE};
 pub use stamp::{MAX_IMAGE_B64, MAX_TYPED};
 
@@ -279,11 +281,18 @@ impl Op {
 /// Por que a edição não foi feita. O texto para a pessoa fica no app.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EditError {
-    /// O PDF é cifrado (permissões do documento); a primeira versão não
-    /// edita.
-    Encrypted,
+    /// O `/P` do PDF aberto só como usuário não permite a operação (spec
+    /// 46 R8).
+    Permission(crate::Perm),
+    /// Tirar ou trocar a proteção pede o documento liberado com a senha de
+    /// dono (spec 46 R18).
+    OwnerRequired,
     /// O `lopdf` não lê o arquivo ou não vê as mesmas páginas que o `hayro`.
     Unsupported,
+    /// "Atualizar para AES-256" não dá neste arquivo (spec 46): `password`
+    /// (a senha de abertura não se refaz igual) ou `samePassword` (dono igual
+    /// à de abertura, com restrições). A proteção original fica.
+    UpgradeBlocked(&'static str),
     /// Caractere que a fonte padrão não tem.
     Charset(char),
     PageOutOfRange(usize),
@@ -312,8 +321,10 @@ pub enum EditError {
 impl fmt::Display for EditError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            EditError::Encrypted => write!(f, "encrypted document"),
+            EditError::Permission(p) => write!(f, "not permitted by the document: {}", p.code()),
+            EditError::OwnerRequired => write!(f, "owner password required"),
             EditError::Unsupported => write!(f, "document structure not supported for editing"),
+            EditError::UpgradeBlocked(why) => write!(f, "cannot upgrade the protection: {why}"),
             EditError::Charset(c) => write!(f, "character {c:?} not available in the font"),
             EditError::PageOutOfRange(p) => write!(f, "page {p} out of range"),
             EditError::AnnotationOutOfRange { page, index } => {
@@ -530,6 +541,8 @@ pub fn validate(doc: &Document, ops: &[Op]) -> Result<(), EditError> {
 
 /// [`validate`] com os documentos que `InsertPages` cita.
 pub fn validate_with(doc: &Document, sources: &[Document], ops: &[Op]) -> Result<(), EditError> {
+    check_permissions(doc, ops)?;
+    check_sources(sources, ops)?;
     let sizes = page_sizes(doc);
     if !ops.iter().any(Op::is_page_op) {
         return validate_sizes(ops, &|_, p| sizes.get(p).copied());
@@ -726,6 +739,8 @@ pub fn build(doc: &Document, ops: &[Op]) -> Result<Vec<u8>, EditError> {
 /// [`build`] com os documentos que `InsertPages` cita (já abertos pelo
 /// `hayro`).
 pub fn build_with(doc: &Document, sources: &[Document], ops: &[Op]) -> Result<Vec<u8>, EditError> {
+    check_permissions(doc, ops)?;
+    check_sources(sources, ops)?;
     if !ops.iter().any(Op::is_page_op) {
         return build_content(doc, ops, &[]);
     }
@@ -736,18 +751,92 @@ pub fn build_with(doc: &Document, sources: &[Document], ops: &[Op]) -> Result<Ve
     let base = if plan.extras.is_empty() {
         doc
     } else {
-        combined = reopen(pages::combine(doc, sources, &plan)?)?;
+        combined = reopen(doc, pages::combine(doc, sources, &plan)?)?;
         &combined
     };
     if content.is_empty() {
         return pages::arrange(base, &plan.order);
     }
-    let built = reopen(build_content(base, &content, &quarters)?)?;
+    let built = reopen(base, build_content(base, &content, &quarters)?)?;
     pages::arrange(&built, &plan.order)
 }
 
-fn reopen(bytes: Vec<u8>) -> Result<Document, EditError> {
-    Document::open(bytes).map_err(|e| EditError::Verify(e.to_string()))
+/// Reabre um arquivo montado a partir de `doc` com a mesma senha (a
+/// proteção vem junto, spec 46 R13).
+fn reopen(doc: &Document, bytes: Vec<u8>) -> Result<Document, EditError> {
+    doc.reopen(bytes)
+        .map_err(|e| EditError::Verify(e.to_string()))
+}
+
+/// O `lopdf` com o arquivo de `doc`, decifrado com a senha dele. O estado da
+/// cifra fica no documento (`encryption_state`): a gravação re-cifra com
+/// ele (spec 46 R11).
+pub(crate) fn load_lopdf(doc: &Document) -> Result<lopdf::Document, EditError> {
+    let options = if doc.password().is_empty() {
+        lopdf::LoadOptions::default()
+    } else {
+        lopdf::LoadOptions::with_password(doc.password().as_str())
+    };
+    let d = lopdf::Document::load_mem_with_options(doc.bytes(), options)
+        .map_err(|_| EditError::Unsupported)?;
+    // Cifrado que o `lopdf` não decifrou: gravar sairia sem a proteção ou
+    // com lixo.
+    if d.trailer.has(b"Encrypt") || (doc.protection().is_some() && d.encryption_state.is_none()) {
+        return Err(EditError::Unsupported);
+    }
+    Ok(d)
+}
+
+/// Permissão que a operação pede do `/P` (spec 46 R8).
+fn needs(op: &Op) -> crate::Perm {
+    use crate::Perm;
+    match op {
+        Op::AddAnnotation { .. } | Op::ReplaceAnnotation { .. } | Op::DeleteAnnotation { .. } => {
+            Perm::Annotate
+        }
+        Op::SetField { .. } => Perm::Fill,
+        Op::AddText { .. } | Op::Cover { .. } | Op::Stamp { .. } | Op::ReplaceText { .. } => {
+            Perm::Modify
+        }
+        _ => Perm::Assemble,
+    }
+}
+
+/// Recusa a lista se o documento, aberto só como usuário, não permite
+/// alguma operação.
+pub(crate) fn check_permissions(doc: &Document, ops: &[Op]) -> Result<(), EditError> {
+    match ops.iter().map(needs).find(|p| !doc.allows(*p)) {
+        Some(p) => Err(EditError::Permission(p)),
+        None => Ok(()),
+    }
+}
+
+/// Um PDF protegido só cede páginas a outro documento se o `/P` deixa
+/// copiar e montar (ou se foi liberado como dono; spec 46 R20).
+pub(crate) fn require_source(doc: &Document) -> Result<(), EditError> {
+    require(doc, crate::Perm::Copy)?;
+    require(doc, crate::Perm::Assemble)
+}
+
+/// As fontes que `InsertPages` cita permitem ceder páginas.
+fn check_sources(sources: &[Document], ops: &[Op]) -> Result<(), EditError> {
+    for op in ops {
+        if let Op::InsertPages { source, .. } = op {
+            if let Some(doc) = sources.get(*source) {
+                require_source(doc)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Recusa se o documento não permite `perm`.
+pub(crate) fn require(doc: &Document, perm: crate::Perm) -> Result<(), EditError> {
+    if doc.allows(perm) {
+        Ok(())
+    } else {
+        Err(EditError::Permission(perm))
+    }
 }
 
 /// Montagem incremental das operações de conteúdo e de campo; `quarters[i]`
@@ -913,7 +1002,7 @@ pub fn text_runs_with(
         let base = if plan.extras.is_empty() {
             doc
         } else {
-            combined = reopen(pages::combine(doc, sources, &plan)?)?;
+            combined = reopen(doc, pages::combine(doc, sources, &plan)?)?;
             &combined
         };
         let Start { inc, pages, spaces } = start(base, content.len())?;
@@ -936,6 +1025,7 @@ pub fn text_runs_with(
 /// conteúdo da página, os widgets saem da `/Annots` e o `/AcroForm` sai do
 /// catálogo. Parte do documento mostrado (já com as edições).
 pub fn flatten(doc: &Document) -> Result<Vec<u8>, EditError> {
+    require(doc, crate::Perm::Modify)?;
     let Start { mut inc, pages, .. } = start(doc, 0)?;
     let mut edits: BTreeMap<usize, PageEdit> = BTreeMap::new();
     // Campos sem aparência (ou com `/NeedAppearances`) ganham a do valor.
@@ -1006,10 +1096,9 @@ struct Start {
 fn start(doc: &Document, ops: usize) -> Result<Start, EditError> {
     let geometry = doc.page_geometry();
     let original = doc.bytes();
-    let prev = lopdf::Document::load_mem(original).map_err(|_| EditError::Unsupported)?;
-    if prev.trailer.has(b"Encrypt") || prev.encryption_state.is_some() {
-        return Err(EditError::Encrypted);
-    }
+    // Cifrado: decifrado com a senha; a atualização re-cifra os objetos
+    // novos com o mesmo estado (spec 46 R11).
+    let prev = load_lopdf(doc)?;
     // Tabela de referência refeita pelo `lopdf`: a atualização sairia sem
     // `/Prev` e sem os objetos antigos. Fica para a reescrita completa.
     if prev.xref_recovery.is_some() || prev.xref_start == 0 {
@@ -1067,7 +1156,7 @@ fn finish(
     let mut out = Vec::with_capacity(original.len() + 4096);
     inc.save_to(&mut out)
         .map_err(|e| EditError::Verify(e.to_string()))?;
-    verify(&out, pages.len(), &expected)?;
+    verify(doc, &out, pages.len(), &expected)?;
     Ok(out)
 }
 
@@ -1077,11 +1166,18 @@ fn finish(
 /// Compara variações porque o leitor pode não contar entradas que não
 /// resolvem (R28).
 pub(crate) fn verify(
+    from: &Document,
     bytes: &[u8],
     pages: usize,
     annots: &[(usize, usize, i64)],
 ) -> Result<(), EditError> {
-    let doc = Document::open(bytes.to_vec()).map_err(|e| EditError::Verify(e.to_string()))?;
+    // Com a senha do original: o cifrado tem de abrir com ela (spec 46 R13).
+    let doc = from
+        .reopen(bytes.to_vec())
+        .map_err(|e| EditError::Verify(e.to_string()))?;
+    if doc.protection().map(|p| &p.algorithm) != from.protection().map(|p| &p.algorithm) {
+        return Err(EditError::Verify("protection changed".into()));
+    }
     if doc.page_count() != pages {
         return Err(EditError::Verify(format!(
             "{} pages instead of {pages}",
@@ -1510,12 +1606,20 @@ fn finish_page(
 mod tests {
     use super::*;
 
+    // O mesmo módulo dos testes de `document.rs` (carregar duas vezes é
+    // `clippy::duplicate_mod`).
+    use crate::document::common;
+
     #[test]
     fn verify_refuses_garbage_and_wrong_page_count() {
+        let any = Document::open(common::sample()).unwrap();
         assert!(matches!(
-            verify(b"%PDF-1.7 lixo", 1, &[]),
+            verify(&any, b"%PDF-1.7 lixo", 1, &[]),
             Err(EditError::Verify(_))
         ));
-        assert!(matches!(verify(b"nada", 1, &[]), Err(EditError::Verify(_))));
+        assert!(matches!(
+            verify(&any, b"nada", 1, &[]),
+            Err(EditError::Verify(_))
+        ));
     }
 }

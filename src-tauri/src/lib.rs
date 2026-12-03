@@ -805,6 +805,8 @@ pub fn run() {
             pdf::pdf_insert_from,
             pdf::pdf_extract,
             pdf::pdf_merge,
+            pdf::pdf_unlock,
+            pdf::pdf_unlock_owner,
             pdf::pdf_author,
             pdf::pdf_set_author,
             pdf::pdf_signatures,

@@ -8,6 +8,9 @@
   import { t } from "./i18n.svelte";
   import RecentDocs from "./RecentDocs.svelte";
   import { sheetError } from "./sheet/errors";
+  import { mergeWithPasswords } from "./pdfMerge";
+  import PasswordAsk from "./PasswordAsk.svelte";
+  import { passwordAsk } from "./pdfPassword.svelte";
 
   let notice = $state("");
   let count = $state(0);
@@ -21,6 +24,7 @@
     document.documentElement.dataset.theme = (window as { __PAPEO_THEME?: string }).__PAPEO_THEME ?? "light";
     const offs = [
       listen<string>(SHEET_ERROR, (e) => (notice = sheetError(e.payload))),
+      listen("pdf-locked", () => passwordAsk.clear(true)),
       listen<boolean>("papeo://docs-drag", (e) => {
         dragging = e.payload;
         if (dragging) notice = "";
@@ -83,7 +87,7 @@
         <small>{t("Ler, buscar e imprimir no Papeo")}</small>
       </span>
     </button>
-    <button class="action card" onclick={() => call(sheetApi.mergePdfs())}>
+    <button class="action card" onclick={() => call(mergeWithPasswords())}>
       <FileStack size={22} />
       <span>
         <strong>{t("Juntar PDFs…")}</strong>
@@ -91,6 +95,10 @@
       </span>
     </button>
   </div>
+
+  <!-- Na camada, o pedido de senha do "Juntar PDFs…" (spec 46 R20); na
+       interface, o do App. -->
+  {#if layer}<PasswordAsk />{/if}
 
   {#if dragging}
     <div class="drop" aria-hidden="true">

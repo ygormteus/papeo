@@ -203,6 +203,8 @@ const COMMANDS: &[&str] = &[
     "pdf_signatures",
     "pdf_signature_save",
     "pdf_signature_delete",
+    "pdf_unlock",
+    "pdf_unlock_owner",
     "docs_recent",
     "diagnostic_report",
     "diagnostic_save",

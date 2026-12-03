@@ -36,6 +36,9 @@ serde_json = { version = "1", features = ["raw_value"] }
 papeo-core = { path = "../crates/papeo-core" }
 papeo-office = { path = "../crates/papeo-office" }
 papeo-pdf = { path = "../crates/papeo-pdf" }
+# Senha de PDF (spec 46) zerada nos buffers do quadro do trabalhador; a mesma
+# versão que o papeo-pdf e outros crates já usam.
+zeroize = "1.9"
 # Sincronização pelo Google Drive (o mesmo reqwest do atualizador).
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "query", "system-proxy", "stream"] }
 sha2 = "0.10"

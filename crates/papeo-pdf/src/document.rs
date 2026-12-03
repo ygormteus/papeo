@@ -3,6 +3,7 @@
 use crate::error::Error;
 use crate::extract::{page_glyphs, MAX_GLYPHS};
 use crate::outline::{self, Link, Named, OutlineItem, PageIds};
+use crate::protection::{self, Password, Perm, Protection};
 use crate::search::{find_in_text, Hit, Query};
 use crate::text::{build_page_text, PageText};
 use hayro::hayro_interpret::{InterpreterCache, InterpreterSettings};
@@ -12,7 +13,8 @@ use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::peniko::ImageAlphaType;
 use hayro::{render, PixmapSettings, RenderCache, RenderSettings};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
+use zeroize::Zeroizing;
 
 /// Arquivo acima disso não abre (spec 36 R14).
 pub const MAX_BYTES: usize = 500 * 1024 * 1024;
@@ -28,6 +30,22 @@ pub struct Rendered {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+}
+
+/// Abre no `hayro`; `PasswordProtected` vira `locked` (sem senha:
+/// `Encrypted`; com senha: `WrongPassword`).
+fn hayro_open(bytes: Arc<Vec<u8>>, password: &str, locked: Error) -> Result<Pdf, Error> {
+    match Pdf::new_with_password(bytes, password) {
+        Ok(pdf) => Ok(pdf),
+        Err(LoadPdfError::Decryption(e)) => Err(match e {
+            hayro::hayro_syntax::DecryptionError::PasswordProtected => locked,
+            hayro::hayro_syntax::DecryptionError::UnsupportedAlgorithm => {
+                Error::EncryptedUnsupported
+            }
+            other => Error::Corrupt(format!("encryption: {other:?}")),
+        }),
+        Err(LoadPdfError::Invalid) => Err(Error::Corrupt("invalid PDF structure".into())),
+    }
 }
 
 /// Páginas lidas por cada `Pdf` temporário da busca em todo o documento.
@@ -58,6 +76,16 @@ pub struct Document {
     page_ids: OnceLock<PageIds>,
     named: OnceLock<Named>,
     outline: OnceLock<Vec<OutlineItem>>,
+    /// Senha com que foi aberto (vazia: sem senha). Reabre o editado e
+    /// alimenta o `lopdf` na gravação (spec 46).
+    password: Password,
+    /// Proteção do arquivo cifrado (`None`: sem `/Encrypt`).
+    protection: Option<Protection>,
+    /// O arquivo como foi aberto (no cifrado, os bytes cifrados, mesmo
+    /// quando o `hayro` recebeu uma cópia decifrada): a gravação parte dele.
+    file: Arc<Vec<u8>>,
+    /// Senha que o `hayro` recebeu (a busca reabre o `Pdf` com ela).
+    hayro_key: Zeroizing<String>,
 }
 
 impl Document {
@@ -66,8 +94,28 @@ impl Document {
         Self::open_with_limit(bytes, MAX_BYTES)
     }
 
+    /// `open` com a senha de abertura ou de dono (spec 46). Senha vazia é o
+    /// mesmo que `open`. Erros novos: `WrongPassword`, `EncryptedUnsupported`.
+    pub fn open_with_password(bytes: Vec<u8>, password: &Password) -> Result<Document, Error> {
+        Self::open_shared(Arc::new(bytes), password)
+    }
+
+    /// `open_with_password` sem copiar os bytes (o trabalhador guarda o
+    /// arquivo que pede senha e tenta de novo a cada senha, R3).
+    pub fn open_shared(bytes: Arc<Vec<u8>>, password: &Password) -> Result<Document, Error> {
+        Self::open_data(bytes, MAX_BYTES, password)
+    }
+
     /// `open` com limite de tamanho próprio (os testes usam um pequeno).
     pub(crate) fn open_with_limit(bytes: Vec<u8>, max_bytes: usize) -> Result<Document, Error> {
+        Self::open_data(Arc::new(bytes), max_bytes, &Password::default())
+    }
+
+    fn open_data(
+        bytes: Arc<Vec<u8>>,
+        max_bytes: usize,
+        password: &Password,
+    ) -> Result<Document, Error> {
         if bytes.len() > max_bytes {
             return Err(Error::TooLarge);
         }
@@ -75,18 +123,75 @@ impl Document {
         if !head.windows(5).any(|w| w == b"%PDF-") {
             return Err(Error::NotPdf);
         }
-        let pdf = match Pdf::new(bytes) {
-            Ok(pdf) => pdf,
-            Err(LoadPdfError::Decryption(e)) => {
-                return Err(match e {
-                    hayro::hayro_syntax::DecryptionError::PasswordProtected => Error::Encrypted,
-                    other => Error::Corrupt(format!("encryption: {other:?}")),
-                })
-            }
-            Err(LoadPdfError::Invalid) => {
-                return Err(Error::Corrupt("invalid PDF structure".into()))
+        // Leitura barata do último trailer; com `startxref` errado ela não acha
+        // o `/Encrypt`, e quem decide é o `lopdf`, que refaz a tabela xref.
+        let declared = protection::declares_encryption(&bytes);
+        let unlocked = if password.is_empty() {
+            None
+        } else {
+            match protection::unlock(&bytes, password.as_str()) {
+                Ok(u) => Some(u),
+                Err(e)
+                    if declared
+                        || matches!(e, Error::WrongPassword | Error::EncryptedUnsupported) =>
+                {
+                    return Err(e)
+                }
+                // O `lopdf` também não vê cifra: abre como PDF comum.
+                Err(_) => None,
             }
         };
+        let Some(unlocked) = unlocked else {
+            // Sem a leitura barata, o `lopdf` confere (só se o arquivo cita
+            // `/Encrypt`, para não ler todo PDF duas vezes).
+            let seen = || {
+                if protection::mentions_encryption(&bytes) {
+                    protection::lopdf_sees(&bytes)
+                } else {
+                    protection::Seen::Plain
+                }
+            };
+            let pdf = match hayro_open(bytes.clone(), "", Error::Encrypted) {
+                Ok(pdf) => pdf,
+                // O `hayro` não refaz a tabela de um PDF que pede senha:
+                // pede a senha em vez de dizer "corrompido".
+                Err(Error::Corrupt(_))
+                    if !declared && seen() == protection::Seen::NeedsPassword =>
+                {
+                    return Err(Error::Encrypted)
+                }
+                Err(e) => return Err(e),
+            };
+            let encrypted = declared || seen() != protection::Seen::Plain;
+            let protection = encrypted.then(|| protection::inspect_open(&bytes));
+            return Self::with(
+                pdf,
+                Password::default(),
+                protection,
+                bytes,
+                Zeroizing::default(),
+            );
+        };
+        let (pdf, key) = match unlocked.key {
+            protection::Key::Password(text) => (
+                hayro_open(bytes.clone(), &text, Error::WrongPassword)?,
+                text,
+            ),
+            protection::Key::Plain(plain) => (
+                hayro_open(Arc::new(plain), "", Error::WrongPassword)?,
+                Zeroizing::default(),
+            ),
+        };
+        Self::with(pdf, password.clone(), Some(unlocked.protection), bytes, key)
+    }
+
+    fn with(
+        pdf: Pdf,
+        password: Password,
+        protection: Option<Protection>,
+        file: Arc<Vec<u8>>,
+        hayro_key: Zeroizing<String>,
+    ) -> Result<Document, Error> {
         if pdf.pages().is_empty() {
             return Err(Error::NoPage);
         }
@@ -95,7 +200,33 @@ impl Document {
             page_ids: OnceLock::new(),
             named: OnceLock::new(),
             outline: OnceLock::new(),
+            password,
+            protection,
+            file,
+            hayro_key,
         })
+    }
+
+    /// Abre `bytes` (um arquivo montado a partir deste) com a mesma senha:
+    /// a gravação mantém a proteção (spec 46 R11, R13).
+    pub fn reopen(&self, bytes: Vec<u8>) -> Result<Document, Error> {
+        Self::open_with_password(bytes, &self.password)
+    }
+
+    /// Proteção do arquivo (algoritmo, permissões, se a senha é a de dono).
+    /// Nunca a senha.
+    pub fn protection(&self) -> Option<&Protection> {
+        self.protection.as_ref()
+    }
+
+    /// A ação é permitida pelo `/P` (sem proteção, tudo é; spec 46 R8).
+    pub fn allows(&self, perm: Perm) -> bool {
+        self.protection.as_ref().is_none_or(|p| p.allows(perm))
+    }
+
+    /// Senha com que foi aberto (vazia: sem senha).
+    pub(crate) fn password(&self) -> &Password {
+        &self.password
     }
 
     pub fn page_count(&self) -> usize {
@@ -124,9 +255,15 @@ impl Document {
             .is_some_and(|fields| fields.raw_iter().next().is_some())
     }
 
-    /// Bytes do arquivo como foi aberto (a gravação da spec 37 parte deles).
+    /// Bytes do arquivo como foi aberto (a gravação da spec 37 parte deles;
+    /// no PDF cifrado, os bytes cifrados).
     pub fn bytes(&self) -> &[u8] {
-        self.pdf.data().as_ref()
+        self.file.as_slice()
+    }
+
+    /// Os bytes do arquivo sem cópia.
+    pub fn shared_bytes(&self) -> Arc<Vec<u8>> {
+        self.file.clone()
     }
 
     /// Geometria de cada página, para a edição.
@@ -343,9 +480,9 @@ impl Document {
         while start < count {
             let end = (start + SEARCH_BATCH).min(count);
             // Sem consulta (ou sem conseguir reabrir) não há o que ler.
-            let pdf = query
-                .as_ref()
-                .and_then(|_| Pdf::new(self.pdf.data().clone()).ok());
+            let pdf = query.as_ref().and_then(|_| {
+                Pdf::new_with_password(self.pdf.data().clone(), &self.hayro_key).ok()
+            });
             let pages = pdf.as_ref().map(|p| p.pages());
             let cache = InterpreterCache::new();
             for i in start..end {
@@ -392,7 +529,7 @@ impl Document {
 
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
-mod common;
+pub(crate) mod common;
 
 #[cfg(test)]
 mod tests {

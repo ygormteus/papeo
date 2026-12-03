@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pdf-unlock-owner"
+description = "Enables the pdf_unlock_owner command without any pre-configured scope."
+commands.allow = ["pdf_unlock_owner"]
+
+[[permission]]
+identifier = "deny-pdf-unlock-owner"
+description = "Denies the pdf_unlock_owner command without any pre-configured scope."
+commands.deny = ["pdf_unlock_owner"]

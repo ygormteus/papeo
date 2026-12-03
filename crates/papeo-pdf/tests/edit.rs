@@ -1005,21 +1005,28 @@ fn refuses_invalid_operations() {
 }
 
 #[test]
-fn refuses_encrypted_documents() {
+fn edits_the_owner_password_fixture_keeping_its_protection() {
     // Cifrado com senha de dono e sem senha de abertura (AES-128, gerado pelo
-    // qpdf): o leitor abre, a primeira versão do editor recusa.
+    // qpdf): o editor aceita o que o `/P` permite e grava cifrado (spec 46
+    // R5, R10, R11).
     let pdf = include_bytes!("fixtures/owner-password.pdf").to_vec();
-    let doc = Document::open(pdf).expect("o leitor abre sem senha");
-    let err = edit::build(
-        &doc,
-        &[Op::Cover {
-            page: 0,
-            rect: rect(0.0, 0.0, 10.0, 10.0),
-            color: RED,
-        }],
-    )
-    .unwrap_err();
-    assert_eq!(err, EditError::Encrypted);
+    let doc = Document::open(pdf.clone()).expect("o leitor abre sem senha");
+    let ops = [Op::Cover {
+        page: 0,
+        rect: rect(0.0, 0.0, 10.0, 10.0),
+        color: RED,
+    }];
+    if !doc.allows(papeo_pdf::Perm::Modify) {
+        assert_eq!(
+            edit::build(&doc, &ops).unwrap_err(),
+            EditError::Permission(papeo_pdf::Perm::Modify)
+        );
+        return;
+    }
+    let out = edit::build(&doc, &ops).unwrap();
+    assert!(out.starts_with(&pdf));
+    let again = Document::open(out).unwrap();
+    assert_eq!(again.protection().unwrap().algorithm, "aes-128");
 }
 
 #[test]
