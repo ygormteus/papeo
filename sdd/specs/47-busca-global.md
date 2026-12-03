@@ -1,7 +1,7 @@
 # 47 — Busca global
 
 - **Estado:** implementada (conferência no app nativo pendente)
-- **Versão:** —
+- **Versão:** 0.23.0
 - **Relacionadas:** 07 (tarefas e anotações), 09 (leitor), 25 (contatos),
   27 (lista guardada), 29 (Talk), 34 (Início), 36 (documentos recentes)
 

@@ -1,7 +1,7 @@
 # 45 — Matrizes dinâmicas nas planilhas
 
 - **Estado:** implementada (conferência no Excel e no app nativo pendente)
-- **Versão:** —
+- **Versão:** 0.23.0
 - **Relacionadas:** 35 (planilhas), 20 (idiomas)
 
 ## Problema

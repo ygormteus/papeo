@@ -1,7 +1,7 @@
 # 41 — Envio agendado de e-mail
 
 - **Estado:** implementada (conferência no app nativo pendente)
-- **Versão:** —
+- **Versão:** 0.23.0
 - **Relacionadas:** 09 (leitor), 16 (desfazer envio), 18 (rascunhos no
   servidor), 28 (deixou o envio agendado de fora), 38 (vários rascunhos),
   05 (bloqueio)

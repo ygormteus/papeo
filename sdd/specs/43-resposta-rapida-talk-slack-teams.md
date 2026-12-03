@@ -1,7 +1,7 @@
 # 43 — Resposta rápida, conversas recentes e abrir conversa no Talk, Slack e Teams
 
 - **Estado:** implementada (conferência no app nativo pendente; Slack e Teams desligados até a medição dos seletores)
-- **Versão:** —
+- **Versão:** 0.23.0
 - **Relacionadas:** 02 (notificações), 03 (resposta rápida), 14 (diagnóstico
   dos sites), 19 (Slack e Teams), 26 (Nextcloud Talk), 29 (leitor do Talk),
   05 (bloqueio)

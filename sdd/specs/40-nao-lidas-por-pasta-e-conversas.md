@@ -1,7 +1,7 @@
 # 40 — Não lidas por pasta e conversas agrupadas
 
 - **Estado:** implementada (conferência no app nativo pendente)
-- **Versão:** —
+- **Versão:** 0.23.0
 - **Relacionadas:** 09 (e-mail), 27 (lista rápida), 28 (leitor completo),
   25 (contatos e pastas), 38 (leitor fiel)
 

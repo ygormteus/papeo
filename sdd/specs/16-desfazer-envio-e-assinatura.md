@@ -1,6 +1,6 @@
 # 16 — Desfazer envio e assinatura
 
-- **Estado:** entregue; emenda de 2026-12-03 (fila cifrada, R14–R17)
+- **Estado:** entregue; emenda de 2026-12-03 (fila cifrada, R14–R17, 0.23.0)
   implementada
 - **Versão:** 0.15.0
 - **Relacionadas:** 09, 41 (envio agendado), 42 (chave no cofre)

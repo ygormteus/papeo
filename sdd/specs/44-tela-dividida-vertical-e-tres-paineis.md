@@ -1,7 +1,7 @@
 # 44 — Tela dividida em cima/embaixo e com três painéis
 
 - **Estado:** implementada (conferência no app nativo pendente)
-- **Versão:** —
+- **Versão:** 0.23.0
 - **Relacionadas:** 30 (tela dividida), 32 (janela separada), 12
   (memória, hibernação), 33 (tempo de uso), 05 (bloqueio), 02 (não lidas)
 

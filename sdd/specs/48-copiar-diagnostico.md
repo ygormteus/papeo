@@ -1,7 +1,7 @@
 # 48 — Copiar diagnóstico
 
 - **Estado:** implementada (conferência no app nativo pendente)
-- **Versão:** —
+- **Versão:** 0.23.0
 - **Relacionadas:** 05 (bloqueio e privacidade), 10 (atualizações), 14
   (diagnóstico dos sites), 20 (idioma)
 
