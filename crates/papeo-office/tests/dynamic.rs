@@ -170,6 +170,16 @@ fn merged_cells_block_the_area() {
 }
 
 #[test]
+fn propagated_spill_error_has_no_reason_of_its_own() {
+    let mut wb = blank();
+    wb.set(0, 2, 1, Input::Number(9.0)).unwrap();
+    formula(&mut wb, 1, 1, "SEQUENCE(3)");
+    formula(&mut wb, 1, 2, "A1+1");
+    assert_eq!(cv(&wb, 1, 2), CellValue::Error("#SPILL!"));
+    assert_eq!(wb.spill_blocked(0, 1, 2), None);
+}
+
+#[test]
 fn merge_over_a_spill_is_refused_without_clearing() {
     let mut wb = blank();
     formula(&mut wb, 1, 2, "SEQUENCE(3)");

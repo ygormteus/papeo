@@ -707,7 +707,7 @@ impl Calc {
         // Só fórmula dinâmica derrama: a fórmula comum do arquivo segue a
         // interseção implícita do Excel e fica não calculada (R14).
         let spills = is_dynamic(book, id);
-        let (result, tainted, waiting) = {
+        let (result, tainted, waiting, too_big) = {
             let ctx = Ctx {
                 book,
                 calc: self,
@@ -721,7 +721,7 @@ impl Calc {
             } else {
                 ev.formula(&ast)
             };
-            (r, ctx.tainted.get(), ctx.waiting.get())
+            (r, ctx.tainted.get(), ctx.waiting.get(), ev.too_big)
         };
         if waiting && self.dynamic.contains(&id) {
             return true;
@@ -738,7 +738,7 @@ impl Calc {
                     self.blocked.remove(&id);
                     // Matriz recusada pela própria função (acima do teto, R8):
                     // a dica diz o motivo.
-                    if v == Value::Error(ErrorKind::Spill) {
+                    if too_big {
                         self.blocked
                             .insert(id, (Range::cell(id.0, id.1, id.2), SpillWhy::Size));
                     }

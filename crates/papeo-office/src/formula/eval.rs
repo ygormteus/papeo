@@ -113,6 +113,8 @@ pub struct Eval<'c> {
     dcol: i64,
     /// O motor não sabe calcular algo nesta fórmula (R14).
     pub unsupported: bool,
+    /// A própria fórmula pediu uma matriz acima do teto (spec 45, R8).
+    pub too_big: bool,
     depth: u32,
     /// Chamadas de `eval` abertas: árvore, funções e nomes somados.
     level: u32,
@@ -134,6 +136,7 @@ impl<'c> Eval<'c> {
             drow: 0,
             dcol: 0,
             unsupported: false,
+            too_big: false,
             depth: 0,
             level: 0,
         }

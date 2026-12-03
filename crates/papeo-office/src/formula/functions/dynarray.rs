@@ -116,6 +116,7 @@ fn sequence(ev: &mut Eval, args: &[Expr]) -> Value {
     };
     if rows * cols > cap {
         return if ev.is_top() {
+            ev.too_big = true;
             Value::Error(ErrorKind::Spill)
         } else {
             ev.unsupported()

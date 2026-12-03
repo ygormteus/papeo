@@ -417,7 +417,10 @@ impl Workbook {
                         Some(Cell::new(c16, style, Kind::Text, u64::from(i))),
                         Edit::new(Input::Text(t.to_string()), style),
                     ),
-                    None => (None, Edit::new(Input::Clear, style)),
+                    None => (
+                        (style != 0).then(|| Cell::new(c16, style, Kind::Empty, 0)),
+                        Edit::new(Input::Clear, style),
+                    ),
                 },
                 Value::Bool(b) => (
                     Some(Cell::new(c16, style, Kind::Bool, u64::from(*b))),
@@ -428,7 +431,10 @@ impl Workbook {
                         Some(Cell::new(c16, style, Kind::Error, u64::from(i))),
                         Edit::plain(OutValue::Error(k.en()), style),
                     ),
-                    None => (None, Edit::new(Input::Clear, style)),
+                    None => (
+                        (style != 0).then(|| Cell::new(c16, style, Kind::Empty, 0)),
+                        Edit::new(Input::Clear, style),
+                    ),
                 },
                 Value::Empty | Value::Array(_) => (
                     (style != 0).then(|| Cell::new(c16, style, Kind::Empty, 0)),
