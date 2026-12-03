@@ -1,6 +1,6 @@
 # 49 — Espaço do e-mail sem rede
 
-- **Estado:** implementada (aprovada pelo Ygor em 2026-12-03; R10 alterado na revisão, a confirmar; conferência visual e no app nativo pendentes)
+- **Estado:** implementada (aprovada pelo Ygor em 2026-12-03; R10 alterado na revisão e aprovado pelo Ygor em 2026-12-03; conferência no app nativo pendente)
 - **Versão:** —
 - **Relacionadas:** 42 (ler e-mail sem rede; substitui R3, R4 e R5 dela),
   09 (e-mail), 11 (persistência), 05 (bloqueio e privacidade)
@@ -71,7 +71,7 @@ idade apaga mensagens mesmo com espaço sobrando.
 - **R9.** O adiantamento deve parar quando a pessoa agir no leitor, a
   conexão cair, o app bloquear ou o leitor sair de vista, e retomar na
   próxima vez pulando as já guardadas.
-- **R10.** (alterado na revisão, 2026-12-03, a confirmar com o Ygor) O
+- **R10.** (alterado na revisão; aprovado pelo Ygor em 2026-12-03) O
   adiantamento só pode tirar, para abrir espaço, mensagens adiantadas e
   nunca abertas mais antigas (pela data) que a que vai guardar, na ordem de
   R5 e só da mesma conta; nunca uma aberta pela pessoa. Se nem assim a
@@ -213,7 +213,7 @@ com a spec ("Aprovado, pode implementar", 2026-12-03).
     seletores à cota em vigor; a confirmação mostra o que sai por conta.
   - Lacuna de desenho: com a cota cheia, o R10 original nunca deixava
     entrar mensagem nova. R10 alterado (acima) para trocar adiantadas
-    antigas nunca abertas pelas novas; a confirmar com o Ygor.
+    antigas nunca abertas pelas novas; aprovado pelo Ygor em 2026-12-03.
   - Aceitos: entre a prévia (R7) e "Apagar e mudar", uma abertura ou
     adiantamento pode fazer `trim` tirar um pouco mais que o mostrado; um
     adiantamento que leu a cota antiga pode passar da nova por uma
@@ -253,24 +253,33 @@ Windows: testes executados em 2026-12-03 (`cargo test -p papeo-core`,
 `cargo test -p papeo --lib`, `pnpm test`, `pnpm check`). macOS: só
 `cargo clippy -p papeo-core --target aarch64-apple-darwin`; o crate do app
 não compila para macOS no Windows (falta `cc` para `objc2`). Navegador:
-a conferência visual da tela não foi feita (sem ferramenta de navegador na
-sessão).
+conferido em 2026-12-03 no `?demo` (navegador do T3, interface em
+inglês), 1280 px e 390 px, claro e escuro, foco por teclado: ligar a
+opção, adiantamento por páginas (64 mensagens, mais de uma página), cota
+por conta, confirmação com a lista por conta, "Cancelar" volta a cota em
+vigor, "Apagar e mudar" aplica, modo total com barra e cota inicial, aviso
+de disco (o demo informa 1,5 GB livres), sem transbordar a 390 px com a
+barra lateral recolhida. Corrigidos na conferência: a cota enviada era um
+proxy reativo (o `devMock` recusava a cópia; agora `$state.snapshot`), a
+chave da opção descia para o meio do bloco, o aviso de disco não ficava
+vermelho e o uso por conta era cortado no estreito. A barra lateral aberta
+a 390 px ocupa a tela (pendência antiga, fora desta spec).
 
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
-| R1 | `pnpm check`; tela sem conferência visual | não verificado | não verificado |
-| R2 | `quota_snaps_to_choices` (`total_for`); tela sem conferência visual | não verificado | ok (núcleo) |
+| R1 | `pnpm check`; navegador (`?demo`) | não verificado | ok (navegador) |
+| R2 | `quota_snaps_to_choices` (`total_for`); navegador: cota inicial do total | não verificado | ok (núcleo e navegador) |
 | R3 | `quota_snaps_to_choices`, `total_quota_trims_across_accounts` | não verificado | ok |
 | R4 | `entry_cap_applies_per_account`, `evicts_oldest_read_first` | não verificado | ok |
 | R5 | `prefetched_unopened_leave_first`, `evicts_oldest_read_first` | não verificado | ok |
 | R6 | `total_mode_evicts_across_accounts`, `total_quota_trims_across_accounts` | não verificado | ok |
-| R7 | `total_quota_trims_across_accounts` (prévia sem apagar, aplicar apaga); confirmação na tela sem conferência visual | não verificado | ok (armazenamento) |
+| R7 | `total_quota_trims_across_accounts` (prévia sem apagar, aplicar apaga); navegador: confirmação, cancelar e aplicar | não verificado | ok (armazenamento e navegador) |
 | R8 | `prefetch_run` por página; sem teste com IMAP falso (spec 42, notas) | não verificado | não verificado |
 | R9 | laço da tela desmontado com o leitor (`{#key service.id}`); `interrupted` como na spec 42 | não verificado | não verificado |
 | R10 | `prefetch_stops_without_evicting`, `prefetch_stops_at_quota_without_evicting` | não verificado | ok (regras e armazenamento) |
 | R11 | `free_space_reads_the_disk`; parada do adiantamento sem teste | não verificado | ok (leitura do disco) |
 | R12 | `expired`/`prune` removidos; nenhuma chamada restante (`rg`) | não verificado | ok |
-| R13 | `pnpm check`; tela sem conferência visual | não verificado | não verificado |
-| R14 | `pnpm check`; tela sem conferência visual | não verificado | não verificado |
+| R13 | navegador: barras por conta e total | não verificado | ok (navegador) |
+| R14 | navegador: aviso com 2 GB e 1,5 GB livres | não verificado | ok (navegador) |
 | R15 | `mail_offline_quota_defaults_to_per_account`, `quota_snaps_to_choices` (`sanitized`); remoção em `remove_service` | não verificado | ok (núcleo) |
 | R16 | `pnpm test` (i18n) | — | ok |

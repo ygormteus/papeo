@@ -75,7 +75,9 @@
   }
   const pendingMessages = $derived(pending?.freed.reduce((n, f) => n + f.messages, 0) ?? 0);
   const pendingBytes = $derived(pending?.freed.reduce((n, f) => n + f.bytes, 0) ?? 0);
-  async function changeQuota(next: MailOfflineQuota) {
+  async function changeQuota(change: MailOfflineQuota) {
+    // Cópia simples (sem o proxy reativo) para o comando.
+    const next = $state.snapshot(change) as MailOfflineQuota;
     offlineError = "";
     pending = null;
     const seq = ++previewSeq;
@@ -99,7 +101,7 @@
   }
   function confirmQuota() {
     if (!pending) return;
-    const next = pending.quota;
+    const next = $state.snapshot(pending.quota) as MailOfflineQuota;
     pending = null;
     // Depois de salvar (ou falhar), os seletores mostram a cota em vigor.
     void run(api.setPreferences({ mailOfflineQuota: next })).finally(() => quotaView++);
@@ -347,6 +349,10 @@
 {#if signing}<SignatureDialog service={signing} onclose={() => (signingId = null)} />{/if}
 
 <style>
+  .row.offline {
+    /* A chave fica ao lado do título, mesmo com o bloco da cota aberto. */
+    align-items: flex-start;
+  }
   .offline .text {
     flex: 1;
     min-width: 0;
@@ -383,12 +389,18 @@
   .quota-account {
     flex-wrap: wrap;
   }
+  .quota-account .sig-text {
+    /* O uso diante da cota quebra a linha em vez de sumir. */
+    white-space: normal;
+    min-width: 8em;
+  }
   .bar {
     width: 100%;
     height: 6px;
     accent-color: var(--accent);
   }
-  .warn {
+  .warn,
+  .hint.warn {
     color: var(--danger);
   }
   .freed {
