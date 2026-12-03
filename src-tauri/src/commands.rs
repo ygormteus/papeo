@@ -88,6 +88,13 @@ pub async fn remove_service(app: AppHandle, state: State<'_, AppState>, id: Stri
         }
         inner.last_used.remove(&id);
         inner.forget_recent(&id);
+        // A cota da conta sai da preferência (spec 49, R15).
+        inner
+            .config
+            .settings
+            .mail_offline_quota
+            .accounts
+            .remove(&id);
         Ok(inner.config.services.remove(pos))
     })?;
     // Apaga cookies e dados locais da sessão (pasta e, no macOS, o
@@ -827,6 +834,7 @@ pub struct Preferences {
     mail_compose: Option<papeo_core::ComposeMode>,
     mail_threads: Option<bool>,
     mail_offline: Option<bool>,
+    mail_offline_quota: Option<papeo_core::mail_offline::OfflineQuota>,
     silence_summary: Option<bool>,
     usage_tracking: Option<bool>,
     home_order: Option<Vec<String>>,
@@ -922,6 +930,15 @@ pub async fn set_preferences(
         if let Some(v) = prefs.mail_offline {
             s.mail_offline = v;
         }
+        if let Some(v) = prefs.mail_offline_quota.clone() {
+            let ids: Vec<&str> = inner
+                .config
+                .services
+                .iter()
+                .map(|x| x.id.as_str())
+                .collect();
+            s.mail_offline_quota = v.sanitized(&ids);
+        }
         if let Some(v) = prefs.reload_above_mb {
             s.reload_above_mb = v;
             *s = std::mem::take(s).sanitized();
@@ -968,6 +985,14 @@ pub async fn set_preferences(
                     &[("erro", &e)],
                 )
             })?;
+    }
+    // Cota nova (a tela já confirmou o que sai, spec 49 R7): o excedente
+    // sai agora.
+    if prefs.mail_offline_quota.is_some() {
+        let handle = app.clone();
+        tauri::async_runtime::spawn_blocking(move || crate::mail_offline::trim(&handle, None))
+            .await
+            .map_err(|e| e.to_string())?;
     }
     if let Some(v) = prefs.voice_capture {
         crate::webviews::set_voice_capture(&app, v);
@@ -1667,9 +1692,10 @@ pub async fn mail_offline_index(
     .map_err(|e| e.to_string())?
 }
 
-/// Mensagens e bytes guardados por conta (spec 42, R20).
+/// Mensagens e bytes guardados por conta e espaço livre no disco (spec 42,
+/// R20; spec 49, R13 e R14).
 #[tauri::command]
-pub async fn mail_offline_usage(app: AppHandle) -> CmdResult<Vec<crate::mail_offline::Usage>> {
+pub async fn mail_offline_usage(app: AppHandle) -> CmdResult<crate::mail_offline::OfflineUsage> {
     ensure_unlocked(&app)?;
     tauri::async_runtime::spawn_blocking(move || Ok(crate::mail_offline::usage(&app)))
         .await
@@ -1692,11 +1718,30 @@ pub async fn mail_offline_clear(app: AppHandle, id: String) -> CmdResult<()> {
     .map_err(|e| e.to_string())?
 }
 
-/// Adianta as mais novas da Caixa de Entrada para ler sem rede (spec 42, R3).
+/// O que uma cota tiraria de cada conta, sem apagar (spec 49, R7).
 #[tauri::command]
-pub async fn mail_prefetch(app: AppHandle, id: String) -> CmdResult<u32> {
+pub async fn mail_offline_trim_preview(
+    app: AppHandle,
+    quota: papeo_core::mail_offline::OfflineQuota,
+) -> CmdResult<Vec<crate::mail_offline::Freed>> {
     ensure_unlocked(&app)?;
-    crate::mailbox::prefetch(app, id).await
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(crate::mail_offline::trim_preview(&app, &quota))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Um passo do adiantamento da Caixa de Entrada para ler sem rede, a partir
+/// das `skip` mais novas (spec 49, R8–R11).
+#[tauri::command]
+pub async fn mail_prefetch(
+    app: AppHandle,
+    id: String,
+    skip: Option<u32>,
+) -> CmdResult<crate::mailbox::PrefetchStep> {
+    ensure_unlocked(&app)?;
+    crate::mailbox::prefetch(app, id, skip.unwrap_or(0)).await
 }
 
 #[tauri::command]

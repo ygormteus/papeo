@@ -119,20 +119,32 @@
     if (!list || seq !== storedSeq || id !== service.id) return;
     storedKeys = new Set(list.flatMap((s) => s.uids.map((u) => `${s.folder}\u0000${s.validity}\u0000${u}`)));
   }
-  /** Adianta as mais novas da Caixa de Entrada (R3), uma vez por leva. */
+  /** Adianta a Caixa de Entrada até encher a cota (spec 49, R8–R10), uma
+   * página por passo, enquanto o leitor estiver à vista (R9); recomeça a
+   * cada leva, pulando as já guardadas. */
   let prefetchingInbox = false;
-  function prefetchInbox() {
-    if (!mailOffline || prefetchingInbox || offline) return;
-    if (typeof document !== "undefined" && document.hidden) return;
+  let readerGone = false;
+  $effect(() => () => {
+    readerGone = true;
+  });
+  const hidden = () => typeof document !== "undefined" && document.hidden;
+  async function prefetchInbox() {
+    if (!mailOffline || prefetchingInbox || offline || hidden()) return;
     const id = service.id;
     prefetchingInbox = true;
-    void api
-      .mailPrefetch(id)
-      .then((n) => {
-        if (n && id === service.id) void loadStored();
-      })
-      .catch(() => {})
-      .finally(() => (prefetchingInbox = false));
+    try {
+      let skip = 0;
+      while (mailOffline && !offline && !readerGone && !hidden() && id === service.id) {
+        const step = await api.mailPrefetch(id, skip);
+        if (step.saved && id === service.id) void loadStored();
+        if (step.next == null) break;
+        skip = step.next;
+      }
+    } catch {
+      // Sem conexão ou conta mudou: tenta na próxima leva.
+    } finally {
+      prefetchingInbox = false;
+    }
   }
   $effect(() => {
     // Opção ligada ou desligada nas Preferências: refaz os ícones.

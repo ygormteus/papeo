@@ -354,6 +354,8 @@ export interface Settings {
   mailThreads: boolean;
   /** Guardar, cifradas, as mensagens lidas para ler sem rede (spec 42). */
   mailOffline: boolean;
+  /** Espaço do e-mail sem rede: total ou por conta (spec 49). */
+  mailOfflineQuota: MailOfflineQuota;
   /** Resumo do que chegou durante o não perturbe (spec 17). */
   silenceSummary: boolean;
   /** Tempo de uso por conta (spec 33). */
@@ -548,6 +550,7 @@ export const EMPTY_SNAPSHOT: Snapshot = {
     mailCompose: "tab",
     mailThreads: false,
     mailOffline: false,
+    mailOfflineQuota: { mode: "perAccount", totalMb: 200, accounts: {} },
     silenceSummary: true,
     usageTracking: false,
     mailGlobalSearch: true,
@@ -602,9 +605,13 @@ export const api = {
   mailFolderCounts: (id: string) => invoke<MailFolder[] | null>("mail_folder_counts", { id }),
   /** Ler sem rede (spec 42): UIDs guardados, uso, apagar e adiantar. */
   mailOfflineIndex: (id: string) => invoke<MailStoredUids[]>("mail_offline_index", { id }),
-  mailOfflineUsage: () => invoke<MailOfflineUsage[]>("mail_offline_usage"),
+  mailOfflineUsage: () => invoke<MailOfflineReport>("mail_offline_usage"),
   mailOfflineClear: (id: string) => invoke<void>("mail_offline_clear", { id }),
-  mailPrefetch: (id: string) => invoke<number>("mail_prefetch", { id }),
+  /** O que a cota tiraria de cada conta, sem apagar (spec 49, R7). */
+  mailOfflineTrimPreview: (quota: MailOfflineQuota) =>
+    invoke<MailOfflineFreed[]>("mail_offline_trim_preview", { quota }),
+  /** Um passo do adiantamento a partir das `skip` mais novas (spec 49, R8). */
+  mailPrefetch: (id: string, skip = 0) => invoke<MailPrefetchStep>("mail_prefetch", { id, skip }),
   /** Até 50 mensagens depois das `skip` mais novas (rolagem infinita). */
   /** `validity`: geração da lista na tela (UIDVALIDITY), conferida a
    * partir da segunda leva; outra geração dá erro `isStaleMail`. */
@@ -804,6 +811,7 @@ export const api = {
         | "mailCompose"
         | "mailThreads"
         | "mailOffline"
+        | "mailOfflineQuota"
         | "silenceSummary"
         | "usageTracking"
         | "mailGlobalSearch"
@@ -1112,6 +1120,55 @@ export interface MailOfflineUsage {
   id: string;
   messages: number;
   bytes: number;
+  /** Chegou ao teto de 10.000 mensagens (spec 49, R4). */
+  full: boolean;
+}
+
+/** Uso por conta e espaço livre no disco (spec 49, R13 e R14). */
+export interface MailOfflineReport {
+  accounts: MailOfflineUsage[];
+  diskFree: number | null;
+}
+
+/** O que uma cota nova tira de uma conta (spec 49, R7). */
+export interface MailOfflineFreed {
+  id: string;
+  messages: number;
+  bytes: number;
+}
+
+/** Um passo do adiantamento (spec 49, R8); `next: null`: parou. */
+export interface MailPrefetchStep {
+  saved: number;
+  next: number | null;
+}
+
+/** Espaço do e-mail sem rede (spec 49). */
+export interface MailOfflineQuota {
+  mode: "total" | "perAccount";
+  /** Cota do modo total, em MB. */
+  totalMb: number;
+  /** Cota de cada conta (id → MB) no modo por conta. */
+  accounts: Record<string, number>;
+}
+
+/** Cotas que a pessoa pode escolher, em MB (spec 49, R2). */
+export const OFFLINE_QUOTA_MB = [100, 200, 500, 1024, 2048, 5120, 10240] as const;
+export const DEFAULT_OFFLINE_QUOTA_MB = 200;
+
+/** O valor da lista mais próximo abaixo de `mb` (como o núcleo). */
+export function snapQuota(mb: number): number {
+  return [...OFFLINE_QUOTA_MB].reverse().find((c) => c <= mb) ?? OFFLINE_QUOTA_MB[0];
+}
+
+/** Cota inicial do modo total: a menor da lista em que caiba `sumMb`. */
+export function totalQuotaFor(sumMb: number): number {
+  return OFFLINE_QUOTA_MB.find((c) => c >= sumMb) ?? OFFLINE_QUOTA_MB[OFFLINE_QUOTA_MB.length - 1];
+}
+
+/** Cota de uma conta no modo por conta, em MB. */
+export function accountQuota(q: MailOfflineQuota, id: string): number {
+  return snapQuota(q.accounts[id] ?? DEFAULT_OFFLINE_QUOTA_MB);
 }
 
 export type MailFilter = "all" | "unread" | "flagged" | "attachments";

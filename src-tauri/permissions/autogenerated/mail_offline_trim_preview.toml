@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mail-offline-trim-preview"
+description = "Enables the mail_offline_trim_preview command without any pre-configured scope."
+commands.allow = ["mail_offline_trim_preview"]
+
+[[permission]]
+identifier = "deny-mail-offline-trim-preview"
+description = "Denies the mail_offline_trim_preview command without any pre-configured scope."
+commands.deny = ["mail_offline_trim_preview"]

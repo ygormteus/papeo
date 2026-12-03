@@ -89,6 +89,9 @@ pub struct Settings {
     /// Desligado por padrão; só o booleano vai no backup e na
     /// sincronização (as mensagens guardadas, nunca).
     pub mail_offline: bool,
+    /// Espaço do e-mail sem rede (spec 49): total ou por conta. Arquivo
+    /// antigo: por conta, 200 MB. Vai no backup e na sincronização.
+    pub mail_offline_quota: crate::mail_offline::OfflineQuota,
     /// Resumo do que chegou durante o não perturbe ou o horário silencioso
     /// (spec 17).
     pub silence_summary: bool,
@@ -471,6 +474,7 @@ impl Default for Settings {
             mail_compose: ComposeMode::Tab,
             mail_threads: false,
             mail_offline: false,
+            mail_offline_quota: crate::mail_offline::OfflineQuota::default(),
             silence_summary: true,
             usage_tracking: false,
             home_order: Vec::new(),
@@ -893,6 +897,21 @@ mod tests {
         assert!(!Settings::default().mail_offline);
         let on: Settings = serde_json::from_str(r#"{"mailOffline":true}"#).unwrap();
         assert!(on.mail_offline);
+    }
+
+    #[test]
+    fn mail_offline_quota_defaults_to_per_account() {
+        use crate::mail_offline::{OfflineQuota, QuotaMode};
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.mail_offline_quota, OfflineQuota::default());
+        let total: Settings =
+            serde_json::from_str(r#"{"mailOfflineQuota":{"mode":"total","totalMb":1024}}"#)
+                .unwrap();
+        assert_eq!(total.mail_offline_quota.mode, QuotaMode::Total);
+        assert_eq!(total.mail_offline_quota.limit_for("x"), 1024 * 1024 * 1024);
+        assert!(serde_json::to_string(&total)
+            .unwrap()
+            .contains(r#""mailOfflineQuota":{"mode":"total","totalMb":1024"#));
     }
 
     #[test]

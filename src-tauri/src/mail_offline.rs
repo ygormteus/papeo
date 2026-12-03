@@ -1,12 +1,14 @@
-//! E-mail guardado para ler sem rede (spec 42): por conta em
+//! E-mail guardado para ler sem rede (specs 42 e 49): por conta em
 //! `mail-offline/<id>/`, um arquivo cifrado por mensagem (`<nome>.bin`) e
 //! por anexo (`<nome>-<n>.bin`) e o índice cifrado (`index.bin`). O nome é
 //! aleatório e só o índice cifrado o liga à mensagem (nada de pasta, UID ou
 //! um resumo deles que a lista guardada da spec 27 permita conferir).
 //! XChaCha20-Poly1305 com uma chave aleatória no cofre de senhas
 //! (`vault_key.rs`); no macOS a chave fica num arquivo 0600 da mesma pasta
-//! de dados. As regras (limites, ordem de saída, validade) ficam em
-//! `papeo_core::mail_offline`.
+//! de dados. As regras (cota, ordem de saída, validade) ficam em
+//! `papeo_core::mail_offline`. A cota (spec 49) vale por conta ou para a
+//! soma de todas; no modo total, `trim` lê os índices de todas as contas
+//! sob o mesmo lock.
 //!
 //! Só com a opção ligada (`Settings.mail_offline`), conferida sob o lock a
 //! cada leitura ou gravação: desligar e apagar (`clear_all`) não é desfeito
@@ -19,7 +21,8 @@ use crate::secrets;
 use crate::vault_key::{self, KeySource};
 use papeo_core::mail::MailAccount;
 use papeo_core::mail_offline::{
-    self as rules, Entry, OfflineIndex, StoredAttachment, StoredMessage, StoredUids,
+    self as rules, Entry, OfflineIndex, OfflineQuota, QuotaMode, StoredAttachment, StoredMessage,
+    StoredUids,
 };
 use papeo_core::mailbox::MessageView;
 use papeo_core::sync::SyncKey;
@@ -28,6 +31,7 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
 const INDEX: &str = "index.bin";
@@ -46,6 +50,8 @@ pub struct OfflineStore {
     activity: AtomicU64,
     /// Um adiantamento por vez.
     prefetching: AtomicBool,
+    /// Espaço livre no disco, lido há pouco (spec 49, R11).
+    disk: Mutex<Option<(Instant, u64)>>,
 }
 
 /// Chamar no `setup`. `dir`: `mail-offline` na pasta local do app.
@@ -56,6 +62,7 @@ pub fn init(app: &AppHandle, dir: PathBuf) {
         lock: Mutex::new(()),
         activity: AtomicU64::new(0),
         prefetching: AtomicBool::new(false),
+        disk: Mutex::new(None),
     });
 }
 
@@ -68,6 +75,7 @@ pub fn init_test(app: &AppHandle, dir: PathBuf) {
         lock: Mutex::new(()),
         activity: AtomicU64::new(0),
         prefetching: AtomicBool::new(false),
+        disk: Mutex::new(None),
     });
 }
 
@@ -78,6 +86,64 @@ pub fn enabled(app: &AppHandle) -> bool {
         .config
         .settings
         .mail_offline
+}
+
+/// A cota em vigor (spec 49; o lock do estado só por um instante).
+pub fn quota(app: &AppHandle) -> OfflineQuota {
+    app.state::<crate::state::AppState>()
+        .lock()
+        .config
+        .settings
+        .mail_offline_quota
+        .clone()
+}
+
+/// Leitura do espaço livre vale por este tempo.
+const DISK_TTL: Duration = Duration::from_secs(30);
+
+/// Espaço livre no disco da área guardada (`None`: não deu para saber).
+pub fn disk_free(app: &AppHandle) -> Option<u64> {
+    let store = app.try_state::<OfflineStore>()?;
+    let mut cached = store.disk.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, free)) = *cached {
+        if at.elapsed() < DISK_TTL {
+            return Some(free);
+        }
+    }
+    let free = free_space(&store.dir)?;
+    *cached = Some((Instant::now(), free));
+    Some(free)
+}
+
+/// Espaço livre do disco que contém `dir` (o ponto de montagem mais longo
+/// que é prefixo dele).
+fn free_space(dir: &Path) -> Option<u64> {
+    let mut at = dir.to_path_buf();
+    while !at.exists() {
+        at = at.parent()?.to_path_buf();
+    }
+    let at = plain_path(&at.canonicalize().unwrap_or(at));
+    let disks = sysinfo::Disks::new_with_refreshed_list().ok()?;
+    disks
+        .iter()
+        .filter(|d| at.starts_with(d.mount_point()))
+        .max_by_key(|d| d.mount_point().as_os_str().len())
+        .map(|d| d.available_space())
+}
+
+/// No Windows, `canonicalize` devolve o caminho com o prefixo `\\?\`; os
+/// pontos de montagem do `sysinfo` vêm sem ele (`C:\`).
+fn plain_path(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// Há espaço no disco para guardar (spec 49, R11). Sem saber, guarda.
+fn disk_ok(app: &AppHandle) -> bool {
+    disk_free(app).is_none_or(|free| free >= rules::MIN_FREE_DISK)
 }
 
 /// Uma ação da pessoa no leitor (o adiantamento cede, R3).
@@ -308,8 +374,54 @@ fn with_index<T>(
     in_scope(app, id, account, |scope| scope.with(create_key, f))
 }
 
-/// Guarda a mensagem aberta (R1). Não cabe, sem a opção ou com erro:
-/// `false`, sem aviso para a pessoa (R6).
+/// Como guardar (spec 49).
+#[derive(Debug, Clone, Copy)]
+pub enum Save {
+    /// A pessoa abriu: cabe na cota `limit` tirando outras (R5).
+    Open { limit: u64 },
+    /// Adiantamento: só se couber no que falta da cota, sem tirar nada
+    /// (R10). `others`: o guardado das outras contas que conta na mesma
+    /// cota (modo total; 0 no modo por conta).
+    Prefetch { limit: u64, others: u64 },
+}
+
+/// Resultado de guardar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stored {
+    Saved,
+    /// Não guardou porque não cabe nos limites por item (spec 42, R6): o
+    /// adiantamento segue para a próxima.
+    Skipped,
+    /// Não guardou por erro (cofre, disco, opção desligada): o adiantamento
+    /// para em vez de baixar à toa.
+    Failed,
+    /// O adiantamento encheu a cota, o teto ou o disco (spec 49, R8–R11).
+    Full,
+}
+
+/// Como guardar na conta `id`; no adiantamento, `prefetch` traz o guardado
+/// das outras contas (`stored_elsewhere`). Aberta no modo total: a conta
+/// não tira nada sozinha (só o teto de mensagens); `trim` escolhe entre
+/// todas as contas (R6).
+pub fn save_for(quota: &OfflineQuota, id: &str, prefetch: Option<u64>) -> Save {
+    let limit = quota.limit_for(id);
+    match prefetch {
+        None if quota.mode == QuotaMode::Total => Save::Open { limit: u64::MAX },
+        None => Save::Open { limit },
+        Some(others) => Save::Prefetch {
+            limit,
+            others: if quota.mode == QuotaMode::Total {
+                others
+            } else {
+                0
+            },
+        },
+    }
+}
+
+/// Guarda a mensagem aberta (R1) ou adiantada (`prefetch`: o guardado das
+/// outras contas, `stored_elsewhere`). Não cabe, sem a opção ou com erro:
+/// sem aviso para a pessoa (spec 42, R6).
 pub fn put(
     app: &AppHandle,
     id: &str,
@@ -317,61 +429,119 @@ pub fn put(
     folder: &str,
     validity: u32,
     view: &MessageView,
-) -> bool {
+    prefetch: Option<u64>,
+) -> Stored {
     if !enabled(app) {
-        return false;
+        return Stored::Failed;
     }
-    in_scope(app, id, account, |scope| {
-        Some(put_in(scope, folder, validity, view))
+    if !disk_ok(app) {
+        return Stored::Full;
+    }
+    let quota = quota(app);
+    let save = save_for(&quota, id, prefetch);
+    let out = in_scope(app, id, account, |scope| {
+        Some(put_in(scope, folder, validity, view, save))
     })
-    .unwrap_or(false)
+    .unwrap_or(Stored::Failed);
+    if out == Stored::Saved && prefetch.is_none() && quota.mode == QuotaMode::Total {
+        trim(app, Some((id, folder, validity, view.uid)));
+    }
+    out
 }
 
-fn put_in(scope: &Scope, folder: &str, validity: u32, view: &MessageView) -> bool {
+fn put_in(scope: &Scope, folder: &str, validity: u32, view: &MessageView, save: Save) -> Stored {
     let now = now();
     let stored = StoredMessage::new(&scope.owner, folder, validity, view.uid, now, view.clone());
     let Ok(plain) = serde_json::to_vec(&stored) else {
-        return false;
+        return Stored::Skipped;
     };
     if !rules::fits_message(plain.len() as u64) {
         eprintln!("papeo: e-mail grande demais para guardar sem rede");
-        return false;
+        return Stored::Skipped;
     }
     scope
         .with(true, |dir, key, index| {
             let Some(key) = key else {
-                return (false, false);
+                return (Stored::Failed, false);
             };
+            // Adiantamento: só o que cabe, tirando no máximo adiantadas
+            // nunca abertas mais antigas que ela (spec 49, R10).
+            let mut make_room = Vec::new();
+            if let Save::Prefetch { limit, others } = save {
+                if index.find(folder, validity, view.uid).is_some() {
+                    return (Stored::Skipped, false);
+                }
+                // A cifra acrescenta poucos bytes; conta com folga.
+                let next = plain.len() as u64 + 64;
+                match rules::prefetch_make_room(index, others, limit, next, view.date) {
+                    Some(keys) => make_room = keys,
+                    None => return (Stored::Full, false),
+                }
+            }
             // Já guardada: o mesmo nome (os anexos dela ficam com ele).
             let file = match index.find(folder, validity, view.uid) {
                 Some(e) => e.file.clone(),
                 None => match random_name() {
                     Some(name) => name,
-                    None => return (false, false),
+                    None => return (Stored::Failed, false),
                 },
             };
             let body = match seal_bytes(key, &plain) {
                 Ok(body) => body,
-                Err(_) => return (false, false),
+                Err(_) => return (Stored::Failed, false),
             };
             if let Err(err) = secrets::write_private(&message_path(dir, &file), &body) {
                 eprintln!("papeo: não deu para guardar o e-mail: {err}");
-                return (false, false);
+                return (Stored::Failed, false);
             }
-            let gone = index.put(Entry {
-                folder: folder.to_owned(),
-                validity,
-                uid: view.uid,
-                file,
-                size: body.len() as u64,
-                saved_at: now,
-                read_at: now,
-                attachments: Vec::new(),
-            });
+            let made = index.remove_keys(&make_room);
+            remove_files(dir, &made);
+            let (opened, read_at, limit) = match save {
+                Save::Open { limit } => (true, now, limit),
+                // Adiantada: nunca aberta, sem leitura (R5); já coube.
+                Save::Prefetch { .. } => (false, 0, u64::MAX),
+            };
+            let gone = index.put(
+                Entry {
+                    folder: folder.to_owned(),
+                    validity,
+                    uid: view.uid,
+                    file,
+                    size: body.len() as u64,
+                    saved_at: now,
+                    read_at,
+                    attachments: Vec::new(),
+                    opened,
+                    date: view.date,
+                },
+                limit,
+            );
             remove_files(dir, &gone);
-            (true, true)
+            (Stored::Saved, true)
         })
-        .unwrap_or(false)
+        .unwrap_or(Stored::Failed)
+}
+
+/// Espaço do adiantamento para uma mensagem de data `date` (spec 49, R10 e
+/// R11), para não baixar o que não vai caber. Sem a opção, sem disco ou com
+/// erro: 0.
+pub fn prefetch_room(
+    app: &AppHandle,
+    id: &str,
+    account: &MailAccount,
+    others: u64,
+    date: i64,
+) -> u64 {
+    if !enabled(app) || !disk_ok(app) {
+        return 0;
+    }
+    let Save::Prefetch { limit, others } = save_for(&quota(app), id, Some(others)) else {
+        return 0;
+    };
+    with_index(app, id, account, false, |_, _, index| {
+        (rules::prefetch_room(index, others, limit, date), false)
+    })
+    .unwrap_or(0)
 }
 
 /// Anexos de `view` que ainda faltam guardar (R24): até 10 MB, ou 2 MB no
@@ -416,13 +586,27 @@ pub fn put_attachment(
     index_no: u32,
     name: &str,
     bytes: &[u8],
+    prefetch: Option<u64>,
 ) -> bool {
-    if !enabled(app) || !rules::fits_attachment(bytes.len() as u64, false) {
+    if !enabled(app) || !rules::fits_attachment(bytes.len() as u64, false) || !disk_ok(app) {
         return false;
     }
-    with_index(app, id, account, false, |dir, key, index| {
+    let quota = quota(app);
+    let save = save_for(&quota, id, prefetch);
+    let saved = with_index(app, id, account, false, |dir, key, index| {
         let Some(key) = key else {
             return (false, false);
+        };
+        // Adiantamento: só se couber, sem tirar nada (spec 49, R10).
+        let limit = match save {
+            Save::Open { limit } => limit,
+            Save::Prefetch { limit, others } => {
+                let used = index.total().saturating_add(others);
+                if !rules::prefetch_fits(used, limit, 0, bytes.len() as u64 + 64) {
+                    return (false, false);
+                }
+                u64::MAX
+            }
         };
         let Some(entry) = index.find_mut(folder, validity, uid) else {
             return (false, false);
@@ -443,11 +627,15 @@ pub fn put_attachment(
             sha256: sha256_hex(bytes),
             disk: body.len() as u64,
         });
-        let gone = index.evict(folder, validity, uid);
+        let gone = index.evict(folder, validity, uid, limit);
         remove_files(dir, &gone);
         (true, true)
     })
-    .unwrap_or(false)
+    .unwrap_or(false);
+    if saved && prefetch.is_none() && quota.mode == QuotaMode::Total {
+        trim(app, Some((id, folder, validity, uid)));
+    }
+    saved
 }
 
 /// Marca na resposta os anexos já guardados (R26).
@@ -505,9 +693,10 @@ fn get_in(scope: &Scope, folder: &str, validity: u32, uid: u32) -> Option<Messag
                 remove_files(dir, std::slice::from_ref(&entry));
                 return (None, true);
             };
-            // A leitura conta para a ordem de saída e a idade (R4, R5).
+            // A leitura conta para a ordem de saída (spec 49, R5).
             if let Some(e) = index.find_mut(folder, validity, uid) {
                 e.read_at = now();
+                e.opened = true;
             }
             let mut view = stored.view;
             view.offline = true;
@@ -568,18 +757,6 @@ pub fn index(app: &AppHandle, id: &str, account: &MailAccount) -> Vec<StoredUids
     with_index(app, id, account, false, |_, _, index| (index.uids(), false)).unwrap_or_default()
 }
 
-/// Limpeza ao abrir o leitor com rede: sem leitura há mais de 60 dias (R5).
-pub fn prune(app: &AppHandle, id: &str, account: &MailAccount) {
-    if !enabled(app) {
-        return;
-    }
-    with_index(app, id, account, false, |dir, key, index| {
-        let gone = index.expired(now());
-        remove_files(dir, &gone);
-        ((), !gone.is_empty() && key.is_some())
-    });
-}
-
 /// Lista nova do servidor (R11, R12).
 pub fn drop_missing(
     app: &AppHandle,
@@ -617,40 +794,202 @@ pub fn drop_folder(app: &AppHandle, id: &str, folder: &str) {
     });
 }
 
-/// Mensagens e bytes guardados por conta (R20).
+/// Mensagens e bytes guardados por conta (spec 42, R20; spec 49, R13).
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Usage {
     pub id: String,
     pub messages: u32,
     pub bytes: u64,
+    /// Chegou ao teto de mensagens (spec 49, R4 e R13).
+    pub full: bool,
+}
+
+/// Uso de todas as contas e espaço livre no disco (spec 49, R13 e R14).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflineUsage {
+    pub accounts: Vec<Usage>,
+    pub disk_free: Option<u64>,
+}
+
+/// Contas com o IMAP (o lock do estado só por um instante).
+fn mail_accounts(app: &AppHandle) -> Vec<(String, MailAccount)> {
+    let state = app.state::<crate::state::AppState>();
+    let inner = state.lock();
+    inner
+        .config
+        .services
+        .iter()
+        .filter_map(|s| s.mail.clone().map(|m| (s.id.clone(), m)))
+        .collect()
 }
 
 /// Uso de cada conta com o IMAP (contas sem nada guardado ficam de fora).
-pub fn usage(app: &AppHandle) -> Vec<Usage> {
-    let accounts: Vec<(String, MailAccount)> = {
-        let state = app.state::<crate::state::AppState>();
-        let inner = state.lock();
-        inner
-            .config
-            .services
-            .iter()
-            .filter_map(|s| s.mail.clone().map(|m| (s.id.clone(), m)))
-            .collect()
-    };
-    accounts
+pub fn usage(app: &AppHandle) -> OfflineUsage {
+    let accounts = mail_accounts(app)
         .into_iter()
         .filter_map(|(id, account)| {
             let (messages, bytes) = with_index(app, &id, &account, false, |_, _, index| {
                 ((index.entries.len() as u32, index.total()), false)
             })?;
             (messages > 0).then_some(Usage {
+                full: messages as usize >= rules::MAX_ENTRIES,
                 id,
                 messages,
                 bytes,
             })
         })
-        .collect()
+        .collect();
+    OfflineUsage {
+        accounts,
+        disk_free: disk_free(app),
+    }
+}
+
+/// O que a cota tira de uma conta (prévia de R7).
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Freed {
+    pub id: String,
+    pub messages: u32,
+    pub bytes: u64,
+}
+
+/// O índice de uma conta carregado com os das outras (modo total, R6).
+struct Loaded {
+    id: String,
+    dir: PathBuf,
+    index: OfflineIndex,
+    changed: bool,
+}
+
+/// Roda `f` com os índices de todas as contas que têm algo guardado, sob o
+/// lock único da área, e grava os que mudaram. Opção desligada ou cofre
+/// sem resposta: `None`, nada é lido nem gravado.
+fn with_all<T>(app: &AppHandle, f: impl FnOnce(&mut [Loaded]) -> T) -> Option<T> {
+    let store = app.try_state::<OfflineStore>()?;
+    let accounts = mail_accounts(app);
+    let _lock = store.lock.lock().unwrap_or_else(|e| e.into_inner());
+    if !enabled(app) {
+        return None;
+    }
+    let key = match vault_key::get(app, &store.key, false) {
+        Ok(key) => key,
+        Err(err) => {
+            eprintln!("papeo: chave dos e-mails guardados indisponível: {err}");
+            return None;
+        }
+    };
+    let mut loaded = Vec::new();
+    for (id, account) in accounts {
+        let Some(dir) = account_dir(&store, &id) else {
+            continue;
+        };
+        let owner = crate::mail_cache::owner(&account);
+        if !dir.exists() || !crate::mail_cache::mail_owned_by(app, &id, &owner) {
+            continue;
+        }
+        let Some(mut index) = read_index(&dir, key.as_ref(), &owner) else {
+            continue;
+        };
+        let changed = drop_legacy(&dir, &mut index);
+        loaded.push(Loaded {
+            id,
+            dir,
+            index,
+            changed,
+        });
+    }
+    let out = f(&mut loaded);
+    save_loaded(key.as_ref(), &loaded);
+    Some(out)
+}
+
+fn save_loaded(key: Option<&SyncKey>, loaded: &[Loaded]) {
+    let Some(key) = key else {
+        return;
+    };
+    for l in loaded.iter().filter(|l| l.changed) {
+        if let Err(err) = write_index(&l.dir, key, &l.index) {
+            eprintln!("papeo: não deu para gravar o índice dos e-mails guardados: {err}");
+        }
+    }
+}
+
+/// Aplica a cota às contas carregadas (R5–R7); `apply = false`: só diz o
+/// que sairia.
+fn trim_loaded(
+    quota: &OfflineQuota,
+    loaded: &mut [Loaded],
+    keep: Option<(&str, &str, u32, u32)>,
+    apply: bool,
+) -> Vec<Freed> {
+    let plan = {
+        let view: Vec<(&str, &OfflineIndex)> =
+            loaded.iter().map(|l| (l.id.as_str(), &l.index)).collect();
+        rules::plan(quota, &view, keep)
+    };
+    let mut out = Vec::new();
+    for l in loaded.iter_mut() {
+        let keys: Vec<rules::Key> = plan
+            .iter()
+            .filter(|(id, _)| *id == l.id)
+            .map(|(_, k)| k.clone())
+            .collect();
+        if keys.is_empty() {
+            continue;
+        }
+        let gone: Vec<Entry> = if apply {
+            let gone = l.index.remove_keys(&keys);
+            remove_files(&l.dir, &gone);
+            l.changed = true;
+            gone
+        } else {
+            l.index
+                .entries
+                .iter()
+                .filter(|e| {
+                    keys.iter()
+                        .any(|(f, v, u)| e.folder == *f && e.validity == *v && e.uid == *u)
+                })
+                .cloned()
+                .collect()
+        };
+        out.push(Freed {
+            id: l.id.clone(),
+            messages: gone.len() as u32,
+            bytes: gone.iter().map(Entry::bytes).sum(),
+        });
+    }
+    out
+}
+
+/// Aplica a cota em vigor a todas as contas (R5–R7), poupando `keep`
+/// (conta, pasta, geração, UID).
+pub fn trim(app: &AppHandle, keep: Option<(&str, &str, u32, u32)>) {
+    let quota = quota(app);
+    with_all(app, |loaded| trim_loaded(&quota, loaded, keep, true));
+}
+
+/// O que `quota` tiraria de cada conta, sem apagar (R7).
+pub fn trim_preview(app: &AppHandle, quota: &OfflineQuota) -> Vec<Freed> {
+    with_all(app, |loaded| trim_loaded(quota, loaded, None, false)).unwrap_or_default()
+}
+
+/// O guardado das outras contas (para o adiantamento no modo total, R10).
+pub fn stored_elsewhere(app: &AppHandle, id: &str) -> u64 {
+    if quota(app).mode != QuotaMode::Total {
+        return 0;
+    }
+    with_all(app, |loaded| {
+        loaded
+            .iter()
+            .filter(|l| l.id != id)
+            .map(|l| l.index.total())
+            .sum()
+    })
+    .unwrap_or(0)
 }
 
 /// "Apagar mensagens guardadas" da conta (R20) e conta saindo do IMAP
@@ -770,16 +1109,21 @@ mod tests {
         let body = seal_bytes(key, &serde_json::to_vec(&stored).unwrap()).unwrap();
         secrets::write_private(&message_path(dir, &file), &body).unwrap();
         let mut index = OfflineIndex::new(owner);
-        index.put(Entry {
-            folder: "INBOX".into(),
-            validity: 7,
-            uid: 42,
-            file,
-            size: body.len() as u64,
-            saved_at: 100,
-            read_at: 100,
-            attachments: Vec::new(),
-        });
+        index.put(
+            Entry {
+                folder: "INBOX".into(),
+                validity: 7,
+                uid: 42,
+                file,
+                size: body.len() as u64,
+                saved_at: 100,
+                read_at: 100,
+                attachments: Vec::new(),
+                opened: true,
+                date: 0,
+            },
+            u64::MAX,
+        );
         write_index(dir, key, &index).unwrap();
         index
     }
@@ -922,6 +1266,7 @@ mod tests {
     }
 
     const KEY: [u8; 32] = [3; 32];
+    const OPEN: Save = Save::Open { limit: u64::MAX };
 
     fn test_store(dir: &Path) -> OfflineStore {
         OfflineStore {
@@ -930,6 +1275,7 @@ mod tests {
             lock: Mutex::new(()),
             activity: AtomicU64::new(0),
             prefetching: AtomicBool::new(false),
+            disk: Mutex::new(None),
         }
     }
 
@@ -953,14 +1299,14 @@ mod tests {
             live: &live,
             key: &good_key,
         };
-        assert!(put_in(&scope, "INBOX", 7, &view()));
+        assert!(put_in(&scope, "INBOX", 7, &view(), OPEN) == Stored::Saved);
         assert!(dir.join("svc-a").exists());
         let guard = store.lock.lock().unwrap();
         std::thread::scope(|t| {
             let late = t.spawn(|| {
                 let mut v = view();
                 v.uid = 43;
-                put_in(&scope, "INBOX", 7, &v)
+                put_in(&scope, "INBOX", 7, &v, OPEN) == Stored::Saved
             });
             // `set_preferences`: grava a opção desligada e então apaga.
             on.store(false, Ordering::SeqCst);
@@ -970,7 +1316,7 @@ mod tests {
         });
         assert!(!dir.exists());
         // Também sem lock disputado: desligada, nada é gravado.
-        assert!(!put_in(&scope, "INBOX", 7, &view()));
+        assert!(put_in(&scope, "INBOX", 7, &view(), OPEN) != Stored::Saved);
         assert!(!dir.exists());
     }
 
@@ -989,7 +1335,7 @@ mod tests {
             live: &live,
             key: &good_key,
         };
-        assert!(put_in(&scope, "INBOX", 7, &view()));
+        assert!(put_in(&scope, "INBOX", 7, &view(), OPEN) == Stored::Saved);
         assert!(get_in(&scope, "INBOX", 7, 42).is_some_and(|v| v.offline));
         on.store(false, Ordering::SeqCst);
         assert!(get_in(&scope, "INBOX", 7, 42).is_none());
@@ -1022,12 +1368,12 @@ mod tests {
         assert!(get_in(&scope, "INBOX", 7, 42).is_none());
         assert!(!old_file.exists());
         // Guardar de novo: nome aleatório, o mesmo na segunda vez.
-        assert!(put_in(&scope, "INBOX", 7, &view()));
+        assert!(put_in(&scope, "INBOX", 7, &view(), OPEN) == Stored::Saved);
         let first = read_index(&account, Some(&key), owner).unwrap().entries[0]
             .file
             .clone();
         assert_ne!(first, legacy_name("INBOX", 7, 42));
-        assert!(put_in(&scope, "INBOX", 7, &view()));
+        assert!(put_in(&scope, "INBOX", 7, &view(), OPEN) == Stored::Saved);
         let again = read_index(&account, Some(&key), owner).unwrap();
         assert_eq!(again.entries.len(), 1);
         assert_eq!(again.entries[0].file, first);
@@ -1056,7 +1402,7 @@ mod tests {
         assert!(get_in(&scope, "INBOX", 7, 42).is_none());
         let mut other = view();
         other.uid = 43;
-        assert!(!put_in(&scope, "INBOX", 7, &other));
+        assert!(put_in(&scope, "INBOX", 7, &other, OPEN) != Stored::Saved);
         assert_eq!(
             read_index(&account, Some(&key), owner)
                 .unwrap()
@@ -1070,5 +1416,129 @@ mod tests {
         };
         assert!(get_in(&scope, "INBOX", 7, 42).is_some());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Spec 49, R10: o adiantamento não tira nada; para quando não cabe,
+    /// contando o guardado das outras contas (modo total).
+    #[test]
+    fn prefetch_stops_at_quota_without_evicting() {
+        let dir = temp_dir("prefetch");
+        let store = test_store(&dir);
+        let live = || true;
+        let scope = Scope {
+            store: &store,
+            dir: dir.join("svc-a"),
+            owner: "ana@imap.x:993".into(),
+            live: &live,
+            key: &good_key,
+        };
+        let open = Save::Open { limit: 2_000 };
+        assert_eq!(put_in(&scope, "INBOX", 7, &view(), open), Stored::Saved);
+        let mut next = view();
+        next.uid = 43;
+        next.date = 500;
+        // Outras contas já ocupam quase tudo: não cabe e nada sai.
+        let full = Save::Prefetch {
+            limit: 2_000,
+            others: 1_900,
+        };
+        assert_eq!(put_in(&scope, "INBOX", 7, &next, full), Stored::Full);
+        let fits = Save::Prefetch {
+            limit: 1_000_000,
+            others: 0,
+        };
+        assert_eq!(put_in(&scope, "INBOX", 7, &next, fits), Stored::Saved);
+        let key = SyncKey::from_bytes(KEY);
+        let index = read_index(&dir.join("svc-a"), Some(&key), "ana@imap.x:993").unwrap();
+        let e = index.find("INBOX", 7, 43).unwrap();
+        assert!(!e.opened && e.read_at == 0 && e.date == 500);
+        assert!(index.find("INBOX", 7, 42).unwrap().opened);
+        // Já guardada: o adiantamento não regrava.
+        assert_eq!(put_in(&scope, "INBOX", 7, &next, fits), Stored::Skipped);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn loaded(dir: &Path, id: &str, entries: &[(u32, i64, u64)]) -> Loaded {
+        let dir = dir.join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut index = OfflineIndex::new(id);
+        for &(uid, read_at, size) in entries {
+            let file = random_name().unwrap();
+            std::fs::write(message_path(&dir, &file), b"x").unwrap();
+            index.entries.push(Entry {
+                folder: "INBOX".into(),
+                validity: 7,
+                uid,
+                file,
+                size,
+                saved_at: read_at,
+                read_at,
+                attachments: Vec::new(),
+                opened: true,
+                date: 0,
+            });
+        }
+        Loaded {
+            id: id.into(),
+            dir,
+            index,
+            changed: false,
+        }
+    }
+
+    /// Spec 49, R6 e R7: no modo total a cota vale entre as contas; a
+    /// prévia diz o que sairia sem apagar, e aplicar apaga os arquivos.
+    #[test]
+    fn total_quota_trims_across_accounts() {
+        use papeo_core::mail_offline::{OfflineQuota, QuotaMode};
+        const MB: u64 = 1024 * 1024;
+        let dir = temp_dir("trim");
+        let mut all = vec![
+            loaded(&dir, "svc-a", &[(1, 100, 60 * MB), (2, 300, 60 * MB)]),
+            loaded(&dir, "svc-b", &[(1, 200, 60 * MB)]),
+        ];
+        let quota = OfflineQuota {
+            mode: QuotaMode::Total,
+            total_mb: 100,
+            ..Default::default()
+        };
+        let preview = trim_loaded(&quota, &mut all, None, false);
+        assert_eq!(
+            preview,
+            vec![
+                Freed {
+                    id: "svc-a".into(),
+                    messages: 1,
+                    bytes: 60 * MB
+                },
+                Freed {
+                    id: "svc-b".into(),
+                    messages: 1,
+                    bytes: 60 * MB
+                },
+            ]
+        );
+        assert!(all
+            .iter()
+            .all(|l| !l.changed && l.dir.read_dir().unwrap().count() > 0));
+        let gone_file = message_path(&all[0].dir, &all[0].index.entries[0].file);
+        trim_loaded(&quota, &mut all, None, true);
+        assert!(!gone_file.exists());
+        assert_eq!(all[0].index.entries.len(), 1);
+        assert_eq!(all[0].index.entries[0].uid, 2);
+        assert!(all[1].index.entries.is_empty());
+        assert!(all[0].changed && all[1].changed);
+        // Por conta, com 200 MB (padrão), nada sai.
+        let per = OfflineQuota::default();
+        assert!(trim_loaded(&per, &mut all, None, false).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Spec 49, R11: o espaço livre do disco que contém a pasta (mesmo
+    /// antes de ela existir).
+    #[test]
+    fn free_space_reads_the_disk() {
+        let dir = temp_dir("disk").join("mail-offline");
+        assert!(free_space(&dir).is_some_and(|free| free > 0));
     }
 }
