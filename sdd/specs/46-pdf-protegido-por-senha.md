@@ -1,0 +1,346 @@
+# 46 — PDF protegido por senha
+
+- **Estado:** aprovada
+- **Versão:** —
+- **Relacionadas:** 05 (bloqueio), 06 (anexos), 20 (idioma), 36 (leitor de
+  PDF), 37 (editor de PDF)
+
+## Problema
+
+Hoje o Papeo recusa o PDF que pede senha de abertura (spec 36 R14: erro
+`encrypted`, "O PDF escolhido é protegido por senha") e, no PDF com só
+senha de dono, o leitor abre mas o editor recusa tudo com `editEncrypted`
+(spec 37, tarefa 8: "Salvar como" sem a proteção ficou pendente). Quem
+recebe contrato, extrato ou laudo protegido precisa sair do Papeo para
+ler, anotar ou preencher, e não consegue guardar o resultado protegido nem
+proteger um PDF seu.
+
+## Fora do escopo
+
+- Quebrar, adivinhar ou "recuperar" senha (sem força bruta, sem lista de
+  senhas).
+- Lembrar a senha entre aberturas (no cofre do sistema, Touch ID, Windows
+  Hello): a senha vale só enquanto a janela existe.
+- Criptografia por certificado (`/Filter` que não seja `Standard`, PDF com
+  chave pública) e DRM de terceiros (Adobe LiveCycle, etc.).
+- Assinatura digital nova ou refeita (spec 37 já deixa fora); aqui só se
+  trata o que acontece com a assinatura que o arquivo já tem.
+- Proteger PDF de dentro da tela Documentos sem abri-lo (só pelo
+  "Salvar como" da janela).
+- Remover a proteção de um PDF sem a senha dele.
+
+## Requisitos
+
+### Abrir e ler
+
+- **R1.** Quando a pessoa abrir um PDF que pede senha de abertura (por
+  "Abrir com", Documentos, recentes ou anexo), o Papeo deve abrir a janela
+  do leitor num estado bloqueado, com um campo de senha e sem mostrar
+  página nem miniatura, em vez de recusar o arquivo.
+- **R2.** Quando a senha de abertura estiver certa, o leitor deve mostrar o
+  documento como na spec 36, sem pedir a senha de novo enquanto a janela
+  existir (inclusive depois de o processo trabalhador cair e ser refeito).
+- **R3.** Se a senha estiver errada, então o Papeo deve dizer "senha
+  incorreta", manter o campo à mão e não mostrar nada do documento; cada
+  tentativa só começa depois de a anterior terminar.
+- **R4.** Quando a pessoa cancelar ou fechar a janela bloqueada, o Papeo
+  deve fechá-la sem alterar o arquivo.
+- **R5.** O PDF com senha só de dono (sem senha de abertura) deve abrir sem
+  pedir nada, como hoje.
+- **R6.** O Papeo deve abrir PDF cifrado com RC4 de 40 e 128 bits (V1 e V2),
+  AES-128 (V4) e AES-256 (V5, revisões 5 e 6). Se o arquivo usar outro
+  filtro ou outro algoritmo, então o Papeo deve dizer que não suporta
+  aquela proteção (código `encryptedUnsupported`), em vez de "corrompido".
+- **R7.** O Papeo deve aceitar senha com acentos conforme o algoritmo do
+  arquivo: Latin-1/PDFDocEncoding nas revisões 2 a 4 e UTF-8 (com a
+  normalização do PDF 2.0) nas revisões 5 e 6.
+
+### Permissões do PDF
+
+- **R8.** Quando o PDF for aberto só com a senha de abertura (não de dono),
+  o Papeo deve respeitar as permissões do arquivo (`/P`): sem "imprimir",
+  o leitor não imprime; sem "copiar", a camada de texto não seleciona nem
+  copia; no modo de edição, as ferramentas ficam desativadas, cada uma
+  dizendo o motivo, conforme o bit que a libera (anotar, preencher
+  formulário, montar páginas, modificar texto e assinatura).
+- **R9.** Quando a pessoa digitar a senha de dono (na abertura ou por
+  "Desbloquear permissões…" na barra), o Papeo deve liberar impressão,
+  cópia e edição. "Salvar uma cópia" (spec 36 R6) fica sempre liberado, pois
+  copia o arquivo como está, ainda protegido.
+
+### Editar e salvar
+
+- **R10.** O editor deve aceitar PDF cifrado aberto com a senha certa, com
+  todas as operações da spec 37 que as permissões deixarem (R8, R9).
+- **R11.** Quando a pessoa salvar (Ctrl/⌘+S) um PDF cifrado, o Papeo deve
+  gravar mantendo a proteção original: o mesmo algoritmo, as mesmas senhas
+  (que continuam valendo) e as mesmas permissões; o arquivo gravado deve
+  abrir com a mesma senha. Nas alterações que permitem atualização
+  incremental (spec 37 R3), os bytes originais ficam iguais.
+- **R12.** Se o Papeo não conseguir manter a proteção ao gravar (por exemplo,
+  alteração de páginas num arquivo cuja senha de dono é desconhecida, ou
+  algoritmo que o gravador não refaz), então o Papeo deve recusar "Salvar",
+  dizer o motivo e oferecer "Salvar como"; nunca deve gravar sem proteção
+  sem a pessoa pedir.
+- **R13.** Todo PDF cifrado gravado deve ser relido com a senha antes da
+  troca atômica; se não abrir, perder páginas ou não aceitar a senha, então
+  o Papeo deve recusar a gravação e deixar o arquivo do disco como estava
+  (spec 37 R28).
+- **R14.** O PDF de anexo cifrado deve abrir pelo mesmo pedido de senha e,
+  ao editar, salvar deve pedir "Salvar como", com a marca de arquivo vindo da
+  internet (spec 37 R7).
+
+### "Salvar como" e proteção nova
+
+- **R15.** O "Salvar como" (e "Extrair páginas" e "Salvar como achatado")
+  deve oferecer a proteção da cópia: "Manter a proteção do original"
+  (padrão, quando havia), "Sem proteção" e "Proteger com senha…".
+- **R16.** Em "Proteger com senha…", o Papeo deve pedir a senha de abertura
+  (opcional) e a de dono, cada uma digitada duas vezes, com "mostrar", e as
+  permissões que ficam liberadas (imprimir, imprimir em alta qualidade,
+  copiar texto, anotar e preencher, modificar, montar páginas), e gravar
+  sempre com AES-256 (V5, revisão 6), nunca com RC4. Se alguma permissão for
+  restringida, então a senha de dono é obrigatória e diferente da de
+  abertura.
+- **R17.** O Papeo deve dizer, antes de gravar com senha nova, que a senha
+  não pode ser recuperada se for esquecida.
+- **R18.** Quando a pessoa escolher "Sem proteção" num PDF protegido, o
+  Papeo deve pedir confirmação explícita e só deve permitir se o documento
+  estiver liberado com a senha de dono (R9); aberto só como usuário com
+  permissões restritas, a opção fica desativada com o motivo.
+- **R19.** Depois de "Salvar como", a janela passa a editar o arquivo novo e
+  a proteção escolhida passa a ser a do documento (R11).
+- **R20.** "Inserir de outro PDF" e "Juntar PDFs…" devem pedir a senha de
+  cada PDF cifrado escolhido; o resultado segue a escolha do R15 (juntar:
+  sem proteção por padrão).
+
+### Assinatura digital existente
+
+- **R21.** Quando o PDF cifrado tiver assinatura digital, o aviso da spec 37
+  R8 deve valer. Gravar por atualização incremental deixa a revisão assinada
+  com os mesmos bytes; reescrever o arquivo (páginas) ou tirar a proteção
+  muda os bytes, e o aviso deve dizer que a assinatura deixa de valer. O
+  Papeo nunca deve remover, refazer ou "consertar" assinatura.
+
+### Segredos, segurança e desempenho
+
+- **R22.** A senha (de abertura, de dono ou nova) nunca deve ser gravada em
+  disco (nem em `pdf-positions.json`, recentes, backup, sincronização,
+  autoteste ou arquivos temporários), nunca deve ir para argumento de
+  linha de comando nem variável de ambiente, e nunca deve aparecer em log,
+  mensagem de erro ou saída de depuração (`Debug` redigido).
+- **R23.** O Papeo deve guardar a senha só na memória (app e processo
+  trabalhador), zerá-la ao fechar a janela e, no que o Rust controla, ao
+  encerrar o trabalhador.
+- **R24.** Enquanto o app estiver bloqueado (spec 05), a janela deve ficar
+  escondida; ao bloquear, o que foi digitado e não confirmado nos campos de
+  senha deve ser apagado; comandos de senha devem ser recusados.
+- **R25.** A verificação da senha e a leitura do PDF cifrado devem rodar no
+  trabalhador (spec 36), com prazo e teto de memória; a derivação das
+  revisões 5 e 6 (lenta de propósito) não deve travar a interface.
+- **R26.** Se o trabalhador cair durante a abertura com senha, então o
+  Papeo deve mostrar o aviso de leitor parado (spec 36 R8) e pedir a senha
+  de novo só se a janela ainda não tinha desbloqueado o documento.
+- **R27.** Menus, rótulos, erros e avisos do pedido de senha e da proteção
+  devem seguir o idioma (pt e en) e o tema, e funcionar por teclado (Enter
+  confirma, Esc cancela, foco no campo, rótulos acessíveis).
+- **R28.** O PDF gravado com proteção deve abrir, pedindo a senha certa, no
+  Acrobat Reader, no Preview, no Chrome/Edge e no Firefox, e no leitor do
+  Papeo.
+
+## Perguntas
+
+Respondidas pelo Ygor em 2026-12-02: valem as recomendações, salvo
+decisão anotada no item.
+
+- [x] **Onde pedir a senha.** Janela do leitor aberta e bloqueada (R1) ou
+  diálogo na janela principal antes de abrir? Recomendado: janela do leitor
+  bloqueada, porque "Abrir com" e o duplo clique não têm janela principal à
+  vista e o arquivo já fica no trabalhador sem ser lido de novo.
+- [x] **Respeitar as permissões num leitor local (R8).** O arquivo é da
+  pessoa, mas o autor pediu "não imprimir/copiar". Recomendado: respeitar
+  quando aberto só como usuário, com a mensagem clara e "Desbloquear
+  permissões…" (R9) para quem tem a senha de dono; é o que Acrobat e Preview
+  fazem.
+- [x] **Algoritmo ao proteger (R16).** Só AES-256 revisão 6, ou também
+  AES-128 por compatibilidade? Recomendado: só AES-256 R6 (padrão do PDF
+  2.0, suportado pelos leitores atuais; RC4 está obsoleto).
+- [x] **Salvar de arquivo com RC4.** Manter o RC4 ao gravar (R11) ou
+  atualizar para AES-256? Recomendado: manter em "Salvar" (não mexer no que
+  a pessoa não pediu) e oferecer "Atualizar para AES-256" já marcado em
+  "Salvar como".
+- [x] **Tirar a proteção (R18).** Só com a senha de dono? Recomendado: sim;
+  respeita quem restringiu o arquivo e evita que a senha de abertura sirva
+  para "lavar" o PDF.
+- [x] **Senha de dono obrigatória ao restringir (R16).** Alternativa: gerar
+  uma senha de dono aleatória e descartá-la. Recomendado: exigir, para a
+  pessoa não ficar sem como mudar as permissões depois.
+- [x] **Força da senha.** Mínimo de caracteres? Recomendado: sem mínimo
+  além de não vazio, com aviso discreto abaixo de 8 e o aviso de que não há
+  recuperação (R17).
+- [x] **Extrair, achatar e juntar (R15, R20).** Padrão de saída: igual ao
+  original ou sem proteção? Recomendado: extrair e achatar mantêm a
+  proteção (o conteúdo protegido não escapa por descuido); juntar começa
+  sem proteção e oferece proteger.
+- [x] **Tentativas erradas (R3).** Limitar ou atrasar? Recomendado: sem
+  limite e sem atraso artificial (o arquivo está no computador de quem
+  digita; o custo da derivação das revisões 5 e 6 já basta).
+- [x] **Viabilidade do `lopdf` (Design).** Se o spike da tarefa 1 mostrar
+  que o `lopdf` 0.47 não regrava a proteção de algum algoritmo, aceita-se
+  suportar só alguns na gravação (R12) e recusar "Salvar" nos demais?
+  Recomendado: sim, com "Salvar como" funcionando em todos.
+
+## Design
+
+- **Estado atual (conferido no código):**
+  - `crates/papeo-pdf/src/document.rs`, `Document::open_with_limit`, chama
+    `hayro::hayro_syntax::Pdf::new(bytes)`, que equivale a
+    `new_with_password(bytes, "")`; `PasswordProtected` vira
+    `Error::Encrypted` e outras falhas de criptografia (inclusive
+    `UnsupportedAlgorithm`) viram `Error::Corrupt("encryption: …")`.
+    `hayro-syntax` 0.9 já traz `Pdf::new_with_password` e decifra RC4,
+    AES-128 e AES-256 (`crypto/mod.rs`: V1, V2, V4, V5/R5, R6).
+  - `crates/papeo-pdf/src/edit/mod.rs` (`start`, ~l. 1010) e
+    `edit/pages.rs` (`load`, ~l. 309) recusam com `EditError::Encrypted`
+    quando o `lopdf` vê `/Encrypt`; o teste
+    `refuses_encrypted_documents` (`tests/edit.rs`) usa
+    `tests/fixtures/owner-password.pdf` (AES-128 só com senha de dono, gerado
+    pelo qpdf), que o leitor abre sem senha.
+  - `lopdf` 0.47 (`default-features = false`, `Cargo.toml` do `papeo-pdf`)
+    traz `Document::load_mem_with_password`, `authenticate_*_password`,
+    `decrypt`, `encrypt(&EncryptionState)`, `EncryptionVersion::{V1, V2,
+    V4, V5}` e `Permissions`. Na atualização incremental
+    (`IncrementalDocument::save`, `writer.rs`) ele re-cifra só os objetos
+    novos com o `encryption_state` do documento anterior e exige que ele
+    esteja decifrado (`check_incremental_save_supported`). Defeitos
+    registrados na spec 37: #574, #608, #623 (criptografia).
+  - `src-tauri/src/pdf.rs`: `start` abre o trabalhador com
+    `Request::Open` e devolve o erro (`open_error`: `encrypted`); o
+    trabalhador refaz o documento a cada `Request::Edit` com
+    `Document::open(bytes montados)` (`pdf_worker.rs`, `apply_edit`) e o app
+    refaz o trabalhador depois de queda reabrindo `state.base`
+    (`pdf.rs`, ~l. 1671).
+- **Módulos (`crates/papeo-pdf`):**
+  - `document.rs`: `Document::open_with_password(bytes, &str)`; guarda a
+    senha (tipo próprio, `Debug` redigido, zerado ao soltar) e a
+    `Protection` lida do `/Encrypt` (algoritmo, revisão, `/P`, se a senha
+    dada vale como de dono). `error.rs`: `Error::WrongPassword` (o `hayro`
+    não distingue "sem senha" de "errada": o `papeo-pdf` sabe se alguém deu
+    uma) e `Error::EncryptedUnsupported`.
+  - `edit/mod.rs`, `edit/pages.rs`: no lugar da recusa, carregar com
+    `load_mem_with_password`, conservar o `encryption_state` e, na
+    incremental, deixar o `lopdf` re-cifrar os objetos novos. Na reescrita
+    (páginas), regravar com `Document::encrypt`: para AES-256 o
+    `EncryptionVersion::V5` aceita `file_encryption_key`, então a mesma chave
+    do arquivo é reaproveitada; para V1/V2/V4 o `lopdf` pede as duas senhas,
+    e quem abriu só com a senha de abertura não tem a de dono. Nesse caso
+    vale R12 (recusar "Salvar" na reescrita e oferecer "Salvar como", ou pedir
+    a senha de dono). Resolver na tarefa 1.
+  - `edit/protect.rs` (novo): "Salvar como" com proteção nova (`Protect {
+    user, owner, permissions }`), sempre `V5`/R6; `EditError::WrongPassword`
+    e `EditError::PermissionDenied` (por bit).
+- **Trabalhador (`src-tauri/src/pdf_worker.rs`):** `Request::Open` passa a
+  responder `encrypted` sem perder os bytes (ficam em `State.pending`, sem
+  ler de novo do disco) e ganha `Request::Unlock { password }`, que abre o
+  documento ou devolve `wrongPassword`. `State` guarda a senha para o
+  `apply_edit` e o `AddSource { password }`. O cabeçalho JSON do quadro
+  carrega a senha; `Request` ganha `Debug` manual que a esconde. Os pedidos
+  são o contrato app↔trabalhador (arquitetura §12): os dois lados vêm do
+  mesmo executável.
+- **App (`src-tauri/src/pdf.rs`):** `start` não falha mais em `encrypted`:
+  cria a janela com a `Entry` em `locked_doc` (sem páginas), e
+  `pdf_unlock` conclui a abertura (`Meta` com `protection`). A senha fica
+  em `Entry` (para refazer o trabalhador, R2 e R26) num `Zeroizing`
+  (`zeroize` já está na árvore do `Cargo.lock`; vira dependência direta,
+  sem crate novo na compilação). Gravação e `pdf_save_as(…, protect)`
+  seguem como hoje (temporário e troca, releitura R13). `open_error`
+  ganha `wrongPassword` e `encryptedUnsupported`; `pdfTooLarge` e
+  `corrupt` continuam como estão.
+- **Dados persistidos:** nenhum campo novo. `pdf-positions.json` (spec 36
+  R9) continua guardando caminho, página e zoom, nunca senha;
+  `Settings` e `signatures.bin` não mudam; nada entra no backup nem na
+  sincronização. Arquivos antigos não são afetados.
+- **Interface:** `src/lib/Pdf.svelte` (estado `needsPassword`, mensagens em
+  `EDIT_ERRORS`, que já traz `editEncrypted` e `encrypted`; o
+  `editEncrypted` sai), novo `src/lib/pdf/PasswordPrompt.svelte` (abertura e
+  "Desbloquear permissões…"), `src/lib/pdf/ProtectDialog.svelte` (R15–R17) e
+  os desativados do R8 em `EditBar.svelte`, `TextLayer.svelte` e na
+  impressão (`PrintView.svelte`). Textos novos com `tk`/`t` em
+  `src/lib/i18n/en/pdf.ts`. A senha vai da webview local ao backend por
+  comando; strings de JavaScript não podem ser zeradas (limite aceito, a
+  janela do leitor só carrega interface local).
+- **Comandos e permissões:** capability `pdf` ganha `pdf_unlock(password)`
+  e `pdf_unlock_owner(password)`; `pdf_save_as`, `pdf_extract` e
+  `pdf_insert_from` ganham `protect`/`password` opcionais; `pdf_meta` ganha
+  `protection` (`algorithm`, `permissions`, `ownerUnlocked`; nunca a senha).
+  `COMMANDS` em `src-tauri/build.rs`, `src/lib/api.ts`, `src/lib/devMock.ts`
+  e `src/lib/pdf/mock.ts`. Nenhum comando novo para a `default` nem para os
+  sites; `pdf_open` continua recebendo só o caminho (a senha vem depois, na
+  janela). Atualizar `sdd/arquitetura.md` (§12 e o trecho dos comandos de
+  PDF) no mesmo commit.
+- **Concorrência:** a derivação da senha, a leitura e a gravação rodam no
+  trabalhador; `pdf_unlock` é `async` e solta o lock do registro de PDF
+  (lock próprio de `pdf.rs`) antes de `worker.call`; nada disso toma
+  `AppState::lock()`. Um `pdf_unlock` por vez por janela (R3).
+- **Segurança e privacidade:** senha só em memória (R22, R23); fixtures de
+  teste usam senhas de teste conhecidas, nunca de uso real; mensagem de erro
+  nunca repete a senha nem o caminho do arquivo; o hash da derivação
+  (revisão 6) tem custo limitado pelo prazo do trabalhador. Sites remotos
+  não alcançam nenhum desses comandos (capability `pdf` só nas janelas
+  `pdf-*`). Permissões do PDF são uma cortesia ao autor, não uma barreira
+  de segurança (quem tem o arquivo e a senha de abertura pode lê-lo): a
+  mensagem do R8 não promete o contrário.
+- **Plataformas:** igual nos dois sistemas; a conferência de abertura (R28)
+  usa Acrobat, Chrome/Edge e Firefox nos dois e Preview no macOS.
+
+## Tarefas
+
+1. [ ] Spike (fora do repositório): gerar com o qpdf PDFs cifrados (RC4-40,
+   RC4-128, AES-128, AES-256 R6; com senha só de dono e com senha de
+   abertura) e provar com o `lopdf` 0.47: abrir com senha, atualização
+   incremental re-cifrada, reescrita com `encrypt`, nova proteção AES-256;
+   registrar quais combinações funcionam (decide R11, R12, R16) — evidência:
+   `RESULTADOS.md` e decisão do Ygor.
+2. [ ] `papeo-pdf`: `open_with_password`, `Protection`, erros novos (R1–R3,
+   R6, R7) — testes `opens_with_user_password_for_each_algorithm`,
+   `wrong_password_is_reported`, `unsupported_filter_is_not_corrupt`,
+   `latin1_and_utf8_passwords`; fixtures novas em `tests/fixtures/`.
+3. [ ] Trabalhador e `pdf.rs`: `Unlock`, janela bloqueada, senha em memória,
+   refazer o trabalhador (R1–R4, R22–R26) — testes de unidade do quadro
+   (`Debug` sem senha), autoteste: abre com senha, errada e certa, queda do
+   trabalhador depois de desbloquear, bloqueio do app.
+4. [ ] Permissões do PDF no leitor e no editor (R5, R8, R9) — testes
+   `permissions_map_to_tools`, `owner_password_unlocks_everything`; autoteste
+   `pdf_meta.protection`.
+5. [ ] Editar e salvar mantendo a proteção (R10–R14, R21) — testes em
+   `tests/edit.rs`: incremental num AES-128 e AES-256 com prefixo intacto e
+   releitura com a senha; reescrita de páginas; recusa com motivo quando a
+   proteção não pode ser mantida; fixture assinada e cifrada.
+6. [ ] "Salvar como" com proteção nova, extrair, achatar, inserir e juntar
+   (R15–R20) — testes `tests/protect.rs`: AES-256 R6, permissões gravadas em
+   `/P`, abre só com a senha; "sem proteção" exige dono; `qpdf --check` e
+   `--requires-password` nos arquivos gerados (`tests/compat.rs`).
+7. [ ] Interface: `PasswordPrompt`, `ProtectDialog`, desativados, i18n pt/en,
+   teclado e temas (R27) — `pnpm check`, `pnpm build`, `pnpm test` (testes
+   `.mjs` de `src/lib/pdf/`) e matriz visual no mock do navegador.
+8. [ ] Compatibilidade (R28) e arquitetura §12 atualizada; conferência
+   manual no macOS e no Windows.
+
+## Verificação
+
+| Req. | Evidência | macOS | Windows |
+|---|---|---|---|
+| R1–R4 | autoteste e `tests/pdf.rs` (senha certa, errada, cancelar) | — | — |
+| R5 | teste `owner-password.pdf` abre sem senha | — | — |
+| R6, R7 | testes por algoritmo e por codificação da senha | — | — |
+| R8, R9 | testes de mapeamento de permissões; autoteste da interface | — | — |
+| R10, R11, R13 | testes `tests/edit.rs` (incremental, reescrita, releitura) | — | — |
+| R12 | teste da recusa com motivo | — | — |
+| R14 | autoteste com anexo cifrado | — | — |
+| R15–R20 | testes `tests/protect.rs`; conferência no qpdf | — | — |
+| R21 | teste com fixture assinada e cifrada | — | — |
+| R22, R23 | `Debug` sem senha; busca no disco e nos logs do autoteste | — | — |
+| R24, R26 | autoteste (bloqueio, queda do trabalhador) | — | — |
+| R25 | medida da abertura de AES-256 R6 com prazo | — | — |
+| R27 | `pnpm check`; matriz visual (pt/en, claro/escuro, teclado) | — | — |
+| R28 | conferência manual nos quatro leitores | — | — |

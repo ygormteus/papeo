@@ -1,0 +1,218 @@
+# 41 — Envio agendado de e-mail
+
+- **Estado:** aprovada
+- **Versão:** —
+- **Relacionadas:** 09 (leitor), 16 (desfazer envio), 18 (rascunhos no
+  servidor), 28 (deixou o envio agendado de fora), 38 (vários rascunhos),
+  05 (bloqueio)
+
+## Problema
+
+No leitor de e-mail (spec 09), "Enviar" sai na hora (ou depois da espera
+curta da spec 16). Quem escreve à noite e quer que a mensagem chegue às 8h
+do dia seguinte precisa guardar o rascunho e lembrar de enviar. O IMAP não
+tem "enviar depois": só o próprio Papeo pode cumprir a hora, e por isso o
+app precisa estar aberto (motivo de a spec 28 ter deixado isto de fora).
+
+## Fora do escopo
+
+- Enviar com o app fechado ou o computador desligado (não há servidor do
+  Papeo; o aviso fica claro na tela).
+- Agendar pelo webmail (o site tem o dele) ou em conta sem IMAP.
+- Envio recorrente ou lembrete "se ninguém responder".
+- Sincronizar a fila entre computadores.
+
+## Requisitos
+
+### Agendar
+
+- **R1.** Onde a conta tiver IMAP, o editor deve oferecer "Agendar envio"
+  ao lado de "Enviar", com atalhos (hoje à noite, amanhã 8h, segunda 8h) e
+  data e hora livres, no fuso do computador.
+- **R2.** Se a hora escolhida for menos de 1 minuto à frente ou mais de 365
+  dias à frente, então o Papeo deve recusar no editor, sem fechá-lo.
+- **R3.** Quando a pessoa agendar, o Papeo deve conferir o e-mail como o
+  envio confere (endereços, tamanho, anexos), guardar o e-mail na fila
+  local e fechar o editor mostrando "Agendado para <dia e hora>".
+- **R4.** O agendamento não deve usar a espera para desfazer da spec 16: a
+  espera vale só no instante do envio imediato.
+- **R5.** O Papeo deve aceitar até 20 agendados por conta; no limite, deve
+  avisar no editor e não agendar.
+
+### Cumprir a hora
+
+- **R6.** Enquanto o app estiver aberto (bloqueado ou não, janela escondida
+  ou não), o Papeo deve enviar cada agendado cuja hora chegou, com
+  precisão de até 15 s (laço de manutenção).
+- **R7.** Quando o app abrir ou voltar do repouso e houver agendado
+  vencido há **até** 30 minutos, o Papeo deve enviá-lo e avisar
+  "Enviado com atraso (era para <hora>)".
+- **R8.** Quando o app abrir ou voltar do repouso e houver agendado vencido
+  há **mais** de 30 minutos, o Papeo não deve enviá-lo; deve marcá-lo
+  "Atrasado" e avisar, com as opções "Enviar agora", "Editar" e
+  "Cancelar".
+- **R9.** Quando a hora chegar com o computador sem rede, o Papeo deve
+  esperar a rede voltar e tratar o e-mail pelas regras R7 e R8, contando o
+  atraso desde a hora marcada.
+- **R10.** Antes de abrir o SMTP, o Papeo deve gravar na fila a marca
+  "enviando". Se o app fechar com a marca, o Papeo não deve reenviar: o
+  e-mail aparece como "Pode ter sido enviado. Confira em Enviados" com
+  "Enviar de novo" e "Cancelar" (mesma lógica de `sending` da spec 16).
+- **R11.** Se o envio falhar, então o Papeo deve manter o e-mail na fila
+  como "Falhou" com o erro, avisar por notificação do sistema e não tentar
+  de novo sozinho.
+- **R12.** Se a conta de envio (usuário, servidor ou porta) mudar depois do
+  agendamento, então o Papeo não deve enviar e deve marcar o item "Conta
+  mudou", para a pessoa editar (como a spec 16 R11).
+- **R13.** Se o e-mail sair, então o Papeo deve apagá-lo da fila, guardar
+  cópia em Enviados e apagar o rascunho do servidor, exatamente como o
+  envio imediato (spec 09 R12, spec 18 R5).
+
+### Lista, editar, cancelar
+
+- **R14.** O leitor deve ter a pasta virtual "Agendados" (por conta) com
+  assunto, destinatário, hora e estado de cada item, ordenada pela hora.
+  Ela aparece só com itens na fila.
+- **R15.** "Cancelar" deve tirar o item da fila e apagar o arquivo, depois
+  de confirmação.
+- **R16.** "Editar" deve tirar o item da fila e abri-lo no editor (aba ou
+  janela, conforme `mailCompose`, spec 38) com texto, anexos e o mesmo
+  `draftToken`; agendar de novo põe um item novo, sem criar segundo
+  rascunho no servidor.
+- **R17.** "Enviar agora" deve passar o item pela mesma espera para desfazer
+  de um envio comum (spec 16), se ela estiver ligada.
+- **R18.** Se o app fechar com o editor aberto de um item em edição, então
+  o texto vai para o rascunho no servidor (spec 18) e o item não volta
+  sozinho à fila.
+
+### Bloqueio e privacidade
+
+- **R19.** Com o app bloqueado, o envio já confirmado deve sair na hora
+  marcada (como o fim da espera da spec 16 R7), mas a pasta "Agendados" e
+  todos os comandos de lista, edição e cancelamento devem recusar até o
+  desbloqueio.
+- **R20.** Quando a conta sair do IMAP, os dados forem apagados ou a pessoa
+  usar "Esqueci o PIN", o Papeo deve apagar os agendados da conta (todos,
+  no segundo caso), e um item em voo não deve gravar nem enviar depois
+  (como a spec 16 R13).
+- **R21.** O arquivo do agendado deve ter permissão só do usuário, ficar
+  fora do backup e da sincronização e ser apagado no envio ou no
+  cancelamento.
+- **R22.** O Papeo deve mostrar o aviso "O Papeo precisa estar aberto na
+  hora" ao agendar, e o item "Agendados" deve mostrar um selo de
+  atenção se o app não estiver configurado para abrir com o sistema (a
+  confirmar se há essa opção).
+
+## Perguntas
+
+Respondidas pelo Ygor em 2026-12-02: valem as recomendações, salvo
+decisão anotada no item.
+
+- [x] Tolerância de atraso (R7/R8): 30 min. Recomendado: 30 min fixos; menos
+  que isso ainda faz sentido para quem agenda "8h"; mais vira surpresa.
+  Tornar ajustável só se houver pedido.
+- [x] O rascunho no servidor permanece enquanto o item está agendado?
+  Recomendado: sim (cópia de segurança e visível no celular), com o risco
+  de enviar à mão pelo celular e duplicar; o aviso do R22 cobre isso.
+- [x] Limite de agendados por conta (R5). Recomendado: 20.
+- [x] Atrasado além da tolerância (R8): perguntar ou enviar mesmo assim?
+  Recomendado: perguntar (e-mail velho pode estar errado).
+- [x] Em vez de fila local, só um rascunho no servidor com a hora? Não
+  serve: o servidor não envia. Recomendado: fila local, rascunho como
+  cópia.
+- [x] Mostrar "Agendados" como pasta ou como barra, como o "Enviando em N s"?
+  Recomendado: pasta virtual, e a barra só avisa os que vencem em menos de
+  1 h.
+- [x] Notificar quando o envio sair? Recomendado: só em atraso e falha (o
+  envio normal não incomoda).
+
+## Design
+
+- **Módulos:** novo `src-tauri/src/scheduled.rs`, irmão de
+  `src-tauri/src/outbox.rs` (não estende a fila da spec 16, cuja regra é
+  nunca enviar sobra). Reaproveita `outbox::new_id`, `outbox::valid_id`,
+  `secrets::write_private` e `mailbox::validate`/`mailbox::send`
+  (`src-tauri/src/mailbox.rs`). `scheduled::tick(&app)` entra no laço de
+  manutenção em `src-tauri/src/lib.rs`, junto de `organizer::tick`
+  (`woke`/`just_slept` já existem ali). Espera da rede: reaproveitar a
+  checagem de `reachable` de `lib.rs` (a confirmar se serve para SMTP, pois
+  hoje olha o host do site). Interface: `MailComposer.svelte` (botão e
+  `send`, hoje com `queueSend`/`mailSend`), `MailReader.svelte` (pasta
+  "Agendados"), estado novo em `src/lib/outbox.svelte.ts` ou arquivo
+  irmão. Reuso de horários: `quickTimes`/`laterTimes`/`fromInputs` de
+  `src/lib/tasks.ts`.
+- **Dados persistidos:** `scheduled/<id>.json` em `app_local_data_dir`
+  (ao lado de `outbox/`), com `account`, `from` (usuário, servidor e
+  porta), `draft` (`mailbox::Draft`, com `draft_token`/`replaces`), `at`
+  (segundos Unix UTC), `created`, `sending` e `error`, todos com
+  `#[serde(default)]` onde opcionais. Arquivo antigo não existe; versão
+  antiga do Papeo ignora a pasta. Fora do backup e da sincronização.
+  Sobra de conta removida é apagada ao abrir; sobra de agendado nunca é
+  apagada por idade.
+- **Comandos e permissões:** `mail_schedule`, `mail_scheduled`,
+  `mail_schedule_cancel`, `mail_schedule_edit`, `mail_schedule_now` em
+  `COMMANDS` (`src-tauri/build.rs`) e na capability `default` (só `ui`,
+  nunca `svc-*`), com `ensure_unlocked` em todos como em
+  `src-tauri/src/commands.rs`; `api.ts` e `devMock.ts`; evento
+  `papeo://mail-scheduled` para a `ui` e janelas do leitor (como
+  `papeo://mail-outbox`). Atualizar `sdd/arquitetura.md` (§6, §7.1, §7.2).
+- **Concorrência:** mapa/estado da fila com `Mutex` próprio, nunca junto de
+  `AppState::lock()`; envio em `spawn_blocking` como `mailbox::send`;
+  nenhum acesso a webview, bandeja ou menu na tarefa. Quem tirar o item do
+  mapa primeiro vence (tick × cancelar × editar), e `forget` deve valer
+  para o que está em voo (padrão de `forgets` em `outbox.rs`). Mudança em
+  `lock.rs` (`forget_all`, perto da chamada de `outbox::forget_all`) e
+  `mailbox::forget`.
+- **Segurança e privacidade:** o arquivo guarda texto e anexos em disco até
+  o envio (0600; no Windows sem permissão Unix, como `outbox/`). Sites
+  remotos não alcançam os comandos. Nada sai do computador além do envio
+  pedido. Id só no formato `valid_id` (vira nome de arquivo).
+- **i18n:** frases novas em `src/lib/i18n/en/mail.ts` e, para avisos do
+  backend, `crates/papeo-core/src/i18n/en_app.rs`.
+- **Plataformas:** iguais. Computador em repouso não envia (R7–R9 tratam o
+  retorno); relógio de parede muda com fuso/horário de verão: `at` é UTC.
+
+## Tarefas
+
+1. [ ] Núcleo da fila: gravar, ler, marcar `sending`, apagar, regras de
+   atraso (R7, R8, R10, R21) — teste: `scheduled_due_rules` (puro, com
+   relógio injetado) e `scheduled_file_round_trip_is_private`.
+2. [ ] `scheduled.rs` com `tick`, envio, falha e conta mudada (R6, R9,
+   R11–R13) — teste: servidor SMTP/IMAP falso do núcleo; conta mudada não
+   envia.
+3. [ ] `forget`/`forget_all` e bloqueio (R19, R20) — teste:
+   `forget_all_drops_scheduled_and_late_writes`; comandos recusam bloqueado.
+4. [ ] Comandos, ACL, `api.ts`, `devMock.ts` (R3, R5, R14–R17) — teste:
+   validação de limites (R2, R5) e `pnpm check`.
+5. [ ] Interface: botão "Agendar", seletor, pasta "Agendados", avisos
+   (R1, R8, R14–R18, R22) — teste: navegador com `pnpm dev` (`?demo`),
+   claro/escuro, 390×844 e 1280×800.
+6. [ ] Catálogo en e arquitetura (i18n, §6/§7) — teste: teste de chaves de
+   catálogo existente.
+
+## Verificação
+
+| Req. | Evidência | macOS | Windows |
+|---|---|---|---|
+| R1 | — | — | — |
+| R2 | — | — | — |
+| R3 | — | — | — |
+| R4 | — | — | — |
+| R5 | — | — | — |
+| R6 | — | — | — |
+| R7 | — | — | — |
+| R8 | — | — | — |
+| R9 | — | — | — |
+| R10 | — | — | — |
+| R11 | — | — | — |
+| R12 | — | — | — |
+| R13 | — | — | — |
+| R14 | — | — | — |
+| R15 | — | — | — |
+| R16 | — | — | — |
+| R17 | — | — | — |
+| R18 | — | — | — |
+| R19 | — | — | — |
+| R20 | — | — | — |
+| R21 | — | — | — |
+| R22 | — | — | — |
