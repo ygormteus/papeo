@@ -15,6 +15,7 @@ mod lang;
 mod lock;
 mod mail;
 mod mail_cache;
+mod mail_offline;
 mod mailbox;
 mod memory;
 #[cfg(target_os = "macos")]
@@ -593,6 +594,10 @@ pub fn run() {
                 outbox::init(handle, &app.path().app_local_data_dir()?);
                 scheduled::init(handle, &app.path().app_local_data_dir()?);
                 mail_cache::init(handle, app.path().app_local_data_dir()?.join("mail-cache"));
+                mail_offline::init(
+                    handle,
+                    app.path().app_local_data_dir()?.join("mail-offline"),
+                );
                 usage::init(handle, app.path().app_local_data_dir()?.join("usage.json"));
                 talk::init(handle);
                 notifications::init(handle);
@@ -619,6 +624,10 @@ pub fn run() {
             commands::mail_microsoft_cancel,
             commands::mail_folders,
             commands::mail_folder_counts,
+            commands::mail_offline_index,
+            commands::mail_offline_usage,
+            commands::mail_offline_clear,
+            commands::mail_prefetch,
             commands::mail_list,
             commands::mail_cached,
             commands::mail_search_global,

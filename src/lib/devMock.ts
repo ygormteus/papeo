@@ -319,6 +319,35 @@ export function installDevMock() {
     uid,
     validity,
   ) => void emit("papeo://mail-reveal", { id, query, uid, validity: validity === undefined ? gen("INBOX") : validity });
+  // Ler sem rede (spec 42): `papeoMockOffline()` no console simula a queda
+  // da conexão (`papeoMockOffline(false)` volta); as abertas com a opção
+  // ligada ficam guardadas e abrem sem rede.
+  type MockMessage = import("./api").MailMessage;
+  let mockOffline = false;
+  (window as unknown as { papeoMockOffline: (on?: boolean) => void }).papeoMockOffline = (on = true) => {
+    mockOffline = on;
+  };
+  const OFFLINE = "papeo-offline:Sem conexão com o servidor; tentando de novo.";
+  const needNet = () => {
+    if (mockOffline) throw OFFLINE;
+  };
+  const kept = new Map<string, { folder: string; validity: number; savedAt: number; view: MockMessage; atts: number[] }>();
+  const keptKey = (folder: unknown, uid: unknown) => `${String(folder)}\u0000${Number(uid)}`;
+  const keep = (folder: string, view: MockMessage, maxAttachment: number) => {
+    if (!settings.mailOffline) return;
+    const atts = view.attachments.filter((a) => a.size <= maxAttachment).map((a) => a.index);
+    kept.set(keptKey(folder, view.uid), { folder, validity: gen(folder), savedAt: Math.floor(Date.now() / 1000), view: structuredClone(view), atts });
+  };
+  const marked = (folder: unknown, view: MockMessage): MockMessage => {
+    const k = kept.get(keptKey(folder, view.uid));
+    return { ...view, attachments: view.attachments.map((a) => ({ ...a, stored: !!k?.atts.includes(a.index) })) };
+  };
+  /** Anexo guardado: abre sem rede; senão, precisa dela. */
+  const attachmentNet = (args: Record<string, unknown>, indices: number[]) => {
+    const k = kept.get(keptKey(args.folder, args.uid));
+    if (indices.every((i) => k?.atts.includes(i))) return;
+    needNet();
+  };
   const checkGen = (args: Record<string, unknown>) => {
     if ((args.validity ?? null) !== gen(args.folder)) throw "papeo-stale:A pasta mudou no servidor; a lista foi atualizada.";
   };
@@ -612,10 +641,13 @@ export function installDevMock() {
         find().hibernateAfterMinutes = Number(args.minutes);
         return snap();
       case "mail_folders":
+        needNet();
         return mailbox.folders;
       case "mail_folder_counts":
+        needNet();
         return mailbox.counts();
       case "mail_list": {
+        needNet();
         const q = String(args.query ?? "").toLowerCase();
         const all = mailbox.messages(String(args.folder)).filter(
           (m) => !q || `${m.subject} ${m.from.name} ${m.preview}`.toLowerCase().includes(q),
@@ -652,19 +684,57 @@ export function installDevMock() {
         void emit("papeo://mail-reveal", { id: s.id, query: args.subject, uid: args.uid, validity: args.validity, folder: args.folder });
         return snap();
       }
-      case "mail_open":
+      case "mail_open": {
+        if (mockOffline) {
+          const k = kept.get(keptKey(args.folder, args.uid));
+          if (!k || k.validity !== args.validity) throw OFFLINE;
+          return { ...marked(args.folder, k.view), offline: true, savedAt: k.savedAt };
+        }
         checkGen(args);
-        return mailbox.open(String(args.folder), Number(args.uid));
+        const view = mailbox.open(String(args.folder), Number(args.uid));
+        if (!args.peek) keep(String(args.folder), view, 10 * 1024 * 1024);
+        return marked(args.folder, view);
+      }
+      case "mail_offline_index": {
+        const by = new Map<string, { folder: string; validity: number; uids: number[] }>();
+        for (const k of kept.values()) {
+          const g = by.get(`${k.folder}\u0000${k.validity}`) ?? { folder: k.folder, validity: k.validity, uids: [] };
+          g.uids.push(k.view.uid);
+          by.set(`${k.folder}\u0000${k.validity}`, g);
+        }
+        return settings.mailOffline ? [...by.values()] : [];
+      }
+      case "mail_offline_usage":
+        return kept.size ? [{ id: "svc-d", messages: kept.size, bytes: kept.size * 38_000 + [...kept.values()].reduce((n, k) => n + k.atts.length * 182_000, 0) }] : [];
+      case "mail_offline_clear":
+        kept.clear();
+        return undefined;
+      case "mail_prefetch": {
+        if (!settings.mailOffline || mockOffline) return 0;
+        let n = 0;
+        for (const m of mailbox.messages("INBOX").slice(0, 20)) {
+          if (kept.has(keptKey("INBOX", m.uid))) continue;
+          const seen = m.seen;
+          const view = mailbox.open("INBOX", m.uid);
+          m.seen = seen;
+          keep("INBOX", { ...view, seen }, 2 * 1024 * 1024);
+          n++;
+        }
+        return n;
+      }
       case "mail_set_flag":
+        needNet();
         checkGen(args);
         mailbox.flag(String(args.folder), args.uids as number[], String(args.flag), Boolean(args.on));
         return undefined;
       case "mail_move":
       case "mail_delete":
+        needNet();
         checkGen(args);
         mailbox.remove(String(args.folder), args.uids as number[]);
         return { uids: [], validity: null };
       case "mail_mark_all_read":
+        needNet();
         return undefined;
       // Leitor do Talk (spec 29): conversas de exemplo, sem servidor.
       case "talk_login":
@@ -724,7 +794,8 @@ export function installDevMock() {
       case "talk_file":
         return "/Users/voce/Downloads/arquivo";
       case "mail_save_attachment":
-        checkGen(args);
+        attachmentNet(args, [Number(args.index)]);
+        if (!mockOffline) checkGen(args);
         return "/Users/voce/Downloads/anexo.pdf";
       case "mail_contacts": {
         const q = String(args.query).trim().toLowerCase();
@@ -737,10 +808,12 @@ export function installDevMock() {
         return q ? known.filter((a) => a.name.toLowerCase().includes(q) || a.email.includes(q)) : [];
       }
       case "mail_save_attachments":
-        checkGen(args);
+        attachmentNet(args, args.indices as number[]);
+        if (!mockOffline) checkGen(args);
         return `/Users/voce/Downloads/${String(args.subject || "Anexos")}`;
       case "mail_preview_attachment":
-        checkGen(args);
+        attachmentNet(args, [Number(args.index)]);
+        if (!mockOffline) checkGen(args);
         // Sem a janela nativa no navegador: finge que abriu.
         return true;
       case "mail_reveal_file":
@@ -949,6 +1022,7 @@ export function installDevMock() {
         return snap();
       case "set_preferences":
         settings = { ...settings, ...(args.prefs as Partial<Settings>) };
+        if (settings.mailOffline === false) kept.clear();
         return snap();
       case "set_quick_replies":
         settings = { ...settings, quickReplies: args.replies as Settings["quickReplies"] };

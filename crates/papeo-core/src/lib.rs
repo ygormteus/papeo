@@ -7,6 +7,7 @@ pub mod diagnostic;
 pub mod i18n;
 pub mod mail;
 pub mod mail_cache;
+pub mod mail_offline;
 mod mail_parts;
 pub mod mail_schedule;
 pub mod mailbox;

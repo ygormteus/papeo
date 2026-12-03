@@ -320,6 +320,21 @@ const en: Record<string, string> = {
   "O Papeo precisa estar aberto na hora. Se estiver fechado, o e-mail sai ao abrir (até 30 min de atraso) ou espera você decidir.": "Papeo needs to be open at that time. If it's closed, the email goes out when it opens (up to 30 min late) or waits for you to decide.",
   "Agendado para {quando}": "Scheduled for {quando}",
   "Agendamento cancelado.": "Schedule canceled.",
+  // Ler e-mail sem rede (spec 42)
+  "Sem conexão com o servidor.": "No connection to the server.",
+  "Sem conexão. A lista guardada continua à vista; o ícone marca as que abrem sem rede.": "No connection. The saved list stays on screen; the icon marks the messages that open offline.",
+  "Abre sem rede": "Opens offline",
+  "Sem conexão — mostrando a cópia guardada em {data}": "No connection — showing the copy saved on {data}",
+  "Anexo não guardado: precisa de conexão.": "Attachment not saved: it needs a connection.",
+  "Guardado para ler sem rede": "Saved to read offline",
+  "Esta mensagem precisa de conexão para abrir.": "This message needs a connection to open.",
+  "Ler e-mail sem rede": "Read email offline",
+  "Guarda neste computador, cifradas, as mensagens que você abre no leitor e as 20 mais novas da Caixa de Entrada, com anexos de até 10 MB: até 200 mensagens e 200 MB por conta, apagadas depois de 60 dias sem leitura. Fica fora do backup e da sincronização.": "Keeps on this computer, encrypted, the messages you open in the reader and the 20 newest in the Inbox, with attachments up to 10 MB: up to 200 messages and 200 MB per account, deleted after 60 days without being read. Left out of backup and sync.",
+  "Desligar apaga as {n} mensagens guardadas de todas as contas.": "Turning it off deletes the {n} saved messages of all accounts.",
+  "Desligar e apagar": "Turn off and delete",
+  "{n} mensagens, {mb} MB": "{n} messages, {mb} MB",
+  "Clique de novo para apagar": "Click again to delete",
+  "Apagar mensagens guardadas": "Delete saved messages",
 };
 
 export default en;

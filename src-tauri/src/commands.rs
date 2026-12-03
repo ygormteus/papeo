@@ -822,6 +822,7 @@ pub struct Preferences {
     mail_undo_secs: Option<u8>,
     mail_compose: Option<papeo_core::ComposeMode>,
     mail_threads: Option<bool>,
+    mail_offline: Option<bool>,
     silence_summary: Option<bool>,
     usage_tracking: Option<bool>,
     home_order: Option<Vec<String>>,
@@ -914,6 +915,9 @@ pub async fn set_preferences(
         if let Some(v) = prefs.mail_threads {
             s.mail_threads = v;
         }
+        if let Some(v) = prefs.mail_offline {
+            s.mail_offline = v;
+        }
         if let Some(v) = prefs.reload_above_mb {
             s.reload_above_mb = v;
             *s = std::mem::take(s).sanitized();
@@ -946,6 +950,20 @@ pub async fn set_preferences(
     }
     if prefs.open_links == Some(papeo_core::LinkTarget::Browser) {
         crate::preview::close(&app);
+    }
+    // "Ler e-mail sem rede" desligado (a tela já confirmou): tudo o que foi
+    // guardado sai (spec 42, R19).
+    if prefs.mail_offline == Some(false) {
+        let handle = app.clone();
+        tauri::async_runtime::spawn_blocking(move || crate::mail_offline::clear_all(&handle))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| {
+                trf(
+                    "Não deu para apagar as mensagens guardadas ({erro}).",
+                    &[("erro", &e)],
+                )
+            })?;
     }
     if let Some(v) = prefs.voice_capture {
         crate::webviews::set_voice_capture(&app, v);
@@ -1622,6 +1640,59 @@ pub async fn mail_cached(
 ) -> CmdResult<papeo_core::mail_cache::MailCache> {
     ensure_unlocked(&app)?;
     crate::mailbox::cached(app, id).await
+}
+
+/// UIDs guardados para ler sem rede, por pasta e geração (spec 42, R9).
+#[tauri::command]
+pub async fn mail_offline_index(
+    app: AppHandle,
+    id: String,
+) -> CmdResult<Vec<papeo_core::mail_offline::StoredUids>> {
+    ensure_unlocked(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let account = app
+            .state::<AppState>()
+            .lock()
+            .service(&id)?
+            .mail
+            .clone()
+            .ok_or_else(|| tr("Esta conta não tem o e-mail por IMAP configurado.").to_string())?;
+        Ok(crate::mail_offline::index(&app, &id, &account))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Mensagens e bytes guardados por conta (spec 42, R20).
+#[tauri::command]
+pub async fn mail_offline_usage(app: AppHandle) -> CmdResult<Vec<crate::mail_offline::Usage>> {
+    ensure_unlocked(&app)?;
+    tauri::async_runtime::spawn_blocking(move || Ok(crate::mail_offline::usage(&app)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Apaga as mensagens guardadas de uma conta (spec 42, R20).
+#[tauri::command]
+pub async fn mail_offline_clear(app: AppHandle, id: String) -> CmdResult<()> {
+    ensure_unlocked(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::mail_offline::forget(&app, &id).map_err(|e| {
+            trf(
+                "Não deu para apagar as mensagens guardadas ({erro}).",
+                &[("erro", &e)],
+            )
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Adianta as mais novas da Caixa de Entrada para ler sem rede (spec 42, R3).
+#[tauri::command]
+pub async fn mail_prefetch(app: AppHandle, id: String) -> CmdResult<u32> {
+    ensure_unlocked(&app)?;
+    crate::mailbox::prefetch(app, id).await
 }
 
 #[tauri::command]

@@ -1115,18 +1115,23 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 // ---------------------------------------------------------------------------
 // Mensagem aberta
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Attachment {
     /// Posição entre os anexos (para baixar depois).
     pub index: u32,
     pub name: String,
     pub mime: String,
     pub size: u64,
+    /// Cópia guardada para ler sem rede (spec 42, R26); só na resposta.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stored: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+/// `Deserialize` com `default` (spec 42): a cópia guardada de uma versão
+/// anterior do próprio formato abre com os campos que faltarem vazios.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct MessageView {
     pub uid: u32,
     pub subject: String,
@@ -1149,6 +1154,12 @@ pub struct MessageView {
     /// Endereço para sair da lista (`List-Unsubscribe`): `https:` ou
     /// `mailto:` (spec 28).
     pub unsubscribe: Option<String>,
+    /// Mostrada da cópia guardada, sem rede (spec 42, R7); só na resposta.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub offline: bool,
+    /// Quando a cópia foi guardada (segundos Unix), com `offline`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_at: Option<i64>,
 }
 
 /// Monta a mensagem para a tela a partir do e-mail inteiro.
@@ -1230,6 +1241,7 @@ pub fn message_view(uid: u32, raw: &[u8]) -> MessageView {
                 .unwrap_or_else(|| "anexo".to_owned()),
             mime,
             size: size as u64,
+            stored: false,
         });
     }
     // Mensagem só com texto: a tela usa o texto puro.
@@ -1525,6 +1537,11 @@ fn body_wrapper(html: &str) -> String {
 /// Limpa o HTML de um e-mail para mostrar num quadro isolado: tira scripts,
 /// formulários, eventos e endereços relativos; troca `cid:` pela imagem
 /// embutida. Diz se sobrou algo de fora (imagem, fonte ou estilo remoto).
+/// Versão das regras de limpeza do HTML: a cópia guardada para ler sem rede
+/// (spec 42) com outra versão é tratada como não guardada. Suba ao mudar o
+/// que `sanitize_html` deixa passar.
+pub const SANITIZER_VERSION: u32 = 1;
+
 pub fn sanitize_html(html: &str, inline: HashMap<String, String>) -> (String, bool) {
     let remote = Arc::new(AtomicBool::new(false));
     let seen_remote = remote.clone();

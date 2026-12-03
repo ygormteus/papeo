@@ -6,6 +6,7 @@
     CheckCheck,
     FolderInput,
     Globe,
+    HardDriveDownload,
     Inbox,
     ChevronDown,
     ChevronRight,
@@ -76,6 +77,8 @@
     accountUnread = 0,
     onclickthread = () => {},
     ontogglethreads = () => {},
+    offline = false,
+    stored = () => false,
     children,
   }: {
     folders: MailFolder[];
@@ -132,6 +135,11 @@
     accountUnread?: number;
     onclickthread?: (e: MouseEvent, t: MailThread) => void;
     ontogglethreads?: () => void;
+    /** Sem conexão (spec 42): ações que mudam o servidor desabilitadas (R13)
+     * e o aviso no lugar do erro (R9). */
+    offline?: boolean;
+    /** A mensagem abre sem rede (cópia guardada, R9). */
+    stored?: (uid: number) => boolean;
     /** Abas dos editores abertos (embaixo da lista, em janela estreita). */
     children?: Snippet;
   } = $props();
@@ -147,6 +155,10 @@
     observer.observe(node);
     return { destroy: () => observer.disconnect() };
   }
+
+  const why = $derived(t("Sem conexão com o servidor."));
+  /** Dica: a razão quando desabilitado sem rede. */
+  const tip = (label: string) => (offline ? `${label} — ${why}` : label);
 </script>
 
 <section class="list" aria-label={t("Mensagens")}>
@@ -168,7 +180,7 @@
       <button type="button" class="icon-btn ghost" onclick={onclearsearch} aria-label={t("Limpar a busca")}><X size={14} /></button>
     {/if}
     {#if !searched && filter === "all"}
-      <button type="button" class="icon-btn ghost" onclick={onmarkallread} aria-label={t("Marcar todas como lidas")} title={t("Marcar todas como lidas")}>
+      <button type="button" class="icon-btn ghost" disabled={offline} onclick={onmarkallread} aria-label={t("Marcar todas como lidas")} title={tip(t("Marcar todas como lidas"))}>
         <CheckCheck size={15} />
       </button>
     {/if}
@@ -197,18 +209,18 @@
       <button class="icon-btn ghost" onclick={() => (picked = [])} aria-label={t("Cancelar a seleção")} title={t("Cancelar a seleção")}><X size={15} /></button>
       <span class="count">{t("{n} selecionadas", { n: picked.length })}</span>
       {#if hasArchive && current?.role !== "archive" && current?.role !== "all"}
-        <button class="icon-btn" onclick={() => onmove("role:archive", t("{n} arquivadas.", { n: picked.length }))} title={t("Arquivar")} aria-label={t("Arquivar")}><Archive size={15} /></button>
+        <button class="icon-btn" disabled={offline} onclick={() => onmove("role:archive", t("{n} arquivadas.", { n: picked.length }))} title={tip(t("Arquivar"))} aria-label={t("Arquivar")}><Archive size={15} /></button>
       {/if}
       {#if current?.role === "junk"}
-        <button class="icon-btn" onclick={() => onmove("role:inbox", t("Movidas para a Caixa de Entrada."))} title={t("Não é spam")} aria-label={t("Não é spam")}><Inbox size={15} /></button>
+        <button class="icon-btn" disabled={offline} onclick={() => onmove("role:inbox", t("Movidas para a Caixa de Entrada."))} title={tip(t("Não é spam"))} aria-label={t("Não é spam")}><Inbox size={15} /></button>
       {:else if hasJunk}
-        <button class="icon-btn" onclick={() => onmove("role:junk", t("Movidas para o Spam."))} title={t("Spam")} aria-label={t("Marcar como spam")}><Ban size={15} /></button>
+        <button class="icon-btn" disabled={offline} onclick={() => onmove("role:junk", t("Movidas para o Spam."))} title={tip(t("Spam"))} aria-label={t("Marcar como spam")}><Ban size={15} /></button>
       {/if}
-      <button class="icon-btn" class:danger={confirmDelete} onclick={() => onremove()} title={permanent ? t("Excluir de vez") : t("Excluir")} aria-label={permanent ? t("Excluir de vez") : t("Excluir")}><Trash2 size={15} /></button>
-      <button class="icon-btn" onclick={(e) => onchoosemove(e)} title={t("Mover para…")} aria-label={t("Mover para…")}><FolderInput size={15} /></button>
-      <button class="icon-btn" onclick={() => onmarkpicked("seen", true)} title={t("Marcar como lidas")} aria-label={t("Marcar como lidas")}><MailOpen size={15} /></button>
-      <button class="icon-btn" onclick={() => onmarkpicked("seen", false)} title={t("Marcar como não lidas")} aria-label={t("Marcar como não lidas")}><Mail size={15} /></button>
-      <button class="icon-btn" onclick={() => onmarkpicked("flagged", true)} title={t("Marcar com estrela")} aria-label={t("Marcar com estrela")}><Star size={15} /></button>
+      <button class="icon-btn" class:danger={confirmDelete} disabled={offline} onclick={() => onremove()} title={tip(permanent ? t("Excluir de vez") : t("Excluir"))} aria-label={permanent ? t("Excluir de vez") : t("Excluir")}><Trash2 size={15} /></button>
+      <button class="icon-btn" disabled={offline} onclick={(e) => onchoosemove(e)} title={tip(t("Mover para…"))} aria-label={t("Mover para…")}><FolderInput size={15} /></button>
+      <button class="icon-btn" disabled={offline} onclick={() => onmarkpicked("seen", true)} title={tip(t("Marcar como lidas"))} aria-label={t("Marcar como lidas")}><MailOpen size={15} /></button>
+      <button class="icon-btn" disabled={offline} onclick={() => onmarkpicked("seen", false)} title={tip(t("Marcar como não lidas"))} aria-label={t("Marcar como não lidas")}><Mail size={15} /></button>
+      <button class="icon-btn" disabled={offline} onclick={() => onmarkpicked("flagged", true)} title={tip(t("Marcar com estrela"))} aria-label={t("Marcar com estrela")}><Star size={15} /></button>
       {#if confirmDelete}<span class="confirm">{permanent ? t("Clique de novo para excluir de vez") : t("Clique de novo para excluir a conversa inteira")}</span>{/if}
     </div>
   {/if}
@@ -216,8 +228,8 @@
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <ul class="items" tabindex="0" {onkeydown} aria-busy={loading}>
     {#if error}
-      <li class="empty error" role="alert">
-        {error}
+      <li class="empty error" class:offline role="alert">
+        {offline ? t("Sem conexão. A lista guardada continua à vista; o ícone marca as que abrem sem rede.") : error}
         <button class="btn" onclick={() => onretry()}>{t("Tentar de novo")}</button>
       </li>
     {:else if !messages.length && !loading}
@@ -230,7 +242,7 @@
           class:unread={!m.seen}
           class:on={m.uid === selected || picked.includes(m.uid)}
           class:picked={picked.includes(m.uid)}
-          draggable="true"
+          draggable={!offline}
           ondragstart={(e) => ondragstart(e, m.uid)}
           {ondragend}
           onclick={(e) => onclickitem(e, m.uid)}
@@ -239,6 +251,7 @@
             <span class="who">{current?.role === "sent" || current?.role === "drafts" ? t("Para: {valor}", { valor: who(m.to[0]) }) : who(m.from)}</span>
             {#if m.hasAttachments}<Paperclip size={12} />{/if}
             {#if m.answered}<Reply size={12} />{/if}
+            {#if offline && stored(m.uid)}<span class="stored" title={t("Abre sem rede")} aria-label={t("Abre sem rede")}><HardDriveDownload size={12} /></span>{/if}
             <span class="date">{when(m.date)}</span>
           </span>
           <span class="subject">{m.subject || t("(sem assunto)")}</span>
@@ -247,6 +260,8 @@
         <button
           class="star"
           class:on={m.flagged}
+          disabled={offline}
+          title={offline ? why : undefined}
           onclick={() => ontoggleflag(m)}
           aria-label={m.flagged ? t("Tirar a estrela") : t("Marcar com estrela")}
           aria-pressed={m.flagged}
@@ -469,6 +484,14 @@
   }
   .error {
     color: var(--danger);
+  }
+  .error.offline {
+    color: var(--warn-text);
+    background: var(--warn-bg);
+  }
+  .stored {
+    display: inline-flex;
+    color: var(--text-muted);
   }
   .filters {
     display: flex;

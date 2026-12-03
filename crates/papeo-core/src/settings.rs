@@ -85,6 +85,10 @@ pub struct Settings {
     /// Lista do leitor agrupada em conversas (spec 40). Desligado por
     /// padrão; vai no backup e na sincronização.
     pub mail_threads: bool,
+    /// Guardar, cifradas, as mensagens lidas para ler sem rede (spec 42).
+    /// Desligado por padrão; só o booleano vai no backup e na
+    /// sincronização (as mensagens guardadas, nunca).
+    pub mail_offline: bool,
     /// Resumo do que chegou durante o não perturbe ou o horário silencioso
     /// (spec 17).
     pub silence_summary: bool,
@@ -466,6 +470,7 @@ impl Default for Settings {
             mail_undo_secs: MAIL_UNDO_DEFAULT,
             mail_compose: ComposeMode::Tab,
             mail_threads: false,
+            mail_offline: false,
             silence_summary: true,
             usage_tracking: false,
             home_order: Vec::new(),
@@ -879,6 +884,15 @@ mod tests {
         assert!(serde_json::to_string(&w)
             .unwrap()
             .contains(r#""mailCompose":"window""#));
+    }
+
+    #[test]
+    fn mail_offline_defaults_to_false() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!old.mail_offline);
+        assert!(!Settings::default().mail_offline);
+        let on: Settings = serde_json::from_str(r#"{"mailOffline":true}"#).unwrap();
+        assert!(on.mail_offline);
     }
 
     #[test]

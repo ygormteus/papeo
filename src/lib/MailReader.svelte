@@ -19,6 +19,7 @@
     api,
     errorMessage,
     isStaleMail,
+    isOfflineMail,
     type MailCache,
     type MailFilter,
     type MailFolder,
@@ -39,6 +40,7 @@
     undoSecs,
     composeMode = "tab",
     mailThreads = false,
+    mailOffline = false,
     autostart = true,
     onthreads,
     onsite,
@@ -55,6 +57,8 @@
     composeMode?: "tab" | "window";
     /** "Agrupar em conversas" (spec 40). */
     mailThreads?: boolean;
+    /** "Ler e-mail sem rede" ligado (spec 42). */
+    mailOffline?: boolean;
     /** O Papeo abre com o sistema (aviso dos agendados, spec 41 R22). */
     autostart?: boolean;
     /** Liga ou desliga o agrupamento (a preferência global). */
@@ -95,6 +99,45 @@
   let messageGen: MailValidity = null;
   let opening = $state(false);
   let openError = $state("");
+  /** A última abertura falhou por falta de conexão e não havia cópia (R8). */
+  let openNeedsNet = $state(false);
+  // ---- Sem rede (spec 42)
+  /** A última ida ao servidor falhou por conexão (R9, R13). */
+  let offline = $state(false);
+  /** Mensagens guardadas para ler sem rede: chaves `pasta\0geração\0uid`. */
+  let storedKeys = $state<Set<string>>(new Set());
+  let storedSeq = 0;
+  async function loadStored() {
+    const id = service.id;
+    const seq = ++storedSeq;
+    if (!mailOffline) {
+      storedKeys = new Set();
+      return;
+    }
+    const list = await api.mailOfflineIndex(id).catch(() => null);
+    if (!list || seq !== storedSeq || id !== service.id) return;
+    storedKeys = new Set(list.flatMap((s) => s.uids.map((u) => `${s.folder}\u0000${s.validity}\u0000${u}`)));
+  }
+  /** Adianta as mais novas da Caixa de Entrada (R3), uma vez por leva. */
+  let prefetchingInbox = false;
+  function prefetchInbox() {
+    if (!mailOffline || prefetchingInbox || offline) return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    const id = service.id;
+    prefetchingInbox = true;
+    void api
+      .mailPrefetch(id)
+      .then((n) => {
+        if (n && id === service.id) void loadStored();
+      })
+      .catch(() => {})
+      .finally(() => (prefetchingInbox = false));
+  }
+  $effect(() => {
+    // Opção ligada ou desligada nas Preferências: refaz os ícones.
+    void mailOffline;
+    void loadStored();
+  });
   let showImages = $state(false);
   // Editores abertos (spec 38): ficam montados em abas enquanto a pessoa
   // lê outras mensagens; `shown` é o que está à vista (`null`: nenhum).
@@ -430,8 +473,16 @@
       validity = gen;
       total = result.total;
       if (plain) recent.set(path, { path, total: result.total, messages: fresh, validity: gen });
+      offline = false;
+      void loadStored();
+      if (plain && current?.role === "inbox") prefetchInbox();
       return true;
     } catch (err) {
+      if (seq === listSeq && isOfflineMail(err)) {
+        // Sem rede: a lista guardada continua, com o aviso e os ícones (R9).
+        offline = true;
+        void loadStored();
+      }
       if (seq === listSeq && !quiet) error = errorMessage(err);
     } finally {
       if (seq === listSeq) loading = false;
@@ -681,6 +732,7 @@
     message = null;
     messageGen = null;
     openError = "";
+    openNeedsNet = false;
     confirmDelete = false;
   }
 
@@ -797,6 +849,7 @@
     // chegue no meio fecha (e cancela) esta abertura.
     messageGen = gen;
     openError = "";
+    openNeedsNet = false;
     confirmDelete = false;
     const summary = sameList ? messages.find((m) => m.uid === uid) : undefined;
     // Imagens de fora: decide pela mensagem aberta (o mesmo remetente que o
@@ -814,7 +867,8 @@
       message = { ...cached, flagged: summary?.flagged ?? cached.flagged, seen: true };
       showImages = trusted(cached.from[0]?.email);
       opening = false;
-      if (summary && !summary.seen) {
+      // Sem rede, a marca de lida não vai depois em segredo (R15).
+      if (summary && !summary.seen && !offline) {
         messages = messages.map((m) => (m.uid === uid ? { ...m, seen: true } : m));
         bump(path, -1);
         api.mailSetFlag(service.id, path, [uid], "seen", true, gen).catch((err) => {
@@ -828,10 +882,14 @@
     opening = true;
     try {
       const view = await api.mailOpen(service.id, path, uid, gen, false, summary?.size);
-      remember(view, k);
+      // Cópia guardada (sem rede, R7): não fica no adiantamento da tela nem
+      // marca como lida (R15).
+      if (!view.offline) remember(view, k);
       if (seq !== openSeq || folder !== path) return "cancel";
       message = view;
-      showImages = trusted(view.from[0]?.email);
+      offline = !!view.offline;
+      showImages = !view.offline && trusted(view.from[0]?.email);
+      if (view.offline) return "ok";
       if (validity === gen) {
         if (summary && !summary.seen) bump(path, -1);
         messages = messages.map((m) => (m.uid === uid ? { ...m, seen: true } : m));
@@ -843,6 +901,13 @@
       if (isStaleMail(err)) {
         invalidate(path, err);
         return "stale";
+      }
+      if (isOfflineMail(err)) {
+        // Não guardada: precisa de conexão (R8); a lista fica.
+        offline = true;
+        openNeedsNet = true;
+        openError = t("Esta mensagem precisa de conexão para abrir.");
+        return "error";
       }
       openError = errorMessage(err);
       return "error";
@@ -1360,11 +1425,12 @@
       case "/":
         return act(() => searchInput?.focus());
       case "e":
+        if (offline) return;
         if (any && hasArchive && current?.role !== "archive" && current?.role !== "all")
           act(() => moveTo(undefined, "role:archive", t("Arquivada.")));
         return;
       case "#":
-        if (any) act(() => remove());
+        if (any && !offline) act(() => remove());
         return;
       case "r":
         if (message && !picked.length) act(() => reply(false));
@@ -1376,6 +1442,7 @@
         if (message && !picked.length) act(forward);
         return;
       case "s":
+        if (offline) return;
         if (picked.length) act(() => markPicked("flagged", true));
         else if (message) {
           const m = messages.find((x) => x.uid === message!.uid);
@@ -1383,7 +1450,7 @@
         }
         return;
       case "u":
-        if (any) act(markUnread);
+        if (any && !offline) act(markUnread);
         return;
       case "Escape":
         if (picked.length) act(() => (picked = []));
@@ -1496,6 +1563,8 @@
       onmarkpicked={markPicked}
       onkeydown={listKey}
       onretry={() => loadList()}
+      {offline}
+      stored={(uid) => storedKeys.has(`${folder}\u0000${validity ?? ""}\u0000${uid}`)}
       onloadmore={loadMore}
       ondragstart={dragStart}
       ondragend={() => (dropOn = null)}
@@ -1552,7 +1621,13 @@
           <div class="placeholder"><LoaderCircle size={20} class="spin" /></div>
         {/if}
       {:else if openError}
-        <div class="placeholder error" role="alert">{openError}</div>
+        <div class="placeholder error" class:offline={openNeedsNet} role="alert">
+          {openError}
+          {#if openNeedsNet && selected !== null}
+            {@const uid = selected}
+            <button class="btn" onclick={() => void loadList(true).then(() => openMessage(uid))}>{t("Tentar de novo")}</button>
+          {/if}
+        </div>
       {:else if message}
         {@const m = message}
         <MailMessageView
@@ -1586,6 +1661,11 @@
           onsaveattachment={saveAttachment}
           ontrust={setTrust}
           onshortcut={shortcut}
+          {offline}
+          onretry={() => {
+            const uid = message?.uid;
+            if (uid != null) void loadList(true).then(() => openMessage(uid));
+          }}
         />
       {:else}
         <div class="placeholder">
@@ -1633,6 +1713,9 @@
   }
   .error {
     color: var(--danger);
+  }
+  .error.offline {
+    color: var(--warn-text);
   }
   .view {
     display: flex;

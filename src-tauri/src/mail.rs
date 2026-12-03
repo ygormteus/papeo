@@ -285,7 +285,8 @@ pub fn kick(app: &AppHandle) {
 
 /// Esquece o IMAP de uma conta (removida ou com os dados apagados): senha,
 /// conexão do leitor e tokens, endereços, lista guardada e e-mails na
-/// espera ou guardados para voltar ao editor. Tenta tudo e devolve a
+/// espera ou guardados para voltar ao editor e os guardados para ler sem
+/// rede (spec 42, R18). Tenta tudo e devolve a
 /// primeira falha (algo daquela conta ficou no disco).
 pub fn forget(app: &AppHandle, id: &str) -> Result<(), String> {
     crate::mailbox::forget(app, id);
@@ -295,6 +296,7 @@ pub fn forget(app: &AppHandle, id: &str) -> Result<(), String> {
         secrets::delete(app, id),
         crate::address_book::forget(app, id),
         crate::mail_cache::forget(app, id),
+        crate::mail_offline::forget(app, id),
     ];
     results
         .into_iter()

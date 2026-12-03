@@ -46,7 +46,7 @@ Como escrever e o ciclo de cada uma: [`../README.md`](../README.md). Modelo:
 | 39 | [Carregamento sob demanda da interface](39-carregamento-sob-demanda.md) | implementada |
 | 40 | [Não lidas por pasta e conversas agrupadas](40-nao-lidas-por-pasta-e-conversas.md) | implementada (conferência no app nativo pendente) |
 | 41 | [Envio agendado de e-mail](41-envio-agendado.md) | implementada (conferência no app nativo pendente) |
-| 42 | [Ler e-mail sem rede](42-email-sem-rede.md) | aprovada |
+| 42 | [Ler e-mail sem rede](42-email-sem-rede.md) | implementada (conferência no app nativo pendente) |
 | 43 | [Resposta rápida no Talk, Slack e Teams](43-resposta-rapida-talk-slack-teams.md) | implementada (conferência no app nativo pendente; Slack e Teams desligados até a medição) |
 | 44 | [Tela dividida em cima/embaixo e com três painéis](44-tela-dividida-vertical-e-tres-paineis.md) | implementada (conferência no app nativo pendente) |
 | 45 | [Matrizes dinâmicas nas planilhas](45-matrizes-dinamicas.md) | implementada (conferência no Excel e no app nativo pendente) |

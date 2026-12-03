@@ -352,6 +352,8 @@ export interface Settings {
   mailCompose: "tab" | "window";
   /** Lista do leitor agrupada em conversas (spec 40). */
   mailThreads: boolean;
+  /** Guardar, cifradas, as mensagens lidas para ler sem rede (spec 42). */
+  mailOffline: boolean;
   /** Resumo do que chegou durante o não perturbe (spec 17). */
   silenceSummary: boolean;
   /** Tempo de uso por conta (spec 33). */
@@ -545,6 +547,7 @@ export const EMPTY_SNAPSHOT: Snapshot = {
     mailUndoSecs: 5,
     mailCompose: "tab",
     mailThreads: false,
+    mailOffline: false,
     silenceSummary: true,
     usageTracking: false,
     mailGlobalSearch: true,
@@ -597,6 +600,11 @@ export const api = {
   mailFolders: (id: string, refresh = false) => invoke<MailFolder[]>("mail_folders", { id, refresh }),
   /** Não lidas por pasta (spec 40); `null`: a conexão estava ocupada. */
   mailFolderCounts: (id: string) => invoke<MailFolder[] | null>("mail_folder_counts", { id }),
+  /** Ler sem rede (spec 42): UIDs guardados, uso, apagar e adiantar. */
+  mailOfflineIndex: (id: string) => invoke<MailStoredUids[]>("mail_offline_index", { id }),
+  mailOfflineUsage: () => invoke<MailOfflineUsage[]>("mail_offline_usage"),
+  mailOfflineClear: (id: string) => invoke<void>("mail_offline_clear", { id }),
+  mailPrefetch: (id: string) => invoke<number>("mail_prefetch", { id }),
   /** Até 50 mensagens depois das `skip` mais novas (rolagem infinita). */
   /** `validity`: geração da lista na tela (UIDVALIDITY), conferida a
    * partir da segunda leva; outra geração dá erro `isStaleMail`. */
@@ -792,6 +800,7 @@ export const api = {
         | "mailUndoSecs"
         | "mailCompose"
         | "mailThreads"
+        | "mailOffline"
         | "silenceSummary"
         | "usageTracking"
         | "mailGlobalSearch"
@@ -1023,6 +1032,12 @@ export function isStaleMail(err: unknown): boolean {
   return typeof err === "string" && err.startsWith(STALE_MARK);
 }
 
+/** Marca do erro do leitor por falta de conexão com o servidor (spec 42). */
+const OFFLINE_MARK = "papeo-offline:";
+export function isOfflineMail(err: unknown): boolean {
+  return typeof err === "string" && err.startsWith(OFFLINE_MARK);
+}
+
 /** Resultado de mover/excluir: UIDs novos no destino (vazio se o servidor
  * não diz) e a geração do destino (para desfazer conferir). */
 export interface MailMoved {
@@ -1043,6 +1058,8 @@ export interface MailAttachment {
   name: string;
   mime: string;
   size: number;
+  /** Guardado para usar sem rede (spec 42, R26). */
+  stored?: boolean;
 }
 
 export interface MailMessage {
@@ -1065,6 +1082,24 @@ export interface MailMessage {
   flagged: boolean;
   /** Sair da lista (`https:` ou `mailto:`), se o e-mail oferece. */
   unsubscribe?: string | null;
+  /** Cópia guardada, mostrada sem rede (spec 42, R7). */
+  offline?: boolean;
+  /** Quando a cópia foi guardada (segundos Unix). */
+  savedAt?: number | null;
+}
+
+/** UIDs guardados para ler sem rede de uma pasta, numa geração (spec 42). */
+export interface MailStoredUids {
+  folder: string;
+  validity: number;
+  uids: number[];
+}
+
+/** Mensagens e bytes guardados de uma conta (spec 42, R20). */
+export interface MailOfflineUsage {
+  id: string;
+  messages: number;
+  bytes: number;
 }
 
 export type MailFilter = "all" | "unread" | "flagged" | "attachments";
@@ -1546,6 +1581,7 @@ export const STATUS_LABEL: Record<ServiceStatus, string> = {
 
 export function errorMessage(err: unknown): string {
   if (isStaleMail(err)) return (err as string).slice(STALE_MARK.length);
+  if (isOfflineMail(err)) return (err as string).slice(OFFLINE_MARK.length);
   return typeof err === "string" ? err : err instanceof Error ? err.message : t("Algo deu errado.");
 }
 

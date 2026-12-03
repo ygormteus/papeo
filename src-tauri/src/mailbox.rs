@@ -70,6 +70,9 @@ fn stale_check<T>(
     if let Err(e) = &result {
         if e.starts_with(papeo_core::mail::STALE_MARK) {
             crate::mail_cache::drop_list(app, id, folder);
+            // A geração mudou: as guardadas para ler sem rede saem (spec 42,
+            // R11).
+            crate::mail_offline::drop_folder(app, id, folder);
         }
     }
     result
@@ -206,6 +209,10 @@ fn with_reader_slot<T>(
     f: impl FnOnce(&mut Reader<Tls>, &MailAccount, &mut Option<LastRaw>) -> Result<T, ImapError>,
 ) -> Result<Option<T>, String> {
     let (account, mut saved) = account_of(app, id)?;
+    // Ação da pessoa: o adiantamento sem rede (spec 42, R3) cede.
+    if !idle_only {
+        crate::mail_offline::note_activity(app);
+    }
     let slot = {
         let readers = app.state::<MailReaders>();
         let mut map = readers.slots.lock().unwrap_or_else(|e| e.into_inner());
@@ -296,8 +303,15 @@ fn full_raw(
 fn describe(err: &ImapError) -> String {
     match err {
         ImapError::Auth(_) => tr("O servidor recusou o login. Confira a senha da conta.").into(),
+        // Sem conexão: a tela reconhece pela marca (spec 42).
+        ImapError::Io(_) => format!("{}{}", papeo_core::mail::OFFLINE_MARK, mail::describe(err)),
         other => mail::describe(other),
     }
+}
+
+/// O erro foi de conexão com o servidor (spec 42: só ele cai no guardado).
+fn is_offline(err: &str) -> bool {
+    err.starts_with(papeo_core::mail::OFFLINE_MARK)
 }
 
 /// Roda fora da thread dos comandos (a rede pode demorar).
@@ -316,6 +330,9 @@ pub async fn folders(app: AppHandle, id: String, refresh: bool) -> Result<Vec<Fo
         })?;
         gmail_inbox(&app, &id, &account, &mut folders);
         crate::mail_cache::put_folders(&app, &id, &account, &folders);
+        // Leitor aberto com rede: sai o guardado sem leitura há 60 dias
+        // (spec 42, R5).
+        crate::mail_offline::prune(&app, &id, &account);
         Ok(folders)
     })
     .await
@@ -520,6 +537,12 @@ pub async fn list(
         let (page, account) = stale_check(&app, &id, &folder, result)?;
         if skip == 0 && query.trim().is_empty() && filter == Filter::All {
             crate::mail_cache::put_list(&app, &id, &account, &folder, &page);
+            // Guardadas que a lista nova não trouxe na faixa dela, ou de
+            // outra geração da pasta (spec 42, R11, R12).
+            if let Some(validity) = page.validity {
+                let uids: Vec<u32> = page.messages.iter().map(|m| m.uid).collect();
+                crate::mail_offline::drop_missing(&app, &id, &account, &folder, validity, &uids);
+            }
         }
         let own = account.user;
         // Endereços conhecidos (spec 25): de quem escreveu e, nos enviados
@@ -561,9 +584,35 @@ pub async fn open(
             if let Some(raw) = opened.raw {
                 *last = Some((folder.clone(), uid, validity, Arc::new(raw)));
             }
-            Ok((opened.view, account.user.clone()))
+            Ok((opened.view, account.clone()))
         });
-        stale_check(&app, &id, &folder, result).map(|(view, own)| {
+        // Sem conexão: a cópia guardada, se houver (spec 42, R7); a marca de
+        // lida não vai para o servidor depois (R15).
+        let result = match result {
+            Err(err) if is_offline(&err) => {
+                match validity.and_then(|v| offline_copy(&app, &id, &folder, v, uid)) {
+                    Some(view) => return Ok(view),
+                    None => Err(err),
+                }
+            }
+            other => other,
+        };
+        stale_check(&app, &id, &folder, result).map(|(mut view, account)| {
+            let own = account.user.clone();
+            // Guarda para ler sem rede, depois de responder (spec 42, R1,
+            // R24). O adiantamento da lista (`peek`) não conta como aberta.
+            if let Some(v) = validity {
+                crate::mail_offline::mark_stored(&app, &id, &account, &folder, v, &mut view);
+                if !peek && crate::mail_offline::enabled(&app) {
+                    let (app, id, folder, view) =
+                        (app.clone(), id.clone(), folder.clone(), view.clone());
+                    std::thread::spawn(move || {
+                        if crate::mail_offline::put(&app, &id, &account, &folder, v, &view) {
+                            store_attachments(&app, &id, &account, &folder, v, &view, false);
+                        }
+                    });
+                }
+            }
             if !peek {
                 let how = if view
                     .from
@@ -668,6 +717,134 @@ pub async fn mark_all_read(app: AppHandle, id: String, folder: String) -> Result
     blocking(move || with_reader(&app, &id, |r, _| r.mark_all_seen(&folder))).await
 }
 
+/// A cópia guardada de uma mensagem (spec 42), sem rede.
+fn offline_copy(
+    app: &AppHandle,
+    id: &str,
+    folder: &str,
+    validity: u32,
+    uid: u32,
+) -> Option<MessageView> {
+    let (account, _) = account_of(app, id).ok()?;
+    crate::mail_offline::get(app, id, &account, folder, validity, uid)
+}
+
+/// Guarda os anexos que faltam da mensagem guardada (spec 42, R24): um
+/// baixar da mensagem inteira, só com a conexão livre (não atrasa a
+/// pessoa; ocupada, fica para a próxima abertura).
+fn store_attachments(
+    app: &AppHandle,
+    id: &str,
+    account: &MailAccount,
+    folder: &str,
+    validity: u32,
+    view: &MessageView,
+    prefetch: bool,
+) {
+    let missing = crate::mail_offline::missing_attachments(
+        app, id, account, folder, validity, view, prefetch,
+    );
+    if missing.is_empty() {
+        return;
+    }
+    let uid = view.uid;
+    let files = with_reader_slot(app, id, true, |r, _, last| {
+        r.check_validity(folder, Some(validity), false)?;
+        let raw = full_raw(r, last, folder, uid, Some(validity))?;
+        Ok(missing
+            .iter()
+            .filter_map(|&i| core::attachment(&raw, i).map(|f| (i, f)))
+            .collect::<Vec<_>>())
+    });
+    let Ok(Some(files)) = files else {
+        return;
+    };
+    for (index, (name, bytes)) in files {
+        crate::mail_offline::put_attachment(
+            app, id, account, folder, validity, uid, index, &name, &bytes,
+        );
+    }
+}
+
+/// Anexo guardado para ler sem rede, conferido (spec 42, R25): usado mesmo
+/// com rede. Sem cópia (ou conferência falhou): `None`, e quem chama baixa.
+fn stored_attachment(
+    app: &AppHandle,
+    id: &str,
+    folder: &str,
+    uid: u32,
+    index: u32,
+    validity: Option<u32>,
+) -> Option<(String, Vec<u8>)> {
+    let validity = validity?;
+    if !crate::mail_offline::enabled(app) {
+        return None;
+    }
+    let (account, _) = account_of(app, id).ok()?;
+    crate::mail_offline::attachment(app, id, &account, folder, validity, uid, index)
+}
+
+/// Adianta, com o leitor à vista, as mensagens mais novas da Caixa de
+/// Entrada que ainda não estão guardadas (spec 42, R3): uma por vez, sem
+/// marcar como lidas, só com a conexão livre e parando se a pessoa agir ou
+/// a conexão cair. Devolve quantas guardou.
+pub async fn prefetch(app: AppHandle, id: String) -> Result<u32, String> {
+    let Some(start) = crate::mail_offline::begin_prefetch(&app) else {
+        return Ok(0);
+    };
+    let result = blocking({
+        let app = app.clone();
+        move || Ok(prefetch_run(&app, &id, start))
+    })
+    .await;
+    crate::mail_offline::end_prefetch(&app);
+    result
+}
+
+fn prefetch_run(app: &AppHandle, id: &str, start: u64) -> u32 {
+    let listed = with_reader_idle(app, id, |r, account| {
+        let inbox = r.role_path(Role::Inbox)?.unwrap_or_else(|| "INBOX".into());
+        let page = r.list_from(&inbox, 0, "", Filter::All)?;
+        Ok((inbox, page, account.clone()))
+    });
+    let Ok(Some((inbox, page, account))) = listed else {
+        return 0;
+    };
+    let Some(validity) = page.validity else {
+        return 0;
+    };
+    let stored: Vec<u32> = crate::mail_offline::index(app, id, &account)
+        .into_iter()
+        .filter(|s| s.folder == inbox && s.validity == validity)
+        .flat_map(|s| s.uids)
+        .collect();
+    let mut saved = 0;
+    for m in page
+        .messages
+        .iter()
+        .take(papeo_core::mail_offline::PREFETCH)
+        .filter(|m| !stored.contains(&m.uid))
+    {
+        if crate::mail_offline::interrupted(app, start) {
+            break;
+        }
+        let opened = with_reader_idle(app, id, |r, _| {
+            r.check_validity(&inbox, Some(validity), false)?;
+            r.open_message(&inbox, m.uid, false, Some(m.size))
+        });
+        let Ok(Some(opened)) = opened else {
+            break;
+        };
+        if crate::mail_offline::put(app, id, &account, &inbox, validity, &opened.view) {
+            saved += 1;
+            if !crate::mail_offline::interrupted(app, start) {
+                store_attachments(app, id, &account, &inbox, validity, &opened.view, true);
+            }
+        }
+    }
+    saved
+}
+
 /// Grava o anexo na pasta de downloads e devolve o caminho.
 pub async fn save_attachment(
     app: AppHandle,
@@ -678,13 +855,18 @@ pub async fn save_attachment(
     validity: Option<u32>,
 ) -> Result<String, String> {
     blocking(move || {
-        let result = with_reader_cached(&app, &id, |r, _, last| {
-            r.check_validity(&folder, validity, false)?;
-            let raw = full_raw(r, last, &folder, uid, validity)?;
-            core::attachment(&raw, index)
-                .ok_or_else(|| ImapError::Rejected(tr("Anexo não encontrado.").into()))
-        });
-        let (name, bytes) = stale_check(&app, &id, &folder, result)?;
+        let (name, bytes) = match stored_attachment(&app, &id, &folder, uid, index, validity) {
+            Some(file) => file,
+            None => {
+                let result = with_reader_cached(&app, &id, |r, _, last| {
+                    r.check_validity(&folder, validity, false)?;
+                    let raw = full_raw(r, last, &folder, uid, validity)?;
+                    core::attachment(&raw, index)
+                        .ok_or_else(|| ImapError::Rejected(tr("Anexo não encontrado.").into()))
+                });
+                stale_check(&app, &id, &folder, result)?
+            }
+        };
         let dir = crate::downloads::downloads_dir(&app);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let path = write_new(&dir, &name, &bytes, &crate::downloads::reserved(&app))?;
@@ -708,18 +890,28 @@ pub async fn save_attachments(
         return Err(tr("Anexo não encontrado.").into());
     }
     blocking(move || {
-        let result = with_reader_cached(&app, &id, |r, _, last| {
-            r.check_validity(&folder, validity, false)?;
-            let raw = full_raw(r, last, &folder, uid, validity)?;
-            indices
-                .iter()
-                .map(|&i| {
-                    core::attachment(&raw, i)
-                        .ok_or_else(|| ImapError::Rejected(tr("Anexo não encontrado.").into()))
-                })
-                .collect::<Result<Vec<_>, _>>()
-        });
-        let files = stale_check(&app, &id, &folder, result)?;
+        let stored: Option<Vec<_>> = indices
+            .iter()
+            .map(|&i| stored_attachment(&app, &id, &folder, uid, i, validity))
+            .collect();
+        let files = match stored {
+            Some(files) => files,
+            None => {
+                let result = with_reader_cached(&app, &id, |r, _, last| {
+                    r.check_validity(&folder, validity, false)?;
+                    let raw = full_raw(r, last, &folder, uid, validity)?;
+                    indices
+                        .iter()
+                        .map(|&i| {
+                            core::attachment(&raw, i).ok_or_else(|| {
+                                ImapError::Rejected(tr("Anexo não encontrado.").into())
+                            })
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                });
+                stale_check(&app, &id, &folder, result)?
+            }
+        };
         let base = crate::downloads::downloads_dir(&app);
         // Pasta: o assunto sem barras nem pontos (o ponto viraria extensão).
         let name: String = subject
@@ -759,13 +951,18 @@ pub async fn preview_attachment(
     validity: Option<u32>,
 ) -> Result<bool, String> {
     blocking(move || {
-        let result = with_reader_cached(&app, &id, |r, _, last| {
-            r.check_validity(&folder, validity, false)?;
-            let raw = full_raw(r, last, &folder, uid, validity)?;
-            core::attachment(&raw, index)
-                .ok_or_else(|| ImapError::Rejected(tr("Anexo não encontrado.").into()))
-        });
-        let (name, bytes) = stale_check(&app, &id, &folder, result)?;
+        let (name, bytes) = match stored_attachment(&app, &id, &folder, uid, index, validity) {
+            Some(file) => file,
+            None => {
+                let result = with_reader_cached(&app, &id, |r, _, last| {
+                    r.check_validity(&folder, validity, false)?;
+                    let raw = full_raw(r, last, &folder, uid, validity)?;
+                    core::attachment(&raw, index)
+                        .ok_or_else(|| ImapError::Rejected(tr("Anexo não encontrado.").into()))
+                });
+                stale_check(&app, &id, &folder, result)?
+            }
+        };
         crate::attachment::show_bytes(&app, &id, &name, &bytes)
     })
     .await
