@@ -172,3 +172,94 @@ pub fn many_pages(n: usize) -> Vec<u8> {
     objects.sort_by_key(|o| o.0);
     build(&objects, "")
 }
+
+/// Algoritmos das fixtures cifradas (spec 46). As fixtures são geradas aqui,
+/// pelo `lopdf` (o `qpdf` não está em todas as máquinas), e conferidas pelo
+/// `hayro`, que é outra implementação da criptografia do PDF.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Alg {
+    Rc4_40,
+    Rc4_128,
+    Aes128,
+    Aes256,
+}
+
+pub const ALGS: [Alg; 4] = [Alg::Rc4_40, Alg::Rc4_128, Alg::Aes128, Alg::Aes256];
+
+impl Alg {
+    pub fn name(self) -> &'static str {
+        match self {
+            Alg::Rc4_40 => "rc4-40",
+            Alg::Rc4_128 => "rc4-128",
+            Alg::Aes128 => "aes-128",
+            Alg::Aes256 => "aes-256",
+        }
+    }
+}
+
+/// `pdf` cifrado com `alg`, senha de abertura `user` (vazia: só de dono),
+/// senha de dono `owner` e as permissões `perms`. Sem `/ID`, ganha um (as
+/// revisões 2 a 4 dependem dele).
+pub fn encrypt(
+    pdf: &[u8],
+    alg: Alg,
+    user: &str,
+    owner: &str,
+    perms: lopdf::Permissions,
+) -> Vec<u8> {
+    use lopdf::encryption::crypt_filters::{Aes128CryptFilter, Aes256CryptFilter, CryptFilter};
+    use lopdf::{EncryptionState, EncryptionVersion, Object, StringFormat};
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    let mut doc = lopdf::Document::load_mem(pdf).expect("lopdf lê");
+    if !doc.trailer.has(b"ID") {
+        let id = Object::String(b"papeo-fixture-46".to_vec(), StringFormat::Hexadecimal);
+        doc.trailer.set("ID", vec![id.clone(), id]);
+    }
+    let filters = |f: Arc<dyn CryptFilter>| {
+        let mut m: BTreeMap<Vec<u8>, Arc<dyn CryptFilter>> = BTreeMap::new();
+        m.insert(b"StdCF".to_vec(), f);
+        m
+    };
+    let key = [7u8; 32];
+    let version = match alg {
+        Alg::Rc4_40 => EncryptionVersion::V1 {
+            document: &doc,
+            owner_password: owner,
+            user_password: user,
+            permissions: perms,
+        },
+        Alg::Rc4_128 => EncryptionVersion::V2 {
+            document: &doc,
+            owner_password: owner,
+            user_password: user,
+            key_length: 128,
+            permissions: perms,
+        },
+        Alg::Aes128 => EncryptionVersion::V4 {
+            document: &doc,
+            encrypt_metadata: true,
+            crypt_filters: filters(Arc::new(Aes128CryptFilter)),
+            stream_filter: b"StdCF".to_vec(),
+            string_filter: b"StdCF".to_vec(),
+            owner_password: owner,
+            user_password: user,
+            permissions: perms,
+        },
+        Alg::Aes256 => EncryptionVersion::V5 {
+            encrypt_metadata: true,
+            crypt_filters: filters(Arc::new(Aes256CryptFilter)),
+            file_encryption_key: &key,
+            stream_filter: b"StdCF".to_vec(),
+            string_filter: b"StdCF".to_vec(),
+            owner_password: owner,
+            user_password: user,
+            permissions: perms,
+        },
+    };
+    let state = EncryptionState::try_from(version).expect("estado");
+    doc.encrypt(&state).expect("cifra");
+    let mut out = Vec::new();
+    doc.save_to(&mut out).expect("grava");
+    out
+}

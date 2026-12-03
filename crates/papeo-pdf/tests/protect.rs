@@ -1,0 +1,364 @@
+//! Editar e salvar PDF cifrado (spec 46, tarefas 5 e 6): a proteção
+//! original se mantém (incremental e reescrita), a releitura usa a senha, e
+//! a cópia pode manter, tirar ou ganhar proteção AES-256.
+
+mod common;
+
+use common::{build, encrypt, many_pages, obj, sample, stream, Alg, ALGS};
+use lopdf::Permissions as P;
+use papeo_pdf::edit::{self, AnnotKind, Annotation, EditError, Op, Point, Protect, Rect, Rgb};
+use papeo_pdf::{Document, Error, Password, Permissions};
+
+const RED: Rgb = Rgb {
+    r: 0.9,
+    g: 0.1,
+    b: 0.1,
+};
+
+fn pw(s: &str) -> Password {
+    Password::from(s)
+}
+
+fn note(page: usize) -> Op {
+    Op::AddAnnotation {
+        page,
+        annotation: Annotation {
+            kind: AnnotKind::Note {
+                at: Point { x: 20.0, y: 20.0 },
+                text: "nota cifrada".into(),
+            },
+            color: RED,
+            author: None,
+        },
+    }
+}
+
+fn cover() -> Op {
+    Op::Cover {
+        page: 0,
+        rect: Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 20.0,
+            h: 20.0,
+        },
+        color: RED,
+    }
+}
+
+/// `/P` do arquivo, lido pelo `lopdf` sem decifrar.
+fn p_of(bytes: &[u8]) -> i64 {
+    let d = lopdf::Document::load_mem(bytes).unwrap();
+    let dict = match d.get_encrypted() {
+        Ok(dict) => dict.clone(),
+        Err(_) => d.encryption_state.as_ref().unwrap().encode().unwrap(),
+    };
+    dict.get(b"P").unwrap().as_i64().unwrap()
+}
+
+#[test]
+fn incremental_keeps_the_prefix_and_reopens_with_the_password() {
+    for alg in ALGS {
+        let pdf = encrypt(&sample(), alg, "abrir", "dono", P::all());
+        let doc = Document::open_with_password(pdf.clone(), &pw("abrir")).unwrap();
+        let out = edit::build(&doc, &[note(0), cover()]).expect("monta");
+        // R11: os bytes originais ficam iguais; o resto vai cifrado.
+        assert!(out.starts_with(&pdf), "{alg:?}");
+        assert!(!out[pdf.len()..].windows(12).any(|w| w == b"nota cifrada"));
+        assert_eq!(Document::open(out.clone()).err(), Some(Error::Encrypted));
+        for password in ["abrir", "dono"] {
+            let again = Document::open_with_password(out.clone(), &pw(password)).unwrap();
+            assert_eq!(again.protection().unwrap().algorithm, alg.name());
+            let annots = again.annotations(0).unwrap();
+            assert!(annots.iter().any(|a| a.text == "nota cifrada"), "{alg:?}");
+        }
+        assert_eq!(p_of(&out), p_of(&pdf));
+    }
+}
+
+#[test]
+fn page_rewrite_keeps_both_passwords_and_permissions() {
+    // Aberto só com a senha de abertura: a reescrita reaproveita a chave e
+    // o `/O` do arquivo (spike), então a senha de dono continua valendo.
+    let perms = P::PRINTABLE | P::ASSEMBLABLE | P::MODIFIABLE | P::COPYABLE_FOR_ACCESSIBILITY;
+    for alg in ALGS {
+        let pdf = encrypt(&many_pages(3), alg, "abrir", "dono", perms);
+        let doc = Document::open_with_password(pdf.clone(), &pw("abrir")).unwrap();
+        let out = edit::build(
+            &doc,
+            &[
+                Op::DeletePages { pages: vec![1] },
+                Op::RotatePages {
+                    pages: vec![0],
+                    quarters: 1,
+                },
+            ],
+        )
+        .expect("reescreve");
+        let user = Document::open_with_password(out.clone(), &pw("abrir")).unwrap();
+        assert_eq!(user.page_count(), 2);
+        assert!(user.text(1).unwrap().plain_text().contains("fimdapagina2"));
+        assert!(!user.protection().unwrap().owner);
+        let owner = Document::open_with_password(out.clone(), &pw("dono")).unwrap();
+        assert!(owner.protection().unwrap().owner, "{alg:?}");
+        assert_eq!(p_of(&out), p_of(&pdf), "{alg:?}");
+        assert_eq!(Document::open(out).err(), Some(Error::Encrypted));
+    }
+}
+
+#[test]
+fn refuses_to_save_when_the_protection_cannot_be_kept() {
+    // `/Encrypt` direto no trailer: o hayro decifra, o `lopdf` não. Gravar
+    // sairia sem proteção, então a edição é recusada (R12) e nada sai.
+    let pdf = encrypt(&sample(), Alg::Aes128, "abrir", "dono", P::all());
+    let lop = lopdf::Document::load_mem(&pdf).unwrap();
+    let id = lop.trailer.get(b"Encrypt").unwrap().as_reference().unwrap();
+    let start = pdf
+        .windows(7)
+        .rposition(|w| w == b"trailer")
+        .expect("trailer clássico");
+    let reference = format!("/Encrypt {} {} R", id.0, id.1).into_bytes();
+    let tail = &pdf[start..];
+    let ref_at = tail
+        .windows(reference.len())
+        .position(|w| w == reference.as_slice())
+        .expect("referência no trailer");
+    // O dicionário do objeto, copiado byte a byte para dentro do trailer
+    // (o trailer vem depois da tabela: os deslocamentos não mudam).
+    let head = format!("{} {} obj", id.0, id.1).into_bytes();
+    let at = pdf
+        .windows(head.len())
+        .position(|w| w == head.as_slice())
+        .unwrap();
+    let body_start = at + pdf[at..].windows(2).position(|w| w == b"<<").unwrap();
+    let body_end = at + pdf[at..].windows(6).position(|w| w == b"endobj").unwrap();
+    let mut changed = pdf[..start + ref_at].to_vec();
+    changed.extend_from_slice(b"/Encrypt ");
+    changed.extend_from_slice(&pdf[body_start..body_end]);
+    changed.extend_from_slice(&tail[ref_at + reference.len()..]);
+    let doc = Document::open_with_password(changed, &pw("abrir")).expect("o leitor abre");
+    assert_eq!(
+        edit::build(&doc, &[note(0)]).unwrap_err(),
+        EditError::Unsupported
+    );
+}
+
+#[test]
+fn signed_and_encrypted_keeps_the_signed_revision() {
+    // R21: a atualização incremental deixa a revisão assinada com os mesmos
+    // bytes; o `/Contents` da assinatura nunca é cifrado nem refeito.
+    let signed = build(
+        &[
+            obj(1, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /SigFlags 3 >> >>"),
+            obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj(
+                3,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [5 0 R] >>",
+            ),
+            stream(4, "0 0 1 rg 10 10 50 50 re f"),
+            obj(
+                5,
+                "<< /Type /Annot /Subtype /Widget /FT /Sig /T (assinatura) /Rect [0 0 0 0] /P 3 0 R /V 6 0 R >>",
+            ),
+            obj(
+                6,
+                "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached \
+                 /ByteRange [0 10 20 30] /Contents <ABABABABABABABABABABABABABABABAB> >>",
+            ),
+        ],
+        "",
+    );
+    let pdf = encrypt(&signed, Alg::Aes256, "abrir", "dono", P::all());
+    assert!(pdf
+        .windows(32)
+        .any(|w| w.eq_ignore_ascii_case(b"abababababababababababababababab")));
+    let doc = Document::open_with_password(pdf.clone(), &pw("abrir")).unwrap();
+    assert!(doc.is_signed());
+    let out = edit::build(&doc, &[note(0)]).unwrap();
+    assert!(out.starts_with(&pdf));
+    let again = Document::open_with_password(out, &pw("abrir")).unwrap();
+    assert!(again.is_signed());
+}
+
+#[test]
+fn new_protection_is_aes256_revision_6_with_the_permissions() {
+    let plain = Document::open(many_pages(2)).unwrap();
+    let permissions = Permissions {
+        print: true,
+        print_high: false,
+        copy: false,
+        annotate: true,
+        fill: true,
+        modify: false,
+        assemble: false,
+    };
+    let out = edit::protect(
+        &plain,
+        plain.bytes().to_vec(),
+        &Protect::New {
+            user: pw("abrir"),
+            owner: pw("dono"),
+            permissions,
+        },
+    )
+    .expect("protege");
+    assert_eq!(Document::open(out.clone()).err(), Some(Error::Encrypted));
+    let lop = lopdf::Document::load_mem(&out).unwrap();
+    let dict = lop.get_encrypted().unwrap();
+    assert_eq!(dict.get(b"V").unwrap().as_i64().unwrap(), 5);
+    assert_eq!(dict.get(b"R").unwrap().as_i64().unwrap(), 6);
+    let user = Document::open_with_password(out.clone(), &pw("abrir")).unwrap();
+    let p = user.protection().unwrap();
+    assert_eq!(p.algorithm, "aes-256");
+    assert_eq!(p.permissions, permissions);
+    assert!(!p.owner);
+    assert!(
+        Document::open_with_password(out, &pw("dono"))
+            .unwrap()
+            .protection()
+            .unwrap()
+            .owner
+    );
+    // Só de dono (abre sem senha), sem restrição: a de dono vale para tudo.
+    let out = edit::protect(
+        &plain,
+        plain.bytes().to_vec(),
+        &Protect::New {
+            user: Password::default(),
+            owner: pw("dono"),
+            permissions: Permissions::ALL,
+        },
+    )
+    .unwrap();
+    assert!(
+        !Document::open(out)
+            .unwrap()
+            .protection()
+            .unwrap()
+            .user_password
+    );
+}
+
+#[test]
+fn new_protection_needs_an_owner_password_to_restrict() {
+    let plain = Document::open(sample()).unwrap();
+    let restricted = Permissions {
+        copy: false,
+        ..Permissions::ALL
+    };
+    for (user, owner) in [("abrir", ""), ("abrir", "abrir"), ("", "")] {
+        let err = edit::protect(
+            &plain,
+            plain.bytes().to_vec(),
+            &Protect::New {
+                user: pw(user),
+                owner: pw(owner),
+                permissions: restricted,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, EditError::Invalid(_)), "{user:?} {owner:?}");
+    }
+    let long = "x".repeat(edit::MAX_PASSWORD + 1);
+    assert!(edit::protect(
+        &plain,
+        plain.bytes().to_vec(),
+        &Protect::New {
+            user: pw(&long),
+            owner: pw("dono"),
+            permissions: Permissions::ALL,
+        },
+    )
+    .is_err());
+}
+
+#[test]
+fn removing_or_changing_the_protection_needs_the_owner() {
+    let pdf = encrypt(&sample(), Alg::Aes128, "abrir", "dono", P::all());
+    let user = Document::open_with_password(pdf.clone(), &pw("abrir")).unwrap();
+    for protect in [
+        Protect::None,
+        Protect::Upgrade,
+        Protect::New {
+            user: pw("x"),
+            owner: pw("y"),
+            permissions: Permissions::ALL,
+        },
+    ] {
+        assert_eq!(
+            edit::protect(&user, pdf.clone(), &protect).unwrap_err(),
+            EditError::OwnerRequired
+        );
+    }
+    assert_eq!(
+        edit::protect(&user, pdf.clone(), &Protect::Keep).unwrap(),
+        pdf
+    );
+    let owner = Document::open_with_password(pdf.clone(), &pw("dono")).unwrap();
+    let out = edit::protect(&owner, pdf, &Protect::None).unwrap();
+    let open = Document::open(out).expect("abre sem senha");
+    assert!(open.protection().is_none());
+    assert!(open.text(0).unwrap().plain_text().contains("Hello World"));
+}
+
+#[test]
+fn upgrade_keeps_both_passwords_with_aes256() {
+    let perms = P::PRINTABLE | P::COPYABLE_FOR_ACCESSIBILITY;
+    for alg in [Alg::Rc4_40, Alg::Rc4_128, Alg::Aes128] {
+        let pdf = encrypt(&sample(), alg, "abrir", "dono", perms);
+        let owner = Document::open_with_password(pdf.clone(), &pw("dono")).unwrap();
+        let out = edit::protect(&owner, pdf, &Protect::Upgrade).expect("atualiza");
+        let user = Document::open_with_password(out.clone(), &pw("abrir")).unwrap();
+        let p = user.protection().unwrap();
+        assert_eq!(p.algorithm, "aes-256", "{alg:?}");
+        assert!(!p.owner && !p.permissions.copy && p.permissions.print);
+        assert!(
+            Document::open_with_password(out, &pw("dono"))
+                .unwrap()
+                .protection()
+                .unwrap()
+                .owner
+        );
+    }
+}
+
+#[test]
+fn extract_and_flatten_keep_the_protection() {
+    let pdf = encrypt(&many_pages(3), Alg::Aes256, "abrir", "dono", P::all());
+    let doc = Document::open_with_password(pdf, &pw("abrir")).unwrap();
+    let pages = edit::extract(&doc, &[2]).unwrap();
+    assert_eq!(Document::open(pages.clone()).err(), Some(Error::Encrypted));
+    let one = Document::open_with_password(pages, &pw("abrir")).unwrap();
+    assert_eq!(one.page_count(), 1);
+    assert!(one.text(0).unwrap().plain_text().contains("fimdapagina2"));
+    let flat = edit::flatten(&doc).unwrap();
+    assert_eq!(
+        Document::open_with_password(flat, &pw("abrir"))
+            .unwrap()
+            .protection()
+            .unwrap()
+            .algorithm,
+        "aes-256"
+    );
+}
+
+#[test]
+fn insert_and_merge_take_encrypted_sources() {
+    // R20: a fonte cifrada entra aberta com a senha dela; o resultado segue a
+    // proteção do documento de destino (aqui, nenhuma).
+    let source = encrypt(&many_pages(1), Alg::Rc4_128, "fonte", "dono", P::all());
+    assert_eq!(Document::open(source.clone()).err(), Some(Error::Encrypted));
+    let source = Document::open_with_password(source, &pw("fonte")).unwrap();
+    let base = Document::open(sample()).unwrap();
+    let out = edit::build_with(
+        &base,
+        std::slice::from_ref(&source),
+        &[Op::InsertPages { at: 3, source: 0 }],
+    )
+    .unwrap();
+    let doc = Document::open(out).expect("sem proteção");
+    assert_eq!(doc.page_count(), 4);
+    assert!(doc.text(3).unwrap().plain_text().contains("fimdapagina0"));
+    let merged = edit::merge(&[Document::open(sample()).unwrap(), source]).unwrap();
+    assert_eq!(Document::open(merged).unwrap().page_count(), 4);
+}

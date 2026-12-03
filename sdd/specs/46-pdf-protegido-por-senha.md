@@ -1,6 +1,6 @@
 # 46 — PDF protegido por senha
 
-- **Estado:** aprovada
+- **Estado:** em andamento
 - **Versão:** —
 - **Relacionadas:** 05 (bloqueio), 06 (anexos), 20 (idioma), 36 (leitor de
   PDF), 37 (editor de PDF)
@@ -228,17 +228,38 @@ decisão anotada no item.
     não distingue "sem senha" de "errada": o `papeo-pdf` sabe se alguém deu
     uma) e `Error::EncryptedUnsupported`.
   - `edit/mod.rs`, `edit/pages.rs`: no lugar da recusa, carregar com
-    `load_mem_with_password`, conservar o `encryption_state` e, na
-    incremental, deixar o `lopdf` re-cifrar os objetos novos. Na reescrita
-    (páginas), regravar com `Document::encrypt`: para AES-256 o
-    `EncryptionVersion::V5` aceita `file_encryption_key`, então a mesma chave
-    do arquivo é reaproveitada; para V1/V2/V4 o `lopdf` pede as duas senhas,
-    e quem abriu só com a senha de abertura não tem a de dono. Nesse caso
-    vale R12 (recusar "Salvar" na reescrita e oferecer "Salvar como", ou pedir
-    a senha de dono). Resolver na tarefa 1.
-  - `edit/protect.rs` (novo): "Salvar como" com proteção nova (`Protect {
-    user, owner, permissions }`), sempre `V5`/R6; `EditError::WrongPassword`
-    e `EditError::PermissionDenied` (por bit).
+    `load_mem_with_options(LoadOptions::with_password)`, conservar o
+    `encryption_state` e, na incremental, deixar o `lopdf` re-cifrar os
+    objetos novos. Na reescrita (páginas), regravar com
+    `Document::encrypt(&estado lido)`: o spike (tarefa 1) provou que esse
+    estado (chave do arquivo, `/O`, `/U`, `/OE`, `/UE`, `/Perms`, `/P`) mantém
+    as duas senhas e as permissões nos quatro algoritmos, mesmo aberto só com
+    a senha de abertura. As duas senhas só são necessárias para gerar
+    proteção **nova** (inclusive "Atualizar para AES-256", que por isso exige
+    o documento liberado como dono). R12 fica como rede de segurança
+    (`lopdf` que não lê o arquivo, releitura que falha), sem limite por
+    algoritmo.
+  - Senha no `hayro` (spike): o `hayro` 0.9 recebe `&str` e usa os bytes
+    UTF-8, e nas revisões 2 a 4 só autentica a senha de usuário. Por isso o
+    papel e a validade da senha são decididos pelo `lopdf`
+    (`authenticate_owner_password`/`authenticate_user_password`, com o
+    Latin-1 das R2–R4 e o SASLprep das R5/R6), e o `hayro` recebe a senha
+    saneada (R5/R6), a de usuário recuperada do `/O` (dono nas R2–R4) ou,
+    quando essa não é UTF-8 (Latin-1 com acento), uma cópia decifrada pelo
+    `lopdf` na memória só para desenhar; a base da gravação continua sendo o
+    arquivo original. O PDF cifrado também é lido pelo `lopdf` ao abrir
+    (permissões e papel da senha), no trabalhador.
+  - Permissões por operação (R8): anotações → anotar; campo → preencher (ou
+    anotar); texto adicionado, cobrir, carimbo/assinatura e troca de texto →
+    modificar; páginas (girar, excluir, mover, duplicar, em branco, inserir)
+    e "Extrair páginas" → montar (ou modificar); achatar → modificar.
+    `EditError::Permission(bit)`; imprimir é recusado também no `pdf_print`;
+    copiar é só na interface (a camada de texto continua servindo à busca).
+  - `edit/protect.rs` (novo): a proteção da cópia (`Protect`: `keep`,
+    `none`, `new { user, owner, permissions }`, `upgrade`), sempre `V5`/R6 na
+    nova; `none`, `new` e `upgrade` num PDF protegido exigem o documento
+    liberado como dono (`EditError::OwnerRequired`, R18). Chave do arquivo
+    por `getrandom` (já no `Cargo.lock`, dependência do `lopdf`).
 - **Trabalhador (`src-tauri/src/pdf_worker.rs`):** `Request::Open` passa a
   responder `encrypted` sem perder os bytes (ficam em `State.pending`, sem
   ler de novo do disco) e ganha `Request::Unlock { password }`, que abre o
@@ -295,7 +316,8 @@ decisão anotada no item.
 
 ## Tarefas
 
-1. [ ] Spike (fora do repositório): gerar com o qpdf PDFs cifrados (RC4-40,
+1. [x] Spike (fora do repositório; o `qpdf` não está na máquina, os PDFs
+   foram gerados pelo `lopdf` e conferidos pelo `hayro`): gerar PDFs cifrados (RC4-40,
    RC4-128, AES-128, AES-256 R6; com senha só de dono e com senha de
    abertura) e provar com o `lopdf` 0.47: abrir com senha, atualização
    incremental re-cifrada, reescrita com `encrypt`, nova proteção AES-256;
