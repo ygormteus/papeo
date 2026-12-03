@@ -2,7 +2,8 @@
 
 - **Estado:** implementada (conferência no app nativo pendente)
 - **Versão:** 0.23.0
-- **Relacionadas:** 09 (e-mail), 27 (lista rápida), 28 (leitor completo),
+- **Relacionadas:** 49 (espaço escolhido; substitui R3, R4 e R5), 09
+  (e-mail), 27 (lista rápida), 28 (leitor completo),
   05 (bloqueio e privacidade), 11 (persistência), 16 (desfazer envio),
   37 (assinaturas cifradas, modelo de arquivo cifrado), 38 (leitor fiel)
 
@@ -26,7 +27,8 @@ cifra, limite, limpeza e opção para desligar.
 - Imagens de fora (continuam bloqueadas; sem rede nunca carregam).
 - Busca no texto guardado (a busca continua no servidor).
 - Sincronizar a pasta inteira ou guardar tudo: só o que foi lido e uma
-  pequena reserva das mais novas (R3).
+  pequena reserva das mais novas (R3). A spec 49 passou a adiantar a Caixa de
+  Entrada até encher o espaço escolhido.
 - Guardar e-mail de contas pelo site (webmail); só contas com leitor.
 - Backup e sincronização dos e-mails guardados.
 
@@ -43,17 +45,17 @@ cifra, limite, limpeza e opção para desligar.
   XChaCha20-Poly1305 e chave aleatória guardada no cofre de senhas, como as
   assinaturas do editor de PDF (spec 37, R18); nada de e-mail em texto aberto
   no disco.
-- **R3.** Onde a opção estiver ligada, o Papeo deve adiantar, com o leitor à
+- ~~**R3.** Onde a opção estiver ligada, o Papeo deve adiantar, com o leitor à
   vista e o app desbloqueado, as 20 mensagens mais novas da Caixa de
   Entrada que ainda não estiverem guardadas, uma por vez, sem marcá-las
-  como lidas (`peek`) e parando se a pessoa agir ou a conexão cair.
-- **R4.** O Papeo deve guardar no máximo 200 mensagens e 200 MB por conta
+  como lidas (`peek`) e parando se a pessoa agir ou a conexão cair.~~ Substituído pela spec 49, R8–R11.
+- ~~**R4.** O Papeo deve guardar no máximo 200 mensagens e 200 MB por conta
   (anexos incluídos) e não guardar mensagem cujo conteúdo limpo passe de
   2 MB. Ao passar do
   limite, saem primeiro as lidas há mais tempo (última leitura mais
-  antiga); a que acabou de ser aberta nunca sai por causa dela mesma.
-- **R5.** O Papeo deve apagar da área guardada, a cada abertura do leitor com
-  rede, as mensagens com mais de 60 dias desde a última leitura.
+  antiga); a que acabou de ser aberta nunca sai por causa dela mesma.~~ Limites da conta substituídos pela spec 49, R4–R6 (2 MB por mensagem continua).
+- ~~**R5.** O Papeo deve apagar da área guardada, a cada abertura do leitor com
+  rede, as mensagens com mais de 60 dias desde a última leitura.~~ Substituído pela spec 49, R12.
 - **R6.** Se a mensagem não couber nos limites, ou a gravação falhar, então o
   Papeo deve abrir a mensagem normalmente e seguir sem guardar, sem erro
   para a pessoa (registro no log local, sem o conteúdo).

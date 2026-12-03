@@ -1,6 +1,18 @@
 <script lang="ts">
   import { t } from "../i18n.svelte";
-  import { UNDO_OPTIONS, api, errorMessage, type MailOfflineUsage, type Snapshot } from "../api";
+  import {
+    OFFLINE_QUOTA_MB,
+    UNDO_OPTIONS,
+    accountQuota,
+    api,
+    errorMessage,
+    snapQuota,
+    totalQuotaFor,
+    type MailOfflineFreed,
+    type MailOfflineQuota,
+    type MailOfflineUsage,
+    type Snapshot,
+  } from "../api";
   import type { Run } from "./types";
   import { Mail } from "@lucide/svelte";
   import SignatureDialog from "../SignatureDialog.svelte";
@@ -16,20 +28,101 @@
 
   // Ler e-mail sem rede (spec 42): uso por conta (R20) e confirmações (R19).
   let usage = $state<MailOfflineUsage[]>([]);
+  let diskFree = $state<number | null>(null);
   let offlineError = $state("");
   /** Desligar com mensagens guardadas pede confirmação. */
   let confirmOff = $state(false);
   /** Conta cujo "Apagar" espera o segundo clique. */
   let armedClear = $state<string | null>(null);
   async function loadUsage() {
-    usage = await api.mailOfflineUsage().catch(() => []);
+    const report = await api.mailOfflineUsage().catch(() => null);
+    usage = report?.accounts ?? [];
+    diskFree = report?.diskFree ?? null;
   }
   $effect(() => {
     void settings.mailOffline;
+    void settings.mailOfflineQuota;
     void loadUsage();
   });
   const storedTotal = $derived(usage.reduce((n, u) => n + u.messages, 0));
   const mb = (bytes: number) => (bytes / (1024 * 1024)).toLocaleString(undefined, { maximumFractionDigits: 1 });
+  /** Tamanho legível: GB a partir de 1 GB. */
+  const size = (bytes: number) =>
+    bytes >= 1024 ** 3
+      ? `${(bytes / 1024 ** 3).toLocaleString(undefined, { maximumFractionDigits: 1 })} GB`
+      : `${mb(bytes)} MB`;
+  const quotaLabel = (m: number) => (m >= 1024 ? `${m / 1024} GB` : `${m} MB`);
+
+  // Espaço do e-mail sem rede (spec 49): modo, cotas, prévia do que sai (R7).
+  const quota = $derived(settings.mailOfflineQuota);
+  const usedOf = (id: string) => usage.find((u) => u.id === id);
+  const usedTotal = $derived(usage.reduce((n, u) => n + u.bytes, 0));
+  /** Bytes reservados somando todas as cotas (aviso de disco, R14). */
+  const reserved = $derived(
+    quota.mode === "total"
+      ? snapQuota(quota.totalMb) * 1024 * 1024
+      : mailAccounts.reduce((n, s) => n + accountQuota(quota, s.id) * 1024 * 1024, 0),
+  );
+  const diskShort = $derived(diskFree !== null && reserved > diskFree + usedTotal);
+  /** Cota esperando confirmação, com o que ela tira. */
+  let pending = $state<{ quota: MailOfflineQuota; freed: MailOfflineFreed[] } | null>(null);
+  /** Muda ao cancelar: os seletores voltam a mostrar a cota em vigor. */
+  let quotaView = $state(0);
+  let previewSeq = 0;
+  function cancelQuota() {
+    pending = null;
+    quotaView++;
+  }
+  const pendingMessages = $derived(pending?.freed.reduce((n, f) => n + f.messages, 0) ?? 0);
+  const pendingBytes = $derived(pending?.freed.reduce((n, f) => n + f.bytes, 0) ?? 0);
+  async function changeQuota(change: MailOfflineQuota) {
+    // Cópia simples (sem o proxy reativo) para o comando.
+    const next = $state.snapshot(change) as MailOfflineQuota;
+    offlineError = "";
+    pending = null;
+    const seq = ++previewSeq;
+    let freed: MailOfflineFreed[] = [];
+    try {
+      freed = await api.mailOfflineTrimPreview(next);
+    } catch (err) {
+      if (seq !== previewSeq) return;
+      offlineError = errorMessage(err);
+      quotaView++;
+      return;
+    }
+    // Outra troca veio depois: vale a dela.
+    if (seq !== previewSeq) return;
+    if (freed.some((f) => f.messages > 0)) {
+      pending = { quota: next, freed };
+      return;
+    }
+    // Depois de salvar (ou falhar), os seletores mostram a cota em vigor.
+    void run(api.setPreferences({ mailOfflineQuota: next })).finally(() => quotaView++);
+  }
+  function confirmQuota() {
+    if (!pending) return;
+    const next = $state.snapshot(pending.quota) as MailOfflineQuota;
+    pending = null;
+    // Depois de salvar (ou falhar), os seletores mostram a cota em vigor.
+    void run(api.setPreferences({ mailOfflineQuota: next })).finally(() => quotaView++);
+  }
+  function setMode(mode: MailOfflineQuota["mode"]) {
+    if (mode === quota.mode) return;
+    // Ao trocar para o total, começa na menor cota em que caiba a soma das
+    // cotas por conta (R2).
+    const sum = mailAccounts.reduce((n, s) => n + accountQuota(quota, s.id), 0);
+    void changeQuota({
+      ...quota,
+      mode,
+      totalMb: mode === "total" ? totalQuotaFor(sum) : quota.totalMb,
+    });
+  }
+  function setTotal(m: number) {
+    void changeQuota({ ...quota, totalMb: m });
+  }
+  function setAccount(id: string, m: number) {
+    void changeQuota({ ...quota, accounts: { ...quota.accounts, [id]: m } });
+  }
   function toggleOffline(on: boolean) {
     offlineError = "";
     if (!on && storedTotal > 0 && !confirmOff) {
@@ -122,7 +215,7 @@
     <div class="text">
       <span class="label">{t("Ler e-mail sem rede")}</span>
       <span class="hint">
-        {t("Guarda neste computador, cifradas, as mensagens que você abre no leitor e as 20 mais novas da Caixa de Entrada, com anexos de até 10 MB: até 200 mensagens e 200 MB por conta, apagadas depois de 60 dias sem leitura. Fica fora do backup e da sincronização.")}
+        {t("Guarda neste computador, cifradas, as mensagens que você abre no leitor e, com o leitor aberto, a Caixa de Entrada da mais nova para a mais antiga até encher o espaço escolhido, com anexos de até 10 MB. Quando falta espaço, saem primeiro as que você nunca abriu. Fica fora do backup e da sincronização.")}
       </span>
       {#if confirmOff}
         <div class="confirm-off" role="alert">
@@ -131,19 +224,94 @@
           <button class="btn" onclick={() => (confirmOff = false)}>{t("Cancelar")}</button>
         </div>
       {/if}
-      {#if usage.length}
-        <ul class="sig-list">
-          {#each usage as u (u.id)}
-            {@const name = snap.services.find((s) => s.id === u.id)?.name ?? u.id}
-            <li>
-              <span class="sig-name">{name}</span>
-              <span class="sig-text">{t("{n} mensagens, {mb} MB", { n: u.messages, mb: mb(u.bytes) })}</span>
-              <button class="btn" class:danger={armedClear === u.id} onclick={() => clearAccount(u.id)}>
-                {armedClear === u.id ? t("Clique de novo para apagar") : t("Apagar mensagens guardadas")}
-              </button>
-            </li>
-          {/each}
-        </ul>
+      {#if settings.mailOffline && mailAccounts.length}
+        {#key quotaView}<div class="quota">
+          <label class="quota-line">
+            <span>{t("Espaço")}</span>
+            <select
+              class="select"
+              aria-label={t("Espaço para e-mail sem rede")}
+              value={quota.mode}
+              onchange={(e) => setMode(e.currentTarget.value as MailOfflineQuota["mode"])}
+            >
+              <option value="perAccount">{t("Por conta")}</option>
+              <option value="total">{t("Total para todas as contas")}</option>
+            </select>
+            {#if quota.mode === "total"}
+              <select
+                class="select"
+                aria-label={t("Cota total")}
+                value={snapQuota(quota.totalMb)}
+                onchange={(e) => setTotal(Number(e.currentTarget.value))}
+              >
+                {#each OFFLINE_QUOTA_MB as m (m)}<option value={m}>{quotaLabel(m)}</option>{/each}
+              </select>
+            {/if}
+          </label>
+          {#if quota.mode === "total"}
+            {@const limit = snapQuota(quota.totalMb) * 1024 * 1024}
+            <progress class="bar" max={limit} value={Math.min(usedTotal, limit)} aria-label={t("Uso do espaço total")}></progress>
+            <span class="hint">{t("{used} de {limit}", { used: size(usedTotal), limit: quotaLabel(snapQuota(quota.totalMb)) })}</span>
+          {/if}
+          <ul class="sig-list">
+            {#each mailAccounts as s (s.id)}
+              {@const u = usedOf(s.id)}
+              {@const own = accountQuota(quota, s.id)}
+              <li class="quota-account">
+                <span class="sig-name">{s.name}</span>
+                <span class="sig-text">
+                  {#if quota.mode === "total"}
+                    {t("{n} mensagens, {mb} MB", { n: u?.messages ?? 0, mb: mb(u?.bytes ?? 0) })}
+                  {:else}
+                    {t("{n} mensagens, {used} de {limit}", { n: u?.messages ?? 0, used: size(u?.bytes ?? 0), limit: quotaLabel(own) })}
+                  {/if}
+                  {#if u?.full}<span class="warn">· {t("Limite de 10.000 mensagens atingido")}</span>{/if}
+                </span>
+                {#if quota.mode === "perAccount"}
+                  <select
+                    class="select"
+                    aria-label={t("Cota de {conta}", { conta: s.name })}
+                    value={own}
+                    onchange={(e) => setAccount(s.id, Number(e.currentTarget.value))}
+                  >
+                    {#each OFFLINE_QUOTA_MB as m (m)}<option value={m}>{quotaLabel(m)}</option>{/each}
+                  </select>
+                {/if}
+                {#if u}
+                  <button class="btn" class:danger={armedClear === s.id} onclick={() => clearAccount(s.id)}>
+                    {armedClear === s.id ? t("Clique de novo para apagar") : t("Apagar mensagens guardadas")}
+                  </button>
+                {/if}
+              </li>
+              {#if quota.mode === "perAccount"}
+                <progress class="bar" max={own * 1024 * 1024} value={Math.min(u?.bytes ?? 0, own * 1024 * 1024)} aria-label={t("Uso de {conta}", { conta: s.name })}></progress>
+              {/if}
+            {/each}
+          </ul>
+          {#if diskShort}
+            <span class="hint warn" role="status">{t("Não há espaço livre no disco para toda a cota.")}</span>
+          {/if}
+          {#if pending}
+            <div class="confirm-off" role="alert">
+              <span>
+                {t("A nova cota apaga {n} mensagens guardadas ({size}): as adiantadas que você não abriu e depois as lidas há mais tempo.", { n: pendingMessages, size: size(pendingBytes) })}
+              </span>
+              <button class="btn danger" onclick={confirmQuota}>{t("Apagar e mudar")}</button>
+              <button class="btn" onclick={cancelQuota}>{t("Cancelar")}</button>
+              <ul class="freed">
+                {#each pending.freed.filter((f) => f.messages > 0) as f (f.id)}
+                  <li>
+                    {t("{conta}: {n} mensagens, {size}", {
+                      conta: snap.services.find((x) => x.id === f.id)?.name ?? f.id,
+                      n: f.messages,
+                      size: size(f.bytes),
+                    })}
+                  </li>
+                {/each}
+              </ul>
+            </div>
+          {/if}
+        </div>{/key}
       {/if}
       {#if offlineError}<span class="hint err" role="alert">{offlineError}</span>{/if}
     </div>
@@ -181,6 +349,10 @@
 {#if signing}<SignatureDialog service={signing} onclose={() => (signingId = null)} />{/if}
 
 <style>
+  .row.offline {
+    /* A chave fica ao lado do título, mesmo com o bloco da cota aberto. */
+    align-items: flex-start;
+  }
   .offline .text {
     flex: 1;
     min-width: 0;
@@ -200,6 +372,41 @@
   }
   .err {
     color: var(--danger);
+  }
+  .quota {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 10px;
+  }
+  .quota-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+  }
+  .quota-account {
+    flex-wrap: wrap;
+  }
+  .quota-account .sig-text {
+    /* O uso diante da cota quebra a linha em vez de sumir. */
+    white-space: normal;
+    min-width: 8em;
+  }
+  .bar {
+    width: 100%;
+    height: 6px;
+    accent-color: var(--accent);
+  }
+  .warn,
+  .hint.warn {
+    color: var(--danger);
+  }
+  .freed {
+    flex-basis: 100%;
+    margin: 0;
+    padding-left: 18px;
   }
   .signatures .text {
     flex: 1;

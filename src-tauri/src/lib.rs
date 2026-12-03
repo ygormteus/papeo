@@ -628,6 +628,7 @@ pub fn run() {
             commands::mail_offline_index,
             commands::mail_offline_usage,
             commands::mail_offline_clear,
+            commands::mail_offline_trim_preview,
             commands::mail_prefetch,
             commands::mail_list,
             commands::mail_cached,

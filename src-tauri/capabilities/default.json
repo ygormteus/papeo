@@ -33,6 +33,7 @@
     "allow-mail-offline-index",
     "allow-mail-offline-usage",
     "allow-mail-offline-clear",
+    "allow-mail-offline-trim-preview",
     "allow-mail-prefetch",
     "allow-mail-list",
     "allow-mail-cached",

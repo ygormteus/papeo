@@ -706,14 +706,30 @@ export function installDevMock() {
         return settings.mailOffline ? [...by.values()] : [];
       }
       case "mail_offline_usage":
-        return kept.size ? [{ id: "svc-d", messages: kept.size, bytes: kept.size * 38_000 + [...kept.values()].reduce((n, k) => n + k.atts.length * 182_000, 0) }] : [];
+        return {
+          accounts: kept.size
+            ? [{ id: "svc-d", messages: kept.size, bytes: kept.size * 38_000 + [...kept.values()].reduce((n, k) => n + k.atts.length * 182_000, 0), full: false }]
+            : [],
+          diskFree: 1.5 * 1024 ** 3,
+        };
+      case "mail_offline_trim_preview": {
+        // Demonstração: 100 MB tiraria metade do guardado.
+        const q = args.quota as Settings["mailOfflineQuota"];
+        const limit = q.mode === "total" ? q.totalMb : (q.accounts["svc-d"] ?? 200);
+        if (limit > 100 || !kept.size) return [];
+        const n = Math.ceil(kept.size / 2);
+        return [{ id: "svc-d", messages: n, bytes: n * 38_000 }];
+      }
       case "mail_offline_clear":
         kept.clear();
         return undefined;
       case "mail_prefetch": {
-        if (!settings.mailOffline || mockOffline) return 0;
+        if (!settings.mailOffline || mockOffline) return { saved: 0, next: null };
+        const skip = Number(args.skip ?? 0);
+        const all = mailbox.messages("INBOX");
+        const page = all.slice(skip, skip + 50);
         let n = 0;
-        for (const m of mailbox.messages("INBOX").slice(0, 20)) {
+        for (const m of page) {
           if (kept.has(keptKey("INBOX", m.uid))) continue;
           const seen = m.seen;
           const view = mailbox.open("INBOX", m.uid);
@@ -721,7 +737,7 @@ export function installDevMock() {
           keep("INBOX", { ...view, seen }, 2 * 1024 * 1024);
           n++;
         }
-        return n;
+        return { saved: n, next: page.length && skip + page.length < all.length ? skip + page.length : null };
       }
       case "mail_set_flag":
         needNet();

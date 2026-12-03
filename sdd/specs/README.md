@@ -53,6 +53,7 @@ Como escrever e o ciclo de cada uma: [`../README.md`](../README.md). Modelo:
 | 46 | [PDF protegido por senha](46-pdf-protegido-por-senha.md) | implementada (0.23.0; conferência no app nativo pendente) |
 | 47 | [Busca global](47-busca-global.md) | implementada (0.23.0; conferência no app nativo pendente) |
 | 48 | [Copiar diagnóstico](48-copiar-diagnostico.md) | implementada (0.23.0; conferência no app nativo pendente) |
+| 49 | [Espaço do e-mail sem rede](49-cota-email-sem-rede.md) | implementada (conferência no app nativo pendente) |
 
 Nas tabelas de verificação, "não verificado" é dívida conhecida: o
 requisito existe no código, mas ninguém o viu funcionar naquela

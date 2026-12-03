@@ -30,7 +30,7 @@ tauri-plugin-autostart = "2.7"
 # TLS do sistema (SChannel no Windows, Security.framework no macOS).
 tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "system-proxy", "zip"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+sysinfo = { version = "0.40", default-features = false, features = ["disk", "system"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 papeo-core = { path = "../crates/papeo-core" }

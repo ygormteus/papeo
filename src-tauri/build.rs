@@ -19,6 +19,7 @@ const COMMANDS: &[&str] = &[
     "mail_offline_index",
     "mail_offline_usage",
     "mail_offline_clear",
+    "mail_offline_trim_preview",
     "mail_prefetch",
     "mail_list",
     "mail_cached",

@@ -332,9 +332,6 @@ pub async fn folders(app: AppHandle, id: String, refresh: bool) -> Result<Vec<Fo
         })?;
         gmail_inbox(&app, &id, &account, &mut folders);
         crate::mail_cache::put_folders(&app, &id, &account, &folders);
-        // Leitor aberto com rede: sai o guardado sem leitura há 60 dias
-        // (spec 42, R5).
-        crate::mail_offline::prune(&app, &id, &account);
         Ok(folders)
     })
     .await
@@ -632,7 +629,9 @@ pub async fn open(
                     let (app, id, folder, view) =
                         (app.clone(), id.clone(), folder.clone(), view.clone());
                     std::thread::spawn(move || {
-                        if crate::mail_offline::put(&app, &id, &account, &folder, v, &view) {
+                        let stored =
+                            crate::mail_offline::put(&app, &id, &account, &folder, v, &view, None);
+                        if stored == crate::mail_offline::Stored::Saved {
                             store_attachments(&app, &id, &account, &folder, v, &view, None);
                         }
                     });
@@ -757,8 +756,9 @@ fn offline_copy(
 /// Guarda os anexos que faltam da mensagem guardada (spec 42, R24): um
 /// baixar da mensagem inteira, só com a conexão livre (não atrasa a
 /// pessoa; ocupada, fica para a próxima abertura). No adiantamento
-/// (`prefetch` com o tamanho da mensagem no servidor), só se a mensagem
-/// inteira for pequena (`prefetch_fetch_fits`); senão, nada.
+/// (`prefetch`: o tamanho da mensagem no servidor e o guardado das outras
+/// contas), só se a mensagem inteira for pequena (`prefetch_fetch_fits`) e
+/// o anexo couber na cota sem tirar nada (spec 49, R10); senão, nada.
 fn store_attachments(
     app: &AppHandle,
     id: &str,
@@ -766,11 +766,12 @@ fn store_attachments(
     folder: &str,
     validity: u32,
     view: &MessageView,
-    prefetch: Option<u64>,
+    prefetch: Option<(u64, u64)>,
 ) {
-    if prefetch.is_some_and(|size| !papeo_core::mail_offline::prefetch_fetch_fits(size)) {
+    if prefetch.is_some_and(|(size, _)| !papeo_core::mail_offline::prefetch_fetch_fits(size)) {
         return;
     }
+    let others = prefetch.map(|(_, others)| others);
     let prefetch = prefetch.is_some();
     let missing = crate::mail_offline::missing_attachments(
         app, id, account, folder, validity, view, prefetch,
@@ -792,7 +793,7 @@ fn store_attachments(
     };
     for (index, (name, bytes)) in files {
         crate::mail_offline::put_attachment(
-            app, id, account, folder, validity, uid, index, &name, &bytes,
+            app, id, account, folder, validity, uid, index, &name, &bytes, others,
         );
     }
 }
@@ -815,73 +816,118 @@ fn stored_attachment(
     crate::mail_offline::attachment(app, id, &account, folder, validity, uid, index)
 }
 
-/// Adianta, com o leitor à vista, as mensagens mais novas da Caixa de
-/// Entrada que ainda não estão guardadas (spec 42, R3): uma por vez, sem
-/// marcar como lidas, só com a conexão livre e parando se a pessoa agir ou
-/// a conexão cair. Devolve quantas guardou.
-pub async fn prefetch(app: AppHandle, id: String) -> Result<u32, String> {
+/// Um passo do adiantamento (spec 49, R8–R11).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrefetchStep {
+    /// Mensagens guardadas neste passo.
+    pub saved: u32,
+    /// De onde continuar (mensagens já percorridas, das mais novas);
+    /// `None`: parou (cota ou teto cheios, fim da pasta, disco, ação da
+    /// pessoa, conexão, bloqueio). A tela pede o próximo passo enquanto o
+    /// leitor estiver à vista (R9).
+    pub next: Option<u32>,
+}
+
+/// Adianta, com o leitor à vista, uma página da Caixa de Entrada a partir
+/// das `skip` mais novas, guardando as que ainda não estão (spec 49, R8):
+/// uma por vez, sem marcar como lidas, só com a conexão livre e parando se
+/// a pessoa agir, a conexão cair ou a cota encher (R9, R10).
+pub async fn prefetch(app: AppHandle, id: String, skip: u32) -> Result<PrefetchStep, String> {
     let Some(start) = crate::mail_offline::begin_prefetch(&app) else {
-        return Ok(0);
+        return Ok(PrefetchStep::default());
     };
     let result = blocking({
         let app = app.clone();
-        move || Ok(prefetch_run(&app, &id, start))
+        move || Ok(prefetch_run(&app, &id, start, skip))
     })
     .await;
     crate::mail_offline::end_prefetch(&app);
     result
 }
 
-fn prefetch_run(app: &AppHandle, id: &str, start: u64) -> u32 {
+fn prefetch_run(app: &AppHandle, id: &str, start: u64, skip: u32) -> PrefetchStep {
+    let stop = PrefetchStep::default();
     let listed = with_reader_idle(app, id, |r, account| {
         let inbox = r.role_path(Role::Inbox)?.unwrap_or_else(|| "INBOX".into());
-        let page = r.list_from(&inbox, 0, "", Filter::All)?;
+        let page = r.list_from(&inbox, skip, "", Filter::All)?;
         Ok((inbox, page, account.clone()))
     });
     let Ok(Some((inbox, page, account))) = listed else {
-        return 0;
+        return stop;
     };
     let Some(validity) = page.validity else {
-        return 0;
+        return stop;
     };
     let stored: Vec<u32> = crate::mail_offline::index(app, id, &account)
         .into_iter()
         .filter(|s| s.folder == inbox && s.validity == validity)
         .flat_map(|s| s.uids)
         .collect();
-    let mut saved = 0;
-    for m in page
-        .messages
-        .iter()
-        .take(papeo_core::mail_offline::PREFETCH)
-        .filter(|m| !stored.contains(&m.uid))
-    {
+    // O guardado das outras contas conta no modo total (R10); lido uma vez
+    // por passo.
+    let others = crate::mail_offline::stored_elsewhere(app, id);
+    let mut step = PrefetchStep {
+        saved: 0,
+        next: None,
+    };
+    for m in page.messages.iter().filter(|m| !stored.contains(&m.uid)) {
         if crate::mail_offline::interrupted(app, start) {
-            break;
+            return step;
+        }
+        // Não baixa o que não vai caber (R10): a mensagem limpa guardada
+        // tem no máximo 2 MB, então o tamanho no servidor até esse teto.
+        let estimate = u64::from(m.size).min(papeo_core::mail_offline::MAX_MESSAGE);
+        if crate::mail_offline::prefetch_room(app, id, &account, others, m.date) < estimate {
+            return step;
         }
         let opened = with_reader_idle(app, id, |r, _| {
             r.check_validity(&inbox, Some(validity), false)?;
             r.open_message(&inbox, m.uid, false, Some(m.size))
         });
-        let Ok(Some(opened)) = opened else {
-            break;
+        let Ok(Some(mut opened)) = opened else {
+            return step;
         };
-        if crate::mail_offline::put(app, id, &account, &inbox, validity, &opened.view) {
-            saved += 1;
-            if !crate::mail_offline::interrupted(app, start) {
-                store_attachments(
-                    app,
-                    id,
-                    &account,
-                    &inbox,
-                    validity,
-                    &opened.view,
-                    Some(u64::from(m.size)),
-                );
+        // A mesma data da conferência de espaço: sem `Date`, a da lista
+        // (INTERNALDATE).
+        if opened.view.date == 0 {
+            opened.view.date = m.date;
+        }
+        match crate::mail_offline::put(
+            app,
+            id,
+            &account,
+            &inbox,
+            validity,
+            &opened.view,
+            Some(others),
+        ) {
+            crate::mail_offline::Stored::Saved => {
+                step.saved += 1;
+                if !crate::mail_offline::interrupted(app, start) {
+                    store_attachments(
+                        app,
+                        id,
+                        &account,
+                        &inbox,
+                        validity,
+                        &opened.view,
+                        Some((u64::from(m.size), others)),
+                    );
+                }
             }
+            // Grande demais: segue para a próxima (spec 42, R6).
+            crate::mail_offline::Stored::Skipped => {}
+            // Cota, teto ou disco (R10, R11), ou erro (cofre, disco):
+            // para em vez de baixar à toa.
+            crate::mail_offline::Stored::Full | crate::mail_offline::Stored::Failed => return step,
         }
     }
-    saved
+    let seen = skip.saturating_add(page.messages.len() as u32);
+    if !page.messages.is_empty() && seen < page.total {
+        step.next = Some(seen);
+    }
+    step
 }
 
 /// Limite dos anexos do editor (o mesmo de `MailComposer.svelte`).
