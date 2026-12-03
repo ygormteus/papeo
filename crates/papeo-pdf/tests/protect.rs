@@ -362,3 +362,25 @@ fn insert_and_merge_take_encrypted_sources() {
     let merged = edit::merge(&[Document::open(sample()).unwrap(), source]).unwrap();
     assert_eq!(Document::open(merged).unwrap().page_count(), 4);
 }
+
+#[test]
+fn merge_drops_the_protection_only_when_the_sources_allow_it() {
+    // R20: juntar começa sem proteção; um PDF que não deixa copiar nem
+    // montar páginas não entra (só liberado como dono).
+    let open_pw = |pdf: Vec<u8>, p: &str| Document::open_with_password(pdf, &pw(p)).unwrap();
+    let free = encrypt(&many_pages(1), Alg::Aes256, "a", "dono", P::all());
+    let merged = edit::merge(&[open_pw(free, "a"), Document::open(sample()).unwrap()]).unwrap();
+    let doc = Document::open(merged).expect("sem senha");
+    assert!(doc.protection().is_none());
+    assert_eq!(doc.page_count(), 4);
+    let locked = encrypt(&many_pages(1), Alg::Aes128, "a", "dono", P::PRINTABLE);
+    assert_eq!(
+        edit::merge(&[
+            Document::open(sample()).unwrap(),
+            open_pw(locked.clone(), "a")
+        ])
+        .unwrap_err(),
+        EditError::Permission(papeo_pdf::Perm::Copy)
+    );
+    assert!(edit::merge(&[Document::open(sample()).unwrap(), open_pw(locked, "dono")]).is_ok());
+}

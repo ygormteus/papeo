@@ -51,13 +51,7 @@ pub fn apply(from: &Document, bytes: Vec<u8>, protect: &Protect) -> Result<Vec<u
             Ok(bytes)
         }
         _ if !owner => Err(EditError::OwnerRequired),
-        Protect::None => {
-            let d = load(&bytes, from.password())?;
-            let pages = d.get_pages().len();
-            let out = pages::save_with(d, None)?;
-            check(&out, &Password::default(), pages, None)?;
-            Ok(out)
-        }
+        Protect::None => strip(from, bytes),
         Protect::New {
             user,
             owner,
@@ -72,6 +66,16 @@ pub fn apply(from: &Document, bytes: Vec<u8>, protect: &Protect) -> Result<Vec<u
             protect_new(from, &bytes, &user, from.password(), permissions)
         }
     }
+}
+
+/// `bytes` (montado a partir de `from`) sem proteção, conferido. Quem chama
+/// decide se pode (dono, R18; juntar, R20).
+pub(crate) fn strip(from: &Document, bytes: Vec<u8>) -> Result<Vec<u8>, EditError> {
+    let d = load(&bytes, from.password())?;
+    let pages = d.get_pages().len();
+    let out = pages::save_with(d, None)?;
+    check(&out, &Password::default(), pages, None)?;
+    Ok(out)
 }
 
 fn protect_new(

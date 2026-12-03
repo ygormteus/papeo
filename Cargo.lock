@@ -3494,6 +3494,7 @@ dependencies = [
  "url",
  "windows",
  "windows-future",
+ "zeroize",
 ]
 
 [[package]]

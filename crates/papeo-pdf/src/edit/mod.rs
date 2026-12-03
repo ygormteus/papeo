@@ -537,6 +537,7 @@ pub fn validate(doc: &Document, ops: &[Op]) -> Result<(), EditError> {
 /// [`validate`] com os documentos que `InsertPages` cita.
 pub fn validate_with(doc: &Document, sources: &[Document], ops: &[Op]) -> Result<(), EditError> {
     check_permissions(doc, ops)?;
+    check_sources(sources, ops)?;
     let sizes = page_sizes(doc);
     if !ops.iter().any(Op::is_page_op) {
         return validate_sizes(ops, &|_, p| sizes.get(p).copied());
@@ -734,6 +735,7 @@ pub fn build(doc: &Document, ops: &[Op]) -> Result<Vec<u8>, EditError> {
 /// `hayro`).
 pub fn build_with(doc: &Document, sources: &[Document], ops: &[Op]) -> Result<Vec<u8>, EditError> {
     check_permissions(doc, ops)?;
+    check_sources(sources, ops)?;
     if !ops.iter().any(Op::is_page_op) {
         return build_content(doc, ops, &[]);
     }
@@ -802,6 +804,25 @@ pub(crate) fn check_permissions(doc: &Document, ops: &[Op]) -> Result<(), EditEr
         Some(p) => Err(EditError::Permission(p)),
         None => Ok(()),
     }
+}
+
+/// Um PDF protegido só cede páginas a outro documento se o `/P` deixa
+/// copiar e montar (ou se foi liberado como dono; spec 46 R20).
+pub(crate) fn require_source(doc: &Document) -> Result<(), EditError> {
+    require(doc, crate::Perm::Copy)?;
+    require(doc, crate::Perm::Assemble)
+}
+
+/// As fontes que `InsertPages` cita permitem ceder páginas.
+fn check_sources(sources: &[Document], ops: &[Op]) -> Result<(), EditError> {
+    for op in ops {
+        if let Op::InsertPages { source, .. } = op {
+            if let Some(doc) = sources.get(*source) {
+                require_source(doc)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Recusa se o documento não permite `perm`.

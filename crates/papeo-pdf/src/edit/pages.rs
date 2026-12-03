@@ -1305,9 +1305,22 @@ pub fn extract(doc: &Document, pages: &[usize]) -> Result<Vec<u8>, EditError> {
     arrange(doc, &order)
 }
 
-/// Um PDF com as páginas de `docs`, na ordem (R26).
+/// Um PDF com as páginas de `docs`, na ordem (R26), sem proteção (spec 46
+/// R20). Um PDF protegido entra só se o `/P` dele deixa copiar e montar
+/// páginas (ou se foi liberado como dono).
 pub fn merge(docs: &[Document]) -> Result<Vec<u8>, EditError> {
     let (first, rest) = docs.split_first().ok_or(EditError::Invalid("source"))?;
+    for doc in docs {
+        super::require_source(doc)?;
+    }
+    let out = merge_keeping(first, rest)?;
+    if first.protection().is_some() {
+        return super::protect::strip(first, out);
+    }
+    Ok(out)
+}
+
+fn merge_keeping(first: &Document, rest: &[Document]) -> Result<Vec<u8>, EditError> {
     let mut at = first.page_count();
     let mut ops = Vec::with_capacity(rest.len());
     for (source, doc) in rest.iter().enumerate() {
