@@ -3,10 +3,12 @@ name: Build
 # Roda só sob demanda ou ao criar uma tag v*, para não gastar minutos de
 # runner macOS/Windows a cada push enquanto o repositório for privado.
 #
-# Tag v*: cria um release em rascunho, os 3 builds enviam para ele (com os
-# pacotes de atualização e o `latest.json`) e um último job confere se o
-# `latest.json` tem as 3 plataformas. Execução manual: só gera os instaladores
-# como artifacts.
+# Tag v*: cria um release em rascunho, os 2 builds (Mac universal e Windows)
+# enviam para ele (com os pacotes de atualização e o `latest.json`) e um
+# último job confere se o `latest.json` tem as 3 plataformas. Os builds rodam
+# junto com o autoteste, para ganhar tempo; o rascunho só é dado como pronto
+# (`check-updater-json` e atestação) com o autoteste verde. Execução manual:
+# só gera os instaladores como artifacts.
 on:
   workflow_dispatch:
   push:
@@ -53,30 +55,34 @@ jobs:
           fi
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
-  # Testes no app de verdade (Mac e Windows) antes de gerar os instaladores.
+  # Testes no app de verdade (Mac e Windows). Rodam em paralelo com os
+  # builds; sem eles verdes, `check-updater-json` não roda e o rascunho não
+  # deve ser publicado.
   selftest:
     permissions:
       contents: read
     uses: ./.github/workflows/selftest.yml
 
   build:
-    needs: [create-release, selftest]
-    if: ${{ !cancelled() && needs.selftest.result == 'success' && (needs.create-release.result == 'success' || needs.create-release.result == 'skipped') }}
+    needs: [create-release]
+    if: ${{ !cancelled() && (needs.create-release.result == 'success' || needs.create-release.result == 'skipped') }}
     permissions:
       contents: write # enviar os arquivos ao rascunho
     strategy:
       fail-fast: false
       matrix:
         include:
+          # Um pacote universal (Apple Silicon e Intel) num job só: os jobs
+          # de Mac esperam um pelo outro na fila. O tauri-action põe o mesmo
+          # pacote em `darwin-aarch64` e `darwin-x86_64` do `latest.json`.
           - platform: macos-latest
-            args: --target aarch64-apple-darwin
-            rust_targets: aarch64-apple-darwin
-          - platform: macos-latest
-            args: --target x86_64-apple-darwin
-            rust_targets: x86_64-apple-darwin
+            args: --target universal-apple-darwin
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+            name: universal
           - platform: windows-latest
             args: ""
             rust_targets: ""
+            name: x64
     runs-on: ${{ matrix.platform }}
     steps:
       # Actions fixadas por SHA de commit (a tag ao lado é só referência).
@@ -180,7 +186,7 @@ jobs:
         run: security delete-keychain "$RUNNER_TEMP/papeo-signing.keychain-db" 2>/dev/null || true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: papeo-${{ matrix.platform }}-${{ matrix.rust_targets || 'x64' }}
+          name: papeo-${{ matrix.platform }}-${{ matrix.name }}
           if-no-files-found: error
           path: |
             target/**/release/bundle/dmg/*.dmg
@@ -190,8 +196,8 @@ jobs:
   # Os builds atualizam o mesmo `latest.json` em paralelo; sem uma das
   # plataformas, ela nunca recebe atualização. Confira antes de publicar.
   check-updater-json:
-    needs: [create-release, build]
-    if: startsWith(github.ref, 'refs/tags/')
+    needs: [create-release, selftest, build]
+    if: ${{ startsWith(github.ref, 'refs/tags/') && needs.selftest.result == 'success' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write # ler e atualizar os arquivos de um rascunho
@@ -268,8 +274,8 @@ jobs:
   # (`gh attestation verify`). Só este job tem permissão de emitir a
   # atestação, e só roda com o repositório público.
   attest:
-    needs: build
-    if: ${{ !github.event.repository.private }}
+    needs: [selftest, build]
+    if: ${{ !github.event.repository.private && needs.selftest.result == 'success' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       id-token: write

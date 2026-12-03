@@ -862,8 +862,9 @@ Resumo; os detalhes e o histórico ficam nas especificações.
 | `pnpm check`, `pnpm build`, `pnpm test` (scripts Node: shim, voz, e-mail, diagnóstico dos sites, ACL, tarefas, datas, notas, respostas prontas, índice das configurações, cartões do Início, PDF, idioma e conversas do leitor) | local, Autoteste |
 | Autoteste no app (`--features selftest`): links, não lidas, prévia, anexo | `selftest.yml` (macOS e Windows), antes de cada versão |
 
-Uma versão é uma tag `v*`: cria o rascunho, roda o Autoteste e gera os
-builds (macOS arm64 e x64 assinados, Windows NSIS). Depois confere o
+Uma versão é uma tag `v*`: cria o rascunho e roda, ao mesmo tempo, o
+Autoteste e os builds (macOS universal assinado, que serve a arm64 e x64,
+e Windows NSIS). Com o Autoteste e os builds verdes, confere o
 `latest.json` com as 3 plataformas, junta as notas de
 `release-notes/<versão>.md` (`notes`) e `release-notes/en/<versão>.md`
 (`notesEn`, spec 20) e faz a atestação.
