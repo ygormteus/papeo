@@ -396,10 +396,12 @@
       : undefined,
   );
 
-  // Aviso de memória com 3 painéis, uma vez por abertura (R15).
+  // Aviso de memória com 3 painéis, uma vez cada vez que o terceiro abre (R15).
   let warnedThree = false;
   $effect(() => {
-    if (!warnedThree && (snap.split?.panes.length ?? 0) >= 3) {
+    const three = (snap.split?.panes.length ?? 0) >= 3;
+    if (!three) warnedThree = false;
+    else if (!warnedThree) {
       warnedThree = true;
       showToast({ text: t("Cada painel mantém a conta ativa e usa memória") }, 6000);
     }

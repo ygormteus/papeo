@@ -746,11 +746,12 @@ async fn post_quick(
         .send()
         .await
         .map_err(|e| {
-            // Pedido já enviado e sem resposta: pode ter saído.
-            if e.is_timeout() {
-                QuickFail::Unsure
-            } else {
+            // Só a falha ao conectar garante que nada saiu; o resto (prazo,
+            // conexão derrubada depois do envio) pode ter valido.
+            if e.is_connect() {
                 QuickFail::Down
+            } else {
+                QuickFail::Unsure
             }
         })?;
     let status = res.status().as_u16();
@@ -759,6 +760,10 @@ async fn post_quick(
     }
     // A resposta começou a chegar e parou: o pedido pode ter valido.
     let body = res.bytes().await.map_err(|_| QuickFail::Unsure)?;
+    // 5xx (proxy com 502/504 inclusive): o Nextcloud pode ter gravado.
+    if status >= 500 {
+        return Err(QuickFail::Unsure);
+    }
     if !(200..300).contains(&status) {
         return Err(QuickFail::Refused);
     }
@@ -1627,6 +1632,15 @@ mod tests {
         assert_eq!(
             run(Some(refused), Duration::from_secs(5)),
             Err(QuickFail::Refused)
+        );
+        // Proxy com 504: pode ter saído.
+        let gateway = "HTTP/1.1 504 Gateway Timeout
+content-length: 0
+
+";
+        assert_eq!(
+            run(Some(gateway), Duration::from_secs(5)),
+            Err(QuickFail::Unsure)
         );
         // R9: sem resposta no prazo: incerto (não tenta de novo).
         assert_eq!(

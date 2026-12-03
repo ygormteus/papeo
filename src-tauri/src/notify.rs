@@ -61,6 +61,11 @@ pub fn deliver(
     silent: bool,
 ) -> Result<(), String> {
     let id = id.to_owned();
+    // Talk pela API (spec 43, R3/R6): a sala vem só de quem chamou (`open`
+    // do vigia do Talk), nunca do título, que um site pode escolher.
+    let api_open = open
+        .filter(|o| o.starts_with(crate::talk::OPEN_PREFIX))
+        .map(|o| papeo_core::clip(o, 80));
     // Lido antes do lock: `is_focused` espera a thread principal, que também
     // pega o lock (callback de título) — segurá-lo aqui causaria deadlock.
     let focused = app
@@ -94,7 +99,7 @@ pub fn deliver(
                 && !service.muted_until.is_some_and(|until| now_unix < until)
                 && settings.dnd_active(now_unix, minute);
             let watching = !inner.locked
-                && ((focused && inner.in_main(&id))
+                && ((focused && inner.shown_in_main(&id))
                     || inner.detached_focus.as_deref() == Some(id.as_str()));
             if only_silence && !watching {
                 let chat = papeo_core::clip(title, 80);
@@ -135,7 +140,7 @@ pub fn deliver(
             inner.config.settings.notification_preview
         };
         let watching = !inner.locked
-            && ((focused && inner.in_main(&id))
+            && ((focused && inner.shown_in_main(&id))
                 || inner.detached_focus.as_deref() == Some(id.as_str()));
         if watching {
             // Você já está olhando para este serviço.
@@ -143,10 +148,7 @@ pub fn deliver(
         }
         // Talk pela API (spec 43, R3/R6): a sala fica nas recentes pelo
         // token, não pelo nome (duas salas podem ter o mesmo).
-        let key = target
-            .chat
-            .clone()
-            .filter(|o| service_kind.replies_by_api() && o.starts_with(crate::talk::OPEN_PREFIX));
+        let key = api_open.filter(|_| service_kind.replies_by_api());
         // Barra de menus e busca (só na memória; a prévia é aplicada ao exibir).
         inner.push_recent_keyed(
             &id,

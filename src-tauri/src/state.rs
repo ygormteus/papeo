@@ -162,7 +162,7 @@ impl Split {
             .enumerate()
             .map(|(i, r)| {
                 let hi = 1.0 - (n - 1 - i) as f64 * min;
-                let r = r.clamp(prev + min, hi);
+                let r = r.max(prev + min).min(hi);
                 prev = r;
                 r
             })
@@ -519,6 +519,14 @@ impl Inner {
         self.active.as_deref() == Some(id) || self.split.as_ref().is_some_and(|s| s.has(id))
     }
 
+    /// A conta aparece de fato na janela principal: a em foco ou um painel
+    /// mostrado. Na divisão recolhida, os outros painéis seguem "na tela"
+    /// para a hibernação (`in_main`), mas não contam como vistos: avisos e
+    /// não lidas continuam (spec 44, R12/R14).
+    pub fn shown_in_main(&self, id: &str) -> bool {
+        self.pane_area(id).is_some()
+    }
+
     /// A conta está à vista: na janela principal ou numa janela separada.
     pub fn on_screen(&self, id: &str) -> bool {
         self.in_main(id) || self.detached.contains(id)
@@ -789,7 +797,13 @@ impl Inner {
         if self.window_focused && !self.overlay {
             shown.extend(self.active.iter().cloned());
             if let Some(split) = &self.split {
-                shown.extend(split.panes.iter().cloned());
+                shown.extend(
+                    split
+                        .panes
+                        .iter()
+                        .filter(|id| self.shown_in_main(id))
+                        .cloned(),
+                );
             }
         }
         shown.extend(self.detached_focus.iter().cloned());
@@ -1579,6 +1593,9 @@ mod tests {
         assert_eq!(inner.pane_area(&ids[0]).map(|a| a.width), Some(700.0));
         assert!(inner.pane_area(&ids[1]).is_none());
         assert!(inner.on_screen(&ids[1]) && inner.on_screen(&ids[2]));
+        // Mas não contam como vistos: avisos e não lidas continuam.
+        assert!(inner.shown_in_main(&ids[0]));
+        assert!(!inner.shown_in_main(&ids[1]) && !inner.shown_in_main(&ids[2]));
     }
 
     #[test]
