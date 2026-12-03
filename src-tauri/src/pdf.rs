@@ -27,7 +27,8 @@
 use crate::pdf_worker::{self, FrameError, Request, Response};
 use crate::state::AppState;
 use papeo_core::i18n::{lang, Lang};
-use papeo_pdf::edit::Op;
+use papeo_pdf::edit::{Op, Protect};
+use papeo_pdf::{Password, Perm, Protection};
 use serde::Serialize;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -52,6 +53,9 @@ pub const SCHEME: &str = "papeo-pdf";
 pub const WORKER_FAILED: &str = "pdf-worker-failed";
 /// Pede à interface a pergunta Salvar/Descartar/Cancelar (spec 37 R5).
 pub const ASK_CLOSE: &str = "pdf-ask-close";
+/// O app bloqueou: a janela apaga o que foi digitado nos campos de senha
+/// (spec 46 R24).
+pub const LOCKED: &str = "pdf-locked";
 /// Base das URLs de imagem vistas pela webview (o Windows serve esquemas
 /// próprios como `http://<esquema>.localhost`); a interface a monta sozinha.
 #[cfg(feature = "selftest")]
@@ -494,6 +498,15 @@ struct Entry {
     modified: bool,
     /// Edição da janela (lock próprio).
     edit: Arc<Mutex<EditState>>,
+    /// PDF que pede senha e ainda não foi aberto: a janela mostra só o
+    /// pedido de senha, sem páginas (spec 46 R1).
+    locked_doc: bool,
+    /// Senha que abriu o documento (de abertura ou de dono), só na memória e
+    /// zerada ao soltar a entrada (fechar a janela): refaz o trabalhador
+    /// sem pedir de novo (R2, R23).
+    password: Option<Password>,
+    /// Proteção do documento (nunca a senha).
+    protection: Option<Protection>,
 }
 
 /// Tamanho e data do arquivo quando foi aberto ou salvo (spec 37 R6).
@@ -531,9 +544,13 @@ pub(crate) struct EditState {
     stamp: Option<Stamp>,
     /// Título mostrado (com a marca de modificado).
     shown_title: String,
-    /// PDFs que `InsertPages` cita (R25), na ordem do trabalhador: mandados
-    /// de novo quando ele é refeito.
-    sources: Vec<Arc<Vec<u8>>>,
+    /// PDFs que `InsertPages` cita (R25), na ordem do trabalhador, com a
+    /// senha de cada um (spec 46 R20): mandados de novo quando ele é
+    /// refeito.
+    sources: Vec<(Arc<Vec<u8>>, Password)>,
+    /// Arquivo escolhido em "Inserir de outro PDF" que pediu senha: a
+    /// próxima chamada com senha usa ele, sem abrir o diálogo de novo.
+    pending_insert: Option<PathBuf>,
 }
 
 impl EditState {
@@ -680,10 +697,16 @@ pub fn sync_lock(app: &AppHandle) {
     }
     for w in windows(app) {
         if locked {
+            // Campos de senha apagados antes de esconder (spec 46 R24).
+            let _ = app.emit_to(w.label(), LOCKED, ());
             let _ = w.hide();
         } else {
             let _ = w.show();
         }
+    }
+    if locked {
+        // "Juntar PDFs…" à espera de senha: as dadas saem da memória.
+        drop(lock(&MERGE).take());
     }
 }
 
@@ -719,7 +742,8 @@ fn open_error(code: &str) -> String {
 
 /// Abre o PDF numa janela nova (ou traz a que já o mostra). Bloqueante:
 /// chamar fora da thread principal. Erros: `locked`, `pdfTooLarge`, `notPdf`,
-/// `encrypted`, `corrupt` e `io:…`.
+/// `encryptedUnsupported`, `corrupt` e `io:…`. O PDF que pede senha abre
+/// numa janela bloqueada (spec 46 R1).
 pub(crate) fn open_path(app: &AppHandle, path: PathBuf) -> CmdResult<()> {
     if locked(app) {
         return Err("locked".into());
@@ -835,17 +859,32 @@ fn start(
     let worker = Worker::spawn(app, &label)?;
     let from_internet = matches!(origin, Origin::Attachment | Origin::Merged(true));
     let merged = matches!(origin, Origin::Merged(_));
-    let (pages, signed, form) = match worker.call(Request::Open, bytes, REQUEST_TIMEOUT) {
+    let mut locked_doc = false;
+    let (pages, signed, form, protection) = match worker.call(Request::Open, bytes, REQUEST_TIMEOUT)
+    {
         Ok((
             Response::Meta {
                 pages,
                 signed,
                 form,
+                protection,
             },
             _,
-        )) => (Arc::new(pages), signed, form),
-        Ok((Response::Error { code }, _)) => return Err(open_error(&code)),
-        Ok(_) => return Err(open_error("protocol")),
+        )) => (Arc::new(pages), signed, form, protection),
+        // Pede senha: a janela abre bloqueada e o trabalhador guarda os
+        // bytes até a senha certa (spec 46 R1).
+        Ok((Response::Error { code }, _)) if code == "encrypted" && !merged => {
+            locked_doc = true;
+            (Arc::new(Vec::new()), false, false, None)
+        }
+        Ok((Response::Error { code }, _)) => {
+            worker.shutdown();
+            return Err(open_error(&code));
+        }
+        Ok(_) => {
+            worker.shutdown();
+            return Err(open_error("protocol"));
+        }
         Err(code) => return Err(open_error(code)),
     };
     // Anexo: bloquear (e "Esqueci o PIN") durante a abertura não pode
@@ -875,6 +914,9 @@ fn start(
             form,
             modified: merged,
             edit: Arc::new(Mutex::new(edit)),
+            locked_doc,
+            password: None,
+            protection,
         },
     );
     if let Err(e) = build_window(app, &label, &shown) {
@@ -1092,6 +1134,11 @@ pub struct MetaOut {
     attachment: bool,
     /// Estado da edição (spec 37).
     edit: EditOut,
+    /// Pede a senha de abertura: sem páginas até `pdf_unlock` (spec 46 R1).
+    locked: bool,
+    /// Proteção do PDF cifrado: algoritmo, permissões e se foi liberado como
+    /// dono (spec 46 R8, R9). Nunca a senha.
+    protection: Option<Protection>,
 }
 
 /// Janela principal e tela Documentos: abrir um PDF (R11). Sem caminho,
@@ -1160,10 +1207,12 @@ pub async fn pdf_meta(webview: Webview) -> CmdResult<MetaOut> {
             form: e.form,
             attachment: e.path.is_none(),
             edit: edit.clone(),
+            locked: e.locked_doc,
+            protection: e.protection.clone(),
         })
         .ok_or_else(|| "io:closed".to_string())?;
     // Fora do registro: lê o arquivo de posições (lock próprio).
-    if let Some(path) = out.path.as_ref().map(PathBuf::from) {
+    if let Some(path) = out.path.as_ref().map(PathBuf::from).filter(|_| !out.locked) {
         out.position = crate::pdf_positions::get(webview.app_handle(), &path)
             .filter(|p| p.page < out.pages.len());
     }
@@ -1255,6 +1304,10 @@ pub async fn pdf_print(webview: Webview) -> CmdResult<()> {
     let app = webview.app_handle().clone();
     if locked(&app) {
         return Err("locked".into());
+    }
+    // O `/P` do PDF aberto só como usuário (spec 46 R8).
+    if !allows(webview.label(), Perm::Print) {
+        return Err("permPrint".into());
     }
     let window = app
         .get_webview_window(webview.label())
@@ -1572,6 +1625,189 @@ pub async fn pdf_close(webview: Webview, discard: Option<bool>) -> CmdResult<()>
     Ok(())
 }
 
+// ------------------------------------------------------- senha (spec 46)
+
+/// A janela permite `perm` pelo `/P` do PDF (sem proteção, tudo; bloqueada,
+/// nada).
+fn allows(label: &str, perm: Perm) -> bool {
+    docs()
+        .as_ref()
+        .and_then(|m| m.get(label))
+        .is_some_and(|e| !e.locked_doc && e.protection.as_ref().is_none_or(|p| p.allows(perm)))
+}
+
+/// Senha guardada da janela (cópia, zerada ao soltar).
+fn password_of(label: &str) -> Option<Password> {
+    docs()
+        .as_ref()
+        .and_then(|m| m.get(label))
+        .and_then(|e| e.password.clone())
+}
+
+/// O que a abertura no trabalhador devolveu.
+struct Opened {
+    pages: Pages,
+    signed: bool,
+    form: bool,
+    protection: Option<Protection>,
+}
+
+fn opened(reply: Result<Reply, &'static str>) -> CmdResult<Opened> {
+    match reply {
+        Ok((
+            Response::Meta {
+                pages,
+                signed,
+                form,
+                protection,
+            },
+            _,
+        )) => Ok(Opened {
+            pages: Arc::new(pages),
+            signed,
+            form,
+            protection,
+        }),
+        Ok((Response::Error { code }, _)) => Err(code),
+        Ok(_) => Err("protocol".into()),
+        Err(code) => Err(code.into()),
+    }
+}
+
+/// Abre `bytes` num trabalhador e, com `password`, desbloqueia (de abertura
+/// ou de dono; spec 46 R2).
+fn reopen_in(worker: &Worker, bytes: Vec<u8>, password: Option<&Password>) -> CmdResult<Opened> {
+    let first = opened(worker.call(Request::Open, bytes, REQUEST_TIMEOUT));
+    match (first, password) {
+        (Ok(o), None) => Ok(o),
+        (Err(code), Some(_)) if code != "encrypted" => Err(code),
+        (_, Some(password)) => opened(worker.call(
+            Request::Unlock {
+                password: password.clone(),
+            },
+            Vec::new(),
+            REQUEST_TIMEOUT,
+        )),
+        (Err(code), None) => Err(code),
+    }
+}
+
+/// Bytes do PDF de uma janela bloqueada, para refazer o trabalhador que
+/// caiu antes da senha certa (R26): o arquivo do disco ou o anexo.
+fn locked_source(label: &str) -> CmdResult<Vec<u8>> {
+    let (path, attachment) = docs()
+        .as_ref()
+        .and_then(|m| m.get(label))
+        .map(|e| (e.path.clone(), e.attachment.clone()))
+        .ok_or_else(|| "io:closed".to_string())?;
+    match (attachment, path) {
+        (Some(bytes), _) => Ok(bytes.to_vec()),
+        (None, Some(path)) => read_pdf(&path),
+        (None, None) => Err("noSource".into()),
+    }
+}
+
+/// Desbloqueia a janela: senha de abertura (`owner == false`, R1–R3) ou de
+/// dono ("Desbloquear permissões…", R9). Uma tentativa por vez (o lock da
+/// edição). Bloqueante.
+fn unlock_window(app: &AppHandle, label: &str, password: Password, owner: bool) -> CmdResult<()> {
+    if locked(app) {
+        return Err("locked".into());
+    }
+    if password.is_empty() {
+        return Err("wrongPassword".into());
+    }
+    let edit = edit_of(label)?;
+    let state = lock(&edit);
+    let (worker, locked_doc) = docs()
+        .as_ref()
+        .and_then(|m| m.get(label))
+        .map(|e| (e.worker.clone(), e.locked_doc))
+        .ok_or_else(|| "io:closed".to_string())?;
+    if owner == locked_doc {
+        return Err(if locked_doc { "locked" } else { "notLocked" }.into());
+    }
+    let result = if locked_doc {
+        // O trabalhador caiu numa tentativa anterior: outro, com os bytes do
+        // disco ou do anexo (R26).
+        let worker = if lock(&worker.failed).is_some() || worker.exited() {
+            let fresh = Worker::spawn(app, label)?;
+            let bytes = locked_source(label)?;
+            match opened(fresh.call(Request::Open, bytes, REQUEST_TIMEOUT)) {
+                Err(code) if code == "encrypted" => {}
+                _ => {
+                    fresh.shutdown();
+                    return Err("crashed".into());
+                }
+            }
+            let old = docs()
+                .as_mut()
+                .and_then(|m| m.get_mut(label))
+                .map(|e| std::mem::replace(&mut e.worker, fresh.clone()));
+            if let Some(old) = old {
+                old.shutdown();
+            }
+            fresh
+        } else {
+            worker
+        };
+        opened(worker.call(
+            Request::Unlock {
+                password: password.clone(),
+            },
+            Vec::new(),
+            REQUEST_TIMEOUT,
+        ))
+    } else {
+        let worker = live_worker(app, label, &state)?;
+        with_retry(app, label, &state, worker, |w| {
+            opened(w.call(
+                Request::Unlock {
+                    password: password.clone(),
+                },
+                Vec::new(),
+                EDIT_TIMEOUT,
+            ))
+        })
+    };
+    let o = result?;
+    // Bloqueou durante a derivação: não abre nada à vista (R24).
+    if locked(app) {
+        return Err("locked".into());
+    }
+    let entry = docs().as_mut().and_then(|m| m.get_mut(label)).map(|e| {
+        e.pages = o.pages;
+        e.signed = o.signed;
+        e.form = o.form;
+        e.protection = o.protection;
+        e.password = Some(password);
+        e.locked_doc = false;
+    });
+    entry.ok_or_else(|| "io:closed".to_string())
+}
+
+/// Senha de abertura da janela bloqueada (spec 46 R1–R3). Erros:
+/// `wrongPassword`, `encryptedUnsupported`, `locked`, `crashed`.
+#[tauri::command]
+pub async fn pdf_unlock(webview: Webview, password: Password) -> CmdResult<()> {
+    let app = webview.app_handle().clone();
+    let label = webview.label().to_string();
+    tauri::async_runtime::spawn_blocking(move || unlock_window(&app, &label, password, false))
+        .await
+        .map_err(|e| format!("io:{e}"))?
+}
+
+/// "Desbloquear permissões…" (R9): a senha de dono libera imprimir, copiar
+/// e editar. Erros: `wrongPassword`, `notOwner` (é a de abertura), `locked`.
+#[tauri::command]
+pub async fn pdf_unlock_owner(webview: Webview, password: Password) -> CmdResult<()> {
+    let app = webview.app_handle().clone();
+    let label = webview.label().to_string();
+    tauri::async_runtime::spawn_blocking(move || unlock_window(&app, &label, password, true))
+        .await
+        .map_err(|e| format!("io:{e}"))?
+}
+
 // ---------------------------------------------------------------- edição
 
 /// Estado da edição para a interface.
@@ -1671,13 +1907,13 @@ fn live_worker(app: &AppHandle, label: &str, state: &EditState) -> CmdResult<Arc
     }
     let base = state.base.clone().unwrap_or_default();
     let fresh = Worker::spawn(app, label)?;
-    let opened = fresh.call(Request::Open, base.to_vec(), REQUEST_TIMEOUT);
-    if !matches!(opened, Ok((Response::Meta { .. }, _))) {
+    // Com a senha guardada: não pede de novo (spec 46 R2).
+    if reopen_in(&fresh, base.to_vec(), password_of(label).as_ref()).is_err() {
         fresh.shutdown();
         return Err("crashed".into());
     }
-    for (i, source) in state.sources.iter().enumerate() {
-        if add_source(&fresh, source.to_vec()) != Ok(i) {
+    for (i, (source, password)) in state.sources.iter().enumerate() {
+        if add_source(&fresh, source.to_vec(), password.clone()) != Ok(i) {
             fresh.shutdown();
             return Err("crashed".into());
         }
@@ -1732,8 +1968,8 @@ fn apply_ops(worker: &Worker, ops: &[Op]) -> CmdResult<Pages> {
 }
 
 /// Guarda no trabalhador um PDF que `InsertPages` cita; devolve o índice.
-fn add_source(worker: &Worker, bytes: Vec<u8>) -> CmdResult<usize> {
-    match worker.call(Request::AddSource, bytes, REQUEST_TIMEOUT) {
+fn add_source(worker: &Worker, bytes: Vec<u8>, password: Password) -> CmdResult<usize> {
+    match worker.call(Request::AddSource { password }, bytes, REQUEST_TIMEOUT) {
         Ok((Response::Json, out)) => serde_json::from_slice::<pdf_worker::SourceOut>(&out)
             .map(|s| s.index)
             .map_err(|_| "protocol".to_string()),
@@ -1754,9 +1990,14 @@ fn worker_file(worker: &Worker, request: Request) -> CmdResult<Vec<u8>> {
 }
 
 /// Bytes do documento mostrado (o original antes de editar, o editado
-/// depois).
+/// depois), com a proteção do documento.
 fn worker_bytes(worker: &Worker) -> CmdResult<Vec<u8>> {
-    match worker.call(Request::Bytes, Vec::new(), EDIT_TIMEOUT) {
+    worker_bytes_as(worker, Protect::Keep)
+}
+
+/// [`worker_bytes`] com a proteção `protect` (spec 46 R15).
+fn worker_bytes_as(worker: &Worker, protect: Protect) -> CmdResult<Vec<u8>> {
+    match worker.call(Request::Bytes { protect }, Vec::new(), EDIT_TIMEOUT) {
         Ok((Response::Bytes, bytes)) => Ok(bytes),
         Ok((Response::Error { code }, _)) => Err(code),
         Ok(_) => Err("protocol".into()),
@@ -1764,9 +2005,10 @@ fn worker_bytes(worker: &Worker) -> CmdResult<Vec<u8>> {
     }
 }
 
-/// O documento mostrado com o formulário achatado (R16).
-fn worker_flatten(worker: &Worker) -> CmdResult<Vec<u8>> {
-    match worker.call(Request::Flatten, Vec::new(), EDIT_TIMEOUT) {
+/// O documento mostrado com o formulário achatado (R16), com a proteção
+/// `protect` (spec 46 R15).
+fn worker_flatten(worker: &Worker, protect: Protect) -> CmdResult<Vec<u8>> {
+    match worker.call(Request::Flatten { protect }, Vec::new(), EDIT_TIMEOUT) {
         Ok((Response::Bytes, bytes)) => Ok(bytes),
         Ok((Response::Error { code }, _)) => Err(code),
         Ok(_) => Err("protocol".into()),
@@ -1789,6 +2031,13 @@ fn change(app: &AppHandle, label: &str, change: Change) -> CmdResult<EditOut> {
     }
     let edit = edit_of(label)?;
     let mut state = lock(&edit);
+    if docs()
+        .as_ref()
+        .and_then(|m| m.get(label))
+        .is_some_and(|e| e.locked_doc)
+    {
+        return Err("notOpen".into());
+    }
     let worker = live_worker(app, label, &state)?;
     if state.base.is_none() {
         // Primeira edição: o original é o do anexo (já na memória) ou o que
@@ -1885,6 +2134,7 @@ fn save_to(
     label: &str,
     dst: Option<&Path>,
     check_disk: bool,
+    protect: Protect,
 ) -> CmdResult<SavedOut> {
     let edit = edit_of(label)?;
     let mut state = lock(&edit);
@@ -1910,7 +2160,9 @@ fn save_to(
         }
     }
     let worker = live_worker(app, label, &state)?;
-    let bytes = with_retry(app, label, &state, worker, worker_bytes)?;
+    let bytes = with_retry(app, label, &state, worker, |w| {
+        worker_bytes_as(w, protect.clone())
+    })?;
     // O app pode ter bloqueado durante a montagem.
     if locked(app) {
         return Err("locked".into());
@@ -1937,6 +2189,11 @@ fn save_to(
     }
     state.stamp = Stamp::of(dst);
     state.mark_saved();
+    if protect != Protect::Keep {
+        // Proteção nova (ou nenhuma): a janela passa a editar o arquivo
+        // gravado, com ela (spec 46 R19); o histórico recomeça.
+        restart_on(app, label, &mut state, bytes, &protect)?;
+    }
     // Título novo (Salvar como) ou sem a marca de modificado.
     state.shown_title.clear();
     publish_title(app, label, &mut state);
@@ -1948,14 +2205,66 @@ fn save_to(
     })
 }
 
+/// Depois de "Salvar como" com outra proteção (R19): um trabalhador novo
+/// com o arquivo gravado e a senha nova, a lista vazia.
+fn restart_on(
+    app: &AppHandle,
+    label: &str,
+    state: &mut EditState,
+    bytes: Vec<u8>,
+    protect: &Protect,
+) -> CmdResult<()> {
+    let password = match protect {
+        Protect::Keep | Protect::Upgrade => password_of(label),
+        Protect::None => None,
+        // A de dono, quando há, deixa a janela liberada.
+        Protect::New { user, owner, .. } => {
+            Some(if owner.is_empty() { user } else { owner }.clone())
+        }
+    };
+    let fresh = Worker::spawn(app, label)?;
+    let o = match reopen_in(&fresh, bytes, password.as_ref()) {
+        Ok(o) => o,
+        Err(code) => {
+            fresh.shutdown();
+            return Err(code);
+        }
+    };
+    let old = docs().as_mut().and_then(|m| m.get_mut(label)).map(|e| {
+        e.pages = o.pages;
+        e.signed = o.signed;
+        e.form = o.form;
+        e.protection = o.protection;
+        e.password = password;
+        std::mem::replace(&mut e.worker, fresh.clone())
+    });
+    match old {
+        Some(old) => old.shutdown(),
+        None => {
+            fresh.shutdown();
+            return Err("io:closed".into());
+        }
+    }
+    state.ops.clear();
+    state.cursor = 0;
+    state.saved = Some(0);
+    state.base = None;
+    state.sources.clear();
+    state.pending_insert = None;
+    state.rev += 1;
+    Ok(())
+}
+
 /// Grava em `dst` uma cópia do documento mostrado com o formulário achatado
 /// (R16). A janela continua no documento dela: a cópia não é o arquivo
 /// editado. Bloqueante.
-fn save_flat(app: &AppHandle, label: &str, dst: &Path) -> CmdResult<SavedOut> {
+fn save_flat(app: &AppHandle, label: &str, dst: &Path, protect: Protect) -> CmdResult<SavedOut> {
     let edit = edit_of(label)?;
     let state = lock(&edit);
     let worker = live_worker(app, label, &state)?;
-    let bytes = with_retry(app, label, &state, worker, worker_flatten)?;
+    let bytes = with_retry(app, label, &state, worker, |w| {
+        worker_flatten(w, protect.clone())
+    })?;
     if locked(app) {
         return Err("locked".into());
     }
@@ -1989,7 +2298,7 @@ pub async fn pdf_save(webview: Webview, force: Option<bool>) -> CmdResult<SavedO
     }
     let label = webview.label().to_string();
     let force = force.unwrap_or(false);
-    tauri::async_runtime::spawn_blocking(move || save_to(&app, &label, None, !force))
+    tauri::async_runtime::spawn_blocking(move || save_to(&app, &label, None, !force, Protect::Keep))
         .await
         .map_err(|e| format!("io:{e}"))?
 }
@@ -1998,9 +2307,14 @@ pub async fn pdf_save(webview: Webview, force: Option<bool>) -> CmdResult<SavedO
 /// editar o arquivo novo. De anexo (R7): pasta de downloads por padrão e
 /// marca de arquivo vindo da internet. `None` se a pessoa cancelar. Com
 /// `flatten` (R16), grava uma cópia com o formulário achatado e a janela
-/// continua no documento dela.
+/// continua no documento dela. `protect`: a proteção da cópia (spec 46
+/// R15–R18; sem ela, a do original).
 #[tauri::command]
-pub async fn pdf_save_as(webview: Webview, flatten: Option<bool>) -> CmdResult<Option<SavedOut>> {
+pub async fn pdf_save_as(
+    webview: Webview,
+    flatten: Option<bool>,
+    protect: Option<Protect>,
+) -> CmdResult<Option<SavedOut>> {
     let app = webview.app_handle().clone();
     if locked(&app) {
         return Err("locked".into());
@@ -2012,6 +2326,7 @@ pub async fn pdf_save_as(webview: Webview, flatten: Option<bool>) -> CmdResult<O
         .map(|e| (e.path.clone(), e.title.clone()))
         .ok_or_else(|| "io:closed".to_string())?;
     let flatten = flatten.unwrap_or(false);
+    let protect = protect.unwrap_or_default();
     // Cópia achatada: nome próprio sugerido (não o do arquivo da janela).
     let title = if flatten {
         let stem = Path::new(&title)
@@ -2033,9 +2348,9 @@ pub async fn pdf_save_as(webview: Webview, flatten: Option<bool>) -> CmdResult<O
     }
     tauri::async_runtime::spawn_blocking(move || {
         if flatten {
-            save_flat(&app, &label, &dst)
+            save_flat(&app, &label, &dst, protect)
         } else {
-            save_to(&app, &label, Some(&dst), false)
+            save_to(&app, &label, Some(&dst), false, protect)
         }
     })
     .await
@@ -2184,35 +2499,63 @@ fn read_pdf(path: &Path) -> CmdResult<Vec<u8>> {
 
 /// "Inserir de outro PDF" (R25): diálogo do sistema; todas as páginas do
 /// arquivo escolhido entram a partir da posição `at`. `None` se a pessoa
-/// cancelar.
+/// cancelar. Arquivo cifrado (spec 46 R20): erro `sourceEncrypted` (ou
+/// `sourceWrongPassword`) e a chamada seguinte com `password` usa o mesmo
+/// arquivo, sem o diálogo.
 #[tauri::command]
-pub async fn pdf_insert_from(webview: Webview, at: usize) -> CmdResult<Option<EditOut>> {
+pub async fn pdf_insert_from(
+    webview: Webview,
+    at: usize,
+    password: Option<Password>,
+) -> CmdResult<Option<EditOut>> {
     let app = webview.app_handle().clone();
     if locked(&app) {
         return Err("locked".into());
     }
     let label = webview.label().to_string();
-    let Some(path) = pick_pdfs(&app, &label, false).await?.into_iter().next() else {
-        return Ok(None);
+    let path = match &password {
+        Some(_) => {
+            let edit = edit_of(&label)?;
+            let pending = lock(&edit).pending_insert.clone();
+            pending.ok_or_else(|| "noSource".to_string())?
+        }
+        None => match pick_pdfs(&app, &label, false).await?.into_iter().next() {
+            Some(path) => path,
+            None => return Ok(None),
+        },
     };
+    let password = password.unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
         let bytes = read_pdf(&path)?;
         let edit = edit_of(&label)?;
         let index = {
             let mut state = lock(&edit);
-            let total: usize = state.sources.iter().map(|s| s.len()).sum();
+            state.pending_insert = None;
+            let total: usize = state.sources.iter().map(|s| s.0.len()).sum();
             if total + bytes.len() > MAX_SOURCE_BYTES {
                 return Err("sourceTooLarge".to_string());
             }
             let worker = live_worker(&app, &label, &state)?;
             let copy = bytes.clone();
-            let index = with_retry(&app, &label, &state, worker, |w| {
-                add_source(w, copy.clone())
-            })?;
+            let index = match with_retry(&app, &label, &state, worker, |w| {
+                add_source(w, copy.clone(), password.clone())
+            }) {
+                Ok(index) => index,
+                Err(code) if code == "encrypted" || code == "wrongPassword" => {
+                    state.pending_insert = Some(path);
+                    return Err(if code == "encrypted" {
+                        "sourceEncrypted"
+                    } else {
+                        "sourceWrongPassword"
+                    }
+                    .to_string());
+                }
+                Err(code) => return Err(code),
+            };
             if index != state.sources.len() {
                 return Err("protocol".to_string());
             }
-            state.sources.push(Arc::new(bytes));
+            state.sources.push((Arc::new(bytes), password));
             index
         };
         change(
@@ -2230,7 +2573,12 @@ pub async fn pdf_insert_from(webview: Webview, at: usize) -> CmdResult<Option<Ed
 /// PDF novo, pelo diálogo do sistema. A janela continua no documento dela.
 /// Devolve o caminho gravado; `None` se a pessoa cancelar.
 #[tauri::command]
-pub async fn pdf_extract(webview: Webview, pages: Vec<usize>) -> CmdResult<Option<String>> {
+pub async fn pdf_extract(
+    webview: Webview,
+    pages: Vec<usize>,
+    protect: Option<Protect>,
+) -> CmdResult<Option<String>> {
+    let protect = protect.unwrap_or_default();
     let app = webview.app_handle().clone();
     if locked(&app) {
         return Err("locked".into());
@@ -2267,6 +2615,7 @@ pub async fn pdf_extract(webview: Webview, pages: Vec<usize>) -> CmdResult<Optio
                 w,
                 Request::Extract {
                     pages: pages.clone(),
+                    protect: protect.clone(),
                 },
             )
         })?;
@@ -2302,37 +2651,88 @@ fn check_pages(pages: &Pages, list: &[usize]) -> CmdResult<()> {
     }
 }
 
+/// "Juntar PDFs…" à espera da senha de um dos arquivos (spec 46 R20).
+struct MergeJob {
+    paths: Vec<PathBuf>,
+    /// Senha de cada arquivo (vazia: sem senha), só na memória.
+    passwords: Vec<Password>,
+    /// O arquivo que pediu a senha.
+    asking: usize,
+}
+
+static MERGE: Mutex<Option<MergeJob>> = Mutex::new(None);
+
 /// Janela principal e tela Documentos: "Juntar PDFs…" (R26). A pessoa
 /// escolhe os arquivos no diálogo do sistema; o resultado abre numa janela
 /// nova, ainda sem arquivo, para ordenar as páginas nas miniaturas e
-/// salvar. Nada acontece se ela cancelar.
+/// salvar. Nada acontece se ela cancelar. Arquivo cifrado (spec 46 R20):
+/// erro `mergePassword:<nome>` (ou `mergeWrongPassword:<nome>`), e a
+/// chamada seguinte com `password` continua com os mesmos arquivos;
+/// `cancel` desiste e apaga as senhas dadas.
 #[tauri::command]
-pub async fn pdf_merge(app: AppHandle) -> CmdResult<()> {
+pub async fn pdf_merge(
+    app: AppHandle,
+    password: Option<Password>,
+    cancel: Option<bool>,
+) -> CmdResult<()> {
+    if cancel.unwrap_or(false) {
+        drop(lock(&MERGE).take());
+        return Ok(());
+    }
     if locked(&app) {
         return Err("locked".into());
     }
-    let paths = pick_pdfs(&app, crate::state::MAIN_WINDOW, true).await?;
-    if paths.is_empty() {
-        return Ok(());
-    }
-    if paths.len() < 2 {
-        return Err("mergeFew".into());
-    }
-    if paths.len() > pdf_worker::MAX_SOURCES {
-        return Err("mergeMany".into());
-    }
-    tauri::async_runtime::spawn_blocking(move || merge_files(&app, &paths))
+    let job = match password {
+        Some(password) => {
+            let mut job = lock(&MERGE).take().ok_or_else(|| "mergeFew".to_string())?;
+            if let Some(slot) = job.passwords.get_mut(job.asking) {
+                *slot = password;
+            }
+            job
+        }
+        None => {
+            drop(lock(&MERGE).take());
+            let paths = pick_pdfs(&app, crate::state::MAIN_WINDOW, true).await?;
+            if paths.is_empty() {
+                return Ok(());
+            }
+            if paths.len() < 2 {
+                return Err("mergeFew".into());
+            }
+            if paths.len() > pdf_worker::MAX_SOURCES {
+                return Err("mergeMany".into());
+            }
+            MergeJob {
+                passwords: vec![Password::default(); paths.len()],
+                paths,
+                asking: 0,
+            }
+        }
+    };
+    tauri::async_runtime::spawn_blocking(move || merge_job(&app, job))
         .await
         .map_err(|e| format!("io:{e}"))?
 }
 
-/// Junta os arquivos num trabalhador próprio e abre o resultado.
-/// Bloqueante.
+/// Junta os arquivos num trabalhador próprio e abre o resultado (o
+/// autoteste). Bloqueante.
+#[cfg(feature = "selftest")]
 pub(crate) fn merge_files(app: &AppHandle, paths: &[PathBuf]) -> CmdResult<()> {
+    merge_job(
+        app,
+        MergeJob {
+            paths: paths.to_vec(),
+            passwords: vec![Password::default(); paths.len()],
+            asking: 0,
+        },
+    )
+}
+
+fn merge_job(app: &AppHandle, mut job: MergeJob) -> CmdResult<()> {
     let mut total = 0usize;
     let mut from_internet = false;
-    let mut files = Vec::with_capacity(paths.len());
-    for path in paths {
+    let mut files = Vec::with_capacity(job.paths.len());
+    for path in &job.paths {
         let bytes = read_pdf(path)?;
         total += bytes.len();
         if total > papeo_pdf::MAX_BYTES {
@@ -2343,15 +2743,35 @@ pub(crate) fn merge_files(app: &AppHandle, paths: &[PathBuf]) -> CmdResult<()> {
     }
     let label = format!("{PREFIX}merge-{}", SEQ.fetch_add(1, Ordering::SeqCst) + 1);
     let worker = Worker::spawn(app, &label)?;
+    let mut asking = None;
     let result = (|| {
         for (i, bytes) in files.into_iter().enumerate() {
-            if add_source(&worker, bytes).map_err(|c| open_error(&c))? != i {
-                return Err("protocol".to_string());
+            let password = job.passwords.get(i).cloned().unwrap_or_default();
+            match add_source(&worker, bytes, password) {
+                Ok(index) if index == i => {}
+                Ok(_) => return Err("protocol".to_string()),
+                Err(code) if code == "encrypted" || code == "wrongPassword" => {
+                    asking = Some(i);
+                    let name = title_of(&job.paths[i]);
+                    return Err(if code == "encrypted" {
+                        format!("mergePassword:{name}")
+                    } else {
+                        format!("mergeWrongPassword:{name}")
+                    });
+                }
+                Err(code) => return Err(open_error(&code)),
             }
         }
         worker_file(&worker, Request::Merge)
     })();
     worker.shutdown();
+    if let Some(i) = asking {
+        // Espera a senha desse arquivo; as outras dadas ficam (R20).
+        job.asking = i;
+        *lock(&MERGE) = Some(job);
+    } else {
+        drop(job);
+    }
     let bytes = result?;
     let title = format!("{}.pdf", papeo_core::i18n::tr("PDFs juntados"));
     start(

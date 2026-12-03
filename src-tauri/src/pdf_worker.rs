@@ -18,11 +18,12 @@
 //! quadros: nada mais é impresso nele. O trabalhador não abre arquivos nem
 //! usa a rede: só recebe os bytes do app.
 
-use papeo_pdf::edit::{self, EditError, Op};
-use papeo_pdf::{Document, Error};
+use papeo_pdf::edit::{self, EditError, Op, Protect};
+use papeo_pdf::{Document, Error, Password, Protection};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
+use std::sync::Arc;
 
 /// Primeiro argumento que faz o executável virar trabalhador.
 pub const WORKER_ARG: &str = "--pdf-worker";
@@ -37,12 +38,21 @@ pub const MAX_REQUEST_PAYLOAD: usize = papeo_pdf::MAX_BYTES + (16 << 20);
 /// recusado antes).
 pub const MAX_RESPONSE_PAYLOAD: usize = MAX_REQUEST_PAYLOAD;
 
-/// Pedido do app; o `op` fica no JSON.
+/// Pedido do app; o `op` fica no JSON. Senhas vão no cabeçalho (spec 46)
+/// como [`Password`], cujo `Debug` não as mostra; os buffers do cabeçalho são
+/// zerados depois de lidos e escritos.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum Request {
-    /// Payload: os bytes do PDF. Resposta: [`Response::Meta`].
+    /// Payload: os bytes do PDF. Resposta: [`Response::Meta`]. PDF que pede
+    /// senha responde `encrypted` e fica guardado para [`Request::Unlock`]
+    /// (spec 46 R1), sem o app mandar os bytes de novo.
     Open,
+    /// Senha de abertura do PDF guardado por `Open`, ou de dono do aberto
+    /// ("Desbloquear permissões…", R9; as operações da lista são
+    /// reaplicadas). Resposta: [`Response::Meta`]; erros `wrongPassword`,
+    /// `encryptedUnsupported`, `notOwner` (a senha é a de usuário).
+    Unlock { password: Password },
     /// Contagem e tamanhos das páginas (pontos, já com `/Rotate`).
     Meta,
     /// Página (base 0) em PNG, `scale` pixels por ponto. Resposta:
@@ -70,26 +80,41 @@ pub enum Request {
     /// Anotações da página do documento mostrado (spec 37 R11, R13).
     /// Resposta: [`Response::Json`] com `Vec<papeo_pdf::PageAnnotation>`.
     Annots { page: usize },
-    /// Bytes do documento mostrado (o editado, se houver). Resposta:
-    /// [`Response::Bytes`] com o arquivo no payload.
-    Bytes,
+    /// Bytes do documento mostrado (o editado, se houver), com a proteção
+    /// `protect` (spec 46 R15). Resposta: [`Response::Bytes`] com o arquivo
+    /// no payload.
+    Bytes {
+        #[serde(default)]
+        protect: Protect,
+    },
     /// Campos de formulário da página do documento mostrado (spec 37 R14).
     /// Resposta: [`Response::Json`] com `Vec<papeo_pdf::FormField>`.
     Fields { page: usize },
     /// O documento mostrado com o formulário achatado (R16), sem mudar o
-    /// mostrado. Resposta: [`Response::Bytes`].
-    Flatten,
+    /// mostrado, com a proteção `protect`. Resposta: [`Response::Bytes`].
+    Flatten {
+        #[serde(default)]
+        protect: Protect,
+    },
     /// Trechos de texto da página (spec 37 R21, R22), com as trocas da
     /// lista aplicada e a cor de fundo em volta de cada um. Resposta:
     /// [`Response::Json`] com `Vec<`[`RunOut`]`>`.
     TextRuns { page: usize },
     /// Payload: um PDF que `InsertPages` cita pelo índice (spec 37 R25,
     /// R26), aberto pelo `hayro` antes. Resposta: [`Response::Json`] com
-    /// [`SourceOut`]. Abrir outro documento apaga a lista.
-    AddSource,
-    /// As páginas (posições do documento mostrado) num PDF novo (R25).
-    /// Resposta: [`Response::Bytes`].
-    Extract { pages: Vec<usize> },
+    /// [`SourceOut`]. Abrir outro documento apaga a lista. PDF cifrado:
+    /// `password` (spec 46 R20); sem ela, `encrypted`.
+    AddSource {
+        #[serde(default)]
+        password: Password,
+    },
+    /// As páginas (posições do documento mostrado) num PDF novo (R25), com
+    /// a proteção `protect`. Resposta: [`Response::Bytes`].
+    Extract {
+        pages: Vec<usize>,
+        #[serde(default)]
+        protect: Protect,
+    },
     /// As páginas dos documentos de `AddSource`, na ordem, num PDF só
     /// (R26). Resposta: [`Response::Bytes`].
     Merge,
@@ -191,16 +216,21 @@ pub enum Response {
         /// Documento com formulário (spec 37 R16).
         #[serde(default)]
         form: bool,
+        /// Proteção do PDF cifrado (spec 46), nunca a senha.
+        #[serde(default)]
+        protection: Option<Protection>,
     },
     Png,
     /// O payload é o arquivo do documento mostrado.
     Bytes,
     /// O payload é um JSON (ver o pedido).
     Json,
-    /// Código para o app: `notPdf`, `encrypted`, `tooLarge`, `corrupt`,
-    /// `notOpen`, `pageOutOfRange`, `badScale`; na edição, `editEncrypted`,
-    /// `editUnsupported`, `charset`, `annotOutOfRange`, `formField`,
-    /// `badEdit`, `editVerify`.
+    /// Código para o app: `notPdf`, `encrypted`, `wrongPassword`,
+    /// `encryptedUnsupported`, `notOwner`, `tooLarge`, `corrupt`, `notOpen`,
+    /// `pageOutOfRange`, `badScale`; na edição, `editUnsupported`,
+    /// `charset`, `annotOutOfRange`, `formField`, `badEdit`, `editVerify`,
+    /// `perm<Bit>` (`permAnnotate`, `permFill`, `permModify`, `permAssemble`,
+    /// `permCopy`) e `ownerRequired`.
     Error {
         code: String,
     },
@@ -240,7 +270,10 @@ pub fn write_frame<W: Write, H: Serialize>(
     header: &H,
     payload: &[u8],
 ) -> Result<(), FrameError> {
-    let header = serde_json::to_vec(header).map_err(|e| FrameError::BadHeader(e.to_string()))?;
+    // O cabeçalho pode levar uma senha: o buffer é zerado ao sair.
+    let header = zeroize::Zeroizing::new(
+        serde_json::to_vec(header).map_err(|e| FrameError::BadHeader(e.to_string()))?,
+    );
     let (hlen, plen) = match (u32::try_from(header.len()), u32::try_from(payload.len())) {
         (Ok(h), Ok(p)) => (h, p),
         _ => return Err(FrameError::TooLarge),
@@ -282,7 +315,7 @@ pub fn read_frame<R: Read, H: DeserializeOwned>(
     if hlen > MAX_HEADER || plen > max_payload {
         return Err(FrameError::TooLarge);
     }
-    let mut header = vec![0u8; hlen];
+    let mut header = zeroize::Zeroizing::new(vec![0u8; hlen]);
     if read_full(r, &mut header)? != hlen {
         return Err(FrameError::Truncated);
     }
@@ -302,6 +335,8 @@ fn error_code(e: &Error) -> &'static str {
     match e {
         Error::NotPdf => "notPdf",
         Error::Encrypted => "encrypted",
+        Error::WrongPassword => "wrongPassword",
+        Error::EncryptedUnsupported => "encryptedUnsupported",
         Error::TooLarge => "tooLarge",
         Error::Corrupt(_) | Error::NoPage => "corrupt",
         Error::PageOutOfRange(_) => "pageOutOfRange",
@@ -326,6 +361,7 @@ fn meta(doc: &Document) -> (Response, Vec<u8>) {
                 pages,
                 signed: doc.is_signed(),
                 form: doc.has_form(),
+                protection: doc.protection().cloned(),
             },
             Vec::new(),
         ),
@@ -434,6 +470,8 @@ pub struct State {
     ops: Vec<Op>,
     /// Documentos que `InsertPages` cita (R25, R26).
     sources: Vec<Document>,
+    /// PDF aberto que pede senha, à espera de `Unlock` (spec 46 R1).
+    pending: Option<Arc<Vec<u8>>>,
 }
 
 impl State {
@@ -445,7 +483,15 @@ impl State {
 
 fn edit_code(e: &EditError) -> &'static str {
     match e {
-        EditError::Encrypted => "editEncrypted",
+        EditError::Permission(p) => match p {
+            papeo_pdf::Perm::Print => "permPrint",
+            papeo_pdf::Perm::Copy => "permCopy",
+            papeo_pdf::Perm::Annotate => "permAnnotate",
+            papeo_pdf::Perm::Fill => "permFill",
+            papeo_pdf::Perm::Modify => "permModify",
+            papeo_pdf::Perm::Assemble => "permAssemble",
+        },
+        EditError::OwnerRequired => "ownerRequired",
         EditError::Unsupported => "editUnsupported",
         EditError::Charset(_) => "charset",
         EditError::PageOutOfRange(_) => "pageOutOfRange",
@@ -476,8 +522,8 @@ fn apply_edit(state: &mut State, payload: &[u8]) -> (Response, Vec<u8>) {
         Err(e) => return error(edit_code(&e)),
     };
     // `build` já reabriu o arquivo para conferir; abrir de novo aqui é o
-    // documento que passa a ser mostrado.
-    match Document::open(bytes) {
+    // documento que passa a ser mostrado (com a senha do original).
+    match original.reopen(bytes) {
         Ok(doc) => {
             let reply = meta(&doc);
             state.edited = Some(doc);
@@ -520,10 +566,11 @@ fn text_runs(state: &State, page: usize) -> (Response, Vec<u8>) {
     json(&out)
 }
 
-/// Um pedido sobre o estado do trabalhador.
-pub fn handle(state: &mut State, request: Request, payload: Vec<u8>) -> (Response, Vec<u8>) {
-    if let Request::Open = request {
-        return match Document::open(payload) {
+/// Abre o PDF guardado com a senha de abertura, ou reabre o aberto com a de
+/// dono (spec 46 R2, R9).
+fn unlock(state: &mut State, password: &Password) -> (Response, Vec<u8>) {
+    if let Some(bytes) = state.pending.clone() {
+        return match Document::open_shared(bytes, password) {
             Ok(opened) => {
                 let reply = meta(&opened);
                 *state = State {
@@ -535,17 +582,82 @@ pub fn handle(state: &mut State, request: Request, payload: Vec<u8>) -> (Respons
             Err(e) => error(error_code(&e)),
         };
     }
+    let Some(original) = state.original.as_ref() else {
+        return error("notOpen");
+    };
+    let opened = match Document::open_shared(original.shared_bytes(), password) {
+        Ok(doc) => doc,
+        Err(e) => return error(error_code(&e)),
+    };
+    if !opened.protection().is_some_and(|p| p.owner) {
+        return error("notOwner");
+    }
+    // A lista montada de novo, agora com tudo liberado.
+    let edited = if state.ops.is_empty() {
+        None
+    } else {
+        match edit::build_with(&opened, &state.sources, &state.ops).map(|b| opened.reopen(b)) {
+            Ok(Ok(doc)) => Some(doc),
+            _ => return error("editVerify"),
+        }
+    };
+    state.original = Some(opened);
+    state.edited = edited;
+    match state.shown() {
+        Some(doc) => meta(doc),
+        None => error("notOpen"),
+    }
+}
+
+/// Arquivo pronto (`build`, extrair, achatar) com a proteção pedida.
+fn protected(
+    doc: &Document,
+    built: Result<Vec<u8>, EditError>,
+    protect: &Protect,
+) -> (Response, Vec<u8>) {
+    match built.and_then(|bytes| edit::protect(doc, bytes, protect)) {
+        Ok(bytes) => (Response::Bytes, bytes),
+        Err(e) => error(edit_code(&e)),
+    }
+}
+
+/// Um pedido sobre o estado do trabalhador.
+pub fn handle(state: &mut State, request: Request, payload: Vec<u8>) -> (Response, Vec<u8>) {
+    if let Request::Open = request {
+        let bytes = Arc::new(payload);
+        return match Document::open_shared(bytes.clone(), &Password::default()) {
+            Ok(opened) => {
+                let reply = meta(&opened);
+                *state = State {
+                    original: Some(opened),
+                    ..State::default()
+                };
+                reply
+            }
+            Err(e) => {
+                // Pede senha: guarda os bytes para `Unlock` (R1).
+                *state = State {
+                    pending: (e == Error::Encrypted).then_some(bytes),
+                    ..State::default()
+                };
+                error(error_code(&e))
+            }
+        };
+    }
+    if let Request::Unlock { password } = &request {
+        return unlock(state, password);
+    }
     if let Request::Edit = request {
         return apply_edit(state, &payload);
     }
     if let Request::TextRuns { page } = request {
         return text_runs(state, page);
     }
-    if let Request::AddSource = request {
+    if let Request::AddSource { password } = &request {
         if state.sources.len() >= MAX_SOURCES {
             return error("badEdit");
         }
-        return match Document::open(payload) {
+        return match Document::open_with_password(payload, password) {
             Ok(doc) => {
                 let out = SourceOut {
                     index: state.sources.len(),
@@ -568,16 +680,14 @@ pub fn handle(state: &mut State, request: Request, payload: Vec<u8>) -> (Respons
     };
     match request {
         Request::Open
+        | Request::Unlock { .. }
         | Request::Edit
         | Request::TextRuns { .. }
-        | Request::AddSource
+        | Request::AddSource { .. }
         | Request::Merge => {
             unreachable!("tratados acima")
         }
-        Request::Extract { pages } => match edit::extract(doc, &pages) {
-            Ok(bytes) => (Response::Bytes, bytes),
-            Err(e) => error(edit_code(&e)),
-        },
+        Request::Extract { pages, protect } => protected(doc, edit::extract(doc, &pages), &protect),
         Request::Meta => meta(doc),
         Request::RenderPng { page, scale } => match doc.render_png(page, scale) {
             Ok(png) => (Response::Png, png),
@@ -591,15 +701,12 @@ pub fn handle(state: &mut State, request: Request, payload: Vec<u8>) -> (Respons
             Ok(list) => json(&list),
             Err(e) => error(error_code(&e)),
         },
-        Request::Bytes => (Response::Bytes, doc.bytes().to_vec()),
+        Request::Bytes { protect } => protected(doc, Ok(doc.bytes().to_vec()), &protect),
         Request::Fields { page } => match doc.fields(page) {
             Ok(list) => json(&list),
             Err(e) => error(error_code(&e)),
         },
-        Request::Flatten => match papeo_pdf::edit::flatten(doc) {
-            Ok(bytes) => (Response::Bytes, bytes),
-            Err(e) => error(edit_code(&e)),
-        },
+        Request::Flatten { protect } => protected(doc, edit::flatten(doc), &protect),
     }
 }
 
@@ -622,6 +729,27 @@ pub fn run() -> i32 {
             return 3;
         }
     }
+}
+
+/// `sample_pdf` protegido com AES-256: senha de abertura `abrir`, de dono
+/// `dono` e só imprimir liberado (spec 46), para os testes e o autoteste.
+#[cfg(any(test, feature = "selftest"))]
+pub fn protected_pdf() -> Vec<u8> {
+    let doc = Document::open(sample_pdf()).expect("sample");
+    edit::protect(
+        &doc,
+        sample_pdf(),
+        &Protect::New {
+            user: Password::from("abrir"),
+            owner: Password::from("dono"),
+            permissions: papeo_pdf::Permissions {
+                print: true,
+                print_high: true,
+                ..papeo_pdf::Permissions::NONE
+            },
+        },
+    )
+    .expect("protege")
 }
 
 /// PDF de uma página (200x300 pontos, com texto, um item de sumário, um
@@ -871,6 +999,7 @@ mod tests {
                 pages: vec![(200.0, 300.0)],
                 signed: false,
                 form: false,
+                protection: None,
             }
         );
         assert_eq!(handle(&mut doc, Request::Meta, vec![]).0, resp);
@@ -1144,7 +1273,13 @@ startxref
         assert!(matches!(edit(&mut doc, ops), Response::Meta { .. }));
         let text: TextOut = json_of(&mut doc, Request::Text { page: 0 });
         assert!(text.words.iter().any(|w| w.t == "Inserido"));
-        let (resp, bytes) = handle(&mut doc, Request::Bytes, vec![]);
+        let (resp, bytes) = handle(
+            &mut doc,
+            Request::Bytes {
+                protect: Protect::Keep,
+            },
+            vec![],
+        );
         assert_eq!(resp, Response::Bytes);
         assert!(bytes.len() > original.len() && bytes.starts_with(&original));
 
@@ -1154,7 +1289,17 @@ startxref
         assert_eq!(text.words.iter().filter(|w| w.t == "Inserido").count(), 1);
 
         assert!(matches!(edit(&mut doc, "[]"), Response::Meta { .. }));
-        assert_eq!(handle(&mut doc, Request::Bytes, vec![]).1, original);
+        assert_eq!(
+            handle(
+                &mut doc,
+                Request::Bytes {
+                    protect: Protect::Keep
+                },
+                vec![]
+            )
+            .1,
+            original
+        );
     }
 
     #[test]
@@ -1187,7 +1332,17 @@ startxref
                 "{ops}"
             );
         }
-        assert_eq!(handle(&mut doc, Request::Bytes, vec![]).1, sample_pdf());
+        assert_eq!(
+            handle(
+                &mut doc,
+                Request::Bytes {
+                    protect: Protect::Keep
+                },
+                vec![]
+            )
+            .1,
+            sample_pdf()
+        );
     }
 
     const OUTRA: &str = "BT /F1 12 Tf 10 100 Td (Outra) Tj ET ";
@@ -1196,12 +1351,25 @@ startxref
     fn sources_insert_extract_and_merge() {
         let mut doc = State::default();
         assert_eq!(
-            handle(&mut doc, Request::AddSource, b"lixo".to_vec()).0,
+            handle(
+                &mut doc,
+                Request::AddSource {
+                    password: Password::default()
+                },
+                b"lixo".to_vec()
+            )
+            .0,
             Response::Error {
                 code: "notPdf".into()
             }
         );
-        let (resp, bytes) = handle(&mut doc, Request::AddSource, many_pages_pdf(OUTRA, 2));
+        let (resp, bytes) = handle(
+            &mut doc,
+            Request::AddSource {
+                password: Password::default(),
+            },
+            many_pages_pdf(OUTRA, 2),
+        );
         assert_eq!(resp, Response::Json);
         let out: SourceOut = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(out, SourceOut { index: 0, pages: 2 });
@@ -1214,7 +1382,13 @@ startxref
                 code: "badEdit".into()
             }
         );
-        handle(&mut doc, Request::AddSource, many_pages_pdf(OUTRA, 2));
+        handle(
+            &mut doc,
+            Request::AddSource {
+                password: Password::default(),
+            },
+            many_pages_pdf(OUTRA, 2),
+        );
         let Response::Meta { pages, .. } = edit(&mut doc, ops) else {
             panic!("meta");
         };
@@ -1227,13 +1401,22 @@ startxref
             &mut doc,
             Request::Extract {
                 pages: vec![0, n - 1],
+                protect: Protect::Keep,
             },
             vec![],
         );
         assert_eq!(resp, Response::Bytes);
         assert_eq!(Document::open(bytes).unwrap().page_count(), 2);
         assert_eq!(
-            handle(&mut doc, Request::Extract { pages: vec![n] }, vec![]).0,
+            handle(
+                &mut doc,
+                Request::Extract {
+                    pages: vec![n],
+                    protect: Protect::Keep
+                },
+                vec![]
+            )
+            .0,
             Response::Error {
                 code: "pageOutOfRange".into()
             }
@@ -1244,8 +1427,20 @@ startxref
             handle(&mut merge, Request::Merge, vec![]).0,
             Response::Error { .. }
         ));
-        handle(&mut merge, Request::AddSource, sample_pdf());
-        handle(&mut merge, Request::AddSource, many_pages_pdf(OUTRA, 2));
+        handle(
+            &mut merge,
+            Request::AddSource {
+                password: Password::default(),
+            },
+            sample_pdf(),
+        );
+        handle(
+            &mut merge,
+            Request::AddSource {
+                password: Password::default(),
+            },
+            many_pages_pdf(OUTRA, 2),
+        );
         let (resp, bytes) = handle(&mut merge, Request::Merge, vec![]);
         assert_eq!(resp, Response::Bytes);
         assert_eq!(Document::open(bytes).unwrap().page_count(), n);
@@ -1259,17 +1454,39 @@ startxref
         assert!(fields.is_empty());
         let (resp, _) = handle(&mut doc, Request::Fields { page: 9 }, vec![]);
         assert!(matches!(resp, Response::Error { .. }));
-        let (resp, bytes) = handle(&mut doc, Request::Flatten, vec![]);
+        let (resp, bytes) = handle(
+            &mut doc,
+            Request::Flatten {
+                protect: Protect::Keep,
+            },
+            vec![],
+        );
         assert_eq!(resp, Response::Bytes);
         assert!(bytes.starts_with(&sample_pdf()));
         // O mostrado não muda.
-        assert_eq!(handle(&mut doc, Request::Bytes, vec![]).1, sample_pdf());
+        assert_eq!(
+            handle(
+                &mut doc,
+                Request::Bytes {
+                    protect: Protect::Keep
+                },
+                vec![]
+            )
+            .1,
+            sample_pdf()
+        );
 
         // Com formulário: os campos vêm e a cópia achatada não tem nenhum.
         handle(&mut doc, Request::Open, form_pdf());
         let fields: Vec<serde_json::Value> = json_of(&mut doc, Request::Fields { page: 0 });
         assert_eq!(fields.len(), 2);
-        let (_, flat) = handle(&mut doc, Request::Flatten, vec![]);
+        let (_, flat) = handle(
+            &mut doc,
+            Request::Flatten {
+                protect: Protect::Keep,
+            },
+            vec![],
+        );
         let flat = Document::open(flat).unwrap();
         assert!(!flat.has_form() && flat.fields(0).unwrap().is_empty());
     }
@@ -1287,5 +1504,111 @@ startxref
         assert!(hello["background"]["r"].as_f64().unwrap() > 0.9);
         let (resp, _) = handle(&mut doc, Request::TextRuns { page: 9 }, vec![]);
         assert!(matches!(resp, Response::Error { .. }));
+    }
+
+    #[test]
+    fn debug_of_a_request_never_shows_the_password() {
+        let req = Request::Unlock {
+            password: Password::from("segredo-46"),
+        };
+        assert!(!format!("{req:?}").contains("segredo"));
+        let add = Request::AddSource {
+            password: Password::from("segredo-46"),
+        };
+        assert!(!format!("{add:?}").contains("segredo"));
+        // No quadro a senha vai (o outro lado precisa dela) e volta igual.
+        let bytes = frame(&req, &[]);
+        assert_eq!(read(&bytes, 0).unwrap().unwrap().0, req);
+    }
+
+    #[test]
+    fn locked_pdf_waits_for_the_password_and_keeps_it() {
+        let mut doc = State::default();
+        let code = |r: (Response, Vec<u8>)| match r.0 {
+            Response::Error { code } => code,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            code(handle(&mut doc, Request::Open, protected_pdf())),
+            "encrypted"
+        );
+        assert_eq!(code(handle(&mut doc, Request::Meta, vec![])), "notOpen");
+        let unlock = |p: &str| Request::Unlock {
+            password: Password::from(p),
+        };
+        assert_eq!(
+            code(handle(&mut doc, unlock("errada"), vec![])),
+            "wrongPassword"
+        );
+        // Cada tentativa parte dos bytes guardados (R3).
+        let Response::Meta { protection, .. } = handle(&mut doc, unlock("abrir"), vec![]).0 else {
+            panic!("abre");
+        };
+        let protection = protection.expect("protegido");
+        assert_eq!(protection.algorithm, "aes-256");
+        assert!(!protection.owner && !protection.permissions.annotate);
+        // Só como usuário: anotar não é permitido (R8).
+        assert_eq!(
+            edit(
+                &mut doc,
+                r#"[{"op":"cover","page":0,"rect":{"x":0,"y":0,"w":5,"h":5},"color":{"r":0,"g":0,"b":0}}]"#
+            ),
+            Response::Error {
+                code: "permModify".into()
+            }
+        );
+        // A de abertura não libera as permissões (R9).
+        assert_eq!(code(handle(&mut doc, unlock("abrir"), vec![])), "notOwner");
+        let Response::Meta { protection, .. } = handle(&mut doc, unlock("dono"), vec![]).0 else {
+            panic!("dono");
+        };
+        assert!(protection.unwrap().owner);
+        // Editado com a senha guardada: a edição reabre cifrada.
+        assert!(matches!(
+            edit(
+                &mut doc,
+                r#"[{"op":"cover","page":0,"rect":{"x":0,"y":0,"w":5,"h":5},"color":{"r":0,"g":0,"b":0}}]"#
+            ),
+            Response::Meta { .. }
+        ));
+        let (resp, bytes) = handle(
+            &mut doc,
+            Request::Bytes {
+                protect: Protect::Keep,
+            },
+            vec![],
+        );
+        assert_eq!(resp, Response::Bytes);
+        assert_eq!(Document::open(bytes.clone()).err(), Some(Error::Encrypted));
+        assert!(Document::open_with_password(bytes, &Password::from("abrir")).is_ok());
+        // Sem proteção na cópia, liberado como dono (R18).
+        let (resp, plain) = handle(
+            &mut doc,
+            Request::Bytes {
+                protect: Protect::None,
+            },
+            vec![],
+        );
+        assert_eq!(resp, Response::Bytes);
+        assert!(Document::open(plain).unwrap().protection().is_none());
+        // Fonte cifrada sem senha pede; com, entra (R20).
+        assert_eq!(
+            code(handle(
+                &mut doc,
+                Request::AddSource {
+                    password: Password::default()
+                },
+                protected_pdf()
+            )),
+            "encrypted"
+        );
+        let (resp, _) = handle(
+            &mut doc,
+            Request::AddSource {
+                password: Password::from("dono"),
+            },
+            protected_pdf(),
+        );
+        assert_eq!(resp, Response::Json);
     }
 }
