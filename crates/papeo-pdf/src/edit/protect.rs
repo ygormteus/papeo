@@ -3,7 +3,7 @@
 
 use super::{pages, EditError};
 use crate::document::Document;
-use crate::protection::{self, Password, Permissions};
+use crate::protection::{self, Password, Permissions, Protection};
 use lopdf::encryption::crypt_filters::{Aes256CryptFilter, CryptFilter};
 use lopdf::{EncryptionState, EncryptionVersion};
 use serde::{Deserialize, Serialize};
@@ -37,20 +37,33 @@ pub enum Protect {
     Upgrade,
 }
 
+impl Protect {
+    /// A cópia sai com outra proteção que a do documento `current` (`None`:
+    /// sem proteção). `Keep`, "sem proteção" de um PDF sem proteção e
+    /// "atualizar" do que já é AES-256 (ou não tem proteção) não mudam nada:
+    /// a janela continua com o mesmo trabalhador e o mesmo histórico.
+    pub fn changes(&self, current: Option<&Protection>) -> bool {
+        match self {
+            Protect::Keep => false,
+            Protect::None => current.is_some(),
+            Protect::Upgrade => current.is_some_and(|p| p.algorithm != "aes-256"),
+            Protect::New { .. } => true,
+        }
+    }
+}
+
 /// Aplica `protect` a `bytes`, um arquivo montado a partir de `from` (com a
 /// mesma senha e proteção dele). Tirar ou trocar a proteção de um PDF
 /// protegido pede `from` liberado como dono (R18).
 pub fn apply(from: &Document, bytes: Vec<u8>, protect: &Protect) -> Result<Vec<u8>, EditError> {
-    let protected = from.protection().is_some();
-    let owner = from.protection().is_none_or(|p| p.owner);
+    if !protect.changes(from.protection()) {
+        return Ok(bytes);
+    }
+    if !from.protection().is_none_or(|p| p.owner) {
+        return Err(EditError::OwnerRequired);
+    }
     match protect {
         Protect::Keep => Ok(bytes),
-        Protect::None if !protected => Ok(bytes),
-        Protect::Upgrade if !protected => Ok(bytes),
-        Protect::Upgrade if from.protection().is_some_and(|p| p.algorithm == "aes-256") => {
-            Ok(bytes)
-        }
-        _ if !owner => Err(EditError::OwnerRequired),
         Protect::None => strip(from, bytes),
         Protect::New {
             user,
@@ -58,13 +71,31 @@ pub fn apply(from: &Document, bytes: Vec<u8>, protect: &Protect) -> Result<Vec<u
             permissions,
         } => protect_new(from, &bytes, user, owner, *permissions),
         Protect::Upgrade => {
+            // A senha de abertura sai do `/O` e precisa abrir o original
+            // como a digitada (senão a cópia teria outra senha); a de dono
+            // igual à de abertura com restrições não vira proteção nova.
+            if let Some(why) = from.protection().and_then(|p| p.upgrade_blocked.as_deref()) {
+                return Err(EditError::UpgradeBlocked(blocked_code(why)));
+            }
             let user = protection::user_password(from.bytes(), from.password().as_str())
-                .ok_or(EditError::OwnerRequired)?;
+                .ok_or(EditError::UpgradeBlocked("password"))?;
             let permissions = from
                 .protection()
                 .map_or(Permissions::ALL, |p| p.permissions);
-            protect_new(from, &bytes, &user, from.password(), permissions)
+            protect_new(from, &bytes, &user, from.password(), permissions).map_err(|e| match e {
+                // SASLprep recusou a senha tirada do `/O`.
+                EditError::Invalid(_) => EditError::UpgradeBlocked("password"),
+                other => other,
+            })
         }
+    }
+}
+
+fn blocked_code(why: &str) -> &'static str {
+    if why == "samePassword" {
+        "samePassword"
+    } else {
+        "password"
     }
 }
 

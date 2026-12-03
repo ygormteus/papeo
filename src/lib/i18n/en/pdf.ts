@@ -191,6 +191,12 @@ const en: Record<string, string> = {
   "Proteção da cópia": "Protection of the copy",
   "Manter a proteção do original": "Keep the original's protection",
   "Atualizar para AES-256 (as mesmas senhas)": "Upgrade to AES-256 (same passwords)",
+  "Não dá para atualizar para AES-256: a senha de dono é igual à de abertura e há restrições. A proteção fica como está.":
+    "Can't upgrade to AES-256: the owner password is the same as the open password and there are restrictions. The protection stays as it is.",
+  "Não dá para atualizar para AES-256 sem mudar a senha de abertura (ela tem caracteres que o AES-256 grava de outro jeito). A proteção fica como está.":
+    "Can't upgrade to AES-256 without changing the open password (it has characters AES-256 stores differently). The protection stays as it is.",
+  "Algum dos PDFs juntados era protegido por senha. Sem proteção, a cópia abre para qualquer pessoa.":
+    "One of the merged PDFs was password protected. Without protection, the copy opens for anyone.",
   "Só com a senha de dono (Desbloquear permissões…).": "Only with the owner password (Unlock permissions…).",
   "Sem proteção": "No protection",
   "Entendo que a cópia vai abrir sem senha, para qualquer pessoa.": "I understand the copy will open without a password, for anyone.",

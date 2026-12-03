@@ -289,6 +289,10 @@ pub enum EditError {
     OwnerRequired,
     /// O `lopdf` não lê o arquivo ou não vê as mesmas páginas que o `hayro`.
     Unsupported,
+    /// "Atualizar para AES-256" não dá neste arquivo (spec 46): `password`
+    /// (a senha de abertura não se refaz igual) ou `samePassword` (dono igual
+    /// à de abertura, com restrições). A proteção original fica.
+    UpgradeBlocked(&'static str),
     /// Caractere que a fonte padrão não tem.
     Charset(char),
     PageOutOfRange(usize),
@@ -320,6 +324,7 @@ impl fmt::Display for EditError {
             EditError::Permission(p) => write!(f, "not permitted by the document: {}", p.code()),
             EditError::OwnerRequired => write!(f, "owner password required"),
             EditError::Unsupported => write!(f, "document structure not supported for editing"),
+            EditError::UpgradeBlocked(why) => write!(f, "cannot upgrade the protection: {why}"),
             EditError::Charset(c) => write!(f, "character {c:?} not available in the font"),
             EditError::PageOutOfRange(p) => write!(f, "page {p} out of range"),
             EditError::AnnotationOutOfRange { page, index } => {
@@ -1601,9 +1606,9 @@ fn finish_page(
 mod tests {
     use super::*;
 
-    #[path = "../../../tests/common/mod.rs"]
-    #[allow(dead_code)]
-    mod common;
+    // O mesmo módulo dos testes de `document.rs` (carregar duas vezes é
+    // `clippy::duplicate_mod`).
+    use crate::document::common;
 
     #[test]
     fn verify_refuses_garbage_and_wrong_page_count() {

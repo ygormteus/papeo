@@ -1641,7 +1641,8 @@ export const sheetApi = {
    *  proteção. Arquivo com senha (spec 46 R20): erro `mergePassword:<nome>`
    *  (ou `mergeWrongPassword:<nome>`); a chamada com `password` continua com
    *  os mesmos arquivos e `cancel` desiste (ver `mergeWithPasswords`).
-   *  Outros erros: `mergeFew`, `mergeMany`, `notPdf`, `pdfTooLarge`,
+   *  Outros erros: `mergeFew`, `mergeMany`, `mergeExpired` (senha sem pedido
+   *  à espera: cancelado ou app bloqueado), `notPdf`, `pdfTooLarge`,
    *  `encryptedUnsupported`, `corrupt`, `permCopy`, `permAssemble`,
    *  `editUnsupported`. */
   mergePdfs: (password?: string, cancel?: boolean) =>
@@ -1723,6 +1724,9 @@ export interface PdfMeta {
   locked: boolean;
   /** Proteção do PDF cifrado (spec 46); `null` sem proteção. Nunca a senha. */
   protection: PdfProtection | null;
+  /** Resultado de "Juntar PDFs…" com algum arquivo que pedia senha: o
+   *  "Salvar como" avisa e sugere proteger (spec 46 R20). */
+  protectedSources?: boolean;
 }
 
 // ---- PDF protegido por senha (spec 46) ----
@@ -1747,6 +1751,10 @@ export interface PdfProtection {
   owner: boolean;
   /** Abrir pede senha. */
   userPassword: boolean;
+  /** Por que "Atualizar para AES-256" não dá (liberado como dono):
+   *  `password` (a senha de abertura não se refaz igual) ou `samePassword`
+   *  (dono igual à de abertura, com restrições). Ausente: dá. */
+  upgradeBlocked?: "password" | "samePassword";
 }
 
 /** Proteção da cópia em "Salvar como", "Extrair páginas" e "Salvar como

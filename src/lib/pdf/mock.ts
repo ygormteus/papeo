@@ -206,7 +206,13 @@ function outline(): PdfOutlineItem[] {
 
 export function createPdfMock() {
   // PDF protegido por senha (spec 46).
-  const withPassword = typeof location !== "undefined" && new URLSearchParams(location.search).has("senha");
+  const params = typeof location !== "undefined" ? new URLSearchParams(location.search) : new URLSearchParams();
+  const withPassword = params.has("senha");
+  // `?senha=rc4`: RC4 de 128 bits (oferece atualizar para AES-256 como
+  // dono); `?senha=mesma`: RC4 com dono igual à de abertura (não atualiza).
+  const variant = params.get("senha") ?? "";
+  // `?juntado`: resultado de "Juntar PDFs…" com fonte protegida (R20).
+  const protectedSources = params.has("juntado");
   let locked = withPassword;
   let protection: PdfProtection | null = null;
   const printOnly: PdfPermissions = {
@@ -382,6 +388,7 @@ export function createPdfMock() {
           edit: editState(),
           locked,
           protection,
+          protectedSources,
         };
         return m;
       }
@@ -393,7 +400,15 @@ export function createPdfMock() {
           setTimeout(() => {
             if (password !== "1234" && password !== "dono") return fail("wrongPassword");
             locked = false;
-            protection = { algorithm: "aes-256", revision: 6, permissions: printOnly, owner: password === "dono", userPassword: true };
+            const rc4 = variant === "rc4" || variant === "mesma";
+            protection = {
+              algorithm: rc4 ? "rc4-128" : "aes-256",
+              revision: rc4 ? 3 : 6,
+              permissions: printOnly,
+              owner: password === "dono",
+              userPassword: true,
+              ...(variant === "mesma" ? { upgradeBlocked: "samePassword" as const } : {}),
+            };
             done(undefined);
           }, 400),
         );

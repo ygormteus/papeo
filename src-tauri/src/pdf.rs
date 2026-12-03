@@ -486,11 +486,8 @@ struct Entry {
     attachment: Option<Arc<Vec<u8>>>,
     title: String,
     worker: Arc<Worker>,
-    pages: Pages,
-    /// Documento com assinatura digital (spec 37 R8).
-    signed: bool,
-    /// Documento com formulário (spec 37 R16).
-    form: bool,
+    /// Páginas e proteção do documento aberto.
+    doc: Doc,
     /// Veio da internet (anexo): toda gravação leva a marca (spec 37 R7).
     from_internet: bool,
     /// Alterações não salvas: cópia do estado da edição, lida sem o lock
@@ -498,6 +495,19 @@ struct Entry {
     modified: bool,
     /// Edição da janela (lock próprio).
     edit: Arc<Mutex<EditState>>,
+    /// Resultado de "Juntar PDFs…" com algum arquivo que pedia senha (spec
+    /// 46 R20).
+    protected_sources: bool,
+}
+
+/// O documento aberto na janela: muda de uma vez quando a senha certa o
+/// abre ou quando o trabalhador é refeito com outra proteção (spec 46).
+struct Doc {
+    pages: Pages,
+    /// Documento com assinatura digital (spec 37 R8).
+    signed: bool,
+    /// Documento com formulário (spec 37 R16).
+    form: bool,
     /// PDF que pede senha e ainda não foi aberto: a janela mostra só o
     /// pedido de senha, sem páginas (spec 46 R1).
     locked_doc: bool,
@@ -507,6 +517,28 @@ struct Entry {
     password: Option<Password>,
     /// Proteção do documento (nunca a senha).
     protection: Option<Protection>,
+}
+
+impl Doc {
+    /// O trabalhador abriu o documento (ou o liberou como dono): a entrada
+    /// passa a dizer o mesmo que ele.
+    fn opened(&mut self, o: Opened, password: Option<Password>) {
+        self.pages = o.pages;
+        self.signed = o.signed;
+        self.form = o.form;
+        self.protection = o.protection;
+        self.password = password;
+        self.locked_doc = false;
+    }
+
+    /// A senha de abertura só vale na janela bloqueada e a de dono só
+    /// depois dela (R1, R9).
+    fn unlock_route(locked_doc: bool, owner: bool) -> CmdResult<()> {
+        if owner == locked_doc {
+            return Err(if locked_doc { "locked" } else { "notLocked" }.into());
+        }
+        Ok(())
+    }
 }
 
 /// Tamanho e data do arquivo quando foi aberto ou salvo (spec 37 R6).
@@ -634,7 +666,7 @@ fn lookup(label: &str) -> Option<(Arc<Worker>, Pages)> {
     docs()
         .as_ref()
         .and_then(|m| m.get(label))
-        .map(|e| (e.worker.clone(), e.pages.clone()))
+        .map(|e| (e.worker.clone(), e.doc.pages.clone()))
 }
 
 /// Rótulos das janelas do leitor (saída do app, spec 37 R5).
@@ -708,8 +740,9 @@ pub fn sync_lock(app: &AppHandle) {
         }
     }
     if locked {
-        // "Juntar PDFs…" à espera de senha: as dadas saem da memória.
-        drop(lock(&MERGE).take());
+        // "Juntar PDFs…" à espera de senha: as dadas saem da memória, e um
+        // `merge_job` em andamento não as guarda de volta.
+        merge_reset();
     }
 }
 
@@ -838,9 +871,14 @@ enum Origin {
     File,
     /// Anexo (spec 36 R12): veio da internet.
     Attachment,
-    /// "Juntar PDFs…" (R26): só na memória, ainda não salvo; `true` se
-    /// algum dos arquivos veio da internet.
-    Merged(bool),
+    /// "Juntar PDFs…" (R26): só na memória, ainda não salvo.
+    Merged {
+        /// Algum dos arquivos veio da internet.
+        from_internet: bool,
+        /// Algum dos arquivos pedia senha para abrir (spec 46 R20): o
+        /// "Salvar como" sugere proteger a cópia.
+        protected_sources: bool,
+    },
 }
 
 /// Confere o cabeçalho, inicia o trabalhador, abre o PDF nele e cria a
@@ -860,8 +898,22 @@ fn start(
     }
     let label = format!("{PREFIX}{}", SEQ.fetch_add(1, Ordering::SeqCst) + 1);
     let worker = Worker::spawn(app, &label)?;
-    let from_internet = matches!(origin, Origin::Attachment | Origin::Merged(true));
-    let merged = matches!(origin, Origin::Merged(_));
+    let from_internet = matches!(
+        origin,
+        Origin::Attachment
+            | Origin::Merged {
+                from_internet: true,
+                ..
+            }
+    );
+    let merged = matches!(origin, Origin::Merged { .. });
+    let protected_sources = matches!(
+        origin,
+        Origin::Merged {
+            protected_sources: true,
+            ..
+        }
+    );
     let mut locked_doc = false;
     let (pages, signed, form, protection) = match worker.call(Request::Open, bytes, REQUEST_TIMEOUT)
     {
@@ -912,14 +964,17 @@ fn start(
             title: title.clone(),
             worker: worker.clone(),
             from_internet,
-            pages,
-            signed,
-            form,
+            doc: Doc {
+                pages,
+                signed,
+                form,
+                locked_doc,
+                password: None,
+                protection,
+            },
             modified: merged,
             edit: Arc::new(Mutex::new(edit)),
-            locked_doc,
-            password: None,
-            protection,
+            protected_sources,
         },
     );
     if let Err(e) = build_window(app, &label, &shown) {
@@ -1142,6 +1197,9 @@ pub struct MetaOut {
     /// Proteção do PDF cifrado: algoritmo, permissões e se foi liberado como
     /// dono (spec 46 R8, R9). Nunca a senha.
     protection: Option<Protection>,
+    /// Resultado de "Juntar PDFs…" com algum arquivo que pedia senha: o
+    /// diálogo de proteção avisa e sugere proteger (spec 46 R20).
+    protected_sources: bool,
 }
 
 /// Janela principal e tela Documentos: abrir um PDF (R11). Sem caminho,
@@ -1200,18 +1258,19 @@ pub async fn pdf_meta(webview: Webview) -> CmdResult<MetaOut> {
         .map(|e| MetaOut {
             title: e.title.clone(),
             path: e.path.as_ref().map(|p| p.display().to_string()),
-            pages: e.pages.iter().map(|&(w, h)| PageOut { w, h }).collect(),
+            pages: e.doc.pages.iter().map(|&(w, h)| PageOut { w, h }).collect(),
             lang: match lang() {
                 Lang::Pt => "pt",
                 Lang::En => "en",
             },
             position: None,
-            signed: e.signed,
-            form: e.form,
+            signed: e.doc.signed,
+            form: e.doc.form,
             attachment: e.path.is_none(),
             edit: edit.clone(),
-            locked: e.locked_doc,
-            protection: e.protection.clone(),
+            locked: e.doc.locked_doc,
+            protection: e.doc.protection.clone(),
+            protected_sources: e.protected_sources,
         })
         .ok_or_else(|| "io:closed".to_string())?;
     // Fora do registro: lê o arquivo de posições (lock próprio).
@@ -1227,7 +1286,7 @@ fn source_of(webview: &Webview) -> CmdResult<(Option<PathBuf>, usize, String)> {
     docs()
         .as_ref()
         .and_then(|m| m.get(webview.label()))
-        .map(|e| (e.path.clone(), e.pages.len(), e.title.clone()))
+        .map(|e| (e.path.clone(), e.doc.pages.len(), e.title.clone()))
         .ok_or_else(|| "io:closed".to_string())
 }
 
@@ -1633,10 +1692,9 @@ pub async fn pdf_close(webview: Webview, discard: Option<bool>) -> CmdResult<()>
 /// A janela permite `perm` pelo `/P` do PDF (sem proteção, tudo; bloqueada,
 /// nada).
 fn allows(label: &str, perm: Perm) -> bool {
-    docs()
-        .as_ref()
-        .and_then(|m| m.get(label))
-        .is_some_and(|e| !e.locked_doc && e.protection.as_ref().is_none_or(|p| p.allows(perm)))
+    docs().as_ref().and_then(|m| m.get(label)).is_some_and(|e| {
+        !e.doc.locked_doc && e.doc.protection.as_ref().is_none_or(|p| p.allows(perm))
+    })
 }
 
 /// Senha guardada da janela (cópia, zerada ao soltar).
@@ -1644,7 +1702,7 @@ fn password_of(label: &str) -> Option<Password> {
     docs()
         .as_ref()
         .and_then(|m| m.get(label))
-        .and_then(|e| e.password.clone())
+        .and_then(|e| e.doc.password.clone())
 }
 
 /// O que a abertura no trabalhador devolveu.
@@ -1725,11 +1783,9 @@ fn unlock_window(app: &AppHandle, label: &str, password: Password, owner: bool) 
     let (worker, locked_doc) = docs()
         .as_ref()
         .and_then(|m| m.get(label))
-        .map(|e| (e.worker.clone(), e.locked_doc))
+        .map(|e| (e.worker.clone(), e.doc.locked_doc))
         .ok_or_else(|| "io:closed".to_string())?;
-    if owner == locked_doc {
-        return Err(if locked_doc { "locked" } else { "notLocked" }.into());
-    }
+    Doc::unlock_route(locked_doc, owner)?;
     let result = if locked_doc {
         // O trabalhador caiu numa tentativa anterior: outro, com os bytes do
         // disco ou do anexo (R26).
@@ -1774,18 +1830,14 @@ fn unlock_window(app: &AppHandle, label: &str, password: Password, owner: bool) 
         })
     };
     let o = result?;
-    // Bloqueou durante a derivação: não abre nada à vista (R24).
-    if locked(app) {
-        return Err("locked".into());
-    }
-    let entry = docs().as_mut().and_then(|m| m.get_mut(label)).map(|e| {
-        e.pages = o.pages;
-        e.signed = o.signed;
-        e.form = o.form;
-        e.protection = o.protection;
-        e.password = Some(password);
-        e.locked_doc = false;
-    });
+    // Grava sempre, mesmo que o app tenha bloqueado durante a derivação: o
+    // trabalhador já abriu (ou liberou como dono) e a entrada precisa dizer o
+    // mesmo, senão a próxima senha cai no caminho errado. A janela está
+    // escondida enquanto o app estiver bloqueado (R24), então nada aparece.
+    let entry = docs()
+        .as_mut()
+        .and_then(|m| m.get_mut(label))
+        .map(|e| e.doc.opened(o, Some(password)));
     entry.ok_or_else(|| "io:closed".to_string())
 }
 
@@ -1924,7 +1976,7 @@ fn live_worker(app: &AppHandle, label: &str, state: &EditState) -> CmdResult<Arc
     let pages = apply_ops(&fresh, state.applied())?;
     let replaced = match docs().as_mut().and_then(|m| m.get_mut(label)) {
         Some(e) => {
-            e.pages = pages;
+            e.doc.pages = pages;
             Some(std::mem::replace(&mut e.worker, fresh.clone()))
         }
         None => None,
@@ -2037,7 +2089,7 @@ fn change(app: &AppHandle, label: &str, change: Change) -> CmdResult<EditOut> {
     if docs()
         .as_ref()
         .and_then(|m| m.get(label))
-        .is_some_and(|e| e.locked_doc)
+        .is_some_and(|e| e.doc.locked_doc)
     {
         return Err("notOpen".into());
     }
@@ -2083,7 +2135,7 @@ fn change(app: &AppHandle, label: &str, change: Change) -> CmdResult<EditOut> {
         }
     }
     if let Some(e) = docs().as_mut().and_then(|m| m.get_mut(label)) {
-        e.pages = pages.clone();
+        e.doc.pages = pages.clone();
     }
     publish_title(app, label, &mut state);
     Ok(edit_out(&state, &pages))
@@ -2173,10 +2225,10 @@ fn save_to(
     // A troca cria um arquivo novo: a marca de arquivo vindo da internet
     // (do anexo, ou que o arquivo do disco já tinha) é posta de novo.
     // A janela fechou ("Não salvar") enquanto montava: não grava.
-    let from_internet = docs()
+    let (from_internet, current) = docs()
         .as_ref()
         .and_then(|m| m.get(label))
-        .map(|e| e.from_internet)
+        .map(|e| (e.from_internet, e.doc.protection.clone()))
         .ok_or_else(|| "io:closed".to_string())?;
     let mark = from_internet || crate::mailbox::is_marked_downloaded(dst);
     write_file(&bytes, dst).map_err(|e| format!("io:{e}"))?;
@@ -2192,9 +2244,11 @@ fn save_to(
     }
     state.stamp = Stamp::of(dst);
     state.mark_saved();
-    if protect != Protect::Keep {
-        // Proteção nova (ou nenhuma): a janela passa a editar o arquivo
-        // gravado, com ela (spec 46 R19); o histórico recomeça.
+    // Proteção nova (ou nenhuma, num PDF que tinha): a janela passa a editar
+    // o arquivo gravado, com ela (spec 46 R19); o histórico recomeça. Sem
+    // mudança (inclusive "sem proteção" de um PDF sem proteção), o desfazer
+    // e as fontes de "Inserir" continuam (spec 37).
+    if protect.changes(current.as_ref()) {
         restart_on(app, label, &mut state, bytes, &protect)?;
     }
     // Título novo (Salvar como) ou sem a marca de modificado.
@@ -2234,11 +2288,7 @@ fn restart_on(
         }
     };
     let old = docs().as_mut().and_then(|m| m.get_mut(label)).map(|e| {
-        e.pages = o.pages;
-        e.signed = o.signed;
-        e.form = o.form;
-        e.protection = o.protection;
-        e.password = password;
+        e.doc.opened(o, password);
         std::mem::replace(&mut e.worker, fresh.clone())
     });
     match old {
@@ -2661,9 +2711,41 @@ struct MergeJob {
     passwords: Vec<Password>,
     /// O arquivo que pediu a senha.
     asking: usize,
+    /// Geração de `MERGE` em que o pedido começou.
+    epoch: u64,
 }
 
-static MERGE: Mutex<Option<MergeJob>> = Mutex::new(None);
+/// "Juntar PDFs…" à espera de senha. A geração muda a cada pedido novo,
+/// cancelamento e bloqueio do app: um `merge_job` que termina depois disso
+/// não guarda as senhas de volta.
+struct MergeSlot {
+    epoch: u64,
+    job: Option<MergeJob>,
+}
+
+static MERGE: Mutex<MergeSlot> = Mutex::new(MergeSlot {
+    epoch: 0,
+    job: None,
+});
+
+/// Esquece o pedido à espera e abre uma geração nova (devolvida).
+fn merge_reset() -> u64 {
+    let mut slot = lock(&MERGE);
+    slot.epoch += 1;
+    let old = slot.job.take();
+    let epoch = slot.epoch;
+    drop(slot);
+    drop(old);
+    epoch
+}
+
+/// Guarda o pedido à espera da senha, se a geração dele ainda vale.
+fn merge_park(job: MergeJob) {
+    let mut slot = lock(&MERGE);
+    if slot.epoch == job.epoch {
+        slot.job = Some(job);
+    }
+}
 
 /// Janela principal e tela Documentos: "Juntar PDFs…" (R26). A pessoa
 /// escolhe os arquivos no diálogo do sistema; o resultado abre numa janela
@@ -2679,7 +2761,7 @@ pub async fn pdf_merge(
     cancel: Option<bool>,
 ) -> CmdResult<()> {
     if cancel.unwrap_or(false) {
-        drop(lock(&MERGE).take());
+        merge_reset();
         return Ok(());
     }
     if locked(&app) {
@@ -2687,14 +2769,17 @@ pub async fn pdf_merge(
     }
     let job = match password {
         Some(password) => {
-            let mut job = lock(&MERGE).take().ok_or_else(|| "mergeFew".to_string())?;
+            // Sem pedido à espera (cancelado, bloqueio do app, outro
+            // "Juntar"): a pessoa escolhe os arquivos de novo.
+            let job = lock(&MERGE).job.take();
+            let mut job = job.ok_or_else(|| "mergeExpired".to_string())?;
             if let Some(slot) = job.passwords.get_mut(job.asking) {
                 *slot = password;
             }
             job
         }
         None => {
-            drop(lock(&MERGE).take());
+            let epoch = merge_reset();
             let paths = pick_pdfs(&app, crate::state::MAIN_WINDOW, true).await?;
             if paths.is_empty() {
                 return Ok(());
@@ -2709,6 +2794,7 @@ pub async fn pdf_merge(
                 passwords: vec![Password::default(); paths.len()],
                 paths,
                 asking: 0,
+                epoch,
             }
         }
     };
@@ -2727,6 +2813,7 @@ pub(crate) fn merge_files(app: &AppHandle, paths: &[PathBuf]) -> CmdResult<()> {
             paths: paths.to_vec(),
             passwords: vec![Password::default(); paths.len()],
             asking: 0,
+            epoch: merge_reset(),
         },
     )
 }
@@ -2768,10 +2855,13 @@ fn merge_job(app: &AppHandle, mut job: MergeJob) -> CmdResult<()> {
         worker_file(&worker, Request::Merge)
     })();
     worker.shutdown();
+    let protected_sources = job.passwords.iter().any(|p| !p.is_empty());
     if let Some(i) = asking {
-        // Espera a senha desse arquivo; as outras dadas ficam (R20).
+        // Espera a senha desse arquivo; as outras dadas ficam (R20), a não
+        // ser que o pedido tenha sido cancelado ou o app bloqueado enquanto
+        // juntava.
         job.asking = i;
-        *lock(&MERGE) = Some(job);
+        merge_park(job);
     } else {
         drop(job);
     }
@@ -2784,7 +2874,10 @@ fn merge_job(app: &AppHandle, mut job: MergeJob) -> CmdResult<()> {
         None,
         Some(Arc::new(bytes)),
         title,
-        Origin::Merged(from_internet),
+        Origin::Merged {
+            from_internet,
+            protected_sources,
+        },
     )
 }
 
@@ -2868,6 +2961,65 @@ mod tests {
         assert!(s.undo());
         s.push(cover(3));
         assert!(s.modified());
+    }
+
+    /// Bloquear o app durante a senha de abertura (revisão do PR #18, M1):
+    /// a entrada passa a dizer o que o trabalhador já fez, e a senha
+    /// seguinte não cai no caminho de dono.
+    #[test]
+    fn unlocking_records_the_document_even_when_the_app_locked_meanwhile() {
+        let mut doc = Doc {
+            pages: Arc::new(Vec::new()),
+            signed: false,
+            form: false,
+            locked_doc: true,
+            password: None,
+            protection: None,
+        };
+        assert_eq!(Doc::unlock_route(doc.locked_doc, false), Ok(()));
+        assert_eq!(
+            Doc::unlock_route(doc.locked_doc, true),
+            Err("locked".to_string())
+        );
+        doc.opened(
+            Opened {
+                pages: Arc::new(vec![(612.0, 792.0); 2]),
+                signed: true,
+                form: false,
+                protection: None,
+            },
+            Some(Password::from("abrir")),
+        );
+        assert!(!doc.locked_doc);
+        assert_eq!(doc.pages.len(), 2);
+        assert!(doc.signed);
+        assert_eq!(doc.password.as_ref().map(Password::as_str), Some("abrir"));
+        // Desbloqueado: a de abertura já não vale, a de dono sim.
+        assert_eq!(
+            Doc::unlock_route(doc.locked_doc, false),
+            Err("notLocked".to_string())
+        );
+        assert_eq!(Doc::unlock_route(doc.locked_doc, true), Ok(()));
+    }
+
+    /// Bloqueio ou cancelamento durante um "Juntar" em andamento (revisão do
+    /// PR #18, B4): o trabalho que termina depois não guarda as senhas.
+    #[test]
+    fn merge_job_of_an_old_generation_is_not_parked() {
+        let job = |epoch| MergeJob {
+            paths: vec![PathBuf::from("a.pdf"), PathBuf::from("b.pdf")],
+            passwords: vec![Password::from("abrir"), Password::default()],
+            asking: 1,
+            epoch,
+        };
+        let epoch = merge_reset();
+        merge_park(job(epoch));
+        assert!(lock(&MERGE).job.is_some());
+        // O pedido em andamento saiu da fila; o app bloqueou.
+        let running = lock(&MERGE).job.take().unwrap();
+        merge_reset();
+        merge_park(running);
+        assert!(lock(&MERGE).job.is_none());
     }
 
     #[test]

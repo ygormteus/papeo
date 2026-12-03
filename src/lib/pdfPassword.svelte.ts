@@ -41,9 +41,13 @@ class PasswordAsk {
     });
   }
 
-  /** O app bloqueou (R24). */
-  clear() {
+  /** O app bloqueou (R24): o digitado some. Com `close` (janela principal
+   *  e tela Documentos, que continuam à vista atrás do bloqueio), o pedido
+   *  também fecha, sem deixar o nome do arquivo na tela. A janela do leitor,
+   *  escondida, mantém o pedido (cancelar fecharia o documento). */
+  clear(close = false) {
     this.wipe++;
+    if (close) this.current?.done(false);
   }
 }
 

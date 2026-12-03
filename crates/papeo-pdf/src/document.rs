@@ -123,10 +123,47 @@ impl Document {
         if !head.windows(5).any(|w| w == b"%PDF-") {
             return Err(Error::NotPdf);
         }
+        // Leitura barata do último trailer; com `startxref` errado ela não acha
+        // o `/Encrypt`, e quem decide é o `lopdf`, que refaz a tabela xref.
         let declared = protection::declares_encryption(&bytes);
-        if password.is_empty() || !declared {
-            let pdf = hayro_open(bytes.clone(), "", Error::Encrypted)?;
-            let protection = declared.then(|| protection::inspect_open(&bytes));
+        let unlocked = if password.is_empty() {
+            None
+        } else {
+            match protection::unlock(&bytes, password.as_str()) {
+                Ok(u) => Some(u),
+                Err(e)
+                    if declared
+                        || matches!(e, Error::WrongPassword | Error::EncryptedUnsupported) =>
+                {
+                    return Err(e)
+                }
+                // O `lopdf` também não vê cifra: abre como PDF comum.
+                Err(_) => None,
+            }
+        };
+        let Some(unlocked) = unlocked else {
+            // Sem a leitura barata, o `lopdf` confere (só se o arquivo cita
+            // `/Encrypt`, para não ler todo PDF duas vezes).
+            let seen = || {
+                if protection::mentions_encryption(&bytes) {
+                    protection::lopdf_sees(&bytes)
+                } else {
+                    protection::Seen::Plain
+                }
+            };
+            let pdf = match hayro_open(bytes.clone(), "", Error::Encrypted) {
+                Ok(pdf) => pdf,
+                // O `hayro` não refaz a tabela de um PDF que pede senha:
+                // pede a senha em vez de dizer "corrompido".
+                Err(Error::Corrupt(_))
+                    if !declared && seen() == protection::Seen::NeedsPassword =>
+                {
+                    return Err(Error::Encrypted)
+                }
+                Err(e) => return Err(e),
+            };
+            let encrypted = declared || seen() != protection::Seen::Plain;
+            let protection = encrypted.then(|| protection::inspect_open(&bytes));
             return Self::with(
                 pdf,
                 Password::default(),
@@ -134,8 +171,7 @@ impl Document {
                 bytes,
                 Zeroizing::default(),
             );
-        }
-        let unlocked = protection::unlock(&bytes, password.as_str())?;
+        };
         let (pdf, key) = match unlocked.key {
             protection::Key::Password(text) => (
                 hayro_open(bytes.clone(), &text, Error::WrongPassword)?,
@@ -493,7 +529,7 @@ impl Document {
 
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
-mod common;
+pub(crate) mod common;
 
 #[cfg(test)]
 mod tests {

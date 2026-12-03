@@ -493,6 +493,8 @@ fn edit_code(e: &EditError) -> &'static str {
         },
         EditError::OwnerRequired => "ownerRequired",
         EditError::Unsupported => "editUnsupported",
+        EditError::UpgradeBlocked("samePassword") => "upgradeSamePassword",
+        EditError::UpgradeBlocked(_) => "upgradePassword",
         EditError::Charset(_) => "charset",
         EditError::PageOutOfRange(_) => "pageOutOfRange",
         EditError::AnnotationOutOfRange { .. } => "annotOutOfRange",

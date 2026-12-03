@@ -127,6 +127,7 @@ const en: Record<string, string> = {
   "Vários arquivos num PDF novo, para ordenar e salvar": "Several files in a new PDF, to arrange and save",
   "Escolha pelo menos dois PDFs para juntar.": "Choose at least two PDFs to merge.",
   "Escolha até 64 PDFs de uma vez.": "Choose up to 64 PDFs at a time.",
+  "O pedido de senha foi cancelado. Escolha os PDFs de novo.": "The password request was canceled. Choose the PDFs again.",
   "Um dos PDFs tem a estrutura fora do padrão e não pode ser juntado.": "One of the PDFs has a non-standard structure and can't be merged.",
   // Matrizes dinâmicas (spec 45).
   "Esta célula faz parte de uma matriz dinâmica. Edite a fórmula na célula de origem.":

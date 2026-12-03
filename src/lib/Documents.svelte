@@ -24,7 +24,7 @@
     document.documentElement.dataset.theme = (window as { __PAPEO_THEME?: string }).__PAPEO_THEME ?? "light";
     const offs = [
       listen<string>(SHEET_ERROR, (e) => (notice = sheetError(e.payload))),
-      listen("pdf-locked", () => passwordAsk.clear()),
+      listen("pdf-locked", () => passwordAsk.clear(true)),
       listen<boolean>("papeo://docs-drag", (e) => {
         dragging = e.payload;
         if (dragging) notice = "";

@@ -384,3 +384,66 @@ fn merge_drops_the_protection_only_when_the_sources_allow_it() {
     );
     assert!(edit::merge(&[Document::open(sample()).unwrap(), open_pw(locked, "dono")]).is_ok());
 }
+
+/// "Salvar como" sem mudar a proteção não refaz a janela (revisão do PR #18,
+/// M3): "sem proteção" de um PDF sem proteção é o mesmo que manter.
+#[test]
+fn only_a_real_protection_change_counts_as_a_change() {
+    let doc = Document::open(sample()).unwrap();
+    assert!(doc.protection().is_none());
+    for protect in [Protect::Keep, Protect::None, Protect::Upgrade] {
+        assert!(!protect.changes(doc.protection()), "{protect:?}");
+        // E a cópia sai igual ao arquivo montado.
+        let bytes = edit::build(&doc, &[]).unwrap();
+        assert_eq!(edit::protect(&doc, bytes.clone(), &protect).unwrap(), bytes);
+    }
+    let new = Protect::New {
+        user: pw("abrir"),
+        owner: Password::default(),
+        permissions: Permissions::ALL,
+    };
+    assert!(new.changes(None));
+    let rc4 = encrypt(&sample(), Alg::Rc4_128, "abrir", "dono", P::all());
+    let rc4 = Document::open_with_password(rc4, &pw("dono")).unwrap();
+    assert!(!Protect::Keep.changes(rc4.protection()));
+    assert!(Protect::None.changes(rc4.protection()));
+    assert!(Protect::Upgrade.changes(rc4.protection()));
+    let aes = encrypt(&sample(), Alg::Aes256, "abrir", "dono", P::all());
+    let aes = Document::open_with_password(aes, &pw("dono")).unwrap();
+    assert!(!Protect::Upgrade.changes(aes.protection()));
+}
+
+/// Senha com caractere de PDFDocEncoding acima de 0x7F (B2 da revisão): a
+/// senha de abertura tirada do `/O` volta ao texto digitado, e a cópia em
+/// AES-256 abre com ele.
+#[test]
+fn upgrade_keeps_a_pdfdoc_encoded_password() {
+    for alg in [Alg::Rc4_40, Alg::Rc4_128, Alg::Aes128] {
+        let pdf = encrypt(&sample(), alg, "a•b™", "dono", P::all());
+        let owner = Document::open_with_password(pdf.clone(), &pw("dono")).unwrap();
+        assert_eq!(owner.protection().unwrap().upgrade_blocked, None, "{alg:?}");
+        let out = edit::protect(&owner, pdf, &Protect::Upgrade).expect("atualiza");
+        let user = Document::open_with_password(out, &pw("a•b™")).expect("abre com a digitada");
+        assert_eq!(user.protection().unwrap().algorithm, "aes-256");
+    }
+}
+
+/// Dono igual à de abertura com restrições (B2 da revisão): a atualização é
+/// recusada com o motivo, e manter continua valendo.
+#[test]
+fn upgrade_with_the_same_owner_and_user_password_is_refused_with_the_reason() {
+    let perms = P::PRINTABLE | P::COPYABLE_FOR_ACCESSIBILITY;
+    let pdf = encrypt(&sample(), Alg::Rc4_128, "mesma", "mesma", perms);
+    let doc = Document::open_with_password(pdf.clone(), &pw("mesma")).unwrap();
+    let p = doc.protection().unwrap();
+    assert!(p.owner);
+    assert_eq!(p.upgrade_blocked.as_deref(), Some("samePassword"));
+    assert_eq!(
+        edit::protect(&doc, pdf.clone(), &Protect::Upgrade).err(),
+        Some(EditError::UpgradeBlocked("samePassword"))
+    );
+    assert_eq!(
+        edit::protect(&doc, pdf.clone(), &Protect::Keep).unwrap(),
+        pdf
+    );
+}

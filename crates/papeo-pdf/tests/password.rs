@@ -264,3 +264,46 @@ fn owner_password_unlocks_everything() {
     assert!(edit::build(&owner, &[cover(), Op::DeletePages { pages: vec![1] }]).is_ok());
     let _ = Query::new("x");
 }
+
+/// `startxref` apontando para o lugar errado (B1 da revisão): a leitura
+/// barata não acha o `/Encrypt`, mas o PDF continua pedindo a senha (o
+/// `hayro` sozinho diria "corrompido"), abre com ela e não sai como "sem
+/// proteção".
+#[test]
+fn wrong_startxref_still_finds_the_encryption() {
+    fn break_startxref(pdf: &[u8]) -> Vec<u8> {
+        let at = pdf
+            .windows(9)
+            .rposition(|w| w == b"startxref")
+            .expect("startxref");
+        let mut out = pdf[..at].to_vec();
+        out.extend_from_slice(
+            b"startxref
+9
+%%EOF
+",
+        );
+        out
+    }
+    for alg in ALGS {
+        let pdf = break_startxref(&encrypt(&sample(), alg, "abrir", "dono", print_only()));
+        assert_eq!(
+            Document::open(pdf.clone()).err(),
+            Some(Error::Encrypted),
+            "{alg:?}"
+        );
+        let doc = Document::open_with_password(pdf.clone(), &pw("abrir")).expect("abre");
+        let p = doc.protection().expect("protegido");
+        assert!(!p.owner && p.user_password, "{alg:?}");
+        assert!(words(&doc, 0).contains("Hello World"), "{alg:?}");
+        assert_eq!(
+            Document::open_with_password(pdf, &pw("errada")).err(),
+            Some(Error::WrongPassword)
+        );
+        // Só senha de dono: abre sem pedir, com as permissões do `/P`.
+        let owner_only = break_startxref(&encrypt(&sample(), alg, "", "dono", print_only()));
+        let doc = Document::open(owner_only).expect("abre sem senha");
+        let p = doc.protection().expect("protegido");
+        assert!(!p.owner && !p.permissions.copy, "{alg:?}");
+    }
+}

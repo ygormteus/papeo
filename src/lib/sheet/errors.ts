@@ -65,6 +65,8 @@ export function sheetError(err: unknown): string {
       return t("Escolha pelo menos dois PDFs para juntar.");
     case "mergeMany":
       return t("Escolha até 64 PDFs de uma vez.");
+    case "mergeExpired":
+      return t("O pedido de senha foi cancelado. Escolha os PDFs de novo.");
     case "permCopy":
     case "permAssemble":
       return t("O autor de um dos PDFs não permite copiar ou montar páginas. O Papeo não junta esse arquivo.");

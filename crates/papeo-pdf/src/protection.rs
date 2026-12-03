@@ -193,6 +193,13 @@ pub struct Protection {
     pub owner: bool,
     /// Abrir pede senha (senha de usuário não vazia).
     pub user_password: bool,
+    /// Por que "Atualizar para AES-256" (as mesmas senhas) não dá neste
+    /// arquivo liberado como dono: `password` (a senha de abertura guardada
+    /// no `/O` não volta a um texto que abra o original) ou `samePassword`
+    /// (a de dono é igual à de abertura e há restrições, o que a proteção
+    /// nova não aceita). `None`: dá, ou não se aplica.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upgrade_blocked: Option<String>,
 }
 
 impl Protection {
@@ -205,6 +212,7 @@ impl Protection {
             permissions: Permissions::NONE,
             owner: false,
             user_password: false,
+            upgrade_blocked: None,
         }
     }
 
@@ -279,6 +287,48 @@ pub(crate) fn declares_encryption(bytes: &[u8]) -> bool {
             .unwrap_or(section.len())
     };
     has(&section[..end])
+}
+
+/// O arquivo cita `/Encrypt` em algum lugar (barato, sem interpretar). O
+/// dicionário de cifra nunca vai comprimido: todo PDF cifrado o cita.
+pub(crate) fn mentions_encryption(bytes: &[u8]) -> bool {
+    const TOKEN: &[u8] = b"/Encrypt";
+    bytes.windows(TOKEN.len()).any(|w| w == TOKEN)
+}
+
+/// O que o `lopdf` (que refaz a tabela xref quando o `startxref` está
+/// errado) vê da cifra: para quando `declares_encryption` não achou o
+/// `/Encrypt` mas o arquivo o cita.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Seen {
+    /// Sem cifra.
+    Plain,
+    /// Cifrado, abre sem senha (só senha de dono, ou proteção que ele não
+    /// lê).
+    Encrypted,
+    /// Cifrado e a senha de abertura não é vazia.
+    NeedsPassword,
+}
+
+pub(crate) fn lopdf_sees(bytes: &[u8]) -> Seen {
+    use lopdf::encryption::DecryptionError as D;
+    match lopdf::Document::load_mem(bytes) {
+        // Ainda cifrado: a senha vazia não abriu.
+        Ok(d) if d.trailer.has(b"Encrypt") => {
+            if d.authenticate_user_password("").is_ok() {
+                Seen::Encrypted
+            } else {
+                Seen::NeedsPassword
+            }
+        }
+        Ok(d) if d.encryption_state.is_some() => Seen::Encrypted,
+        Ok(_) => Seen::Plain,
+        Err(lopdf::Error::Decryption(D::IncorrectPassword)) => Seen::NeedsPassword,
+        Err(lopdf::Error::Decryption(_) | lopdf::Error::UnsupportedSecurityHandler(_)) => {
+            Seen::Encrypted
+        }
+        Err(_) => Seen::Plain,
+    }
 }
 
 fn lopdf_error(e: lopdf::Error) -> Error {
@@ -389,12 +439,28 @@ pub(crate) fn unlock(bytes: &[u8], password: &str) -> Result<Unlocked, Error> {
             Error::WrongPassword
         });
     }
+    let permissions = Permissions::from_p(p, revision);
+    // "Atualizar para AES-256" (RC4 e AES-128 liberados como dono) refaz a
+    // proteção com a senha de abertura tirada do `/O`: ela precisa voltar a
+    // ser o texto que abre o original.
+    let upgrade_blocked = if owner && revision < 5 {
+        match recovered_user(&probe, password) {
+            None => Some("password".to_string()),
+            Some(user) if !permissions.is_all() && user.as_str() == password => {
+                Some("samePassword".to_string())
+            }
+            Some(_) => None,
+        }
+    } else {
+        None
+    };
     let protection = Protection {
         algorithm,
         revision,
-        permissions: Permissions::from_p(p, revision),
+        permissions,
         owner,
         user_password: probe.authenticate_user_password("").is_err(),
+        upgrade_blocked,
     };
     let sanitized = Zeroizing::new(alg.sanitize_password(password).map_err(decryption_error)?);
     let user_bytes: Zeroizing<Vec<u8>> = if revision >= 5 {
@@ -447,11 +513,15 @@ pub(crate) fn inspect_open(bytes: &[u8]) -> Protection {
 
 /// Senha de usuário de um documento liberado como dono (para refazer a
 /// proteção com AES-256, mantendo as duas senhas). `None` se a senha não é a
-/// de dono.
+/// de dono ou se a de usuário não volta a um texto que abra o original.
 pub(crate) fn user_password(bytes: &[u8], owner: &str) -> Option<Password> {
-    let probe = probe(bytes).ok()?;
+    recovered_user(&probe(bytes).ok()?, owner)
+}
+
+/// `user_password` sobre o documento mínimo já lido.
+fn recovered_user(probe: &lopdf::Document, owner: &str) -> Option<Password> {
     probe.authenticate_owner_password(owner).ok()?;
-    let alg = lopdf::encryption::PasswordAlgorithm::try_from(&probe).ok()?;
+    let alg = lopdf::encryption::PasswordAlgorithm::try_from(probe).ok()?;
     let revision = probe
         .get_encrypted()
         .ok()?
@@ -468,13 +538,44 @@ pub(crate) fn user_password(bytes: &[u8], owner: &str) -> Option<Password> {
     }
     let sanitized = Zeroizing::new(alg.sanitize_password(owner).ok()?);
     let padded = Zeroizing::new(
-        alg.resolve_password_for_key_derivation(&probe, sanitized.as_slice())
+        alg.resolve_password_for_key_derivation(probe, sanitized.as_slice())
             .ok()?,
     );
-    // Latin-1 (PDFDocEncoding nos caracteres comuns) → texto.
-    Some(Password::new(
-        strip_pad(&padded).iter().map(|&b| b as char).collect(),
-    ))
+    // Bytes em PDFDocEncoding (o que o `lopdf` usa nas revisões 2 a 4) →
+    // texto; byte sem caractere definido: nenhum texto o reproduz.
+    let text: Zeroizing<String> = Zeroizing::new(
+        strip_pad(&padded)
+            .iter()
+            .map(|&b| pdf_doc_char(b))
+            .collect::<Option<String>>()?,
+    );
+    // A senha que a proteção nova vai usar precisa abrir o ORIGINAL como a
+    // digitada abriria; senão a cópia teria outra senha.
+    probe.authenticate_user_password(text.as_str()).ok()?;
+    Some(Password::new(text.as_str().to_string()))
+}
+
+/// Caractere de um byte em PDFDocEncoding (ISO 32000-1, anexo D.2); `None`
+/// nos bytes sem caractere.
+fn pdf_doc_char(b: u8) -> Option<char> {
+    const LOW: [char; 8] = [
+        '\u{02D8}', '\u{02C7}', '\u{02C6}', '\u{02D9}', '\u{02DD}', '\u{02DB}', '\u{02DA}',
+        '\u{02DC}',
+    ];
+    // 0x80 a 0xA0 (0x9F não tem caractere).
+    const HIGH: [char; 33] = [
+        '\u{2022}', '\u{2020}', '\u{2021}', '\u{2026}', '\u{2014}', '\u{2013}', '\u{0192}',
+        '\u{2044}', '\u{2039}', '\u{203A}', '\u{2212}', '\u{2030}', '\u{201E}', '\u{201C}',
+        '\u{201D}', '\u{2018}', '\u{2019}', '\u{201A}', '\u{2122}', '\u{FB01}', '\u{FB02}',
+        '\u{0141}', '\u{0152}', '\u{0160}', '\u{0178}', '\u{017D}', '\u{0131}', '\u{0142}',
+        '\u{0153}', '\u{0161}', '\u{017E}', '\0', '\u{20AC}',
+    ];
+    match b {
+        0x18..=0x1F => Some(LOW[usize::from(b - 0x18)]),
+        0x7F | 0x9F | 0xAD => None,
+        0x80..=0xA0 => Some(HIGH[usize::from(b - 0x80)]),
+        _ => Some(char::from(b)),
+    }
 }
 
 #[cfg(test)]
@@ -497,6 +598,18 @@ mod tests {
         let r3 = Permissions::from_p(p | (1 << 8) | (1 << 10), 3);
         assert!(r3.print && !r3.print_high && r3.fill && r3.assemble && !r3.modify);
         assert!(Permissions::from_p(-1, 6).is_all());
+    }
+
+    #[test]
+    fn pdf_doc_encoding_differs_from_latin1_in_the_high_range() {
+        assert_eq!(pdf_doc_char(b'a'), Some('a'));
+        assert_eq!(pdf_doc_char(0xE7), Some('ç'));
+        assert_eq!(pdf_doc_char(0x80), Some('•'));
+        assert_eq!(pdf_doc_char(0x92), Some('™'));
+        assert_eq!(pdf_doc_char(0xA0), Some('€'));
+        assert_eq!(pdf_doc_char(0x18), Some('˘'));
+        assert_eq!(pdf_doc_char(0x9F), None);
+        assert_eq!(pdf_doc_char(0xAD), None);
     }
 
     #[test]

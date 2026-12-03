@@ -1,6 +1,6 @@
 <script lang="ts">
   import { setLang, t, tk, locale } from "./lib/i18n.svelte";
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import {
     ArrowDown,
     ArrowUp,
@@ -533,7 +533,7 @@
   const locked = $derived(snap.locked);
   $effect(() => {
     // Senha de PDF digitada e não confirmada some ao bloquear (spec 46 R24).
-    if (locked) passwordAsk.clear();
+    if (locked) untrack(() => passwordAsk.clear(true));
     if (!ready) return;
     if (locked) org = EMPTY_ORGANIZER;
     else api.getOrganizer().then((o) => (org = o)).catch(showError);

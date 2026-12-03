@@ -2,16 +2,18 @@
   // Proteção da cópia (spec 46 R15–R18, R21): manter a do original, sem
   // proteção (só liberado como dono, com confirmação) ou proteger com senha
   // nova, sempre AES-256. Enter confirma, Esc cancela (R27).
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import Modal from "../Modal.svelte";
   import { t, tk } from "../i18n.svelte";
   import type { PdfPermissions, PdfProtect, PdfProtection } from "../api";
+  import { passwordAsk } from "../pdfPassword.svelte";
   import { algorithmName } from "./protection";
 
   let {
     title,
     protection,
     signed = false,
+    protectedSources = false,
     onconfirm,
     oncancel,
   }: {
@@ -19,16 +21,24 @@
     protection: PdfProtection | null;
     /** Documento assinado: trocar a proteção reescreve o arquivo (R21). */
     signed?: boolean;
+    /** Resultado de "Juntar PDFs…" com arquivo que pedia senha: avisa e
+     *  sugere proteger (R20). */
+    protectedSources?: boolean;
     onconfirm: (protect: PdfProtect) => void;
     oncancel: () => void;
   } = $props();
 
   type Mode = "keep" | "none" | "new";
   const owner = $derived(!protection || protection.owner);
+  /** Juntou arquivos protegidos e a cópia ainda não tem proteção. */
+  const fromProtected = $derived(!protection && protectedSources);
   // svelte-ignore state_referenced_locally
-  let mode = $state<Mode>(protection ? "keep" : "none");
+  let mode = $state<Mode>(protection ? "keep" : protectedSources ? "new" : "none");
   /** RC4 ou AES-128 liberado como dono: refazer em AES-256 (marcado). */
-  const canUpgrade = $derived(!!protection && protection.owner && protection.algorithm !== "aes-256" && protection.algorithm !== "unknown");
+  const upgradable = $derived(!!protection && protection.owner && protection.algorithm !== "aes-256" && protection.algorithm !== "unknown");
+  /** A senha de abertura não se refaz igual em AES-256: fica como está. */
+  const upgradeBlocked = $derived(upgradable ? (protection?.upgradeBlocked ?? null) : null);
+  const canUpgrade = $derived(upgradable && !upgradeBlocked);
   let upgrade = $state(true);
   let confirmNone = $state(false);
   let user = $state("");
@@ -46,7 +56,19 @@
     assemble: true,
   });
   let first: HTMLInputElement | undefined = $state();
-  $effect(() => void tick().then(() => first?.focus()));
+  let userField: HTMLInputElement | undefined = $state();
+  $effect(() => void tick().then(() => (untrack(() => mode) === "new" ? userField : first)?.focus()));
+  // Bloqueio do app (R24): as senhas digitadas e não confirmadas somem.
+  $effect(() => {
+    void passwordAsk.wipe;
+    untrack(() => {
+      user = "";
+      user2 = "";
+      ownerPw = "";
+      owner2 = "";
+      show = false;
+    });
+  });
 
   const PERMS: { key: keyof PdfPermissions; label: string }[] = [
     { key: "print", label: tk("Imprimir") },
@@ -84,6 +106,9 @@
     <h2>{title}</h2>
     <fieldset>
       <legend>{t("Proteção da cópia")}</legend>
+      {#if fromProtected}
+        <p class="warn">{t("Algum dos PDFs juntados era protegido por senha. Sem proteção, a cópia abre para qualquer pessoa.")}</p>
+      {/if}
       {#if protection}
         <label class="opt">
           <input type="radio" name="protect" value="keep" bind:group={mode} bind:this={first} />
@@ -97,6 +122,12 @@
             <input type="checkbox" bind:checked={upgrade} />
             <span>{t("Atualizar para AES-256 (as mesmas senhas)")}</span>
           </label>
+        {:else if mode === "keep" && upgradeBlocked}
+          <p class="sub note">
+            {upgradeBlocked === "samePassword"
+              ? t("Não dá para atualizar para AES-256: a senha de dono é igual à de abertura e há restrições. A proteção fica como está.")
+              : t("Não dá para atualizar para AES-256 sem mudar a senha de abertura (ela tem caracteres que o AES-256 grava de outro jeito). A proteção fica como está.")}
+          </p>
         {/if}
       {/if}
       <label class="opt" title={owner ? undefined : t("Só com a senha de dono (Desbloquear permissões…).")}>
@@ -128,7 +159,7 @@
     {#if mode === "new"}
       <div class="grid">
         <label for="p-user">{t("Senha para abrir (opcional)")}</label>
-        <input id="p-user" type={show ? "text" : "password"} bind:value={user} maxlength="127" autocomplete="new-password" />
+        <input id="p-user" bind:this={userField} type={show ? "text" : "password"} bind:value={user} maxlength="127" autocomplete="new-password" />
         <label for="p-user2">{t("Repita a senha para abrir")}</label>
         <input id="p-user2" type={show ? "text" : "password"} bind:value={user2} maxlength="127" autocomplete="new-password" />
         <label for="p-owner">{t("Senha de dono (permissões)")}</label>

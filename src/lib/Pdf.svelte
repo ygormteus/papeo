@@ -363,24 +363,32 @@
     meta = { ...meta, title: r.title, path: r.path, attachment: false, edit: r.edit };
     say(t("Salvo em {path}", { path: r.path }));
   }
+  /** "Atualizar para AES-256" que não dá (spec 46): a proteção fica. */
+  const UPGRADE_BLOCKED: Record<string, string> = {
+    samePassword: tk(
+      "Não dá para atualizar para AES-256: a senha de dono é igual à de abertura e há restrições. A proteção fica como está.",
+    ),
+    password: tk(
+      "Não dá para atualizar para AES-256 sem mudar a senha de abertura (ela tem caracteres que o AES-256 grava de outro jeito). A proteção fica como está.",
+    ),
+  };
   function saveError(e: unknown) {
-    say(
-      e === "exists"
-        ? t("Já existe um arquivo com esse nome. Escolha outro.")
-        : e === "openElsewhere"
-          ? t("Esse arquivo está aberto em outra janela do Papeo. Feche-a ou escolha outro nome.")
-          : e === "flattenOwnFile"
-            ? t("A cópia achatada precisa de outro nome: este é o arquivo aberto.")
-          : e === "locked"
-            ? t("Desbloqueie o Papeo para salvar.")
-            : e === "ownerRequired"
-              ? t("Mudar a proteção pede a senha de dono (Desbloquear permissões…).")
-              : e === "editUnsupported"
-                ? t("O Papeo não consegue gravar este PDF mantendo a proteção. Use \"Salvar como\".")
-                : permOfCode(String(e))
-                  ? t(PERM_REASON[permOfCode(String(e))!])
-                  : t("Não foi possível salvar o PDF."),
-    );
+    const code = String(e);
+    const perm = permOfCode(code);
+    const known: Record<string, string> = {
+      exists: tk("Já existe um arquivo com esse nome. Escolha outro."),
+      openElsewhere: tk("Esse arquivo está aberto em outra janela do Papeo. Feche-a ou escolha outro nome."),
+      flattenOwnFile: tk("A cópia achatada precisa de outro nome: este é o arquivo aberto."),
+      locked: tk("Desbloqueie o Papeo para salvar."),
+      ownerRequired: tk("Mudar a proteção pede a senha de dono (Desbloquear permissões…)."),
+      // Sem proteção, o problema é a estrutura do arquivo, não a senha.
+      editUnsupported: meta.protection
+        ? tk("O Papeo não consegue gravar este PDF mantendo a proteção. Use \"Salvar como\".")
+        : EDIT_ERRORS.editUnsupported,
+      upgradeSamePassword: UPGRADE_BLOCKED.samePassword,
+      upgradePassword: UPGRADE_BLOCKED.password,
+    };
+    say(t(known[code] ?? (perm ? PERM_REASON[perm] : tk("Não foi possível salvar o PDF."))));
   }
   /** Salva no próprio arquivo; `true` se gravou. */
   async function saveEdits(force = false): Promise<boolean> {
@@ -1215,6 +1223,7 @@
     title={pr.title}
     protection={meta.protection}
     signed={meta.signed}
+    protectedSources={meta.protectedSources ?? false}
     onconfirm={(p) => pr.done(p)}
     oncancel={() => pr.done(null)}
   />
