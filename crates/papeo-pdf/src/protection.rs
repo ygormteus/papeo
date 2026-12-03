@@ -543,12 +543,13 @@ fn recovered_user(probe: &lopdf::Document, owner: &str) -> Option<Password> {
     );
     // Bytes em PDFDocEncoding (o que o `lopdf` usa nas revisões 2 a 4) →
     // texto; byte sem caractere definido: nenhum texto o reproduz.
-    let text: Zeroizing<String> = Zeroizing::new(
-        strip_pad(&padded)
-            .iter()
-            .map(|&b| pdf_doc_char(b))
-            .collect::<Option<String>>()?,
-    );
+    // Capacidade reservada antes: sem realocação, nenhuma cópia parcial da
+    // senha fica na memória sem ser zerada.
+    let bytes = strip_pad(&padded);
+    let mut text: Zeroizing<String> = Zeroizing::new(String::with_capacity(bytes.len() * 3));
+    for &b in bytes {
+        text.push(pdf_doc_char(b)?);
+    }
     // A senha que a proteção nova vai usar precisa abrir o ORIGINAL como a
     // digitada abriria; senão a cópia teria outra senha.
     probe.authenticate_user_password(text.as_str()).ok()?;
@@ -572,7 +573,9 @@ fn pdf_doc_char(b: u8) -> Option<char> {
     ];
     match b {
         0x18..=0x1F => Some(LOW[usize::from(b - 0x18)]),
-        0x7F | 0x9F | 0xAD => None,
+        // Controles sem caractere (só tabulação e quebras de linha valem),
+        // como a SASLprep do AES-256 recusaria.
+        0x00..=0x08 | 0x0B | 0x0C | 0x0E..=0x17 | 0x7F | 0x9F | 0xAD => None,
         0x80..=0xA0 => Some(HIGH[usize::from(b - 0x80)]),
         _ => Some(char::from(b)),
     }
@@ -610,6 +613,8 @@ mod tests {
         assert_eq!(pdf_doc_char(0x18), Some('˘'));
         assert_eq!(pdf_doc_char(0x9F), None);
         assert_eq!(pdf_doc_char(0xAD), None);
+        assert_eq!(pdf_doc_char(0x01), None);
+        assert_eq!(pdf_doc_char(0x09), Some('\t'));
     }
 
     #[test]
