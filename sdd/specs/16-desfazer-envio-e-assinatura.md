@@ -1,8 +1,9 @@
 # 16 — Desfazer envio e assinatura
 
-- **Estado:** entregue
+- **Estado:** entregue; emenda de 2026-12-03 (fila cifrada, R14–R17)
+  implementada
 - **Versão:** 0.15.0
-- **Relacionadas:** 09
+- **Relacionadas:** 09, 41 (envio agendado), 42 (chave no cofre)
 
 ## Problema
 
@@ -59,6 +60,33 @@ digitada à mão.
 - **R13.** Tirar envios da fila (conta removida, dados apagados, "Esqueci o PIN") deve valer também para o que está em voo: o agendamento que grava depois do `forget` não cria arquivo, o envio que sai da espera depois não vai ao SMTP, e o que já estava no SMTP não regrava a marca nem o erro nem devolve o e-mail ao editor. "Esqueci o PIN" apaga a pasta da fila inteira, inclusive arquivos de contas que já não existem, ilegíveis ou pela metade.
 - **R12.** A espera é do backend (`mail_send_waiting`, evento `papeo://mail-outbox`): o "Desfazer" aparece em qualquer janela da conta e some quando outra desfaz ou o envio sai.
 
+### Fila cifrada (emenda de 2026-12-03)
+
+- **R14.** O Papeo deve gravar o e-mail em espera cifrado
+  (XChaCha20-Poly1305), com uma chave própria guardada no cofre de senhas;
+  nenhum destinatário, assunto, corpo ou anexo deve ficar em texto no
+  arquivo. Fora da cifra ficam só o id da conta (`svc-…`, gerado pelo app)
+  e a hora de criação, ligados ao conteúdo cifrado.
+- **R15.** Se o cofre não responder ou não guardar a chave, então o Papeo
+  deve seguir com o envio só na memória: a espera e o "Desfazer" valem; só
+  a recuperação depois de fechar o app no meio se perde (inclusive o
+  "Enviar agora" de um agendado, spec 41, que já saiu da fila agendada).
+  O cofre fora do ar nunca apaga nem troca a chave.
+- **R16.** Ao abrir, o Papeo deve regravar cifrado cada arquivo da versão
+  anterior (em texto) e apagar o original; sem a chave, o arquivo fica
+  como está e é regravado na próxima abertura. Arquivo cifrado que não abre
+  com a chave atual é apagado (nunca mais abriria). A limpeza de 30 dias e
+  a saída de uma conta (`forget`) não dependem do cofre, nem para arquivo
+  de outra versão do formato.
+- **R17.** "Esqueci o PIN" deve apagar também a chave da fila, da memória e
+  do cofre sob o mesmo lock (um pedido de envio no meio não guarda a chave
+  apagada).
+
+Limites conhecidos: a troca do arquivo em texto pelo cifrado é por
+renomeação, e os blocos antigos podem continuar no disco físico até serem
+reaproveitados; o e-mail fica na memória do app em `String` comum durante a
+espera.
+
 ## Perguntas
 
 - [x] Tempo de espera: ajustável, padrão 5 s (usuário, 2026-11-27).
@@ -94,7 +122,12 @@ digitada à mão.
   `MailAccount.signature` (`String`, omitido se vazio; `services.json`
   antigo lê vazio; versão antiga do Papeo ignora o campo). Entra no backup
   junto com a conta; não entra na sincronização (só tarefas).
-  `outbox/*.json` em `app_local_data_dir`, fora do backup.
+  `outbox/*.json` em `app_local_data_dir`, fora do backup. Desde a emenda
+  R14: `{"v":1,"account":"svc-…","created":N,"sealed":{nonce,data}}`, com
+  o `Held` em JSON cifrado pela chave `mail-outbox` do cofre e dados
+  associados `papeo/mail-outbox/v1/<id do arquivo>/<conta>/<created>`
+  (trocar conta, hora ou nome do arquivo faz a abertura falhar). Arquivo em
+  texto da versão anterior ainda é lido e regravado cifrado ao abrir.
 - **Comandos e permissões:** `mail_send_later`, `mail_send_cancel`,
   `mail_unsent`, `mail_unsent_taken`, `set_mail_signature` em `COMMANDS` e na capability
   `default` (só a webview `ui`); `api.ts` e `devMock.ts`. `set_preferences`
@@ -104,8 +137,8 @@ digitada à mão.
   nunca junto com `AppState::lock()`. `set_mail_signature` só atualiza o
   campo (o vigia compara `Options`, que não inclui a assinatura).
 - **Segurança e privacidade:** comandos só para a `ui` (sites `svc-*` não
-  alcançam). O arquivo em espera tem o texto e os anexos: 0600, apagado no
-  fim; nada sai do computador além do envio já pedido. Envio exige
+  alcançam). O arquivo em espera tem o texto e os anexos, cifrados (R14) e
+  0600, apagado no fim; nada sai do computador além do envio já pedido. Envio exige
   desbloqueio no pedido; o fim da espera não (R7).
 - **Plataformas:** iguais (Windows sem permissão Unix; a pasta é do
   usuário).
@@ -120,6 +153,21 @@ digitada à mão.
    Configurações (R1–R4, R6).
 4. [x] Assinatura no `MailDialog` e no editor (R9, R10).
 5. [x] Assinatura também no leitor e nas Configurações (`SignatureDialog.svelte`, R9).
+
+## Verificação da emenda (R14–R17)
+
+| Req. | Evidência | macOS | Windows |
+|---|---|---|---|
+| R14 | testes `sealed_file_hides_the_draft`, `sealed_file_is_bound_to_account_and_id` | — | — |
+| R15 | teste `no_key_keeps_nothing_on_disk`; `hold` sem chave segue na memória | — | — |
+| R16 | testes `prune_migrates_plain_files`, `prune_keeps_plain_without_key`, `prune_drops_old_orphan_and_broken_files`, `forget_reaches_other_versions_and_plain_files` (sem chave) | — | — |
+| R17 | teste `forget_all_drops_the_key` (`drop_key`, memória e cofre sob o mesmo lock; a mesma ordem em `scheduled::key_of`/`forget_all`) | — | — |
+
+Revisão crítica independente: sem achado alto ou médio; B1 (chave apagada
+podia ficar na memória numa corrida com "Esqueci o PIN", também em
+`scheduled.rs`), B2 (evidência do R17) e B3 (arquivo de outra versão não
+saía por idade nem por conta) corrigidos; B4 (restos em memória sem
+`Zeroizing`) registrado nos limites acima.
 
 ## Verificação
 

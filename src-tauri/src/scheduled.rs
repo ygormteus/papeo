@@ -204,15 +204,16 @@ pub fn init(app: &AppHandle, local_data: &Path) {
 }
 
 /// A chave da fila (lida do cofre uma vez; `create`: cria se não existe).
-/// `Err`: o cofre não respondeu.
+/// `Err`: o cofre não respondeu. O lock da chave fica preso durante a
+/// consulta ao cofre: um `forget_all` no meio não deixa na memória a chave
+/// que ele apagou. Nunca com o lock da fila.
 fn key_of(app: &AppHandle, s: &Scheduled, create: bool) -> Result<Option<SyncKey>, String> {
-    if let Some(key) = s.key.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+    let mut slot = s.key.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(key) = slot.clone() {
         return Ok(Some(key));
     }
     let key = vault_key::get(app, &s.source, create)?;
-    if let Some(key) = &key {
-        *s.key.lock().unwrap_or_else(|e| e.into_inner()) = Some(key.clone());
-    }
+    slot.clone_from(&key);
     Ok(key)
 }
 
@@ -468,8 +469,12 @@ pub fn forget_all(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     };
     let files = forget_in(&s, None).1;
-    *s.key.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    let key = vault_key::delete(app, &s.source);
+    // Memória e cofre sob o mesmo lock (ver `key_of`).
+    let key = {
+        let mut slot = s.key.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = None;
+        vault_key::delete(app, &s.source)
+    };
     files.and(key)
 }
 

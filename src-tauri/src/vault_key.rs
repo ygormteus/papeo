@@ -1,7 +1,8 @@
 //! Chave aleatória de 32 bytes guardada no cofre de senhas, para cifrar
 //! arquivos locais com XChaCha20-Poly1305 (`papeo_core::sync::seal`): os
-//! e-mails guardados para ler sem rede (spec 42) e a fila de envio agendado
-//! (spec 41). No macOS e no Linux o cofre é um arquivo 0600 da pasta de dados.
+//! e-mails guardados para ler sem rede (spec 42), a fila de envio agendado
+//! (spec 41) e os envios em espera para desfazer (spec 16). No macOS e no
+//! Linux o cofre é um arquivo 0600 da pasta de dados.
 //!
 //! "Não existe" e "não deu para ler agora" são coisas diferentes: só no
 //! primeiro caso uma chave nova é criada. Num erro passageiro do cofre,
