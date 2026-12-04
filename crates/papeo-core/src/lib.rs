@@ -4,6 +4,8 @@
 
 pub mod address_book;
 pub mod diagnostic;
+#[cfg(test)]
+pub(crate) mod fake_imap;
 pub mod i18n;
 pub mod mail;
 pub mod mail_cache;
@@ -13,6 +15,7 @@ pub mod mail_schedule;
 pub mod mailbox;
 mod organizer;
 mod pin;
+pub mod prefetch;
 mod privacy;
 pub mod probes;
 mod service;

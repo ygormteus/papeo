@@ -610,7 +610,9 @@ desligado até medir os seletores em conta real
   passo seguinte enquanto o leitor está à vista, até a cota encher, o teto,
   o fim da pasta ou o disco (spec 49; `peek`, uma por vez, cedendo a
   qualquer ação da pessoa e parando com o app bloqueado; anexos só de
-  mensagem de até ~3,7 MB no servidor e se couberem na cota). Preferências
+  mensagem de até ~3,7 MB no servidor e se couberem na cota; o laço fica
+  em `papeo_core::prefetch`, com o app atrás de `PrefetchHost`, e é
+  testado com o servidor IMAP falso `papeo_core::fake_imap`). Preferências
   mostram o uso diante da cota e o espaço livre (`mail_offline_usage` →
   `{accounts, diskFree}`) e, ao diminuir a cota ou trocar o modo, a prévia
   do que sai (`mail_offline_trim_preview`, sem apagar) antes de

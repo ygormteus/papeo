@@ -241,7 +241,8 @@ com a spec ("Aprovado, pode implementar", 2026-12-03).
 3. [x] Armazenamento: cota em vigor, modo total, `trim`, prévia, uso com
    cota e disco (R5–R7, R11, R13, R14) — testes com pasta temporária.
 4. [x] Adiantamento por páginas até a cota (R8–R11) — teste da regra pura;
-   caminho com IMAP falso continua sem harness (spec 42, notas).
+   laço em `papeo_core::prefetch` testado com o servidor IMAP falso
+   (2026-12-04).
 5. [x] Preferências: modo, cotas, barras, avisos, confirmação; `api.ts`,
    `devMock.ts`, textos pt/en (R7, R13, R14, R16) — `pnpm check`,
    `pnpm test`, demonstração `?demo`.
@@ -274,9 +275,9 @@ a 390 px ocupa a tela (pendência antiga, fora desta spec).
 | R5 | `prefetched_unopened_leave_first`, `evicts_oldest_read_first` | não verificado | ok |
 | R6 | `total_mode_evicts_across_accounts`, `total_quota_trims_across_accounts` | não verificado | ok |
 | R7 | `total_quota_trims_across_accounts` (prévia sem apagar, aplicar apaga); navegador: confirmação, cancelar e aplicar | não verificado | ok (armazenamento e navegador) |
-| R8 | `prefetch_run` por página; sem teste com IMAP falso (spec 42, notas) | não verificado | não verificado |
-| R9 | laço da tela desmontado com o leitor (`{#key service.id}`); `interrupted` como na spec 42 | não verificado | não verificado |
-| R10 | `prefetch_stops_without_evicting`, `prefetch_stops_at_quota_without_evicting` | não verificado | ok (regras e armazenamento) |
+| R8 | `prefetch_page` por página; servidor IMAP falso: `pages_until_the_end_of_the_folder`, `saves_newest_first_without_marking_seen_and_skips_stored` | não verificado | ok (núcleo); app nativo não verificado |
+| R9 | laço da tela desmontado com o leitor (`{#key service.id}`); `interrupted` como na spec 42; servidor IMAP falso: `interruption_stops_before_the_next_message`, `busy_connection_does_nothing`, `dropped_connection_keeps_what_was_saved`, `recreated_folder_between_list_and_open_stops` | não verificado | ok (núcleo); app nativo não verificado |
+| R10 | `prefetch_stops_without_evicting`, `prefetch_stops_at_quota_without_evicting`; servidor IMAP falso: `full_quota_stops_before_downloading` (nada baixado), `room_runs_out_mid_page`, `stop_from_the_store_ends_the_step_and_skipped_goes_on` | não verificado | ok (regras, armazenamento e laço) |
 | R11 | `free_space_reads_the_disk`; parada do adiantamento sem teste | não verificado | ok (leitura do disco) |
 | R12 | `expired`/`prune` removidos; nenhuma chamada restante (`rg`) | não verificado | ok |
 | R13 | navegador: barras por conta e total | não verificado | ok (navegador) |
