@@ -487,12 +487,20 @@ fn pdf_long_case(app: &AppHandle) -> Result<(), String> {
         found.is_some()
     })?;
     let label = found.ok_or("pdf longo: janela não abriu")?;
+    // A janela aberta também desenha páginas e miniaturas: com a fila cheia o
+    // app responde 503 e a janela tenta de novo; o teste faz o mesmo.
     let page = |i: usize| -> Result<(), String> {
-        let r = crate::pdf::serve(&label, &format!("/{label}/{i}/1.png"));
-        if r.status() == 200 && r.body().starts_with(b"\x89PNG") {
-            Ok(())
-        } else {
-            Err(format!("pdf longo: página {i} → {}", r.status()))
+        let mut tries = 0;
+        loop {
+            let r = crate::pdf::serve(&label, &format!("/{label}/{i}/1.png"));
+            if r.status() == 200 && r.body().starts_with(b"\x89PNG") {
+                return Ok(());
+            }
+            tries += 1;
+            if r.status() != 503 || tries >= 50 {
+                return Err(format!("pdf longo: página {i} → {}", r.status()));
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
     };
     page(0)?;
