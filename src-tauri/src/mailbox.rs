@@ -816,18 +816,7 @@ fn stored_attachment(
     crate::mail_offline::attachment(app, id, &account, folder, validity, uid, index)
 }
 
-/// Um passo do adiantamento (spec 49, R8–R11).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PrefetchStep {
-    /// Mensagens guardadas neste passo.
-    pub saved: u32,
-    /// De onde continuar (mensagens já percorridas, das mais novas);
-    /// `None`: parou (cota ou teto cheios, fim da pasta, disco, ação da
-    /// pessoa, conexão, bloqueio). A tela pede o próximo passo enquanto o
-    /// leitor estiver à vista (R9).
-    pub next: Option<u32>,
-}
+pub use papeo_core::prefetch::PrefetchStep;
 
 /// Adianta, com o leitor à vista, uma página da Caixa de Entrada a partir
 /// das `skip` mais novas, guardando as que ainda não estão (spec 49, R8):
@@ -847,87 +836,124 @@ pub async fn prefetch(app: AppHandle, id: String, skip: u32) -> Result<PrefetchS
 }
 
 fn prefetch_run(app: &AppHandle, id: &str, start: u64, skip: u32) -> PrefetchStep {
-    let stop = PrefetchStep::default();
-    let listed = with_reader_idle(app, id, |r, account| {
-        let inbox = r.role_path(Role::Inbox)?.unwrap_or_else(|| "INBOX".into());
-        let page = r.list_from(&inbox, skip, "", Filter::All)?;
-        Ok((inbox, page, account.clone()))
-    });
-    let Ok(Some((inbox, page, account))) = listed else {
-        return stop;
-    };
-    let Some(validity) = page.validity else {
-        return stop;
-    };
-    let stored: Vec<u32> = crate::mail_offline::index(app, id, &account)
-        .into_iter()
-        .filter(|s| s.folder == inbox && s.validity == validity)
-        .flat_map(|s| s.uids)
-        .collect();
-    // O guardado das outras contas conta no modo total (R10); lido uma vez
-    // por passo.
-    let others = crate::mail_offline::stored_elsewhere(app, id);
-    let mut step = PrefetchStep {
-        saved: 0,
-        next: None,
-    };
-    for m in page.messages.iter().filter(|m| !stored.contains(&m.uid)) {
-        if crate::mail_offline::interrupted(app, start) {
-            return step;
-        }
-        // Não baixa o que não vai caber (R10): a mensagem limpa guardada
-        // tem no máximo 2 MB, então o tamanho no servidor até esse teto.
-        let estimate = u64::from(m.size).min(papeo_core::mail_offline::MAX_MESSAGE);
-        if crate::mail_offline::prefetch_room(app, id, &account, others, m.date) < estimate {
-            return step;
-        }
-        let opened = with_reader_idle(app, id, |r, _| {
-            r.check_validity(&inbox, Some(validity), false)?;
-            r.open_message(&inbox, m.uid, false, Some(m.size))
-        });
-        let Ok(Some(mut opened)) = opened else {
-            return step;
-        };
-        // A mesma data da conferência de espaço: sem `Date`, a da lista
-        // (INTERNALDATE).
-        if opened.view.date == 0 {
-            opened.view.date = m.date;
-        }
-        match crate::mail_offline::put(
+    papeo_core::prefetch::prefetch_page(
+        &mut PrefetchHost {
             app,
             id,
-            &account,
-            &inbox,
+            start,
+            account: None,
+            others: None,
+        },
+        skip,
+    )
+}
+
+/// A conexão e a guarda do app para o laço do núcleo
+/// (`papeo_core::prefetch`).
+struct PrefetchHost<'a> {
+    app: &'a AppHandle,
+    id: &'a str,
+    /// Marcador de atividade do começo (`begin_prefetch`).
+    start: u64,
+    /// A conta da conexão, lida junto da lista.
+    account: Option<MailAccount>,
+    /// O guardado das outras contas conta no modo total (R10); lido uma
+    /// vez por passo.
+    others: Option<u64>,
+}
+
+impl PrefetchHost<'_> {
+    fn others(&mut self) -> u64 {
+        *self
+            .others
+            .get_or_insert_with(|| crate::mail_offline::stored_elsewhere(self.app, self.id))
+    }
+}
+
+impl papeo_core::prefetch::PrefetchHost<Tls> for PrefetchHost<'_> {
+    fn with_idle<T>(
+        &mut self,
+        f: impl FnOnce(&mut Reader<Tls>) -> Result<T, ImapError>,
+    ) -> Option<T> {
+        let mut account = None;
+        let out = with_reader_idle(self.app, self.id, |r, a| {
+            account = Some(a.clone());
+            f(r)
+        });
+        if self.account.is_none() {
+            self.account = account;
+        }
+        out.ok().flatten()
+    }
+
+    fn stored(&mut self, folder: &str, validity: u32) -> Vec<u32> {
+        let Some(account) = &self.account else {
+            return Vec::new();
+        };
+        crate::mail_offline::index(self.app, self.id, account)
+            .into_iter()
+            .filter(|s| s.folder == folder && s.validity == validity)
+            .flat_map(|s| s.uids)
+            .collect()
+    }
+
+    fn interrupted(&mut self) -> bool {
+        crate::mail_offline::interrupted(self.app, self.start)
+    }
+
+    fn room(&mut self, date: i64) -> u64 {
+        let others = self.others();
+        let Some(account) = &self.account else {
+            return 0;
+        };
+        crate::mail_offline::prefetch_room(self.app, self.id, account, others, date)
+    }
+
+    fn put(
+        &mut self,
+        folder: &str,
+        validity: u32,
+        view: &MessageView,
+    ) -> papeo_core::prefetch::Put {
+        use crate::mail_offline::Stored;
+        use papeo_core::prefetch::Put;
+        let others = self.others();
+        let Some(account) = &self.account else {
+            return Put::Stop;
+        };
+        match crate::mail_offline::put(
+            self.app,
+            self.id,
+            account,
+            folder,
             validity,
-            &opened.view,
+            view,
             Some(others),
         ) {
-            crate::mail_offline::Stored::Saved => {
-                step.saved += 1;
-                if !crate::mail_offline::interrupted(app, start) {
-                    store_attachments(
-                        app,
-                        id,
-                        &account,
-                        &inbox,
-                        validity,
-                        &opened.view,
-                        Some((u64::from(m.size), others)),
-                    );
-                }
-            }
+            Stored::Saved => Put::Saved,
             // Grande demais: segue para a próxima (spec 42, R6).
-            crate::mail_offline::Stored::Skipped => {}
+            Stored::Skipped => Put::Skipped,
             // Cota, teto ou disco (R10, R11), ou erro (cofre, disco):
             // para em vez de baixar à toa.
-            crate::mail_offline::Stored::Full | crate::mail_offline::Stored::Failed => return step,
+            Stored::Full | Stored::Failed => Put::Stop,
         }
     }
-    let seen = skip.saturating_add(page.messages.len() as u32);
-    if !page.messages.is_empty() && seen < page.total {
-        step.next = Some(seen);
+
+    fn attachments(&mut self, folder: &str, validity: u32, view: &MessageView, size: u64) {
+        let others = self.others();
+        let Some(account) = self.account.clone() else {
+            return;
+        };
+        store_attachments(
+            self.app,
+            self.id,
+            &account,
+            folder,
+            validity,
+            view,
+            Some((size, others)),
+        );
     }
-    step
 }
 
 /// Limite dos anexos do editor (o mesmo de `MailComposer.svelte`).

@@ -389,6 +389,12 @@ decisão anotada no item.
     `stores_attachments_under_ten_megabytes` e
     `corrupt_attachment_is_dropped_and_refetched` ficaram em
     `drops_over_two_megabytes` e `stored_message_is_not_plain_on_disk`.
+  - 2026-12-04: o laço do adiantamento passou para o núcleo
+    (`papeo_core::prefetch::prefetch_page`, com o app atrás de
+    `PrefetchHost`) e é testado com o servidor IMAP falso com estado
+    (`papeo_core::fake_imap`, só em teste), cobrindo o que
+    `prefetch_does_not_mark_seen_and_yields_to_actions` previa. Os outros
+    testes da lista acima seguem dependendo de um `AppHandle`.
 
 ## Tarefas
 
@@ -436,7 +442,7 @@ decisão anotada no item.
 |---|---|---|---|
 | R1 | `put` depois de `mail_open` (`mailbox::open`, thread); `message_view_round_trips_and_reads_old_file`; navegador `?demo`: abrir com a opção ligada guardou (ícone e uso em Preferências) | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R2 | `stored_message_is_not_plain_on_disk` (nem código, nem pasta, nem conta no arquivo; nome aleatório), `file_names_are_random_and_old_names_go`; chave no cofre `mail-offline` (`vault_key`), `vault_error_never_creates_a_key`, `vault_error_keeps_what_is_stored` | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
-| R3 | `mail_prefetch` → `prefetch_run` (20 mais novas, `open_message` sem marcar lida, conexão livre, para com atividade ou com o app bloqueado); navegador: 20 guardadas ao abrir a Caixa de Entrada; teste com servidor falso não escrito | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
+| R3 | `mail_prefetch` → `prefetch_run` (20 mais novas, `open_message` sem marcar lida, conexão livre, para com atividade ou com o app bloqueado); navegador: 20 guardadas ao abrir a Caixa de Entrada; servidor IMAP falso (`prefetch::tests`): `saves_newest_first_without_marking_seen_and_skips_stored` (só `BODY.PEEK[]`, nada marcado no servidor), `busy_connection_does_nothing` | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R4 | `evicts_oldest_read_first`, `put_keeps_stored_attachments`, `drops_over_two_megabytes` | testes do núcleo (iguais nas duas) | testes no Windows |
 | R5 | `old_reads_expire`; `prune` no `mail_folders` com sucesso | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R6 | `put` devolve `false` sem erro para a pessoa (log sem conteúdo); `drops_over_two_megabytes` | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
@@ -449,7 +455,7 @@ decisão anotada no item.
 | R13 | navegador: arquivar, spam, excluir, mover, não lida, estrela, marcar todas, estrela da lista e barra das escolhidas desabilitados com "— No connection to the server."; descadastrar por `mailto:`, "Mostrar imagens" e anexo não guardado também; atalhos `e`, `#`, `s`, `u` ignorados | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R14 | Responder/encaminhar abrem o editor com a citação (o editor não depende de rede); anexos do encaminhar em R27–R28 | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R15 | `MailReader`: cópia sem rede não entra no `cache` nem marca lida; clique em já baixada sem rede não chama `mail_set_flag` | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
-| R16 | `mail_offline_index`, `mail_offline_usage`, `mail_offline_clear`, `mail_prefetch` chamam `ensure_unlocked`; o adiantamento em curso para ao bloquear (`interrupted`); teste dedicado não escrito | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
+| R16 | `mail_offline_index`, `mail_offline_usage`, `mail_offline_clear`, `mail_prefetch` chamam `ensure_unlocked`; o adiantamento em curso para ao bloquear (`interrupted`); `interruption_stops_before_the_next_message` (servidor IMAP falso: para antes dos anexos e da próxima) | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R17 | `lock::wipes` chama `mail_offline::forget_all` (pasta e chave); autoteste `recovery_case` ampliado com `mail-offline/` (só macOS/Linux; não rodado aqui) | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R18 | `mail::forget` chama `mail_offline::forget` e devolve a falha; `forget_if_moved` em `set_mail_account` e `mail_microsoft_login` (servidor, porta ou usuário trocados) | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
 | R19 | `set_preferences` com `mailOffline: false` chama `clear_all`; gravação a caminho não sobrevive (`disabling_stops_a_write_in_flight`); Preferências pede confirmação (a chave fica ligada até confirmar); navegador | não verificado | testes no Windows (núcleo, `cargo test -p papeo --lib`, Node) e navegador; app nativo não verificado |
