@@ -16,7 +16,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 # Carrega a interface de `dist` (pnpm build), como o app publicado, e não o
 # servidor de desenvolvimento: sem isso o `cargo run` abre o devUrl e as
 # janelas locais ficam vazias quando o `pnpm dev` não está rodando.
-selftest = ["tauri/custom-protocol"]
+selftest = ["tauri/custom-protocol", "papeo-core/fake", "dep:rustls", "dep:rcgen"]
 
 [build-dependencies]
 tauri-build = { version = "2.7", features = [] }
@@ -55,6 +55,10 @@ native-tls = "0.2"
 # Envio de e-mail (SMTP com TLS do sistema; também monta a mensagem).
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "native-tls", "hostname"] }
 sys-locale = "0.3"
+# Autoteste: TLS dos servidores de e-mail falsos, com certificado feito na
+# hora (sem tocar no cofre de chaves do sistema). Fora do app publicado.
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
+rcgen = { version = "0.13", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

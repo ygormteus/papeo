@@ -4,8 +4,8 @@
 
 pub mod address_book;
 pub mod diagnostic;
-#[cfg(test)]
-pub(crate) mod fake_imap;
+#[cfg(any(test, feature = "fake"))]
+pub mod fake_imap;
 pub mod i18n;
 pub mod mail;
 pub mod mail_cache;

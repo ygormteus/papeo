@@ -190,9 +190,19 @@ fn load(dir: &Path, key: Option<&SyncKey>) -> HashMap<String, Item> {
 }
 
 pub fn init(app: &AppHandle, local_data: &Path) {
+    init_with(app, local_data, KeySource::Vault(KEY_ID));
+}
+
+/// Autoteste: chave só na memória (nada no cofre do sistema).
+#[cfg(feature = "selftest")]
+pub fn init_test(app: &AppHandle, local_data: &Path) {
+    init_with(app, local_data, KeySource::Memory(Mutex::new(None)));
+}
+
+fn init_with(app: &AppHandle, local_data: &Path, source: KeySource) {
     app.manage(Scheduled {
         dir: local_data.join("scheduled"),
-        source: KeySource::Vault(KEY_ID),
+        source,
         key: Mutex::new(None),
         loaded: AtomicBool::new(false),
         queue: Mutex::new(Queue::default()),
@@ -575,11 +585,13 @@ fn online(app: &AppHandle, id: &str) -> bool {
             None => return true,
         }
     };
+    // Todos os endereços, como o envio: com IPv6 quebrado o primeiro
+    // costuma ser o IPv6, e o agendado ficaria esperando a rede para sempre.
     (server.host.as_str(), server.port)
         .to_socket_addrs()
-        .ok()
-        .and_then(|mut a| a.next())
-        .is_some_and(|addr| TcpStream::connect_timeout(&addr, NET_CHECK).is_ok())
+        .is_ok_and(|mut addrs| {
+            addrs.any(|addr| TcpStream::connect_timeout(&addr, NET_CHECK).is_ok())
+        })
 }
 
 /// Hora local para os avisos.

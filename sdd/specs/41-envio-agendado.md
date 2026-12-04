@@ -205,6 +205,9 @@ decisão anotada no item.
     cliente (`mail_schedule::smtp_unsure`): tempo esgotado, E/S, TLS ou
     resposta ilegível. Conexão recusada antes de começar também cai aqui,
     mas o laço só envia depois de `online` (TCP no SMTP) responder.
+  - 2026-12-04 (autoteste do e-mail): `online` só tentava o primeiro
+    endereço do servidor; com IPv6 quebrado (o primeiro costuma ser o IPv6)
+    o item esperava a rede para sempre. Passou a tentar todos, como o envio.
   - 2026-12-04 (servidor SMTP falso): a conexão recusada, a queda na
     saudação, a falha de TLS e a do login também viravam `maybeSent`, embora
     nada tivesse saído. O envio passou a usar `SmtpConnection` do lettre em
@@ -257,7 +260,7 @@ decisão anotada no item.
 | R6 | `scheduled::tick` no laço de 15 s (`lib.rs`), sem conferir o bloqueio; `scheduled_due_rules` (envia na hora); não verificado no app nativo | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R7 | `scheduled_due_rules` (até 30 min envia; aviso acima de 2 min); não verificado no app nativo | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R8 | `scheduled_due_rules` (mais de 30 min: `MarkLate`), aviso do sistema e as opções na pasta; navegador `?demo` (item "Atrasado" com Enviar agora/Editar/Cancelar) | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
-| R9 | `online` (TCP no SMTP) antes do envio; sem rede o item espera e R7/R8 decidem pelo atraso; não verificado no app nativo | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R9 | `online` (TCP no SMTP, todos os endereços) antes do envio; sem rede o item espera e R7/R8 decidem pelo atraso; Autoteste: `localhost` com `::1` primeiro e SMTP só no IPv4 envia; não verificado no app nativo | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R10 | `scheduled_file_round_trip_is_private` (marca `sending` vira `maybeSent` ao abrir) e `scheduled_due_rules` (`on_load`); "Enviar de novo" (segundo clique) e "Cancelar" na pasta; navegador `?demo` (item "Nota fiscal de novembro": o primeiro Enter só arma "It may have gone out. Click again to send anyway", o segundo passa pela espera para desfazer; 1280×800 escuro) | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R11 | `send_one`: falha grava "Falhou" com o erro e avisa; `due` não reenvia (`scheduled_due_rules`); erro sem resposta do SMTP vira `maybeSent` (`ambiguous_smtp_error_is_maybe_sent`); servidor SMTP falso (`mailbox::smtp_tests`): cai ou fica mudo depois do corpo → `maybeSent` (`no_answer_after_the_body_is_unsure`, `unsure_becomes_maybe_sent_and_the_rest_failed`); queda na saudação e 535 no login → "Falhou" (`failures_before_the_transaction_are_never_unsure`); 550 no RCPT, 451 e 550 citando autenticação depois do corpo → "Falhou" (`server_answers_are_definite`) | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R12 | `send_one` compara `fingerprint` com `from` e marca `accountChanged`; `scheduled_due_rules` (não anda sozinho) | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |

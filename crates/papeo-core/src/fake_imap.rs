@@ -1,4 +1,4 @@
-//! Servidor IMAP falso com estado, só para testes.
+//! Servidor IMAP falso com estado, para testes e para o autoteste do app.
 //!
 //! Diferente dos roteiros dos testes de `mail` e `mailbox` (que conferem
 //! comando a comando), este guarda pastas e mensagens e responde ao que o
@@ -15,7 +15,9 @@
 //! (`ALL`, `UNSEEN`, `FLAGGED`, `TEXT`) e `UID STORE`/`STORE` de
 //! marcações. O resto recebe `BAD`.
 
+#[cfg(test)]
 use crate::mail::Imap;
+#[cfg(test)]
 use crate::mailbox::Reader;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -109,24 +111,46 @@ pub struct FakeImap {
 }
 
 impl FakeImap {
+    /// Texto simples em `127.0.0.1`, porta livre.
     pub fn start(folders: Vec<FakeFolder>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        Self::start_with(listener, folders, Some)
+    }
+
+    /// Como `start`, mas em `listener` e passando cada conexão por `wrap`
+    /// (por exemplo, um aceite TLS) na thread da própria conexão; `None`
+    /// descarta a conexão.
+    pub fn start_with<S, F>(listener: TcpListener, folders: Vec<FakeFolder>, wrap: F) -> Self
+    where
+        F: Fn(TcpStream) -> Option<S> + Send + Sync + 'static,
+        S: Read + Write + Send + 'static,
+    {
         let state = Arc::new(Mutex::new(FakeState {
             caps: vec!["IMAP4rev1".into(), "UIDPLUS".into(), "MOVE".into()],
             folders,
             ..Default::default()
         }));
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let shared = state.clone();
+        let wrap = Arc::new(wrap);
         // A thread fica esperando conexões até o fim do processo de teste.
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { break };
                 let state = shared.clone();
-                std::thread::spawn(move || serve(stream, &state));
+                let wrap = wrap.clone();
+                std::thread::spawn(move || {
+                    if let Some(stream) = wrap(stream) {
+                        serve(stream, &state);
+                    }
+                });
             }
         });
         Self { addr, state }
+    }
+
+    pub fn addr(&self) -> std::net::SocketAddr {
+        self.addr
     }
 
     /// Estado do servidor, para montar o cenário ou conferir o resultado.
@@ -153,6 +177,7 @@ impl FakeImap {
     }
 
     /// Conexão já autenticada, como a do leitor do app.
+    #[cfg(test)]
     pub fn reader(&self, gmail: bool) -> Reader<TcpStream> {
         let stream = TcpStream::connect(self.addr).unwrap();
         let mut imap = Imap::connect(stream).unwrap();
@@ -162,7 +187,7 @@ impl FakeImap {
 }
 
 /// Lê um comando inteiro, recebendo os literais (`{n}` ou `{n+}`).
-fn read_command(reader: &mut BufReader<TcpStream>, out: &mut TcpStream) -> Option<String> {
+fn read_command<S: Read + Write>(reader: &mut BufReader<S>) -> Option<String> {
     let mut command = Vec::new();
     loop {
         let mut line = Vec::new();
@@ -189,7 +214,9 @@ fn read_command(reader: &mut BufReader<TcpStream>, out: &mut TcpStream) -> Optio
         };
         command.extend_from_slice(head.as_bytes());
         if sync {
+            let out = reader.get_mut();
             out.write_all(b"+ pode mandar\r\n").ok()?;
+            out.flush().ok()?;
         }
         let mut bytes = vec![0; n];
         reader.read_exact(&mut bytes).ok()?;
@@ -200,16 +227,14 @@ fn read_command(reader: &mut BufReader<TcpStream>, out: &mut TcpStream) -> Optio
     }
 }
 
-fn serve(stream: TcpStream, state: &Mutex<FakeState>) {
-    let Ok(mut out) = stream.try_clone() else {
-        return;
-    };
+fn serve<S: Read + Write>(stream: S, state: &Mutex<FakeState>) {
     let mut reader = BufReader::new(stream);
-    if out.write_all(b"* OK IMAP falso pronto\r\n").is_err() {
+    let out = reader.get_mut();
+    if out.write_all(b"* OK IMAP falso pronto\r\n").is_err() || out.flush().is_err() {
         return;
     }
     let mut selected: Option<String> = None;
-    while let Some(line) = read_command(&mut reader, &mut out) {
+    while let Some(line) = read_command(&mut reader) {
         let Some((tag, command)) = line.split_once(' ') else {
             continue;
         };
@@ -228,7 +253,8 @@ fn serve(stream: TcpStream, state: &Mutex<FakeState>) {
                 None => answer(&mut state, &mut selected, tag, command),
             }
         };
-        if out.write_all(&reply).is_err() || close {
+        let out = reader.get_mut();
+        if out.write_all(&reply).is_err() || out.flush().is_err() || close {
             return;
         }
     }

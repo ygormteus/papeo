@@ -1861,7 +1861,18 @@ fn smtp_send(
 ) -> Result<(), SmtpError> {
     use lettre::transport::smtp::authentication::{Credentials, Mechanism};
     use lettre::transport::smtp::client::{Tls, TlsParameters};
-    let params = TlsParameters::new(server.host.clone())
+    #[allow(unused_mut)]
+    let mut params = TlsParameters::builder(server.host.clone());
+    // Autoteste: confia também na raiz dos servidores falsos (nunca no app
+    // publicado, que não tem a feature).
+    #[cfg(feature = "selftest")]
+    if let Some(pem) = crate::selftest::tls_root() {
+        let root = lettre::transport::smtp::client::Certificate::from_pem(pem.as_bytes())
+            .map_err(|e| SmtpError::Other(format!("TLS: {e}")))?;
+        params = params.add_root_certificate(root);
+    }
+    let params = params
+        .build()
         .map_err(|e| SmtpError::Other(format!("TLS: {e}")))?;
     let tls = if server.starttls {
         Tls::Required(params)
@@ -2155,110 +2166,9 @@ mod tests {
 #[cfg(test)]
 mod smtp_tests {
     use super::*;
+    use crate::fake_smtp::{Fail, FakeSmtp};
     use lettre::transport::smtp::authentication::{Credentials, Mechanism};
     use lettre::transport::smtp::client::Tls;
-    use std::io::{BufRead, BufReader, Write};
-    use std::net::TcpListener;
-
-    /// Onde o servidor falso falha.
-    #[derive(Clone, Copy, PartialEq, Debug)]
-    enum Fail {
-        Nothing,
-        /// Fecha logo depois de aceitar, sem saudação.
-        Greeting,
-        /// 535 no AUTH.
-        Auth,
-        /// Cai no meio da transação, ao receber o `MAIL FROM`.
-        AtMail,
-        /// 550 no RCPT.
-        Rcpt,
-        /// Recebe o corpo inteiro e fecha sem responder.
-        AfterData,
-        /// Recebe o corpo e não responde (o cliente esgota o tempo).
-        SilentAfterData,
-        /// 451 depois do corpo.
-        TransientAfterData,
-        /// 550 depois do corpo, citando autenticação (DMARC).
-        RejectedAfterData,
-    }
-
-    /// Servidor de uma conexão; devolve a porta e os comandos recebidos.
-    fn fake_smtp(fail: Fail) -> (u16, std::thread::JoinHandle<Vec<String>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let handle = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut log = Vec::new();
-            if fail == Fail::Greeting {
-                return log;
-            }
-            let mut out = stream.try_clone().unwrap();
-            let mut reader = BufReader::new(stream);
-            out.write_all(b"220 smtp falso\r\n").unwrap();
-            let mut line = String::new();
-            loop {
-                line.clear();
-                if reader.read_line(&mut line).unwrap_or(0) == 0 {
-                    return log;
-                }
-                let cmd = line.trim_end().to_owned();
-                let upper = cmd.to_ascii_uppercase();
-                log.push(cmd);
-                let reply: &[u8] = if upper.starts_with("EHLO") {
-                    b"250-smtp falso\r\n250-AUTH PLAIN LOGIN\r\n250 8BITMIME\r\n"
-                } else if upper.starts_with("AUTH") {
-                    if fail == Fail::Auth {
-                        b"535 5.7.8 credenciais recusadas\r\n"
-                    } else {
-                        b"235 ok\r\n"
-                    }
-                } else if upper.starts_with("MAIL") {
-                    if fail == Fail::AtMail {
-                        return log;
-                    }
-                    b"250 ok\r\n"
-                } else if upper.starts_with("RCPT") {
-                    if fail == Fail::Rcpt {
-                        b"550 5.1.1 destinatario inexistente\r\n"
-                    } else {
-                        b"250 ok\r\n"
-                    }
-                } else if upper == "DATA" {
-                    out.write_all(b"354 manda\r\n").unwrap();
-                    // Corpo até a linha com o ponto.
-                    let mut body = String::new();
-                    while body != ".\r\n" {
-                        body.clear();
-                        if reader.read_line(&mut body).unwrap_or(0) == 0 {
-                            return log;
-                        }
-                    }
-                    log.push("<corpo>".into());
-                    match fail {
-                        Fail::AfterData => return log,
-                        Fail::SilentAfterData => {
-                            std::thread::sleep(Duration::from_secs(3));
-                            return log;
-                        }
-                        Fail::TransientAfterData => b"451 4.3.0 tente depois\r\n",
-                        Fail::RejectedAfterData => {
-                            b"550 5.7.1 message not authenticated (ref 535)\r\n"
-                        }
-                        _ => b"250 2.0.0 aceito\r\n",
-                    }
-                } else if upper == "QUIT" {
-                    let _ = out.write_all(b"221 tchau\r\n");
-                    return log;
-                } else {
-                    b"500 comando desconhecido\r\n"
-                };
-                if out.write_all(reply).is_err() {
-                    return log;
-                }
-            }
-        });
-        (port, handle)
-    }
 
     fn message() -> lettre::Message {
         lettre::Message::builder()
@@ -2272,18 +2182,39 @@ mod smtp_tests {
     /// Resultado com o servidor falhando em `fail`, e o que ele recebeu.
     /// Prazo folgado (máquina de CI lenta), curto só para o servidor mudo.
     fn run(fail: Fail) -> (Result<(), SmtpError>, Vec<String>) {
-        let (port, server) = fake_smtp(fail);
+        let server = FakeSmtp::start(fail);
         let timeout = if fail == Fail::SilentAfterData { 1 } else { 10 };
         let result = smtp_deliver(
             "127.0.0.1",
-            port,
+            server.addr().port(),
             &Tls::None,
             &Credentials::new("ana@exemplo.test".into(), "segredo".into()),
             &[Mechanism::Plain, Mechanism::Login],
             Duration::from_secs(timeout),
             &message(),
         );
-        (result, server.join().unwrap())
+        // O servidor registra cada comando antes de responder e `<corpo>`
+        // antes da resposta ao corpo; só falta o que vem depois de a
+        // conexão cair. Espera, com limite, o corpo aparecer quando a
+        // transação chegou até ele.
+        let log = |s: &FakeSmtp| s.state().log.clone();
+        if matches!(
+            fail,
+            Fail::Nothing
+                | Fail::AfterData
+                | Fail::SilentAfterData
+                | Fail::TransientAfterData
+                | Fail::RejectedAfterData
+        ) {
+            for _ in 0..200 {
+                if log(&server).iter().any(|c| c == "<corpo>") {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+        let log = log(&server);
+        (result, log)
     }
 
     fn kind(result: &Result<(), SmtpError>) -> &'static str {

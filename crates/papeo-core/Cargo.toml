@@ -5,6 +5,10 @@ edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false
 
+[features]
+# Servidores falsos para o autoteste do app.
+fake = []
+
 [dependencies]
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"

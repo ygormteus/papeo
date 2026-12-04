@@ -49,6 +49,93 @@ pub fn base_dir() -> PathBuf {
     std::env::temp_dir().join(format!("papeo-selftest-{}", std::process::id()))
 }
 
+/// Raiz (PEM) dos servidores de e-mail falsos; o IMAP e o SMTP do app
+/// confiam nela só no autoteste (`mail::connect`, `mailbox::smtp_send`).
+static TLS_ROOT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub fn tls_root() -> Option<&'static str> {
+    TLS_ROOT.get().map(String::as_str)
+}
+
+/// Data civil (UTC) de `days` dias desde 1970-01-01.
+fn civil(days: i64) -> (i32, u8, u8) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u8;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
+    let year = (yoe + era * 400 + i64::from(month <= 2)) as i32;
+    (year, month, day)
+}
+
+/// Certificado de `localhost` assinado por uma raiz feita agora, válido de
+/// ontem a depois de amanhã (o macOS recusa certificado de servidor com
+/// validade longa). Guarda a raiz em [`TLS_ROOT`] e devolve a configuração
+/// do servidor. Nada vai para o cofre de chaves do sistema.
+fn tls_server() -> Result<std::sync::Arc<rustls::ServerConfig>, String> {
+    use rcgen::{
+        BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair,
+        KeyUsagePurpose,
+    };
+    let err = |e: rcgen::Error| e.to_string();
+    let today = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_secs() as i64
+        / 86_400;
+    let date = |days: i64| {
+        let (y, m, d) = civil(days);
+        rcgen::date_time_ymd(y, m, d)
+    };
+    let root_key = KeyPair::generate().map_err(err)?;
+    let mut root = CertificateParams::new(Vec::<String>::new()).map_err(err)?;
+    root.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    root.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    root.distinguished_name
+        .push(DnType::CommonName, "Papeo autoteste");
+    root.not_before = date(today - 1);
+    root.not_after = date(today + 2);
+    let root = root.self_signed(&root_key).map_err(err)?;
+    let key = KeyPair::generate().map_err(err)?;
+    let mut leaf = CertificateParams::new(vec!["localhost".to_owned()]).map_err(err)?;
+    leaf.distinguished_name
+        .push(DnType::CommonName, "localhost");
+    leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    leaf.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    leaf.not_before = date(today - 1);
+    leaf.not_after = date(today + 2);
+    let leaf = leaf.signed_by(&key, &root, &root_key).map_err(err)?;
+    // `ring` (sem pós-quântico, por isso obsoleto no rustls): basta para o
+    // teste e compila sem CMake/NASM no Windows, ao contrário do aws-lc-rs.
+    #[allow(deprecated)]
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![leaf.der().clone()],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+        )
+        .map_err(|e| e.to_string())?;
+    let _ = TLS_ROOT.set(root.pem());
+    Ok(std::sync::Arc::new(config))
+}
+
+/// TLS do lado do servidor sobre uma conexão aceita (o aperto de mão
+/// acontece na primeira leitura).
+fn tls_accept(
+    config: &std::sync::Arc<rustls::ServerConfig>,
+    stream: std::net::TcpStream,
+) -> Option<rustls::StreamOwned<rustls::ServerConnection, std::net::TcpStream>> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let conn = rustls::ServerConnection::new(config.clone()).ok()?;
+    Some(rustls::StreamOwned::new(conn, stream))
+}
+
 /// No lugar do navegador: só anota.
 pub fn opened(url: &str) {
     lock(&OPENED).push(url.to_owned());
@@ -315,7 +402,8 @@ fn run(app: &AppHandle) -> Result<(), String> {
     editor_case(app)?;
     pdf_case(app)?;
     pdf_long_case(app)?;
-    attachment_case(app, &id)
+    attachment_case(app, &id)?;
+    mail_cases(app)
 }
 
 /// Editor de planilhas na webview real (spec 35): a janela chama os
@@ -1787,6 +1875,534 @@ fn recovery_case(app: &AppHandle, id: &str) -> Result<(), String> {
     std::thread::sleep(Duration::from_secs(7));
     check("depois da espera do envio")?;
     println!("SELFTEST ok   recuperação apaga a fila inteira e nada é regravado");
+    Ok(())
+}
+
+/// SMTP falso em `localhost:465`, a porta que `MailAccount::smtp` deriva
+/// para um servidor `localhost`. Só no IPv4: onde `localhost` resolve
+/// primeiro para `::1`, o app precisa tentar os outros endereços ao ver se
+/// há rede (`scheduled::online`) e ao enviar.
+struct SmtpBed(Vec<crate::fake_smtp::FakeSmtp>);
+
+impl SmtpBed {
+    fn start(tls: &std::sync::Arc<rustls::ServerConfig>) -> Result<Self, String> {
+        use crate::fake_smtp::{Fail, FakeSmtp};
+        use std::net::Ipv4Addr;
+        let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 465)).map_err(|e| {
+            format!("e-mail: não deu para escutar em 127.0.0.1:465 ({e}); a porta está em uso?")
+        })?;
+        // Algo já escutando em `[::1]:465` receberia o envio antes do falso
+        // (`localhost` costuma resolver primeiro para `::1`). Livre (ou sem
+        // IPv6), a porta fica fechada e o app passa ao IPv4.
+        match TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 465)) {
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                return Err("e-mail: [::1]:465 já está em uso por outro programa".into());
+            }
+            _ => {}
+        }
+        let servers = [v4]
+            .into_iter()
+            .map(|listener| {
+                let tls = tls.clone();
+                FakeSmtp::start_with(listener, Fail::Nothing, move |s| tls_accept(&tls, s))
+            })
+            .collect();
+        Ok(Self(servers))
+    }
+
+    /// Corpos recebidos no `DATA`, em texto.
+    fn received(&self) -> Vec<String> {
+        self.0
+            .iter()
+            .flat_map(|s| {
+                s.state()
+                    .received
+                    .iter()
+                    .map(|b| String::from_utf8_lossy(b).into_owned())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    fn set_fail(&self, fail: crate::fake_smtp::Fail) {
+        for s in &self.0 {
+            s.set_fail(fail);
+        }
+    }
+}
+
+/// Conta de e-mail de teste com os servidores falsos (IMAP e SMTP em TLS).
+struct MailBed {
+    id: String,
+    imap: papeo_core::fake_imap::FakeImap,
+    smtp: SmtpBed,
+}
+
+/// E-mail mínimo (RFC 5322).
+fn raw_mail(n: u32, subject: &str, body: &str) -> Vec<u8> {
+    format!(
+        "From: remetente{n}@exemplo.invalid\r\nTo: autoteste@exemplo.invalid\r\n\
+         Subject: {subject}\r\nDate: Tue, 1 Dec 2026 10:00:00 +0000\r\n\
+         Message-ID: <autoteste-{n}@exemplo.invalid>\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n"
+    )
+    .into_bytes()
+}
+
+/// Sobe os servidores falsos e cria a conta de teste, num serviço só dela.
+/// O estado do e-mail que o app normalmente cria no `setup` (cofre, filas,
+/// leitores) entra aqui, só se ainda não existe (no macOS o `recovery_case`
+/// já criou o dele, e `manage` repetido seria ignorado); os vigias de rede
+/// (`mail::init`) não sobem, e os casos chamam o código do app direto.
+fn mail_bed(app: &AppHandle) -> Result<MailBed, String> {
+    use papeo_core::fake_imap::{FakeFolder, FakeImap};
+    let base = base_dir();
+    if app.try_state::<crate::secrets::SecretStore>().is_none() {
+        crate::secrets::init_test(app);
+    }
+    if app.try_state::<crate::mailbox::MailReaders>().is_none() {
+        crate::mailbox::init(app);
+    }
+    if app.try_state::<crate::mail_cache::MailCaches>().is_none() {
+        crate::mail_cache::init(app, base.join("mail-cache"));
+    }
+    if app
+        .try_state::<crate::address_book::MailContacts>()
+        .is_none()
+    {
+        crate::address_book::init(app, base.join("mail-contacts.json"));
+    }
+    if app.try_state::<crate::outbox::Outbox>().is_none() {
+        crate::outbox::init_test(app, &base);
+    }
+    if app.try_state::<crate::scheduled::Scheduled>().is_none() {
+        crate::scheduled::init_test(app, &base);
+    }
+    if app
+        .try_state::<crate::mail_offline::OfflineStore>()
+        .is_none()
+    {
+        crate::mail_offline::init_test(app, base.join("mail-offline"));
+    }
+
+    let tls = tls_server()?;
+    let mut inbox = FakeFolder::new("INBOX", 11);
+    inbox.add(raw_mail(1, "Ola equipe", "Bom dia a todos"), &["\\Seen"]);
+    inbox.add(
+        raw_mail(2, "Resumo mensal", "Segue o relatorio de vendas"),
+        &[],
+    );
+    inbox.add(raw_mail(3, "Convite", "Reuniao amanha cedo"), &[]);
+    let mut archive = FakeFolder::new("Arquivo", 12);
+    archive.add(
+        raw_mail(4, "Resumo antigo", "Veja o relatorio de 2025"),
+        &[],
+    );
+    archive.add(raw_mail(5, "Contrato", "Assinado"), &["\\Seen"]);
+    let mut sent = FakeFolder::new("Enviados", 13).special("\\Sent");
+    sent.add(raw_mail(6, "Re: Resumo", "Enviei o relatorio"), &["\\Seen"]);
+    let mut trash = FakeFolder::new("Lixeira", 14).special("\\Trash");
+    trash.add(raw_mail(7, "Lixo", "Sem valor"), &[]);
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let imap_tls = tls.clone();
+    let imap = FakeImap::start_with(listener, vec![inbox, archive, sent, trash], move |s| {
+        tls_accept(&imap_tls, s)
+    });
+    let smtp = SmtpBed::start(&tls)?;
+
+    let service = papeo_core::Service::new(
+        papeo_core::ServiceKind::Email,
+        Some("E-mail autoteste".into()),
+        Some("http://127.0.0.1:1/".into()),
+    )?;
+    let id = service.id.clone();
+    let user = "autoteste@exemplo.invalid";
+    let account = papeo_core::mail::MailAccount {
+        host: "localhost".into(),
+        port: imap.addr().port(),
+        user: user.into(),
+        sleep_site: false,
+        starttls: false,
+        whole_inbox: false,
+        auth: papeo_core::mail::MailAuth::Password,
+        signature: String::new(),
+        signature_html: "".into(),
+    };
+    app.state::<AppState>().update(|inner| {
+        inner.config.services.push(service);
+        inner.service_mut(&id)?.mail = Some(account.clone());
+        let s = &mut inner.config.settings;
+        s.mail_offline = true;
+        s.mail_global_search = true;
+        s.mail_undo_secs = 5;
+        // O vigia de rede não roda: a conta consta como conectada.
+        inner.mail.insert(
+            id.clone(),
+            crate::state::MailLive {
+                status: crate::state::MailStatus::Ok,
+                unread: 0,
+                generation: 0,
+            },
+        );
+        Ok(())
+    })?;
+    crate::secrets::write(
+        app,
+        &id,
+        &crate::secrets::Saved {
+            host: account.host.clone(),
+            port: account.port,
+            user: user.into(),
+            secret: "senha-autoteste".into(),
+        },
+    )?;
+    Ok(MailBed { id, imap, smtp })
+}
+
+fn mail_draft(subject: &str) -> Result<crate::mailbox::Draft, String> {
+    serde_json::from_value(serde_json::json!({
+        "to": ["destino@exemplo.invalid"],
+        "subject": subject,
+        "body": "corpo-secreto-do-autoteste",
+        "attachments": []
+    }))
+    .map_err(|e| e.to_string())
+}
+
+/// Algum arquivo da pasta tem `needle` em texto (o que a cifra não deixa).
+fn dir_leaks(dir: &std::path::Path, needles: &[&str]) -> Result<Option<String>, String> {
+    let Ok(list) = std::fs::read_dir(dir) else {
+        return Ok(None);
+    };
+    for entry in list.flatten() {
+        let Ok(bytes) = std::fs::read(entry.path()) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        if let Some(n) = needles.iter().find(|n| text.contains(**n)) {
+            return Ok(Some(format!(
+                "{} tem {n:?} em texto",
+                entry.path().display()
+            )));
+        }
+    }
+    Ok(None)
+}
+
+/// E-mail no app de verdade, contra servidores IMAP e SMTP falsos com TLS:
+/// não lidas por pasta (spec 40), busca global (spec 47), adiantamento sem
+/// rede sem marcar como lido (specs 42 e 49), desfazer envio (spec 16) e
+/// envio agendado (spec 41).
+fn mail_cases(app: &AppHandle) -> Result<(), String> {
+    let bed = mail_bed(app)?;
+    mail_counts_case(app, &bed)?;
+    mail_search_case(app, &bed)?;
+    mail_prefetch_case(app, &bed)?;
+    mail_undo_case(app, &bed)?;
+    mail_scheduled_case(app, &bed)
+}
+
+/// Spec 40: não lidas por pasta; Lixeira não conta; a segunda rodada em
+/// menos de 30 s pula.
+fn mail_counts_case(app: &AppHandle, bed: &MailBed) -> Result<(), String> {
+    let folders =
+        tauri::async_runtime::block_on(crate::mailbox::folder_counts(app.clone(), bed.id.clone()))?
+            .ok_or("e-mail (não lidas): a rodada pulou")?;
+    let unseen = |path: &str| folders.iter().find(|f| f.path == path).map(|f| f.unseen);
+    let got = [
+        unseen("INBOX"),
+        unseen("Arquivo"),
+        unseen("Enviados"),
+        unseen("Lixeira"),
+    ];
+    let want = [Some(Some(2)), Some(Some(1)), Some(Some(0)), Some(None)];
+    if got != want {
+        return Err(format!("e-mail (não lidas): {got:?}, esperado {want:?}"));
+    }
+    let again =
+        tauri::async_runtime::block_on(crate::mailbox::folder_counts(app.clone(), bed.id.clone()))?;
+    if again.is_some() {
+        return Err("e-mail (não lidas): a segunda rodada não esperou os 30 s".into());
+    }
+    println!("SELFTEST ok   e-mail: não lidas por pasta, Lixeira sem contador (spec 40)");
+    Ok(())
+}
+
+/// Spec 47: a busca global olha a Caixa de Entrada e os Enviados (não o
+/// Arquivo) e nada achado volta vazio.
+fn mail_search_case(app: &AppHandle, bed: &MailBed) -> Result<(), String> {
+    let search = |q: &str| {
+        tauri::async_runtime::block_on(crate::mailbox::search_global(
+            app.clone(),
+            bed.id.clone(),
+            q.into(),
+        ))
+    };
+    let found = search("relatorio")?;
+    let hits: Vec<(&str, String, u32)> = found
+        .hits
+        .iter()
+        .map(|h| (h.role, h.folder.clone(), h.message.uid))
+        .collect();
+    let want = [
+        ("inbox", "INBOX".to_owned(), 2),
+        ("sent", "Enviados".to_owned(), 1),
+    ];
+    if found.state != "ok" || hits != want {
+        return Err(format!(
+            "e-mail (busca global): estado {}, achados {hits:?}, esperado {want:?}",
+            found.state
+        ));
+    }
+    let none = search("palavra-que-nao-existe")?;
+    if !none.hits.is_empty() {
+        return Err("e-mail (busca global): achou o que não existe".into());
+    }
+    println!(
+        "SELFTEST ok   e-mail: busca global acha na Caixa de Entrada e nos Enviados (spec 47)"
+    );
+    Ok(())
+}
+
+/// Specs 42 e 49: o adiantamento guarda a Caixa de Entrada inteira, sem
+/// pedir o corpo de um jeito que marque como lida.
+fn mail_prefetch_case(app: &AppHandle, bed: &MailBed) -> Result<(), String> {
+    let id = &bed.id;
+    let account = app
+        .state::<AppState>()
+        .lock()
+        .service(id)?
+        .mail
+        .clone()
+        .ok_or("e-mail (adiantamento): conta sem IMAP")?;
+    let (mut skip, mut saved) = (0, 0);
+    for _ in 0..10 {
+        let step = tauri::async_runtime::block_on(crate::mailbox::prefetch(
+            app.clone(),
+            id.clone(),
+            skip,
+        ))?;
+        saved += step.saved;
+        match step.next {
+            Some(next) => skip = next,
+            None => break,
+        }
+    }
+    let index = crate::mail_offline::index(app, id, &account);
+    let mut stored: Vec<(String, Vec<u32>)> = index
+        .into_iter()
+        .map(|s| {
+            let mut uids = s.uids;
+            uids.sort_unstable();
+            (s.folder, uids)
+        })
+        .collect();
+    stored.sort();
+    if saved != 3 || stored != [("INBOX".to_owned(), vec![1, 2, 3])] {
+        return Err(format!(
+            "e-mail (adiantamento): guardou {saved}, guardadas {stored:?}"
+        ));
+    }
+    let usage = crate::mail_offline::usage(app);
+    let mine = usage.accounts.iter().find(|u| &u.id == id);
+    if !mine.is_some_and(|u| u.messages == 3 && u.bytes > 0) {
+        return Err(format!(
+            "e-mail (adiantamento): uso {:?}",
+            mine.map(|u| (u.messages, u.bytes))
+        ));
+    }
+    // Nenhum `BODY[...]` sem PEEK (marcaria como lida) nem `\Seen` no
+    // servidor.
+    let fetched = bed.imap.sent("UID FETCH");
+    if fetched.is_empty()
+        || fetched.iter().any(|c| {
+            let upper = c.to_ascii_uppercase();
+            upper.matches("BODY[").count() > upper.matches("BODY.PEEK[").count()
+        })
+    {
+        return Err(format!("e-mail (adiantamento): FETCH {fetched:?}"));
+    }
+    let stores = [bed.imap.sent("UID STORE"), bed.imap.sent("STORE")].concat();
+    if stores.iter().any(|c| c.contains("Seen")) {
+        return Err(format!("e-mail (adiantamento): STORE {stores:?}"));
+    }
+    let state = bed.imap.state();
+    let seen: Vec<(u32, bool)> = state
+        .folder("INBOX")
+        .map(|f| {
+            f.messages
+                .iter()
+                .map(|m| (m.uid, m.flags.iter().any(|x| x == "\\Seen")))
+                .collect()
+        })
+        .unwrap_or_default();
+    if seen != [(1, true), (2, false), (3, false)] {
+        return Err(format!(
+            "e-mail (adiantamento): marcas no servidor {seen:?}"
+        ));
+    }
+    println!("SELFTEST ok   e-mail: adiantamento guarda 3 mensagens sem marcar como lidas (specs 42 e 49)");
+    Ok(())
+}
+
+/// Spec 16 (R14-R17): o envio espera cifrado no disco, "Desfazer" devolve o
+/// e-mail sem enviar, e o que não foi desfeito sai no fim da espera.
+fn mail_undo_case(app: &AppHandle, bed: &MailBed) -> Result<(), String> {
+    use crate::outbox;
+    let id = &bed.id;
+    let dir = base_dir().join("outbox");
+    let first = "Autoteste desfeito 4471";
+    let hold = outbox::hold(app, id.clone(), mail_draft(first)?)?;
+    let file = dir.join(format!("{}.json", hold.hold_id));
+    let waiting = outbox::waiting(app, id)?;
+    if waiting.len() != 1 || waiting[0].hold_id != hold.hold_id || waiting[0].subject != first {
+        return Err("e-mail (desfazer): o envio não ficou na espera".into());
+    }
+    if !file.is_file() {
+        return Err("e-mail (desfazer): a espera não foi guardada no disco".into());
+    }
+    if let Some(leak) = dir_leaks(&dir, &[first, "corpo-secreto"])? {
+        return Err(format!("e-mail (desfazer): fila sem cifra: {leak}"));
+    }
+    let back = outbox::cancel(app, &hold.hold_id)?
+        .ok_or("e-mail (desfazer): cancelar não devolveu o e-mail")?;
+    if back.subject != first || !outbox::waiting(app, id)?.is_empty() {
+        return Err("e-mail (desfazer): o e-mail não voltou ou ficou na espera".into());
+    }
+    // O arquivo fica até o e-mail chegar ao editor.
+    outbox::taken(app, &hold.hold_id)?;
+    if file.exists() {
+        return Err("e-mail (desfazer): o arquivo ficou depois de voltar ao editor".into());
+    }
+
+    let second = "Autoteste enviado 4472";
+    let hold = outbox::hold(app, id.clone(), mail_draft(second)?)?;
+    let file = dir.join(format!("{}.json", hold.hold_id));
+    wait_for(
+        "e-mail da espera chegar ao SMTP",
+        Duration::from_secs(u64::from(hold.secs) + 20),
+        || !bed.smtp.received().is_empty(),
+    )?;
+    let received = bed.smtp.received();
+    if received.len() != 1
+        || !received[0].contains(second)
+        || received.iter().any(|b| b.contains(first))
+    {
+        return Err(format!(
+            "e-mail (desfazer): o SMTP recebeu {} corpo(s), o desfeito saiu ou o novo não",
+            received.len()
+        ));
+    }
+    wait_for(
+        "fila limpar depois do envio",
+        Duration::from_secs(15),
+        || {
+            !file.exists()
+                && outbox::waiting(app, id).is_ok_and(|w| w.is_empty())
+                && outbox::unsent(app, id).is_ok_and(|u| u.is_empty())
+        },
+    )?;
+    println!("SELFTEST ok   e-mail: desfazer cancela sem enviar, a espera é cifrada e o resto sai no fim (spec 16)");
+    Ok(())
+}
+
+/// Spec 41: o agendado sai na hora (cifrado até lá); sem resposta do SMTP
+/// depois do corpo vira "pode ter sido enviado"; recusa no destinatário vira
+/// "falhou". O laço de manutenção não roda no autoteste: `tick` faz o papel
+/// dele. A hora mínima à frente é de 1 minuto, então este caso espera esse
+/// tempo uma vez, com os três agendados em horas seguidas.
+fn mail_scheduled_case(app: &AppHandle, bed: &MailBed) -> Result<(), String> {
+    use crate::fake_smtp::Fail;
+    use crate::scheduled::{self, ScheduledView};
+    use papeo_core::mail_schedule::State;
+    let id = &bed.id;
+    let before = bed.smtp.received().len();
+    let t0 = crate::state::now_secs();
+    let subjects = ["Agendado A 5501", "Agendado B 5502", "Agendado C 5503"];
+    let mut plan = Vec::new();
+    for (i, subject) in subjects.iter().enumerate() {
+        // 20 s entre eles: o anterior termina (e a falha do SMTP muda)
+        // antes da hora do seguinte, mesmo numa máquina lenta.
+        let at = t0 + 61 + 20 * i as u64;
+        let view = scheduled::schedule(app, id.clone(), mail_draft(subject)?, at)?;
+        plan.push((view.sched_id, at));
+    }
+    let listed = scheduled::list(app, id)?;
+    if listed.len() != 3 || listed.iter().any(|v| v.state != State::Waiting) {
+        return Err("e-mail (agendado): a lista não tem os 3 esperando".into());
+    }
+    if let Some(leak) = dir_leaks(
+        &base_dir().join("scheduled"),
+        &["Agendado", "corpo-secreto"],
+    )? {
+        return Err(format!("e-mail (agendado): fila sem cifra: {leak}"));
+    }
+    // Antes da hora nada sai.
+    scheduled::tick(app);
+    if bed.smtp.received().len() != before {
+        return Err("e-mail (agendado): saiu antes da hora".into());
+    }
+
+    // Espera a hora do item e roda o laço até ele chegar a `done`.
+    let drive = |n: usize, what: &str, done: &dyn Fn(Option<&ScheduledView>) -> bool| {
+        let (sched, at) = &plan[n];
+        let left = at.saturating_sub(crate::state::now_secs());
+        wait_for(what, Duration::from_secs(left + 25), || {
+            if crate::state::now_secs() >= *at {
+                scheduled::tick(app);
+            }
+            let list = scheduled::list(app, id).unwrap_or_default();
+            done(list.iter().find(|v| &v.sched_id == sched))
+        })
+    };
+    let settled = |v: Option<&ScheduledView>| {
+        v.is_some_and(|v| !matches!(v.state, State::Waiting | State::Sending))
+    };
+
+    drive(0, "agendado A sair", &|v| v.is_none())?;
+    let received = bed.smtp.received();
+    if received.len() != before + 1 || !received[before].contains(subjects[0]) {
+        return Err("e-mail (agendado): o A não chegou ao SMTP".into());
+    }
+    println!("SELFTEST ok   e-mail: agendado cifrado sai na hora marcada (spec 41)");
+
+    // Sem resposta depois do corpo: o corpo chegou, mas o servidor não
+    // confirmou.
+    bed.smtp.set_fail(Fail::AfterData);
+    drive(1, "agendado B terminar", &settled)?;
+    let b = scheduled::list(app, id)?
+        .into_iter()
+        .find(|v| v.sched_id == plan[1].0)
+        .ok_or("e-mail (agendado): o B sumiu")?;
+    if b.state != State::MaybeSent || b.error.is_none() || bed.smtp.received().len() != before + 2 {
+        return Err(format!(
+            "e-mail (agendado): B ficou {:?} ({:?}), corpos {}",
+            b.state,
+            b.error,
+            bed.smtp.received().len() - before
+        ));
+    }
+
+    // Destinatário recusado: nada saiu, é falha comum.
+    bed.smtp.set_fail(Fail::Rcpt);
+    drive(2, "agendado C terminar", &settled)?;
+    let c = scheduled::list(app, id)?
+        .into_iter()
+        .find(|v| v.sched_id == plan[2].0)
+        .ok_or("e-mail (agendado): o C sumiu")?;
+    if c.state != State::Failed || c.error.is_none() || bed.smtp.received().len() != before + 2 {
+        return Err(format!(
+            "e-mail (agendado): C ficou {:?} ({:?}), corpos {}",
+            c.state,
+            c.error,
+            bed.smtp.received().len() - before
+        ));
+    }
+    bed.smtp.set_fail(Fail::Nothing);
+    for (sched, _) in &plan {
+        let _ = scheduled::cancel(app, sched);
+    }
+    println!("SELFTEST ok   e-mail: dúvida depois do corpo vira \"pode ter sido enviado\" e recusa vira falha (spec 41)");
     Ok(())
 }
 
