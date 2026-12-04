@@ -10,6 +10,8 @@ mod diag;
 mod docs;
 mod downloads;
 mod drive;
+#[cfg(any(test, feature = "selftest"))]
+mod fake_smtp;
 mod idle;
 mod lang;
 mod lock;

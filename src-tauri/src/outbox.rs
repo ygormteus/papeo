@@ -358,9 +358,19 @@ fn prune(dir: &Path, now: u64, key: Option<&SyncKey>) {
 }
 
 pub fn init(app: &AppHandle, local_data: &Path) {
+    init_with(app, local_data, KeySource::Vault(KEY_ID));
+}
+
+/// Autoteste: chave só na memória (nada no cofre do sistema).
+#[cfg(feature = "selftest")]
+pub fn init_test(app: &AppHandle, local_data: &Path) {
+    init_with(app, local_data, KeySource::Memory(Mutex::new(None)));
+}
+
+fn init_with(app: &AppHandle, local_data: &Path, source: KeySource) {
     let outbox = Outbox {
         dir: local_data.join("outbox"),
-        source: KeySource::Vault(KEY_ID),
+        source,
         key: Mutex::new(None),
         queue: Mutex::new(Queue::default()),
     };

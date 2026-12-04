@@ -875,7 +875,7 @@ Resumo; os detalhes e o histórico ficam nas especificações.
 | clippy `-D warnings` macOS | local |
 | clippy `-D warnings` Windows (com e sem `selftest`) | `clippy-windows.yml` (push na `main` e PRs) |
 | `pnpm check`, `pnpm build`, `pnpm test` (scripts Node: shim, voz, e-mail, diagnóstico dos sites, ACL, tarefas, datas, notas, respostas prontas, índice das configurações, cartões do Início, PDF, idioma e conversas do leitor) | local, Autoteste |
-| Autoteste no app (`--features selftest`): links, não lidas, prévia, anexo | `selftest.yml` (macOS e Windows), antes de cada versão |
+| Autoteste no app (`--features selftest`): links, não lidas, prévia, anexo; e-mail com IMAP/SMTP falsos sob TLS (certificado feito na hora, `rustls`/`rcgen` só na feature; o app confia nele só no autoteste; senhas e chaves na memória): não lidas por pasta (40), busca global (47), adiantamento sem marcar lidas (42/49), fila de desfazer cifrada (16), agendado, dúvida e falha (41) | `selftest.yml` (macOS e Windows), antes de cada versão |
 
 Uma versão é uma tag `v*`: cria o rascunho e roda, ao mesmo tempo, o
 Autoteste e os builds (macOS universal assinado, que serve a arm64 e x64,

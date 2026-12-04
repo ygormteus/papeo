@@ -45,6 +45,9 @@ pub struct SecretStore {
     path: PathBuf,
     /// Uma leitura ou gravação por vez (arquivo ou cofre do sistema).
     file: Mutex<()>,
+    /// Autoteste: senhas só na memória, nunca no cofre do sistema.
+    #[cfg(feature = "selftest")]
+    memory: Option<Mutex<std::collections::HashMap<String, Saved>>>,
 }
 
 /// Chamar no `setup`. `dir`: pasta local do app (fora do perfil sincronizado
@@ -53,12 +56,39 @@ pub fn init(app: &AppHandle, dir: &Path) {
     app.manage(SecretStore {
         path: dir.join("mail-secrets.json"),
         file: Mutex::new(()),
+        #[cfg(feature = "selftest")]
+        memory: None,
     });
+}
+
+/// Autoteste: cofre só na memória (no Windows, `init` gravaria no
+/// Gerenciador de Credenciais de quem roda o teste).
+#[cfg(feature = "selftest")]
+pub fn init_test(app: &AppHandle) {
+    app.manage(SecretStore {
+        path: PathBuf::new(),
+        file: Mutex::new(()),
+        memory: Some(Mutex::new(std::collections::HashMap::new())),
+    });
+}
+
+#[cfg(feature = "selftest")]
+fn memory(
+    store: &SecretStore,
+) -> Option<std::sync::MutexGuard<'_, std::collections::HashMap<String, Saved>>> {
+    store
+        .memory
+        .as_ref()
+        .map(|m| m.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 pub fn read(app: &AppHandle, id: &str) -> Option<Saved> {
     let store = app.try_state::<SecretStore>()?;
     let _guard = store.file.lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(feature = "selftest")]
+    if let Some(memory) = memory(&store) {
+        return memory.get(id).cloned();
+    }
     imp::load_one(&store, id)
 }
 
@@ -72,6 +102,10 @@ pub fn read_checked(app: &AppHandle, id: &str) -> Result<Option<Saved>, String> 
         .try_state::<SecretStore>()
         .ok_or(tr("Cofre de senhas indisponível."))?;
     let _guard = store.file.lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(feature = "selftest")]
+    if let Some(memory) = memory(&store) {
+        return Ok(memory.get(id).cloned());
+    }
     imp::load_checked(&store, id)
 }
 
@@ -80,6 +114,11 @@ pub fn write(app: &AppHandle, id: &str, saved: &Saved) -> Result<(), String> {
         .try_state::<SecretStore>()
         .ok_or(tr("Cofre de senhas indisponível."))?;
     let _guard = store.file.lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(feature = "selftest")]
+    if let Some(mut memory) = memory(&store) {
+        memory.insert(id.to_owned(), saved.clone());
+        return Ok(());
+    }
     imp::store_one(&store, id, saved)
 }
 
@@ -91,6 +130,14 @@ pub fn replace(app: &AppHandle, id: &str, previous: &str, saved: &Saved) -> Resu
         .try_state::<SecretStore>()
         .ok_or(tr("Cofre de senhas indisponível."))?;
     let _guard = store.file.lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(feature = "selftest")]
+    if let Some(mut memory) = memory(&store) {
+        if memory.get(id).is_none_or(|s| s.secret != previous) {
+            return Ok(false);
+        }
+        memory.insert(id.to_owned(), saved.clone());
+        return Ok(true);
+    }
     if imp::load_one(&store, id).is_none_or(|s| s.secret != previous) {
         return Ok(false);
     }
@@ -104,6 +151,11 @@ pub fn delete(app: &AppHandle, id: &str) -> Result<(), String> {
         return Ok(());
     };
     let _guard = store.file.lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(feature = "selftest")]
+    if let Some(mut memory) = memory(&store) {
+        memory.remove(id);
+        return Ok(());
+    }
     imp::remove_one(&store, id)
 }
 
@@ -114,6 +166,11 @@ pub fn delete_all(app: &AppHandle, ids: &[String]) -> Result<(), String> {
         return Ok(());
     };
     let _guard = store.file.lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(feature = "selftest")]
+    if let Some(mut memory) = memory(&store) {
+        memory.clear();
+        return Ok(());
+    }
     imp::remove_all(&store, ids)
 }
 
@@ -608,6 +665,8 @@ mod tests {
         SecretStore {
             path: dir.join("mail-secrets.json"),
             file: Mutex::new(()),
+            #[cfg(feature = "selftest")]
+            memory: None,
         }
     }
 

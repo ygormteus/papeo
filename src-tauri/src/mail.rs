@@ -571,8 +571,19 @@ fn connect(host: &str, port: u16, starttls: bool, control: &Control) -> Result<T
     if starttls {
         core::starttls_preamble(&mut socket)?;
     }
-    let connector =
-        native_tls::TlsConnector::new().map_err(|e| io::Error::other(format!("TLS: {e}")))?;
+    #[allow(unused_mut)]
+    let mut builder = native_tls::TlsConnector::builder();
+    // Autoteste: confia também na raiz dos servidores falsos (nunca no app
+    // publicado, que não tem a feature).
+    #[cfg(feature = "selftest")]
+    if let Some(pem) = crate::selftest::tls_root() {
+        let root = native_tls::Certificate::from_pem(pem.as_bytes())
+            .map_err(|e| io::Error::other(format!("TLS: {e}")))?;
+        builder.add_root_certificate(root);
+    }
+    let connector = builder
+        .build()
+        .map_err(|e| io::Error::other(format!("TLS: {e}")))?;
     let stream = connector
         .connect(host, socket)
         .map_err(|e| io::Error::other(format!("TLS: {e}")))?;
