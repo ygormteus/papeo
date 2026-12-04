@@ -1564,12 +1564,26 @@ impl From<&str> for SendFailure {
     }
 }
 
+/// Servidor de envio da conta, onde o app conecta (envio e checagem de rede
+/// do agendado).
+pub(crate) fn smtp_of(account: &papeo_core::mail::MailAccount) -> papeo_core::mail::SmtpServer {
+    #[allow(unused_mut)]
+    let mut server = account.smtp();
+    // Autoteste: o SMTP falso escuta numa porta livre (o macOS não deixa
+    // escutar na 465 sem root).
+    #[cfg(feature = "selftest")]
+    if let Some(port) = crate::selftest::smtp_port() {
+        server.port = port;
+    }
+    server
+}
+
 /// Envia no thread de quem chama (o envio agendado já roda num thread
 /// próprio), dizendo se a falha deixa dúvida.
 pub fn send_checked(app: AppHandle, id: String, draft: Draft) -> Result<(), SendFailure> {
     let (account, mut saved) = account_of(&app, &id)?;
     let email = build(&account, &draft)?;
-    let server = account.smtp();
+    let server = smtp_of(&account);
     let microsoft = account.auth == MailAuth::Microsoft;
     if microsoft {
         let slot = {

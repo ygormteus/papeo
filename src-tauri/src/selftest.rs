@@ -1878,27 +1878,37 @@ fn recovery_case(app: &AppHandle, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// SMTP falso em `localhost:465`, a porta que `MailAccount::smtp` deriva
-/// para um servidor `localhost`. Só no IPv4: onde `localhost` resolve
-/// primeiro para `::1`, o app precisa tentar os outros endereços ao ver se
-/// há rede (`scheduled::online`) e ao enviar.
+/// Porta do SMTP falso; o app a usa no lugar da 465 (`mailbox::smtp_of`).
+static SMTP_PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+
+pub fn smtp_port() -> Option<u16> {
+    SMTP_PORT.get().copied()
+}
+
+/// SMTP falso em `localhost`, numa porta livre (o macOS não deixa escutar na
+/// 465 sem root). Só no IPv4: onde `localhost` resolve primeiro para `::1`,
+/// o app precisa tentar os outros endereços ao ver se há rede
+/// (`scheduled::online`) e ao enviar.
 struct SmtpBed(Vec<crate::fake_smtp::FakeSmtp>);
 
 impl SmtpBed {
     fn start(tls: &std::sync::Arc<rustls::ServerConfig>) -> Result<Self, String> {
         use crate::fake_smtp::{Fail, FakeSmtp};
         use std::net::Ipv4Addr;
-        let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 465)).map_err(|e| {
-            format!("e-mail: não deu para escutar em 127.0.0.1:465 ({e}); a porta está em uso?")
-        })?;
-        // Algo já escutando em `[::1]:465` receberia o envio antes do falso
-        // (`localhost` costuma resolver primeiro para `::1`). Livre (ou sem
-        // IPv6), a porta fica fechada e o app passa ao IPv4.
-        match TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 465)) {
+        let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string())?;
+        let port = v4.local_addr().map_err(|e| e.to_string())?.port();
+        // Algo já escutando em `[::1]` na mesma porta receberia o envio antes
+        // do falso. Livre (ou sem IPv6), fica fechada e o app passa ao IPv4.
+        match TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, port)) {
             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-                return Err("e-mail: [::1]:465 já está em uso por outro programa".into());
+                return Err(format!(
+                    "e-mail: [::1]:{port} já está em uso por outro programa"
+                ));
             }
             _ => {}
+        }
+        if SMTP_PORT.set(port).is_err() {
+            return Err("e-mail: SMTP falso iniciado duas vezes".into());
         }
         let servers = [v4]
             .into_iter()

@@ -581,7 +581,7 @@ fn online(app: &AppHandle, id: &str) -> bool {
         let state = app.state::<AppState>();
         let inner = state.lock();
         match inner.service(id).ok().and_then(|s| s.mail.as_ref()) {
-            Some(mail) => mail.smtp(),
+            Some(mail) => crate::mailbox::smtp_of(mail),
             None => return true,
         }
     };
