@@ -652,8 +652,10 @@ desligado até medir os seletores em conta real
   avisa; sem rede (o SMTP não responde), espera; conta mudada marca "Conta
   mudou"; a marca `sending` vai ao disco antes do SMTP e, se sobrar, vira
   "Pode ter sido enviado" (nunca reenviado sozinho); falha fica "Falhou"
-  com aviso, e falha sem resposta do SMTP (tempo esgotado, conexão caída:
-  pode ter sido depois do `DATA`) também vira "Pode ter sido enviado";
+  com aviso, e falha sem resposta do SMTP depois de começar a transação
+  (tempo esgotado, conexão caída: pode ter sido depois do `DATA`) vira
+  "Pode ter sido enviado" (`smtp_deliver` separa conectar/TLS/login, que
+  nunca deixam dúvida, da transação);
   reenviar esse pede um segundo clique. A fila em disco é cifrada. Pasta virtual "Agendados" no leitor (`mail_scheduled`,
   `mail_schedule_cancel`, `mail_schedule_edit`, `mail_schedule_now`, este
   pela espera da spec 16). O rascunho no servidor continua como cópia.

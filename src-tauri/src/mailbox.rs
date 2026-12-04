@@ -1861,7 +1861,6 @@ fn smtp_send(
 ) -> Result<(), SmtpError> {
     use lettre::transport::smtp::authentication::{Credentials, Mechanism};
     use lettre::transport::smtp::client::{Tls, TlsParameters};
-    use lettre::Transport;
     let params = TlsParameters::new(server.host.clone())
         .map_err(|e| SmtpError::Other(format!("TLS: {e}")))?;
     let tls = if server.starttls {
@@ -1874,47 +1873,91 @@ fn smtp_send(
     } else {
         vec![Mechanism::Plain, Mechanism::Login]
     };
-    let transport = lettre::SmtpTransport::builder_dangerous(server.host.as_str())
-        .port(server.port)
-        .tls(tls)
-        .credentials(Credentials::new(user.to_owned(), secret.to_owned()))
-        .authentication(mechanisms)
-        .timeout(Some(Duration::from_secs(60)))
-        .build();
-    transport.send(email).map(|_| ()).map_err(|e| {
-        if e.is_permanent() {
-            let text = e.to_string();
-            let refused = || {
-                trf(
-                    "O servidor de envio ({servidor}) recusou o login. Alguns provedores pedem liberar o SMTP ou uma senha de app.",
-                    &[("servidor", &server.host)],
-                )
-            };
-            if text.contains("535") {
-                SmtpError::AuthRefused(refused())
-            } else if text.to_ascii_lowercase().contains("auth") {
-                SmtpError::Other(refused())
-            } else {
-                SmtpError::Other(trf(
-                    "O servidor de envio recusou a mensagem ({texto}).",
-                    &[("texto", &papeo_core::clip(&text, 200))],
-                ))
-            }
-        } else {
-            let text = trf(
-                "Não deu para falar com o servidor de envio ({servidor}): {erro}",
-                &[
-                    ("servidor", &server.host),
-                    ("erro", &papeo_core::clip(&e.to_string(), 200)),
-                ],
-            );
-            if papeo_core::mail_schedule::smtp_unsure(e.is_transient(), e.is_client()) {
-                SmtpError::Unsure(text)
-            } else {
-                SmtpError::Other(text)
-            }
+    smtp_deliver(
+        &server.host,
+        server.port,
+        &tls,
+        &Credentials::new(user.to_owned(), secret.to_owned()),
+        &mechanisms,
+        Duration::from_secs(60),
+        email,
+    )
+}
+
+/// O mesmo que o `SmtpTransport` do lettre sem pool (conectar, TLS, login,
+/// enviar e fechar), em duas fases para saber se a mensagem pode ter saído
+/// (spec 41, R11): falha ao conectar, no TLS ou no login nunca deixa
+/// dúvida; só a transação (`MAIL`, `RCPT`, `DATA` e o corpo) pode.
+fn smtp_deliver(
+    host: &str,
+    port: u16,
+    tls: &lettre::transport::smtp::client::Tls,
+    credentials: &lettre::transport::smtp::authentication::Credentials,
+    mechanisms: &[lettre::transport::smtp::authentication::Mechanism],
+    timeout: Duration,
+    email: &lettre::Message,
+) -> Result<(), SmtpError> {
+    use lettre::transport::smtp::client::{SmtpConnection, Tls};
+    use lettre::transport::smtp::extension::ClientId;
+    let hello = ClientId::default();
+    let wrapper = match tls {
+        Tls::Wrapper(params) => Some(params),
+        _ => None,
+    };
+    let open = || -> Result<SmtpConnection, lettre::transport::smtp::Error> {
+        let mut conn = SmtpConnection::connect((host, port), Some(timeout), &hello, wrapper, None)?;
+        match tls {
+            Tls::Required(params) => conn.starttls(params, &hello)?,
+            Tls::Opportunistic(params) if conn.can_starttls() => conn.starttls(params, &hello)?,
+            _ => {}
         }
-    })
+        conn.auth(mechanisms, credentials)?;
+        Ok(conn)
+    };
+    let mut conn = open().map_err(|e| smtp_error(&e, host, false))?;
+    let result = conn.send(email.envelope(), &email.formatted());
+    // Sem pool: fecha como o `SmtpTransport` (o `send` já fecha no erro).
+    conn.abort();
+    result.map(|_| ()).map_err(|e| smtp_error(&e, host, true))
+}
+
+/// Classifica a falha; `started`: a transação de envio já tinha começado.
+fn smtp_error(e: &lettre::transport::smtp::Error, host: &str, started: bool) -> SmtpError {
+    if e.is_permanent() {
+        let text = e.to_string();
+        let refused = || {
+            trf(
+                "O servidor de envio ({servidor}) recusou o login. Alguns provedores pedem liberar o SMTP ou uma senha de app.",
+                &[("servidor", &host)],
+            )
+        };
+        // Recusa do login só antes da transação: um 5xx depois (DMARC,
+        // SPF) que cite "auth" ou "535" é recusa da mensagem, e não deve
+        // descartar o token guardado da Microsoft.
+        if !started && text.contains("535") {
+            SmtpError::AuthRefused(refused())
+        } else if !started && text.to_ascii_lowercase().contains("auth") {
+            SmtpError::Other(refused())
+        } else {
+            SmtpError::Other(trf(
+                "O servidor de envio recusou a mensagem ({texto}).",
+                &[("texto", &papeo_core::clip(&text, 200))],
+            ))
+        }
+    } else {
+        let text = trf(
+            "Não deu para falar com o servidor de envio ({servidor}): {erro}",
+            &[
+                ("servidor", &host),
+                ("erro", &papeo_core::clip(&e.to_string(), 200)),
+            ],
+        );
+        if started && papeo_core::mail_schedule::smtp_unsure(e.is_transient(), e.is_client()) {
+            SmtpError::Unsure(text)
+        } else {
+            SmtpError::Other(text)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2104,5 +2147,198 @@ mod tests {
         let raw = String::from_utf8(build(&account(), &d).unwrap().formatted()).unwrap();
         assert!(raw.contains("multipart/mixed"), "{raw}");
         assert!(raw.contains("conta.pdf") && !raw.contains("../"), "{raw}");
+    }
+}
+
+/// Envio contra um servidor SMTP falso (spec 41, R11): a dúvida "pode ter
+/// sido enviado" só aparece quando a transação já começou.
+#[cfg(test)]
+mod smtp_tests {
+    use super::*;
+    use lettre::transport::smtp::authentication::{Credentials, Mechanism};
+    use lettre::transport::smtp::client::Tls;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    /// Onde o servidor falso falha.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Fail {
+        Nothing,
+        /// Fecha logo depois de aceitar, sem saudação.
+        Greeting,
+        /// 535 no AUTH.
+        Auth,
+        /// Cai no meio da transação, ao receber o `MAIL FROM`.
+        AtMail,
+        /// 550 no RCPT.
+        Rcpt,
+        /// Recebe o corpo inteiro e fecha sem responder.
+        AfterData,
+        /// Recebe o corpo e não responde (o cliente esgota o tempo).
+        SilentAfterData,
+        /// 451 depois do corpo.
+        TransientAfterData,
+        /// 550 depois do corpo, citando autenticação (DMARC).
+        RejectedAfterData,
+    }
+
+    /// Servidor de uma conexão; devolve a porta e os comandos recebidos.
+    fn fake_smtp(fail: Fail) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut log = Vec::new();
+            if fail == Fail::Greeting {
+                return log;
+            }
+            let mut out = stream.try_clone().unwrap();
+            let mut reader = BufReader::new(stream);
+            out.write_all(b"220 smtp falso\r\n").unwrap();
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    return log;
+                }
+                let cmd = line.trim_end().to_owned();
+                let upper = cmd.to_ascii_uppercase();
+                log.push(cmd);
+                let reply: &[u8] = if upper.starts_with("EHLO") {
+                    b"250-smtp falso\r\n250-AUTH PLAIN LOGIN\r\n250 8BITMIME\r\n"
+                } else if upper.starts_with("AUTH") {
+                    if fail == Fail::Auth {
+                        b"535 5.7.8 credenciais recusadas\r\n"
+                    } else {
+                        b"235 ok\r\n"
+                    }
+                } else if upper.starts_with("MAIL") {
+                    if fail == Fail::AtMail {
+                        return log;
+                    }
+                    b"250 ok\r\n"
+                } else if upper.starts_with("RCPT") {
+                    if fail == Fail::Rcpt {
+                        b"550 5.1.1 destinatario inexistente\r\n"
+                    } else {
+                        b"250 ok\r\n"
+                    }
+                } else if upper == "DATA" {
+                    out.write_all(b"354 manda\r\n").unwrap();
+                    // Corpo até a linha com o ponto.
+                    let mut body = String::new();
+                    while body != ".\r\n" {
+                        body.clear();
+                        if reader.read_line(&mut body).unwrap_or(0) == 0 {
+                            return log;
+                        }
+                    }
+                    log.push("<corpo>".into());
+                    match fail {
+                        Fail::AfterData => return log,
+                        Fail::SilentAfterData => {
+                            std::thread::sleep(Duration::from_secs(3));
+                            return log;
+                        }
+                        Fail::TransientAfterData => b"451 4.3.0 tente depois\r\n",
+                        Fail::RejectedAfterData => {
+                            b"550 5.7.1 message not authenticated (ref 535)\r\n"
+                        }
+                        _ => b"250 2.0.0 aceito\r\n",
+                    }
+                } else if upper == "QUIT" {
+                    let _ = out.write_all(b"221 tchau\r\n");
+                    return log;
+                } else {
+                    b"500 comando desconhecido\r\n"
+                };
+                if out.write_all(reply).is_err() {
+                    return log;
+                }
+            }
+        });
+        (port, handle)
+    }
+
+    fn message() -> lettre::Message {
+        lettre::Message::builder()
+            .from("ana@exemplo.test".parse().unwrap())
+            .to("bia@exemplo.test".parse().unwrap())
+            .subject("teste")
+            .body("oi".to_owned())
+            .unwrap()
+    }
+
+    /// Resultado com o servidor falhando em `fail`, e o que ele recebeu.
+    /// Prazo folgado (máquina de CI lenta), curto só para o servidor mudo.
+    fn run(fail: Fail) -> (Result<(), SmtpError>, Vec<String>) {
+        let (port, server) = fake_smtp(fail);
+        let timeout = if fail == Fail::SilentAfterData { 1 } else { 10 };
+        let result = smtp_deliver(
+            "127.0.0.1",
+            port,
+            &Tls::None,
+            &Credentials::new("ana@exemplo.test".into(), "segredo".into()),
+            &[Mechanism::Plain, Mechanism::Login],
+            Duration::from_secs(timeout),
+            &message(),
+        );
+        (result, server.join().unwrap())
+    }
+
+    fn kind(result: &Result<(), SmtpError>) -> &'static str {
+        match result {
+            Ok(()) => "ok",
+            Err(SmtpError::AuthRefused(_)) => "auth",
+            Err(SmtpError::Other(_)) => "falhou",
+            Err(SmtpError::Unsure(_)) => "duvida",
+        }
+    }
+
+    #[test]
+    fn accepted_message_is_sent() {
+        let (result, log) = run(Fail::Nothing);
+        assert_eq!(kind(&result), "ok");
+        assert!(log.iter().any(|c| c == "<corpo>"), "{log:?}");
+    }
+
+    #[test]
+    fn failures_before_the_transaction_are_never_unsure() {
+        // Nada saiu: "Falhou", nunca "pode ter sido enviado".
+        assert_eq!(kind(&run(Fail::Greeting).0), "falhou");
+        let (result, log) = run(Fail::Auth);
+        assert_eq!(kind(&result), "auth");
+        assert!(!log.iter().any(|c| c.starts_with("MAIL")), "{log:?}");
+    }
+
+    #[test]
+    fn server_answers_are_definite() {
+        assert_eq!(kind(&run(Fail::Rcpt).0), "falhou");
+        // 5xx depois do corpo que cita "auth" e "535": recusa da mensagem,
+        // não do login.
+        assert_eq!(kind(&run(Fail::RejectedAfterData).0), "falhou");
+        let (result, log) = run(Fail::TransientAfterData);
+        assert_eq!(kind(&result), "falhou");
+        assert!(log.iter().any(|c| c == "<corpo>"));
+    }
+
+    #[test]
+    fn no_answer_after_the_body_is_unsure() {
+        // Caiu depois do DATA: a mensagem pode ter saído (R11).
+        let (result, log) = run(Fail::AfterData);
+        assert_eq!(kind(&result), "duvida");
+        assert!(log.iter().any(|c| c == "<corpo>"));
+        assert_eq!(kind(&run(Fail::SilentAfterData).0), "duvida");
+        // Caiu já dentro da transação: também fica a dúvida (conservador).
+        assert_eq!(kind(&run(Fail::AtMail).0), "duvida");
+    }
+
+    #[test]
+    fn unsure_becomes_maybe_sent_and_the_rest_failed() {
+        use papeo_core::mail_schedule::{after_failure, State};
+        let state = |fail| after_failure(run(fail).0.unwrap_err().failure().unsure);
+        assert_eq!(state(Fail::AfterData), State::MaybeSent);
+        assert_eq!(state(Fail::Greeting), State::Failed);
+        assert_eq!(state(Fail::Rcpt), State::Failed);
     }
 }

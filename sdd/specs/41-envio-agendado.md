@@ -205,6 +205,16 @@ decisão anotada no item.
     cliente (`mail_schedule::smtp_unsure`): tempo esgotado, E/S, TLS ou
     resposta ilegível. Conexão recusada antes de começar também cai aqui,
     mas o laço só envia depois de `online` (TCP no SMTP) responder.
+  - 2026-12-04 (servidor SMTP falso): a conexão recusada, a queda na
+    saudação, a falha de TLS e a do login também viravam `maybeSent`, embora
+    nada tivesse saído. O envio passou a usar `SmtpConnection` do lettre em
+    duas fases (`mailbox::smtp_deliver`): falha ao conectar, no TLS ou no
+    login é "Falhou"; só a falha sem código de resposta dentro da transação
+    (`MAIL`, `RCPT`, `DATA`, corpo) é `maybeSent`. Queda no `MAIL` também
+    conta como dúvida (conservador: a transação já começou). A leitura de
+    "recusou o login" (535 ou "auth" no texto, que no envio pela Microsoft
+    descarta o token guardado e tenta de novo) só vale antes da transação:
+    um 5xx depois do corpo é recusa da mensagem.
     `after_failure` dá `maybeSent`; o aviso diz para conferir em Enviados e
     "Enviar de novo" pede o segundo clique ("Pode ter saído. Clique de novo
     para enviar mesmo assim").
@@ -223,8 +233,8 @@ decisão anotada no item.
    atraso (R7, R8, R10, R21) — teste: `scheduled_due_rules` (puro, com
    relógio injetado) e `scheduled_file_round_trip_is_private`.
 2. [x] `scheduled.rs` com `tick`, envio, falha e conta mudada (R6, R9,
-   R11–R13) — teste: servidor SMTP/IMAP falso do núcleo; conta mudada não
-   envia.
+   R11–R13) — teste: servidor SMTP falso em `mailbox::smtp_tests` (R11);
+   conta mudada não envia.
 3. [x] `forget`/`forget_all` e bloqueio (R19, R20) — teste:
    `forget_all_drops_scheduled_and_late_writes`; comandos recusam bloqueado.
 4. [x] Comandos, ACL, `api.ts`, `devMock.ts` (R3, R5, R14–R17) — teste:
@@ -249,7 +259,7 @@ decisão anotada no item.
 | R8 | `scheduled_due_rules` (mais de 30 min: `MarkLate`), aviso do sistema e as opções na pasta; navegador `?demo` (item "Atrasado" com Enviar agora/Editar/Cancelar) | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R9 | `online` (TCP no SMTP) antes do envio; sem rede o item espera e R7/R8 decidem pelo atraso; não verificado no app nativo | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R10 | `scheduled_file_round_trip_is_private` (marca `sending` vira `maybeSent` ao abrir) e `scheduled_due_rules` (`on_load`); "Enviar de novo" (segundo clique) e "Cancelar" na pasta; navegador `?demo` (item "Nota fiscal de novembro": o primeiro Enter só arma "It may have gone out. Click again to send anyway", o segundo passa pela espera para desfazer; 1280×800 escuro) | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
-| R11 | `send_one`: falha grava "Falhou" com o erro e avisa; `due` não reenvia (`scheduled_due_rules`); erro sem resposta do SMTP vira `maybeSent` (`ambiguous_smtp_error_is_maybe_sent`); servidor SMTP que cai depois do `DATA` não simulado | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R11 | `send_one`: falha grava "Falhou" com o erro e avisa; `due` não reenvia (`scheduled_due_rules`); erro sem resposta do SMTP vira `maybeSent` (`ambiguous_smtp_error_is_maybe_sent`); servidor SMTP falso (`mailbox::smtp_tests`): cai ou fica mudo depois do corpo → `maybeSent` (`no_answer_after_the_body_is_unsure`, `unsure_becomes_maybe_sent_and_the_rest_failed`); queda na saudação e 535 no login → "Falhou" (`failures_before_the_transaction_are_never_unsure`); 550 no RCPT, 451 e 550 citando autenticação depois do corpo → "Falhou" (`server_answers_are_definite`) | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R12 | `send_one` compara `fingerprint` com `from` e marca `accountChanged`; `scheduled_due_rules` (não anda sozinho) | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R13 | Envio por `mailbox::send` (Enviados e rascunho do servidor como o imediato) e o item sai da fila e do disco | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R14 | Pasta virtual "Agendados" (`MailScheduled.svelte`), só com itens, pela hora; navegador `?demo` | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
