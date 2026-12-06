@@ -140,8 +140,8 @@ Pedidos de usuários do leitor de e-mail do Papeo:
 
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
-| R1–R3 | `pnpm check`; navegador com `pnpm dev` (`?demo`, 1280×800 e 390×844, claro e escuro, teclado): aba mantém o texto ao abrir outra mensagem, segundo editor, fechar tira só a sua aba, Tab/Enter na aba com foco visível; corrigido: no estreito a barra de abas aparecia duas vezes na lista (`.view .toolbar` pegava a barra de formatação do editor escondido); não verificado no app | — | não verificado |
-| R4–R5 | navegador (`?demo`): "Abrir em janela separada" leva assunto, destinatário, texto e token ao `#compose` e tira a aba; preferência "Escrever e-mail" em janela abre o `#compose` direto | — | não verificado |
-| R4–R6 | `cargo clippy -p papeo -D warnings` (Windows); revisão crítica independente (ACL, locks, sanitização sem defeito; corrigidos: bloqueio desmontava o editor, segundo clique fechava sem salvar, sair do app ignorava a janela, "Desfazer" sumia no modo janela, prévia cortada virava mojibake); não verificado no app | — | não verificado |
-| R7 | testes `body_charset_follows_what_the_sender_used`, `raw_latin1_subject_is_read` | — | — |
-| R8 | teste `body_style_survives_cleaning` | — | — |
+| R1–R3 | `pnpm check`; navegador com `pnpm dev` (`?demo`, 1280×800 e 390×844, claro e escuro, teclado): aba mantém o texto ao abrir outra mensagem, segundo editor, fechar tira só a sua aba, Tab/Enter na aba com foco visível; corrigido: no estreito a barra de abas aparecia duas vezes na lista (`.view .toolbar` pegava a barra de formatação do editor escondido) | — | ok no app 0.24.0 (2026-12-06, conferência manual D1) |
+| R4–R5 | navegador (`?demo`): "Abrir em janela separada" leva assunto, destinatário, texto e token ao `#compose` e tira a aba; preferência "Escrever e-mail" em janela abre o `#compose` direto | — | ok no app 0.24.0 (2026-12-06, conferência manual D2, D3) |
+| R4–R6 | `cargo clippy -p papeo -D warnings` (Windows); revisão crítica independente (ACL, locks, sanitização sem defeito; corrigidos: bloqueio desmontava o editor, segundo clique fechava sem salvar, sair do app ignorava a janela, "Desfazer" sumia no modo janela, prévia cortada virava mojibake) | — | ok no app 0.24.0 (2026-12-06, conferência manual D4: bloqueio, sair e Desfazer na janela) |
+| R7 | testes `body_charset_follows_what_the_sender_used`, `raw_latin1_subject_is_read` | — | ok no app 0.24.0 (2026-12-06, conferência manual D5) |
+| R8 | teste `body_style_survives_cleaning` | — | ok no app 0.24.0 (2026-12-06, conferência manual D5) |

@@ -302,23 +302,23 @@ decisão anotada no item.
 
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
-| R1 | testes `state.rs` `split_in_rows_and_three_panes`, `split_place_validates_and_places`; mock `?demo&dividida=3` e `?dividida=linhas` (1280×800, claro/escuro) | não verificado | não verificado |
-| R2 | `placeAccount`/`openPicker` (`App.svelte`): menu com "Lado a lado"/"Um sobre o outro" e a última orientação de `papeo.splitLayout`; arraste por ponteiro no mock com as 4 áreas em cruz ("Abrir embaixo" → 2 linhas) | não verificado | não verificado |
-| R3 | teste `split_place_validates_and_places` (terceiro na orientação atual; painel sob o cursor troca a conta); mock: "Dividir a tela" com 2 painéis acrescentou o Telegram; arraste sobre o painel do meio trocou a conta | não verificado | não verificado |
-| R4 | botão "Trocar para lado a lado/um sobre o outro" (`toggleDir` → `split_dir`); mock: linhas → colunas sem recarregar os leitores; teste (2 painéis, lado da outra orientação) | não verificado | não verificado |
-| R5 | teste `split_place_validates_and_places` (quarto painel, repetida, separada, inexistente recusados); interface oferece só contas livres | não verificado | não verificado |
-| R6 | testes `split_minimum_and_collapsed` e `tests/split-layout.test.mjs` (20%, 320/240 px); mock 1280×800: 3 colunas de 336 px, divisores de 6 px | não verificado | não verificado |
-| R7 | `tests/split-layout.test.mjs` (`parseLayout`/`saveLayout` por combinação); mock: `papeo.splitLayout` gravado após teclado e troca de orientação | não verificado | não verificado |
-| R8 | `tests/split-layout.test.mjs` (`evenNeighbors`); mock: Enter no divisor voltou a 33% | não verificado | não verificado |
-| R9 | mock: divisor com `role="separator"`, `tabindex=0`, `aria-orientation`, `aria-valuenow`; setas/Shift/Home/End respeitando o mínimo (35% máx. e 32% mín. com 3 colunas em 1020 px) | não verificado | não verificado |
-| R10 | mock: Ctrl+Alt+→ passou o foco ao painel seguinte; Shift aceito (não testado contra driver Intel); macOS ⌘⌥ só com o foco na interface (sem item no menu nativo) | não verificado | não verificado |
-| R11 | teste `leaving_a_pane_keeps_the_others` (3 → 2 renormalizado, 2 → fecha, foco no vizinho) | não verificado | não verificado |
-| R12 | teste `collapsed_split_shows_only_the_focused_pane`; mock 960×600 com 3 colunas: só o painel em foco e o aviso "Divisão recolhida: janela pequena" | não verificado | não verificado |
-| R13 | teste `split_minimum_and_collapsed` (700×540: 2 colunas e 2 linhas cabem, 3 recolhem); mock 960×600 com 2 linhas | não verificado | não verificado |
+| R1 | testes `state.rs` `split_in_rows_and_three_panes`, `split_place_validates_and_places`; mock `?demo&dividida=3` e `?dividida=linhas` (1280×800, claro/escuro) | não verificado | ok no app 0.24.0 (2026-12-06, conferência manual H1) |
+| R2 | `placeAccount`/`openPicker` (`App.svelte`): menu com "Lado a lado"/"Um sobre o outro" e a última orientação de `papeo.splitLayout`; arraste por ponteiro no mock com as 4 áreas em cruz ("Abrir embaixo" → 2 linhas) | não verificado | ok no app 0.24.0 (2026-12-06, conferência manual H1) |
+| R3 | teste `split_place_validates_and_places` (terceiro na orientação atual; painel sob o cursor troca a conta); mock: "Dividir a tela" com 2 painéis acrescentou o Telegram; arraste sobre o painel do meio trocou a conta | não verificado | ok no app 0.24.0 (2026-12-06, conferência manual H2) |
+| R4 | botão "Trocar para lado a lado/um sobre o outro" (`toggleDir` → `split_dir`); mock: linhas → colunas sem recarregar os leitores; teste (2 painéis, lado da outra orientação) | não verificado | ok no app 0.24.0 (2026-12-06, conferência manual H3) |
+| R5 | teste `split_place_validates_and_places` (quarto painel, repetida, separada, inexistente recusados); interface oferece só contas livres | não verificado | ok no app 0.24.0 (2026-12-06, conferência manual H2) |
+| R6 | testes `split_minimum_and_collapsed` e `tests/split-layout.test.mjs` (20%, 320/240 px); mock 1280×800: 3 colunas de 336 px, divisores de 6 px | não verificado | ok no app 0.24.0 (2026-12-06, conferência manual H4) |
+| R7 | `tests/split-layout.test.mjs` (`parseLayout`/`saveLayout` por combinação); mock: `papeo.splitLayout` gravado após teclado e troca de orientação | não verificado | ok no app 0.24.0 (2026-12-06, conferência manual H4) |
+| R8 | `tests/split-layout.test.mjs` (`evenNeighbors`); mock: Enter no divisor voltou a 33% | não verificado | ok no app 0.24.0 (2026-12-06, conferência manual H4) |
+| R9 | mock: divisor com `role="separator"`, `tabindex=0`, `aria-orientation`, `aria-valuenow`; setas/Shift/Home/End respeitando o mínimo (35% máx. e 32% mín. com 3 colunas em 1020 px) | não verificado | ok no app 0.24.0 (2026-12-06, conferência manual H4) |
+| R10 | mock: Ctrl+Alt+→ passou o foco ao painel seguinte; Shift aceito (não testado contra driver Intel); macOS ⌘⌥ só com o foco na interface (sem item no menu nativo) | não verificado | ok no app 0.24.0 (2026-12-06, conferência manual H5) |
+| R11 | teste `leaving_a_pane_keeps_the_others` (3 → 2 renormalizado, 2 → fecha, foco no vizinho) | não verificado | ok no app 0.24.0 (2026-12-06, conferência manual H7) |
+| R12 | teste `collapsed_split_shows_only_the_focused_pane`; mock 960×600 com 3 colunas: só o painel em foco e o aviso "Divisão recolhida: janela pequena" | não verificado | ok no app 0.24.0 (2026-12-06, conferência manual H6) |
+| R13 | teste `split_minimum_and_collapsed` (700×540: 2 colunas e 2 linhas cabem, 3 recolhem); mock 960×600 com 2 linhas | não verificado | ok no app 0.24.0 (2026-12-06, conferência manual H6) |
 | R14 | testes `leaving_a_pane_keeps_the_others`/`collapsed_split…` (`on_screen` de todos os painéis, inclusive recolhidos); `memory.rs`/`hibernate` usam `on_screen` (sem mudança) | não verificado | não verificado |
 | R15 | mock: aviso único ao chegar a 3 painéis; memória somada na dica de "Fechar divisão" ("The 3 panes use 1.1 GB") — ver Perguntas | não verificado | não verificado |
 | R16 | teste `papeo_core::usage::split_counts_only_the_focused_pane` | não verificado | não verificado |
 | R17 | teste `every_pane_marks_its_chat_seen` | não verificado | não verificado |
-| R18 | teste `split_panes_divide_the_area` (mesmos retângulos da spec 30) e o espelho em `tests/split-layout.test.mjs`; sem divisão, nenhuma medição extra (`watchMemory` só com divisão) | não verificado | não verificado |
+| R18 | teste `split_panes_divide_the_area` (mesmos retângulos da spec 30) e o espelho em `tests/split-layout.test.mjs`; sem divisão, nenhuma medição extra (`watchMemory` só com divisão) | não verificado | ok no app 0.24.0 (2026-12-06, conferência manual H1, H2) |
 | R19 | `tests/split-layout.test.mjs` (chave antiga como `columns2`, inválida vale 50%) | não verificado | não verificado |
-| R20 | sem mudança: `apply_layout` continua escondendo tudo com `locked`/`overlay`; **não verificado** no app nativo | não verificado | não verificado |
+| R20 | sem mudança: `apply_layout` continua escondendo tudo com `locked`/`overlay`; **não verificado** no app nativo | não verificado | ok no app 0.24.0 (2026-12-06, conferência manual H7) |

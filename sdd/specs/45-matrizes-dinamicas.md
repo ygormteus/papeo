@@ -424,21 +424,21 @@ não verificado.
 
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
-| R1 | `free_area_receives_the_result`; navegador: `=SEQUÊNCIA(5;2)` em A1 preenche A1:B5 | não verificado | testes ok; navegador ok; app nativo não verificado |
+| R1 | `free_area_receives_the_result`; navegador: `=SEQUÊNCIA(5;2)` em A1 preenche A1:B5 | não verificado | ok no app 0.24.0 (2026-12-06, conferência manual I8) |
 | R2 | `dynarray::tests::{sequence_forms, filter_forms, unique_forms, sort_forms, sort_by_forms}` (todos os opcionais) | não verificado | testes ok; comparação com Excel real não verificada |
 | R3 | `dynarray::tests::filter_forms` (`#CALC!` sem `se_vazio`, valor dele com) | não verificado | testes ok |
 | R4 | `filter_forms` (formas incompatíveis → `#VALUE!`), `sequence_forms` (0 → `#CALC!`, negativo → `#VALUE!`) | não verificado | testes ok |
 | R5 | `formula::tests::spill_reference_round_trips`, `area_grows_shrinks_and_readers_follow`, `anchor_without_area_is_ref_error` | não verificado | testes ok |
-| R6 | `occupied_area_shows_spill_and_frees_later`, `merged_cells_block_the_area`; navegador: D1 `#SPILL!` com marca e aviso "Dynamic array has no room: cell D3 isn't empty." | não verificado | testes ok; navegador ok |
-| R7 | `occupied_area_shows_spill_and_frees_later` (esvaziar a célula derrama sem editar a fórmula) | não verificado | testes ok |
+| R6 | `occupied_area_shows_spill_and_frees_later`, `merged_cells_block_the_area`; navegador: D1 `#SPILL!` com marca e aviso "Dynamic array has no room: cell D3 isn't empty." | não verificado | ok no app 0.24.0 (2026-12-06, conferência manual I9) |
+| R7 | `occupied_area_shows_spill_and_frees_later` (esvaziar a célula derrama sem editar a fórmula) | não verificado | ok no app 0.24.0 (2026-12-06, conferência manual I9) |
 | R8 | `area_past_the_sheet_or_too_big_shows_spill` | não verificado | testes ok |
 | R9 | `two_origins_keep_the_older_one_stable` | não verificado | testes ok |
 | R10 | `area_grows_shrinks_and_readers_follow` | não verificado | testes ok |
-| R11 | `spilled_cells_are_read_only_and_origin_controls_the_area`; navegador: digitar e Delete em A2 recusam com "…edit the formula in A1." | não verificado | testes ok; navegador ok |
+| R11 | `spilled_cells_are_read_only_and_origin_controls_the_area`; navegador: digitar e Delete em A2 recusam com "…edit the formula in A1." | não verificado | ok no app 0.24.0 (2026-12-06, conferência manual I8) |
 | R12 | `spilled_cells_are_read_only_and_origin_controls_the_area`, `sheets::tests::spilled_area_follows_undo_and_redo` | não verificado | testes ok |
-| R13 | navegador: A2 mostra `=SEQUÊNCIA(5;2)` só leitura (`aria-label` "Dynamic array formula in A1 (read-only)") e contorno tracejado em A1:B5, claro e escuro, 1280 e 390 px; `tests/sheet-spill.test.mjs` | não verificado | navegador ok; app nativo não verificado |
+| R13 | navegador: A2 mostra `=SEQUÊNCIA(5;2)` só leitura (`aria-label` "Dynamic array formula in A1 (read-only)") e contorno tracejado em A1:B5, claro e escuro, 1280 e 390 px; `tests/sheet-spill.test.mjs` | não verificado | ok no app 0.24.0 (2026-12-06, conferência manual I8) |
 | R14 | `excel_dynamic_formula_opens_read_only_and_recalculates` (arquivo montado) | não verificado | teste ok; arquivo real do Excel não verificado |
-| R15 | `new_dynamic_formula_creates_metadata_and_round_trips` (cria `metadata.xml`, `Override` e relação; reabre e compara; partes intactas), `metadata_without_dynamic_type_falls_back_to_legacy_array` | não verificado | testes ok; abrir no Excel **não verificado** |
+| R15 | `new_dynamic_formula_creates_metadata_and_round_trips` (cria `metadata.xml`, `Override` e relação; reabre e compara; partes intactas), `metadata_without_dynamic_type_falls_back_to_legacy_array` | não verificado | ok no app 0.24.0 (2026-12-06, conferência manual I10; abrir no Excel **não verificado**) |
 | R16 | `locale::tests::dynamic_array_names_round_trip`, `spill_reference_round_trips` | não verificado | testes ok |
 | R17 | `dynamic_array_names_round_trip` (com e sem acento), `dynarray::tests::portuguese_names_evaluate` | não verificado | testes ok; nomes em português de memória, sem Excel pt-BR |
 | R18 | `unsupported_dynamic_function_keeps_values_and_area` | não verificado | teste ok |
