@@ -401,7 +401,15 @@
       select(bodyEl, para, next.a, next.b);
       sel = next;
     }
-    if (!meta.modified) meta = { ...meta, modified: true };
+    if (!meta.modified) {
+      meta = { ...meta, modified: true };
+      // Primeira mudança desde abrir ou salvar: vai já ao backend, que passa
+      // a contar o documento como modificado (sair pela bandeja logo depois
+      // pergunta em vez de fechar a janela com a edição só na tela).
+      unsent = true;
+      void flush();
+      return;
+    }
     scheduleApply();
   }
 

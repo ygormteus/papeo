@@ -23,7 +23,11 @@ dois, sem confiar o conteúdo a um servidor.
   id do arquivo como dado associado.
 - **R3.** O Papeo deve gravar um arquivo por computador e juntar registro a
   registro: vence o `updated_at` mais novo. Anotação mudada dos dois lados
-  desde a base guarda as duas versões com uma marca de conflito.
+  desde a base guarda as duas versões com uma marca de conflito; se juntas
+  passarem do limite da anotação (20.000 caracteres), a mais nova fica
+  inteira e a outra vira tarefas ligadas ao contato (a marca de conflito
+  e "(k/n)", sem quebras de linha), com ids e texto derivados só do
+  conteúdo, iguais nos dois computadores (revisão 2026-12).
 - **R4.** Se o cliente OAuth não estiver no build, então o Papeo deve
   esconder a sincronização e não usar a rede.
 - **R5.** O Papeo deve sincronizar 5 s depois de uma mudança e a cada 2 min.
@@ -53,5 +57,6 @@ dois, sem confiar o conteúdo a um servidor.
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
 | R2–R3, R6 | testes de `sync.rs` do núcleo | — | — |
+| R3 (revisão 2026-12) | teste `long_note_conflict_moves_the_other_version_to_tasks` | — | ok (teste) |
 | R4 | mock `?semsync` | ok | — |
 | R1, R5, R7 | — | não verificado | não verificado |

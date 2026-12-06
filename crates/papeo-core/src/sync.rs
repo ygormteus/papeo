@@ -229,6 +229,76 @@ pub fn is_device_id(id: &str) -> bool {
     crate::organizer::is_item_id(id)
 }
 
+/// Hash FNV-1a de 64 bits (id estável, não é segurança).
+fn fnv64(seed: u64, parts: &[&[u8]]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64 ^ seed;
+    for p in parts {
+        for b in p.iter().chain(&[0xff]) {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    h
+}
+
+/// A versão da anotação de `contact` que não coube na junção, em tarefas
+/// ligadas ao contato (cada uma até `TASK_TEXT_MAX`, numeradas).
+fn overflow_tasks(contact: &str, text: &str, at: u64) -> Vec<Task> {
+    use crate::organizer::TASK_TEXT_MAX;
+    // Espaço para o prefixo "… (12/40): ". Corta entre palavras; palavra
+    // maior que o espaço vai em pedaços.
+    let room = TASK_TEXT_MAX.saturating_sub(80).max(100);
+    let mut pieces: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut len = 0;
+    for word in text.split_whitespace() {
+        let chars: Vec<char> = word.chars().collect();
+        for part in chars.chunks(room) {
+            if len > 0 && len + 1 + part.len() > room {
+                pieces.push(std::mem::take(&mut cur));
+                len = 0;
+            }
+            if len > 0 {
+                cur.push(' ');
+                len += 1;
+            }
+            cur.extend(part);
+            len += part.len();
+        }
+    }
+    if !cur.is_empty() {
+        pieces.push(cur);
+    }
+    let n = pieces.len();
+    pieces
+        .into_iter()
+        .enumerate()
+        .map(|(k, piece)| {
+            let key = k.to_string();
+            let parts: [&[u8]; 3] = [contact.as_bytes(), text.as_bytes(), key.as_bytes()];
+            let id = format!("{:016x}{:016x}", fnv64(1, &parts), fnv64(2, &parts));
+            Task {
+                id,
+                // Sem palavras do idioma: os dois computadores (cada um no
+                // seu idioma) chegam ao mesmo texto já na primeira junção.
+                text: format!("{CONFLICT_MARK} ({}/{n}): {piece}", k + 1),
+                done: false,
+                done_at: None,
+                due: None,
+                remind_at: None,
+                reminded: None,
+                contact: Some(contact.to_owned()),
+                repeat: None,
+                anchor_at: None,
+                anchor_due: None,
+                created_at: at,
+                updated_at: at,
+                deleted: false,
+            }
+        })
+        .collect()
+}
+
 /// Mais novo vence; empate: apagado vence, depois o maior conteúdo (para
 /// todos os computadores chegarem ao mesmo resultado).
 fn newer<T: Serialize + PartialEq>(
@@ -284,6 +354,8 @@ pub fn merge(base: &Organizer, local: &Organizer, remote: &Organizer, now_ms: u6
     let local_by_id: HashMap<&str, &Contact> =
         local.contacts.iter().map(|c| (c.id.as_str(), c)).collect();
     let mut contacts: Vec<Contact> = Vec::new();
+    // Versões de anotação que não cabem na junção (vão como tarefas).
+    let mut overflow: Vec<Task> = Vec::new();
     let mut ids: Vec<&str> = local
         .contacts
         .iter()
@@ -320,7 +392,16 @@ pub fn merge(base: &Organizer, local: &Organizer, remote: &Organizer, now_ms: u6
                     } else if joined(other, mine) || mine.is_empty() {
                         other.clone()
                     } else {
-                        format!("{mine}\n\n{CONFLICT_MARK}\n{other}")
+                        let both = format!("{mine}\n\n{CONFLICT_MARK}\n{other}");
+                        if both.chars().count() <= crate::organizer::NOTE_MAX {
+                            both
+                        } else {
+                            // As duas não cabem numa anotação: fica a mais
+                            // nova inteira e a outra vira tarefas do contato.
+                            let at = win.updated_at.max(l.updated_at).max(r.updated_at);
+                            overflow.extend(overflow_tasks(&win.id, other, at));
+                            mine.clone()
+                        }
                     };
                     win.updated_at = win
                         .updated_at
@@ -336,6 +417,13 @@ pub fn merge(base: &Organizer, local: &Organizer, remote: &Organizer, now_ms: u6
         contacts.push(merged);
     }
     let mut tasks: Vec<Task> = tasks.into_values().cloned().collect();
+    // Ids derivados do conteúdo: os dois computadores criam as mesmas, e
+    // uma já recebida (ou apagada) não volta repetida.
+    for t in overflow {
+        if !tasks.iter().any(|x| x.id == t.id) {
+            tasks.push(t);
+        }
+    }
     tasks.sort_by(|a, b| {
         a.created_at
             .cmp(&b.created_at)
@@ -480,6 +568,46 @@ mod tests {
         // Só um lado mudou: sem conflito.
         let m = merge(&base, &base, &b, NOW + 3);
         assert_eq!(m.contacts[0].note, "cliente desde 2020");
+    }
+
+    /// Revisão 2026-12: as duas versões juntas passam do limite da anotação;
+    /// a outra vira tarefas do contato, iguais nos dois computadores.
+    #[test]
+    fn long_note_conflict_moves_the_other_version_to_tasks() {
+        let mut base = Organizer::default();
+        base.set_note(&chat("Ana"), "cliente", NOW).unwrap();
+        let mut a = base.clone();
+        let mut b = base.clone();
+        let long_a = format!("A{}", "a ".repeat(6_000));
+        let long_b = format!("B{}", "b ".repeat(6_000));
+        a.set_note(&chat("Ana"), &long_a, NOW + 1).unwrap();
+        b.set_note(&chat("Ana"), &long_b, NOW + 2).unwrap();
+        let m = merge(&base, &a, &b, NOW + 3);
+        let contact = &m.contacts[0];
+        assert_eq!(contact.note, long_b.trim_end());
+        let tasks: Vec<&Task> = m
+            .tasks
+            .iter()
+            .filter(|t| t.contact.as_deref() == Some(contact.id.as_str()))
+            .collect();
+        assert!(tasks.len() > 1);
+        // Nenhuma palavra se perde (cada tarefa diz a sua parte "k/n").
+        let words: usize = tasks
+            .iter()
+            .map(|t| {
+                t.text
+                    .split_once("): ")
+                    .unwrap()
+                    .1
+                    .split_whitespace()
+                    .count()
+            })
+            .sum();
+        assert_eq!(words, long_a.split_whitespace().count());
+        // Mesmas tarefas no outro sentido, e juntar de novo não repete.
+        assert_eq!(m, merge(&base, &b, &a, NOW + 3));
+        let again = merge(&base, &m, &b, NOW + 4);
+        assert_eq!(again.tasks.len(), m.tasks.len());
     }
 
     #[test]

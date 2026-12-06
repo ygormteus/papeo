@@ -584,3 +584,97 @@ fn five_hundred_pages_save_within_limits() {
     );
     assert!(rewrite.as_secs_f32() < 10.0, "reescrita {rewrite:?}");
 }
+
+/// Duas páginas com anexo, scripts, ação de abertura, `/Info` e `/Metadata`.
+fn active_pdf() -> Vec<u8> {
+    build(
+        &[
+            obj(
+                1,
+                "<< /Type /Catalog /Pages 2 0 R /OpenAction 50 0 R /AA << /WC 50 0 R >> \
+                 /AF [40 0 R] /Metadata 60 0 R \
+                 /Names << /EmbeddedFiles 41 0 R /JavaScript 42 0 R >> >>",
+            ),
+            obj(2, "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>"),
+            obj(
+                3,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 6 0 R >>",
+            ),
+            obj(
+                4,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 6 0 R >>",
+            ),
+            stream(6, "BT /F1 12 Tf 20 100 Td (x) Tj ET"),
+            obj(40, "<< /Type /Filespec /F (a.txt) /EF << /F 43 0 R >> >>"),
+            obj(41, "<< /Names [(a.txt) 40 0 R] >>"),
+            obj(42, "<< /Names [(js) 50 0 R] >>"),
+            stream(43, "SEGREDO-ANEXO"),
+            obj(50, "<< /S /JavaScript /JS (app.alert) >>"),
+            obj(
+                60,
+                "<< /Type /Metadata /Subtype /XML /Length 4 >>\nstream\nMETA\nendstream",
+            ),
+            obj(61, "<< /Title (Titulo) >>"),
+        ],
+        "/Info 61 0 R",
+    )
+}
+
+#[test]
+fn extract_drops_attachments_scripts_and_open_action_but_keeps_info() {
+    let out = edit::extract(&open(active_pdf()), &[0]).unwrap();
+    let d = lopdf::Document::load_mem(&out).unwrap();
+    let catalog = d.catalog().unwrap();
+    for key in [b"OpenAction".as_slice(), b"AA", b"AF"] {
+        assert!(!catalog.has(key), "{}", String::from_utf8_lossy(key));
+    }
+    if let Ok(names) = catalog.get(b"Names").and_then(|n| d.dereference(n)) {
+        let names = names.1.as_dict().unwrap();
+        assert!(!names.has(b"EmbeddedFiles") && !names.has(b"JavaScript"));
+    }
+    let text = String::from_utf8_lossy(&out);
+    assert!(!text.contains("SEGREDO-ANEXO") && !text.contains("app.alert"));
+    assert!(catalog.has(b"Metadata"));
+    assert!(d.trailer.has(b"Info"));
+    assert!(text.contains("Titulo"));
+    // Reorganizar no próprio documento não mexe nisso.
+    let moved = edit::build(&open(active_pdf()), &[Op::DeletePages { pages: vec![1] }]);
+    let moved = lopdf::Document::load_mem(&moved.unwrap()).unwrap();
+    assert!(moved.catalog().unwrap().has(b"OpenAction"));
+}
+
+#[test]
+fn merge_drops_structure_references_of_imported_pages() {
+    let other = build(
+        &[
+            obj(
+                1,
+                "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 70 0 R >>",
+            ),
+            obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj(
+                3,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 6 0 R \
+                 /StructParents 0 /Tabs /S /Annots [30 0 R] >>",
+            ),
+            stream(6, "BT /F1 12 Tf 20 100 Td (y) Tj ET"),
+            obj(
+                30,
+                "<< /Type /Annot /Subtype /Text /Rect [0 0 10 10] /StructParent 1 >>",
+            ),
+            obj(70, "<< /Type /StructTreeRoot /ParentTree << /Nums [] >> >>"),
+        ],
+        "",
+    );
+    let out = edit::merge(&[open(many_pages(1)), open(other)]).unwrap();
+    let d = lopdf::Document::load_mem(&out).unwrap();
+    let pages: Vec<_> = d.get_pages().into_values().collect();
+    assert_eq!(pages.len(), 2);
+    let page = d.get_dictionary(pages[1]).unwrap();
+    assert!(!page.has(b"StructParents") && !page.has(b"Tabs"));
+    for o in d.objects.values() {
+        if let Ok(dict) = o.as_dict() {
+            assert!(!dict.has(b"StructParent") && !dict.has(b"StructParents"));
+        }
+    }
+}

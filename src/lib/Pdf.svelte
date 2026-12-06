@@ -377,6 +377,8 @@
     const perm = permOfCode(code);
     const known: Record<string, string> = {
       exists: tk("Já existe um arquivo com esse nome. Escolha outro."),
+      savedReopen: tk("Salvo. Para continuar editando com a proteção nova, feche e abra o arquivo de novo."),
+      staleReopen: tk("Este arquivo já foi gravado com a proteção nova. Feche e abra de novo, ou use Salvar como para outro arquivo."),
       openElsewhere: tk("Esse arquivo está aberto em outra janela do Papeo. Feche-a ou escolha outro nome."),
       flattenOwnFile: tk("A cópia achatada precisa de outro nome: este é o arquivo aberto."),
       locked: tk("Desbloqueie o Papeo para salvar."),

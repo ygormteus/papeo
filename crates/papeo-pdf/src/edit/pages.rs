@@ -428,6 +428,9 @@ pub(crate) fn combine(
         }
         src.renumber_objects_with(d.max_id + 1);
         let pages: Vec<ObjectId> = src.get_pages().into_values().collect();
+        for &page in &pages {
+            drop_structure_refs(&mut src, page);
+        }
         let fields = src
             .catalog()
             .ok()
@@ -464,6 +467,37 @@ pub(crate) fn combine(
     }
     set_tree(&mut d, &bases)?;
     save(d)
+}
+
+/// Página importada: `/StructParents` (e `/StructParent` das anotações)
+/// apontariam para o `/ParentTree` do outro documento; `/Tabs /S` também
+/// depende da estrutura.
+fn drop_structure_refs(d: &mut lopdf::Document, page: ObjectId) {
+    let Ok(dict) = d.get_dictionary(page) else {
+        return;
+    };
+    let annots: Vec<ObjectId> = array_of(d, dict, b"Annots")
+        .iter()
+        .filter_map(|o| o.as_reference().ok())
+        .collect();
+    for id in annots {
+        if let Ok(a) = d.get_dictionary_mut(id) {
+            a.remove(b"StructParent");
+        }
+    }
+    if let Ok(dict) = d.get_dictionary_mut(page) {
+        dict.remove(b"StructParents");
+        if let Ok(Object::Array(list)) = dict.get_mut(b"Annots") {
+            for o in list.iter_mut() {
+                if let Object::Dictionary(a) = o {
+                    a.remove(b"StructParent");
+                }
+            }
+        }
+        if dict.get(b"Tabs").and_then(Object::as_name).ok() == Some(b"S".as_slice()) {
+            dict.remove(b"Tabs");
+        }
+    }
 }
 
 /// Campos de um PDF inserido entram no `/AcroForm` do documento (os
@@ -819,6 +853,37 @@ fn current_rotation(d: &lopdf::Document, page: ObjectId) -> i64 {
 /// o `/Rotate` somado e a limpeza das páginas que saíram (R27). `doc` é o
 /// documento das bases (lido pelo `hayro`).
 pub(crate) fn arrange(doc: &Document, order: &[(usize, u8)]) -> Result<Vec<u8>, EditError> {
+    arrange_with(doc, order, false)
+}
+
+/// Na extração (`strip`), anexos, scripts e ação de abertura do documento
+/// de origem não vão para a cópia; `/Info` e `/Metadata` ficam.
+fn strip_active_content(d: &mut lopdf::Document) -> Result<(), EditError> {
+    let catalog = d.catalog_mut().map_err(|_| EditError::Unsupported)?;
+    for key in [b"AF".as_slice(), b"AA", b"OpenAction"] {
+        catalog.remove(key);
+    }
+    let names = match catalog.get(b"Names") {
+        Ok(Object::Reference(id)) => Some(*id),
+        Ok(Object::Dictionary(_)) => None,
+        _ => return Ok(()),
+    };
+    let dict = match names {
+        Some(id) => d.get_dictionary_mut(id).ok(),
+        None => d
+            .catalog_mut()
+            .ok()
+            .and_then(|c| c.get_mut(b"Names").ok())
+            .and_then(|o| o.as_dict_mut().ok()),
+    };
+    if let Some(dict) = dict {
+        dict.remove(b"EmbeddedFiles");
+        dict.remove(b"JavaScript");
+    }
+    Ok(())
+}
+
+fn arrange_with(doc: &Document, order: &[(usize, u8)], strip: bool) -> Result<Vec<u8>, EditError> {
     let mut d = load(doc)?;
     let pages = lopdf_pages(doc, &d)?;
     let mut kept = Vec::with_capacity(order.len());
@@ -869,6 +934,9 @@ pub(crate) fn arrange(doc: &Document, order: &[(usize, u8)]) -> Result<Vec<u8>, 
                 dict.remove(b"B");
             }
         }
+    }
+    if strip {
+        strip_active_content(&mut d)?;
     }
     let out = save(d)?;
     super::verify(doc, &out, kept.len(), &[])?;
@@ -1323,7 +1391,7 @@ pub fn extract(doc: &Document, pages: &[usize]) -> Result<Vec<u8>, EditError> {
     super::require(doc, crate::Perm::Assemble)?;
     let sel = selection(pages, doc.page_count())?;
     let order: Vec<(usize, u8)> = sel.into_iter().map(|p| (p, 0)).collect();
-    arrange(doc, &order)
+    arrange_with(doc, &order, true)
 }
 
 /// Um PDF com as páginas de `docs`, na ordem (R26), sem proteção (spec 46

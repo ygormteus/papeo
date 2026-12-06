@@ -583,6 +583,10 @@ pub(crate) struct EditState {
     /// Arquivo escolhido em "Inserir de outro PDF" que pediu senha: a
     /// próxima chamada com senha usa ele, sem abrir o diálogo de novo.
     pending_insert: Option<PathBuf>,
+    /// O arquivo foi gravado com uma proteção que a janela não conseguiu
+    /// reabrir: a janela ainda edita o documento anterior, e gravar nele
+    /// de novo trocaria a proteção nova pela velha.
+    stale: bool,
 }
 
 impl EditState {
@@ -2236,6 +2240,15 @@ fn save_to(
             own.as_path()
         }
     };
+    if state.stale {
+        let own = docs()
+            .as_ref()
+            .and_then(|m| m.get(label))
+            .and_then(|e| e.path.clone());
+        if own.is_some_and(|p| canonical(&p) == canonical(dst)) {
+            return Err("staleReopen".into());
+        }
+    }
     if check_disk {
         if let Some(stamp) = state.stamp {
             if Stamp::of(dst) != Some(stamp) {
@@ -2273,12 +2286,22 @@ fn save_to(
     }
     state.stamp = Stamp::of(dst);
     state.mark_saved();
+    // Gravou da base desta janela: o arquivo e ela voltam a combinar.
+    state.stale = false;
     // Proteção nova (ou nenhuma, num PDF que tinha): a janela passa a editar
     // o arquivo gravado, com ela (spec 46 R19); o histórico recomeça. Sem
     // mudança (inclusive "sem proteção" de um PDF sem proteção), o desfazer
     // e as fontes de "Inserir" continuam (spec 37).
     if protect.changes(current.as_ref()) {
-        restart_on(app, label, &mut state, bytes, &protect)?;
+        // O arquivo já foi gravado: falhar aqui não é "não salvou". A janela
+        // segue no documento anterior; a interface pede para reabrir.
+        if let Err(err) = restart_on(app, label, &mut state, bytes, &protect) {
+            eprintln!("papeo: PDF salvo, mas não reabriu na janela ({err})");
+            state.stale = true;
+            state.shown_title.clear();
+            publish_title(app, label, &mut state);
+            return Err("savedReopen".into());
+        }
     }
     // Título novo (Salvar como) ou sem a marca de modificado.
     state.shown_title.clear();
