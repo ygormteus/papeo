@@ -171,7 +171,12 @@ segundo passo da suíte.
   manter memória, janela nem tarefa do editor; fechar o último deve
   liberar tudo.
 - **R28.** A barra de status deve mostrar a contagem de palavras (do
-  documento e da seleção) e o zoom (50–200%).
+  documento e da seleção) e o zoom (50–200%). Enquanto a pessoa não escolher
+  um zoom, o editor deve ajustá-lo à largura da janela quando ela for mais
+  estreita que a folha (sem passar de 100%); Ctrl+0 volta a esse ajuste.
+- **R29.** A barra de formatação deve mostrar o estilo, a fonte e o tamanho
+  efetivos do texto no cursor (os do estilo quando não há formatação
+  direta) e, sem cursor no texto, os do estilo Normal.
 
 ## Perguntas
 
@@ -438,6 +443,7 @@ pessoais), geradas no Word e montadas no próprio teste.
 | R14 | etapa 2: amostra (`samples_for_manual_check`) aberta pelo LibreOffice 26 com todo o texto, lista, tabela e imagem (Windows, 2026-12-06); Word não conferido | não verificado | não verificado |
 | R2, R24, R27 | etapa 3, autoteste `writer_case` (abre por "Abrir com", lê, guarda a edição e salva; bloqueio esconde; fechar libera) | não verificado | `cargo run -p papeo --features selftest`, saída 0 (Windows, 2026-12-06) |
 | R3 (tela), R13 (tela), R28 (palavras e zoom) | etapa 3: `tests/writer-model.test.mjs` (modelo e CSS) e captura no navegador com o `devMock` (`work/visual/writer-light.png`) | não verificado | não verificado |
+| R28 (zoom ajustado), R29 | navegador com o `devMock` a 760 e 700 px: zoom 70%/60% sem rolagem lateral; zoom escolhido (80%) mantido ao redimensionar; Ctrl+0 volta ao ajuste; sem cursor a barra mostra Normal/Calibri/11; no título, Title/Calibri Light/28 | não verificado | não verificado |
 | R4–R10 (tela) | etapa 4: `tests/writer-edit.test.mjs` (operações e a edição que vai ao backend) e roteiro no navegador com o `devMock` (digitar, Enter com estilo seguinte, desfazer e refazer, juntar, listas, linha nova e Tab em tabela, colar, localizar; `work/visual/writer-edit.png`) | não verificado | não verificado |
 | R4, R15 | etapa 4, autoteste `writer_case`: digitar na tela (`beforeinput`) e salvar grava o `.docx` | não verificado | autoteste passou (Windows, 2026-12-06) |
 | R5 (fontes) | etapa 4, crate: `fonts::tests` (tabela `name`, coleções, lixo) e `lists_system_fonts` (manual, 118 famílias no Windows) | não verificado | não verificado |

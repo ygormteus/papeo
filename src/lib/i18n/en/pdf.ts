@@ -97,6 +97,8 @@ const en: Record<string, string> = {
   "Arquivo alterado": "File changed",
   "O arquivo foi alterado por outro programa depois de aberto. Sobrescrever perde essas mudanças.": "Another program changed the file after it was opened. Overwriting loses those changes.",
   "Sobrescrever": "Overwrite",
+  "Salvo. Para continuar editando com a proteção nova, feche e abra o arquivo de novo.": "Saved. To keep editing with the new protection, close and reopen the file.",
+  "Este arquivo já foi gravado com a proteção nova. Feche e abra de novo, ou use Salvar como para outro arquivo.": "This file was already saved with the new protection. Close and reopen it, or use Save As to another file.",
   "Documento assinado": "Signed document",
   "Este PDF tem assinatura digital. Qualquer alteração invalida a assinatura.": "This PDF has a digital signature. Any change invalidates the signature.",
   "Alterar mesmo assim": "Change anyway",

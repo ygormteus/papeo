@@ -4,7 +4,7 @@
 use crate::state::{now_secs, publish, snapshot, AppState, Snapshot, MAIN_WINDOW};
 use papeo_core::i18n::{tk, tr, trf};
 use papeo_core::{Mode, ModeChoice, DND_FOREVER};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -375,13 +375,33 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Atualiza contador, dica e, se algo visível mudou, o menu.
-/// Nunca chamar com o lock do estado seguro (espera a thread principal).
-pub fn refresh(app: &AppHandle, snap: &Snapshot) {
+/// Atualiza contador do Dock, dica e, se algo visível mudou, o menu.
+/// `seq`: ordem do estado (tirada sob o lock da publicação). Tudo roda na
+/// thread principal, uma atualização por vez: um estado mais velho que
+/// chegue depois de um mais novo não volta para a bandeja.
+pub fn refresh(app: &AppHandle, snap: &Snapshot, seq: u64) {
+    let (app2, snap) = (app.clone(), snap.clone());
+    let _ = app.run_on_main_thread(move || apply(&app2, &snap, seq));
+}
+
+fn apply(app: &AppHandle, snap: &Snapshot, seq: u64) {
+    // Só na thread principal: ler e gravar aqui não disputa com ninguém.
+    static APPLIED: AtomicU64 = AtomicU64::new(0);
+    if seq <= APPLIED.load(Ordering::SeqCst) {
+        return;
+    }
+    APPLIED.store(seq, Ordering::SeqCst);
+    static BADGE: AtomicI64 = AtomicI64::new(-1);
+    if let Some(window) = app.get_window(MAIN_WINDOW) {
+        let total = i64::from(snap.total_unread);
+        if BADGE.swap(total, Ordering::SeqCst) != total {
+            let _ = window.set_badge_count((total > 0).then_some(total));
+        }
+    }
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
-    // Dica e número só quando o total muda (cada um espera a thread principal).
+    // Dica e número só quando o total muda.
     // O idioma entra no valor guardado: trocar o idioma refaz a dica.
     static SHOWN_UNREAD: AtomicU64 = AtomicU64::new(u64::MAX);
     let shown = u64::from(snap.total_unread) | (u64::from(snap.lang == papeo_core::Lang::En) << 32);

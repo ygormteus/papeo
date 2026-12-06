@@ -1438,6 +1438,9 @@ pub fn publish(app: &AppHandle) -> Snapshot {
     static LAST: Mutex<String> = Mutex::new(String::new());
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     let mut snap = snapshot(app);
+    // Ordem dos estados para a bandeja (tirada sob o mesmo lock).
+    static TRAY_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = TRAY_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     let body = serde_json::to_string(&snap).unwrap_or_default();
     if body != *last {
         snap.rev = REV.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1456,14 +1459,7 @@ pub fn publish(app: &AppHandle) -> Snapshot {
         }
     }
     drop(last);
-    static BADGE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(-1);
-    if let Some(window) = app.get_window(MAIN_WINDOW) {
-        let total = i64::from(snap.total_unread);
-        if BADGE.swap(total, Ordering::SeqCst) != total {
-            let _ = window.set_badge_count((total > 0).then_some(total));
-        }
-    }
-    crate::tray::refresh(app, &snap);
+    crate::tray::refresh(app, &snap, seq);
     snap
 }
 
