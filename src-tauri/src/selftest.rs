@@ -621,16 +621,17 @@ fn writer_case(app: &AppHandle) -> Result<(), String> {
     // Etapa 4: digitar pela tela (o `beforeinput` vira operação no modelo,
     // que vai ao backend na pausa) e salvar. A tela não conhece a edição
     // mandada direto acima: o arquivo fica com o que ela mostra.
+    // A página pode ainda não ter desenhado: espera o parágrafo até 10 s.
     lock(&JS_REPLIES).clear();
     let listener = app.listen_any("papeo-selftest", |event| {
         lock(&JS_REPLIES).push(event.payload().to_string());
     });
     let typing = format!(
-        r#"try {{ const b = document.querySelector(".w-body"); const p = b && b.querySelector(".w-p"); if (!p) throw new Error("sem parágrafo"); b.focus(); const r = document.createRange(); r.selectNodeContents(p); r.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(r); b.dispatchEvent(new InputEvent("beforeinput", {{ inputType: "insertText", data: "Digitado na tela", bubbles: true, cancelable: true }})); setTimeout(() => {INVOKE}("writer_save", {{ force: null }}).then((r) => {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "ok " + JSON.stringify(r) }}), (e) => {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "erro " + String(e) }})), 800); }} catch (e) {{ {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "exceção " + String(e) }}); }}"#
+        r#"const go = (n) => {{ try {{ const b = document.querySelector(".w-body"); const p = b && b.querySelector(".w-p"); if (!p && n < 100) return setTimeout(() => go(n + 1), 100); if (!p) throw new Error("sem parágrafo"); b.focus(); const r = document.createRange(); r.selectNodeContents(p); r.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(r); b.dispatchEvent(new InputEvent("beforeinput", {{ inputType: "insertText", data: "Digitado na tela", bubbles: true, cancelable: true }})); setTimeout(() => {INVOKE}("writer_save", {{ force: null }}).then((r) => {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "ok " + JSON.stringify(r) }}), (e) => {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "erro " + String(e) }})), 800); }} catch (e) {{ {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "exceção " + String(e) }}); }} }}; go(0);"#
     );
     let old = read();
     eval(app, &label, &typing)?;
-    let typed = wait_for("documento salvo pela tela", Duration::from_secs(15), || {
+    let typed = wait_for("documento salvo pela tela", Duration::from_secs(25), || {
         read() != old
     });
     app.unlisten(listener);
