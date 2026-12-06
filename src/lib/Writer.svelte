@@ -910,9 +910,27 @@
     if (!a) return;
     e.preventDefault();
     if (!(isMac ? e.metaKey : e.ctrlKey)) return;
-    const i = Number(a.dataset.link);
-    // Link para um marcador do próprio documento: o Papeo ainda não navega.
-    if (doc?.links[i]?.url) writerApi.openLink(i).catch(fail);
+    const l = doc?.links[Number(a.dataset.link)];
+    if (l?.url) writerApi.openLink(Number(a.dataset.link)).catch(fail);
+    else if (l?.anchor) goToBookmark(l.anchor);
+  }
+
+  /** Link para um marcador do próprio documento: rola até ele e põe o
+   *  cursor no ponto (R21). Marcador fora do corpo: avisa. */
+  function goToBookmark(name: string) {
+    const target = [...(bodyEl?.querySelectorAll<HTMLElement>(".w-mark[data-bookmark]") ?? [])].find((m) => m.dataset.bookmark === name);
+    if (!target) {
+      say(t("O marcador {nome} não está no texto do documento.", { nome: name }));
+      return;
+    }
+    target.scrollIntoView({ block: "center" });
+    bodyEl?.focus({ preventScroll: true });
+    const r = document.createRange();
+    r.setStartAfter(target);
+    r.collapse(true);
+    const s = window.getSelection();
+    s?.removeAllRanges();
+    s?.addRange(r);
   }
 
   // ---- modo leitura do anexo (R19) ----

@@ -172,6 +172,8 @@ function renderKept(it: Extract<Item, { t: "keep" }>, ctx: RenderCtx): HTMLEleme
     case "mark":
       e = el("span", "w-mark");
       if (k.kind === "commentStart" || k.kind === "commentEnd") e.dataset.comment = String(k.id ?? "");
+      // Alvo dos links internos (R21).
+      if (k.kind === "bookmarkStart" && k.name) e.dataset.bookmark = k.name;
       break;
     case "kept":
       e = run(it.f ?? {}, "w-kept", "span");

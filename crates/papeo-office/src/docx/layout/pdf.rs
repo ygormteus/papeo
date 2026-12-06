@@ -162,11 +162,19 @@ pub(crate) fn write(
     let mut images: Vec<(String, Option<usize>)> = Vec::new();
     let mut image_ix: HashMap<String, usize> = HashMap::new();
 
-    let mut page_ids = Vec::new();
+    // Páginas reservadas antes, para os links internos apontarem para
+    // páginas adiante; destino de cada marcador (o primeiro vale).
+    let page_ids: Vec<usize> = pages.iter().map(|_| w.reserve()).collect();
+    let mut dests: HashMap<&str, (usize, f32, f32)> = HashMap::new();
+    for (page, &id) in pages.iter().zip(&page_ids) {
+        for op in &page.ops {
+            if let Op::Dest { x, y, name } = op {
+                dests.entry(name.as_str()).or_insert((id, *x, page.h - y));
+            }
+        }
+    }
     let mut contents: Vec<PageContent> = Vec::new();
-    for page in pages {
-        let id = w.reserve();
-        page_ids.push(id);
+    for (page, &id) in pages.iter().zip(&page_ids) {
         let mut c = String::new();
         let mut used_fonts: Vec<usize> = Vec::new();
         let mut used_images: Vec<usize> = Vec::new();
@@ -240,15 +248,25 @@ pub(crate) fn write(
                     h,
                     url,
                 } => {
+                    let action = match url.strip_prefix('#') {
+                        // Marcador sem destino (fora do corpo): sem link.
+                        Some(name) => match dests.get(name) {
+                            Some((pid, dx, dy)) => {
+                                format!("/Dest [{pid} 0 R /XYZ {} {} null]", num(*dx), num(*dy))
+                            }
+                            None => continue,
+                        },
+                        None => format!("/A <</S /URI /URI {}>>", uri_string(url)),
+                    };
                     annots.push(format!(
-                        "<</Type /Annot /Subtype /Link /Rect [{} {} {} {}] /Border [0 0 0] /A <</S /URI /URI {}>>>>",
+                        "<</Type /Annot /Subtype /Link /Rect [{} {} {} {}] /Border [0 0 0] {action}>>",
                         num(*x),
                         num(y(top + h)),
                         num(x + lw),
                         num(y(*top)),
-                        uri_string(url)
                     ));
                 }
+                Op::Dest { .. } => {}
                 Op::Text {
                     x,
                     y: base,

@@ -112,6 +112,9 @@ segundo passo da suíte.
   deve pedir outro nome. Documento novo ou vindo de anexo sempre pede o
   local na primeira gravação (padrão: Downloads). Gravação por temporário
   e troca; cópia de anexo marcada como vinda da internet (spec 06 R2).
+  Nome escolhido sem a extensão ganha `.docx` (ou `.pdf` ao exportar); se
+  o nome com a extensão já existe, o Papeo recusa e pede outro, em vez de
+  sobrescrever um arquivo que o diálogo não confirmou.
 - **R16.** Se a pessoa fechar o documento ou sair do Papeo com mudanças
   não salvas, então o Papeo deve perguntar: Salvar, Descartar ou
   Cancelar (como na spec 35 R15).
@@ -126,7 +129,8 @@ segundo passo da suíte.
   documento com as mesmas fontes deve dar o mesmo PDF no Windows e no
   Mac. As quebras de página podem diferir das do Word; quebras de página
   explícitas são respeitadas. Depois de exportar, o Papeo oferece abrir o
-  PDF no leitor (spec 36).
+  PDF no leitor (spec 36). Links para marcadores do documento levam à
+  página do marcador no PDF.
 
 ### Anexos, recentes e sistema
 
@@ -143,7 +147,9 @@ segundo passo da suíte.
 - **R21.** O editor não deve acessar a rede, executar macros nem buscar
   imagens ou partes vinculadas fora do arquivo (aparecem como bloco
   "imagem vinculada"); links só abrem com `Ctrl`+clique (⌘ no Mac) e só
-  `http`, `https` e `mailto`, pelo navegador do sistema.
+  `http`, `https` e `mailto`, pelo navegador do sistema. Link para um
+  marcador do próprio documento (`w:anchor`) não sai do Papeo: o mesmo
+  `Ctrl`+clique rola a tela até o marcador.
 - **R22.** Abrir e salvar um `.docx` do disco deve pô-lo nos recentes da
   tela Documentos (spec 35 R30, R31), com ícone de documento de texto.
 - **R23.** Na instalação, o Papeo deve se registrar como app capaz de
@@ -351,7 +357,14 @@ pessoais), geradas no Word e montadas no próprio teste.
    seção, sem paginação (a da etapa 5); tela Documentos e paleta com
    "Novo documento" e "Abrir documento…"; ProgID `Papeo.docx` e tipo no
    `Info.plist`; autoteste `writer_case`. Links para marcadores do próprio
-   documento ainda não navegam.
+   documento passaram a navegar depois da etapa 5 (tela e PDF; o modelo
+   lê o nome do marcador, `Inline::Mark::name`): no PDF o destino é o
+   topo do parágrafo do marcador e vale o primeiro com o nome; marcador
+   fora de um parágrafo (em volta de uma tabela inteira) não é alvo, e o
+   link fica como texto. Teste `link_to_a_bookmark_goes_to_its_page`;
+   na tela, roteiro no navegador com o `devMock` (Ctrl+clique leva o
+   cursor ao título marcado). "Salvar como" e "Exportar PDF…" recusam
+   com `exists` o nome que só ganhou a extensão e já existe.
 5. [x] **Etapa 4 — edição:** `contenteditable` controlado, barra de
    formatação, estilos, listas, tabelas, imagens, desfazer, área de
    transferência, localizar e substituir, salvar e fechar (R4–R10,

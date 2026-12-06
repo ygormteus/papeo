@@ -69,8 +69,11 @@ pub(crate) enum Op {
         y: f32,
         w: f32,
         h: f32,
+        /// Endereço externo ou `#nome` de um marcador do documento.
         url: String,
     },
+    /// Posição de um marcador, alvo dos links `#nome`.
+    Dest { x: f32, y: f32, name: String },
 }
 
 impl Op {
@@ -79,7 +82,8 @@ impl Op {
             Op::Text { x, y, .. }
             | Op::Rect { x, y, .. }
             | Op::Image { x, y, .. }
-            | Op::Link { x, y, .. } => {
+            | Op::Link { x, y, .. }
+            | Op::Dest { x, y, .. } => {
                 *x += dx;
                 *y += dy;
             }

@@ -151,6 +151,26 @@ pub fn is_docx(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("docx"))
 }
 
+/// Nome escolhido no diálogo sem a extensão: acrescenta-a (`a.txt` vira
+/// `a.txt.pdf`). O diálogo confirmou a troca do nome digitado, não deste;
+/// se o novo já existe, recusa com `exists` em vez de sobrescrever.
+fn with_extension(path: PathBuf, ext: &str) -> CmdResult<PathBuf> {
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+    {
+        return Ok(path);
+    }
+    let mut s = path.into_os_string();
+    s.push(".");
+    s.push(ext);
+    let path = PathBuf::from(s);
+    if path.exists() {
+        return Err("exists".into());
+    }
+    Ok(path)
+}
+
 fn title_of(path: &Path) -> String {
     path.file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -738,6 +758,9 @@ pub enum InlineOut {
         kind: &'static str,
         #[serde(skip_serializing_if = "Option::is_none")]
         id: Option<i64>,
+        /// Nome do início de marcador, alvo dos links internos (R21).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
         src: Src,
     },
     Kept {
@@ -1056,7 +1079,12 @@ fn inline_out(i: &Inline, f: &mut Fmts) -> InlineOut {
             id: *id,
             src: src(s),
         },
-        Inline::Mark { kind, id, src: s } => InlineOut::Mark {
+        Inline::Mark {
+            kind,
+            id,
+            name,
+            src: s,
+        } => InlineOut::Mark {
             kind: match kind {
                 MarkKind::BookmarkStart => "bookmarkStart",
                 MarkKind::BookmarkEnd => "bookmarkEnd",
@@ -1065,6 +1093,7 @@ fn inline_out(i: &Inline, f: &mut Fmts) -> InlineOut {
                 MarkKind::Other => "other",
             },
             id: *id,
+            name: name.clone(),
             src: src(s),
         },
         Inline::Kept {
@@ -1842,12 +1871,7 @@ async fn save_impl(webview: Webview, ask: bool, force: bool) -> CmdResult<Option
             .await
             .map_err(|e| format!("io:{e}"))?;
             match picked {
-                Some(mut p) => {
-                    if !is_docx(&p) {
-                        p.set_extension("docx");
-                    }
-                    p
-                }
+                Some(p) => with_extension(p, "docx")?,
                 None => {
                     crate::sheets::stop_quit();
                     return Ok(None);
@@ -1991,15 +2015,10 @@ pub async fn writer_export_pdf(webview: Webview) -> CmdResult<Option<String>> {
     })
     .await
     .map_err(|e| format!("io:{e}"))?;
-    let Some(mut target) = picked else {
+    let Some(target) = picked else {
         return Ok(None);
     };
-    if !target
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
-    {
-        target.set_extension("pdf");
-    }
+    let target = with_extension(target, "pdf")?;
     let out = target.clone();
     let lbl = label.clone();
     tauri::async_runtime::spawn_blocking(move || -> CmdResult<()> {

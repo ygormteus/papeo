@@ -101,6 +101,8 @@ export function sheetError(err: unknown): string {
       return t("Este arquivo não é uma planilha .xlsx.");
     case "locked":
       return t("O Papeo está bloqueado. Desbloqueie para continuar.");
+    case "exists":
+      return t("Já existe um arquivo com esse nome. Escolha outro.");
     case "io":
       return arg ? t("Erro ao acessar o arquivo: {erro}", { erro: arg }) : t("Erro ao acessar o arquivo.");
     default:

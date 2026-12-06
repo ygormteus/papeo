@@ -59,7 +59,7 @@ export type InlineOut =
   | { t: "img"; part: string; w: number; h: number; floating: boolean; alt: string; link?: number; src: Src }
   | { t: "note"; foot: boolean; id: number; number: number; f: number; src: Src }
   | { t: "comment"; id: number; src: Src }
-  | { t: "mark"; kind: MarkKind; id?: number; src: Src }
+  | { t: "mark"; kind: MarkKind; id?: number; name?: string; src: Src }
   /** Travado (R12): campo, controle de conteúdo, forma… pelo último resultado. */
   | { t: "kept"; kind: string; text: string; f: number; src: Src };
 

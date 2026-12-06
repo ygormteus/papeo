@@ -156,7 +156,8 @@ fn deco(u: Option<&str>) -> Option<Deco> {
     }
 }
 
-/// Endereço de link que vira anotação no PDF (só http, https e mailto).
+/// Endereço de link que vira anotação no PDF: http, https e mailto, ou
+/// `#nome` de um marcador do documento.
 pub(crate) fn safe_url(doc: &Document, link: Option<u32>) -> Option<String> {
     match doc.links().get(link? as usize)? {
         LinkTarget::Url(u) => {
@@ -164,7 +165,8 @@ pub(crate) fn safe_url(doc: &Document, link: Option<u32>) -> Option<String> {
             (l.starts_with("http://") || l.starts_with("https://") || l.starts_with("mailto:"))
                 .then(|| u.trim().to_string())
         }
-        LinkTarget::Anchor(_) => None,
+        // Marcador do documento: destino interno do PDF (`#nome`).
+        LinkTarget::Anchor(name) => Some(format!("#{name}")),
     }
 }
 
@@ -935,6 +937,21 @@ pub(crate) fn layout_para(ctx: &Ctx, p: &Paragraph, col_w: f32) -> ParaBox {
             page_break,
             notes,
         });
+    }
+    // Marcadores do parágrafo: destino no topo da primeira linha.
+    if let Some(first) = out.first_mut() {
+        for it in &p.items {
+            if let Inline::Mark {
+                name: Some(name), ..
+            } = it
+            {
+                first.ops.push(Op::Dest {
+                    x: ind_l.max(0.0),
+                    y: 0.0,
+                    name: name.clone(),
+                });
+            }
+        }
     }
     ParaBox {
         lines: out,

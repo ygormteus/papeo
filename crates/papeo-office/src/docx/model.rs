@@ -234,6 +234,8 @@ pub enum Inline {
         kind: MarkKind,
         /// `id` do marcador ou do comentário, quando houver.
         id: Option<i64>,
+        /// Nome do início de marcador (`w:name`), alvo dos links internos.
+        name: Option<String>,
         src: Span,
     },
     /// Conteúdo travado, mostrado pelo último resultado gravado (`text`).

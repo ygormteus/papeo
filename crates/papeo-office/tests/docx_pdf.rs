@@ -282,6 +282,46 @@ fn links_images_lists_and_missing_fonts() {
 }
 
 #[test]
+fn link_to_a_bookmark_goes_to_its_page() {
+    let pkg = Pkg::new(&format!(
+        "{}{}{}{}",
+        r#"<w:p><w:hyperlink w:anchor="_Alvo"><w:r><w:t>Ir ao alvo</w:t></w:r></w:hyperlink><w:r><w:t xml:space="preserve"> e </w:t></w:r><w:hyperlink w:anchor="_Nada"><w:r><w:t>a lugar nenhum</w:t></w:r></w:hyperlink></w:p>"#,
+        r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#,
+        r#"<w:p><w:bookmarkStart w:id="0" w:name="_Alvo"/><w:r><w:t>Aqui</w:t></w:r><w:bookmarkEnd w:id="0"/></w:p>"#,
+        A4
+    ));
+    let doc = pkg.open();
+    let names: Vec<_> = doc
+        .body()
+        .iter()
+        .filter_map(|b| match b {
+            papeo_office::docx::Block::Paragraph(p) => Some(p),
+            _ => None,
+        })
+        .flat_map(|p| &p.items)
+        .filter_map(|i| match i {
+            papeo_office::docx::Inline::Mark { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [Some("_Alvo".to_string()), None],
+        "nome só no início"
+    );
+    let d = papeo_pdf::Document::open(pdf(&doc)).unwrap();
+    assert_eq!(d.page_count(), 2);
+    assert!(d.page_plain_text(1).unwrap().contains("Aqui"));
+    let links = d.links(0).unwrap();
+    assert_eq!(
+        links.len(),
+        1,
+        "marcador inexistente não vira link: {links:?}"
+    );
+    assert_eq!(links[0].target, papeo_pdf::LinkTarget::Page(1));
+}
+
+#[test]
 fn blank_document_is_one_page() {
     let doc = Document::blank("pt-BR").unwrap();
     let bytes = pdf(&doc);

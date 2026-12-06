@@ -24,6 +24,9 @@ const MAX_GRID: u32 = 1000;
 /// Profundidade máxima de tabelas e blocos aninhados (arquivo hostil).
 const MAX_DEPTH: u32 = 64;
 
+/// Teto do nome de marcador guardado (o Word usa até 40 caracteres).
+const MAX_BOOKMARK_NAME: usize = 256;
+
 /// O que as histórias acumulam juntas.
 #[derive(Debug, Default)]
 pub(crate) struct Shared {
@@ -661,9 +664,14 @@ impl<'a> Story<'a> {
                     "commentRangeStart" => MarkKind::CommentStart,
                     _ => MarkKind::CommentEnd,
                 };
+                let name = (kind == MarkKind::BookmarkStart)
+                    .then(|| attr(e, "name"))
+                    .flatten()
+                    .filter(|n| !n.is_empty() && n.len() <= MAX_BOOKMARK_NAME);
                 let item = Inline::Mark {
                     kind,
                     id: num(e, "id"),
+                    name,
                     src: at..rd.buffer_position() as usize,
                 };
                 self.push(st, item);
@@ -709,6 +717,7 @@ impl<'a> Story<'a> {
             let item = Inline::Mark {
                 kind: MarkKind::Other,
                 id: None,
+                name: None,
                 src: at..rd.buffer_position() as usize,
             };
             self.push(st, item);
