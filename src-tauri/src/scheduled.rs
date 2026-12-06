@@ -240,24 +240,34 @@ fn ensure_loaded(app: &AppHandle, s: &Scheduled) {
     let Ok(key) = key else {
         return;
     };
+    load_queue(s, key.as_ref(), |account| {
+        crate::mail_cache::has_mail(app, account)
+    });
+}
+
+/// Lê a pasta para a fila com `key`; só ficam os itens de contas que
+/// `keep` aceita (com o IMAP). `false`: não carregou (um `forget` passou
+/// durante a leitura, ou outra leitura chegou antes).
+fn load_queue(s: &Scheduled, key: Option<&SyncKey>, mut keep: impl FnMut(&str) -> bool) -> bool {
     let seen = s.queue.lock().unwrap_or_else(|e| e.into_inner()).forgets;
-    let mut items = load(&s.dir, key.as_ref());
+    let mut items = load(&s.dir, key);
     // Conta removida (ou sem IMAP) enquanto o cofre não respondia: o
     // `forget` dela não conseguiu ler os cifrados; não volta à fila. O lock
     // do estado fica fora do da fila.
-    items.retain(|_, item| crate::mail_cache::has_mail(app, &item.account));
+    items.retain(|_, item| keep(&item.account));
     let mut q = s.queue.lock().unwrap_or_else(|e| e.into_inner());
     // Um `forget` durante a leitura: a lista pode trazer o que ele apagou;
     // lê de novo na próxima passada.
     if q.forgets != seen {
-        return;
+        return false;
     }
     if s.loaded.swap(true, Ordering::SeqCst) {
-        return;
+        return false;
     }
     for (id, item) in items {
         q.items.entry(id).or_insert(item);
     }
+    true
 }
 
 /// A chave já lida (quem tem item na fila tem a chave).
@@ -901,6 +911,53 @@ mod tests {
         assert!(s.queue.lock().unwrap().items.is_empty());
         assert!(!write_live(&s, &b, |i| i.sending = true).unwrap());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Re-checagem L3 do PR #17: um `forget` no meio da leitura descarta a
+    /// lista lida (que ainda trazia o apagado); a próxima leitura não traz
+    /// a conta esquecida.
+    #[test]
+    fn forget_during_load_discards_the_read() {
+        let dir = temp_dir("race");
+        let s = queue_in(&dir);
+        s.loaded.store(false, Ordering::SeqCst);
+        let (a, b) = (crate::outbox::new_id(), crate::outbox::new_id());
+        write(&dir, &key(), &a, &item("svc-a")).unwrap();
+        write(&dir, &key(), &b, &item("svc-b")).unwrap();
+        let mut forgot = false;
+        let loaded = load_queue(&s, Some(&key()), |_| {
+            // A leitura já terminou e a fila ainda não foi tomada.
+            if !forgot {
+                forgot = true;
+                forget_in(&s, Some("svc-a")).1.unwrap();
+            }
+            true
+        });
+        assert!(forgot && !loaded);
+        assert!(!s.loaded.load(Ordering::SeqCst));
+        assert!(s.queue.lock().unwrap().items.is_empty());
+        assert!(load_queue(&s, Some(&key()), |_| true));
+        let items = s.queue.lock().unwrap().items.clone();
+        assert_eq!(items.keys().collect::<Vec<_>>(), [&b]);
+        // Já carregada: outra leitura não mexe.
+        assert!(!load_queue(&s, Some(&key()), |_| true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Re-checagem L3 do PR #17: conta removida (ou sem IMAP) enquanto o
+    /// cofre não respondia não volta à fila ao carregar.
+    #[test]
+    fn load_skips_accounts_without_imap() {
+        let dir = temp_dir("gone");
+        let s = queue_in(&dir);
+        s.loaded.store(false, Ordering::SeqCst);
+        let (a, b) = (crate::outbox::new_id(), crate::outbox::new_id());
+        write(&dir, &key(), &a, &item("svc-a")).unwrap();
+        write(&dir, &key(), &b, &item("svc-b")).unwrap();
+        assert!(load_queue(&s, Some(&key()), |account| account != "svc-a"));
+        let items = s.queue.lock().unwrap().items.clone();
+        assert_eq!(items.keys().collect::<Vec<_>>(), [&b]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

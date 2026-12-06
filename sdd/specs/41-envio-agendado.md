@@ -228,7 +228,10 @@ decisão anotada no item.
   - Re-checagem L3: `forget` tenta a chave (sem criar) antes de varrer, para
     achar os cifrados da conta com a fila ainda não lida; `ensure_loaded`
     descarta a leitura se um `forget` passou no meio e não traz de volta
-    itens de conta removida ou sem IMAP.
+    itens de conta removida ou sem IMAP. Testes (2026-12-06, leitura em
+    `load_queue`): `forget_during_load_discards_the_read` (falha sem a
+    guarda dos `forgets`) e `load_skips_accounts_without_imap`; a chave
+    tentada pelo `forget` segue sem teste automático (depende do cofre).
 
 ## Tarefas
 
@@ -271,6 +274,6 @@ decisão anotada no item.
 | R17 | `mail_schedule_now` passa por `outbox::hold`; navegador: "Enviar agora" mostrou a barra "Enviando … Desfazer" | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R18 | Editar tira o item da fila; o editor salva no servidor como qualquer rascunho (spec 18); nada volta sozinho | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R19 | Todos os comandos `mail_schedule*` chamam `ensure_unlocked`; `tick` roda bloqueado | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
-| R20 | `forget_all_drops_scheduled_and_late_writes` (uma conta não apaga sobras de outra); `scheduled::forget` em `mail::forget` e `forget_all` (pasta e chave) em `lock::wipes` | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R20 | `forget_all_drops_scheduled_and_late_writes` (uma conta não apaga sobras de outra); `forget_during_load_discards_the_read` e `load_skips_accounts_without_imap` (L3); `scheduled::forget` em `mail::forget` e `forget_all` (pasta e chave) em `lock::wipes` | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R21 | `scheduled_file_round_trip_is_private` (cifrado: nada do e-mail no disco; outra chave não abre; 0600 no Unix), `plain_scheduled_file_is_migrated`, `vault_error_never_creates_a_key`; fora do backup/sincronização (pasta própria em `app_local_data_dir`) | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R22 | Aviso no seletor do editor e na pasta; selo quando `autostart` está desligado ou algum item precisa da pessoa; navegador `?demo` | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
