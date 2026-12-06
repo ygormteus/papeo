@@ -2113,8 +2113,16 @@ fn mail_cases(app: &AppHandle) -> Result<(), String> {
 }
 
 /// Spec 40: não lidas por pasta; Lixeira não conta; a segunda rodada em
-/// menos de 30 s pula.
+/// menos de 30 s pula. Re-checagem L1 do PR #17: uma rodada que caiu não
+/// gasta a janela de 30 s.
 fn mail_counts_case(app: &AppHandle, bed: &MailBed) -> Result<(), String> {
+    bed.imap
+        .fail_on("STATUS", papeo_core::fake_imap::Fault::Drop);
+    if tauri::async_runtime::block_on(crate::mailbox::folder_counts(app.clone(), bed.id.clone()))
+        .is_ok()
+    {
+        return Err("e-mail (não lidas): a rodada com a conexão caída não falhou".into());
+    }
     let folders =
         tauri::async_runtime::block_on(crate::mailbox::folder_counts(app.clone(), bed.id.clone()))?
             .ok_or("e-mail (não lidas): a rodada pulou")?;
@@ -2251,7 +2259,31 @@ fn mail_prefetch_case(app: &AppHandle, bed: &MailBed) -> Result<(), String> {
             "e-mail (adiantamento): marcas no servidor {seen:?}"
         ));
     }
+    drop(state);
+    stale_owner_put(app, id, &account)?;
     println!("SELFTEST ok   e-mail: adiantamento guarda 3 mensagens sem marcar como lidas (specs 42 e 49)");
+    Ok(())
+}
+
+/// Re-checagem L2 do PR #17 (spec 42): uma gravação com a conta capturada
+/// antes de trocar o usuário não vale; com a conta de agora, vale.
+fn stale_owner_put(
+    app: &AppHandle,
+    id: &str,
+    account: &papeo_core::mail::MailAccount,
+) -> Result<(), String> {
+    use crate::mail_offline::{get, put, Stored};
+    let view = get(app, id, account, "INBOX", 11, 2)
+        .ok_or("e-mail (dono): mensagem 2 não está guardada")?;
+    let mut stale = account.clone();
+    stale.user = "outro-dono@exemplo.invalid".into();
+    let old = put(app, id, &stale, "INBOX", 11, &view, None);
+    let now = put(app, id, account, "INBOX", 11, &view, None);
+    if old != Stored::Failed || now != Stored::Saved {
+        return Err(format!(
+            "e-mail (dono): conta antiga {old:?}, conta de agora {now:?}"
+        ));
+    }
     Ok(())
 }
 
