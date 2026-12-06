@@ -92,7 +92,7 @@ No macOS, `webcrypto-master.key` (permissão 0600) guarda a chave com que o WebK
 Conferir um instalador baixado (com o [GitHub CLI](https://cli.github.com)):
 
 ```sh
-gh attestation verify Papeo_0.1.0_aarch64.dmg -R ygormteus/papeo
+gh attestation verify Papeo_0.24.0_universal.dmg -R ygormteus/papeo
 ```
 
 ## Sincronização: acesso ao Google
