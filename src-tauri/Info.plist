@@ -8,7 +8,7 @@
   <string>O Papeo usa a câmera quando você faz chamadas de vídeo nos seus mensageiros.</string>
   <key>LSFileQuarantineEnabled</key>
   <true/>
-  <!-- "Abrir com" (spec 35 R27): editor alternativo, nunca o padrão. -->
+  <!-- "Abrir com" (spec 35 R27, spec 50 R23): editor alternativo, nunca o padrão. -->
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>
@@ -45,6 +45,18 @@
       <key>LSItemContentTypes</key>
       <array>
         <string>com.adobe.pdf</string>
+      </array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>Word document</string>
+      <key>CFBundleTypeRole</key>
+      <string>Editor</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>org.openxmlformats.wordprocessingml.document</string>
       </array>
     </dict>
   </array>

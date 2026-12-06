@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-writer-apply"
+description = "Enables the writer_apply command without any pre-configured scope."
+commands.allow = ["writer_apply"]
+
+[[permission]]
+identifier = "deny-writer-apply"
+description = "Denies the writer_apply command without any pre-configured scope."
+commands.deny = ["writer_apply"]

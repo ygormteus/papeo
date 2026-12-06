@@ -1,9 +1,9 @@
 <script lang="ts">
-  // Tela Documentos (spec 35 R29, R30; spec 36 R11): criar e abrir planilhas,
-  // abrir PDFs e a lista de recentes.
+  // Tela Documentos (spec 35 R29, R30; spec 36 R11; spec 50 R1, R2): criar e
+  // abrir planilhas e documentos de texto, abrir PDFs e a lista de recentes.
   import { onMount } from "svelte";
   import { listen } from "@tauri-apps/api/event";
-  import { FilePlus2, FileStack, FileText, FolderOpen, Upload } from "@lucide/svelte";
+  import { FilePen, FilePlus2, FileStack, FileText, FolderOpen, Upload } from "@lucide/svelte";
   import { api, SHEET_ERROR, sheetApi } from "./api";
   import { t } from "./i18n.svelte";
   import RecentDocs from "./RecentDocs.svelte";
@@ -58,10 +58,10 @@
   <div class="head">
     <div>
       <h1>{t("Documentos")}</h1>
-      <p class="sub">{t("Planilhas do Excel editadas no próprio Papeo, sem perder o resto do arquivo, e PDFs no leitor do Papeo.")}</p>
+      <p class="sub">{t("Planilhas do Excel e documentos do Word editados no próprio Papeo, sem perder o resto do arquivo, e PDFs no leitor do Papeo.")}</p>
       <!-- Também na interface: as duas versões da tela ficam iguais (a camada
            aparece por cima depois de montar). -->
-      <p class="hint">{t("Arraste um arquivo .xlsx, .csv ou .pdf para esta tela para abri-lo.")}</p>
+      <p class="hint">{t("Arraste um arquivo .xlsx, .csv, .docx ou .pdf para esta tela para abri-lo.")}</p>
     </div>
   </div>
 
@@ -78,6 +78,20 @@
       <span>
         <strong>{t("Abrir planilha…")}</strong>
         <small>{t("Arquivo .xlsx ou .csv do computador")}</small>
+      </span>
+    </button>
+    <button class="action card" onclick={() => call(sheetApi.newDoc())}>
+      <FilePen size={22} />
+      <span>
+        <strong>{t("Novo documento")}</strong>
+        <small>{t("Documento de texto em branco, em A4")}</small>
+      </span>
+    </button>
+    <button class="action card" onclick={() => call(sheetApi.openDoc())}>
+      <FolderOpen size={22} />
+      <span>
+        <strong>{t("Abrir documento…")}</strong>
+        <small>{t("Arquivo .docx do computador")}</small>
       </span>
     </button>
     <button class="action card" onclick={() => call(sheetApi.openPdf())}>

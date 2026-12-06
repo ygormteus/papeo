@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-attachment-writer"
+description = "Enables the attachment_writer command without any pre-configured scope."
+commands.allow = ["attachment_writer"]
+
+[[permission]]
+identifier = "deny-attachment-writer"
+description = "Denies the attachment_writer command without any pre-configured scope."
+commands.deny = ["attachment_writer"]

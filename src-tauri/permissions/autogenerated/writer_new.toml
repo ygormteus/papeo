@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-writer-new"
+description = "Enables the writer_new command without any pre-configured scope."
+commands.allow = ["writer_new"]
+
+[[permission]]
+identifier = "deny-writer-new"
+description = "Denies the writer_new command without any pre-configured scope."
+commands.deny = ["writer_new"]

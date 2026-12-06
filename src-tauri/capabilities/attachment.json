@@ -12,6 +12,7 @@
     "allow-attachment-reveal",
     "allow-attachment-close",
     "allow-attachment-edit",
-    "allow-attachment-pdf"
+    "allow-attachment-pdf",
+    "allow-attachment-writer"
   ]
 }

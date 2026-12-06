@@ -19,6 +19,9 @@
 //! - editor de planilhas (spec 35): a janela edita e salva o `.xlsx` pelos
 //!   comandos da capability `sheets`, o `.csv` só grava depois da
 //!   confirmação e o bloqueio esconde a janela.
+//! - documentos de texto (spec 50): "Abrir com" de um `.docx` abre a janela
+//!   de documento, que lê o modelo, guarda uma edição e salva pelos
+//!   comandos da capability `writer`; o bloqueio esconde a janela.
 //!
 //! Uso: `pnpm build && cargo run -p papeo --features selftest` (a feature
 //! liga `tauri/custom-protocol`: as janelas locais usam o `dist`, nunca o
@@ -400,6 +403,7 @@ fn run(app: &AppHandle) -> Result<(), String> {
 
     open_with_case(app)?;
     editor_case(app)?;
+    writer_case(app)?;
     pdf_case(app)?;
     pdf_long_case(app)?;
     attachment_case(app, &id)?;
@@ -542,6 +546,107 @@ fn editor_case(app: &AppHandle) -> Result<(), String> {
     for w in crate::sheets::windows(app) {
         let _ = w.destroy();
     }
+    Ok(())
+}
+
+/// Documento de texto na webview real (spec 50): "Abrir com" de um `.docx`
+/// abre a janela `writer-*`, que lê o documento (`writer_doc`), guarda uma
+/// edição com um parágrafo novo (`writer_apply`) e salva no arquivo
+/// (`writer_save`); o bloqueio (R24) esconde a janela e o desbloqueio a
+/// devolve; fechar libera o registro (R27).
+fn writer_case(app: &AppHandle) -> Result<(), String> {
+    use papeo_office::docx::{Block, Document, Edit, Inline};
+    let dir = base_dir().join("writer");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join("carta.docx");
+    let blank = Document::blank("pt-BR").map_err(|e| e.to_string())?;
+    let bytes = blank
+        .save(&Edit::unchanged(blank.body()))
+        .map_err(|e| e.to_string())?;
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    let read = || std::fs::read(&path).unwrap_or_default();
+
+    let before = crate::writer::windows(app).len();
+    crate::sheets::open_requested(app, vec![path.clone()]);
+    let mut label = None;
+    wait_for("janela do documento", Duration::from_secs(20), || {
+        label = crate::writer::windows(app)
+            .iter()
+            .map(|w| w.label().to_string())
+            .find(|l| l.starts_with(crate::writer::PREFIX));
+        crate::writer::windows(app).len() > before
+    })?;
+    let label = label.ok_or("janela do documento")?;
+
+    const INVOKE: &str = "window.__TAURI_INTERNALS__.invoke";
+    lock(&JS_REPLIES).clear();
+    let listener = app.listen_any("papeo-selftest", |event| {
+        lock(&JS_REPLIES).push(event.payload().to_string());
+    });
+    let js = format!(
+        r#"try {{ {INVOKE}("writer_doc").then((d) => {INVOKE}("writer_apply", {{ body: [...d.body.map((b) => ({{ t: "keep", id: b.id }})), {{ t: "p", from: null, style: null, fmt: null, list: null, items: [{{ t: "text", text: "Olá do autoteste", f: {{ bold: true }}, link: null, from: null }}] }}] }})).then(() => {INVOKE}("writer_save", {{ force: null }})).then((r) => {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "ok " + JSON.stringify(r) }}), (e) => {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "erro " + String(e) }})); }} catch (e) {{ {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "exceção " + String(e) }}); }}"#
+    );
+    // Repete até o arquivo mudar (a página pode ainda estar carregando).
+    let old = read();
+    let start = Instant::now();
+    let mut written = false;
+    while start.elapsed() < Duration::from_secs(30) {
+        eval(app, &label, &js)?;
+        if wait_for("documento salvo", Duration::from_secs(2), || read() != old).is_ok() {
+            written = true;
+            break;
+        }
+    }
+    app.unlisten(listener);
+    if !written {
+        return Err(format!(
+            "tempo esgotado esperando o documento salvo (respostas da página: {:?})",
+            lock(&JS_REPLIES)
+        ));
+    }
+    let saved = Document::open(read()).map_err(|e| e.to_string())?;
+    let found = saved.body().iter().any(|b| {
+        match b {
+        Block::Paragraph(p) => p.items.iter().any(|i| {
+            matches!(i, Inline::Text { text, fmt, .. } if text == "Olá do autoteste" && fmt.bold)
+        }),
+        _ => false,
+    }
+    });
+    if !found {
+        return Err("documento salvo sem o parágrafo novo em negrito".into());
+    }
+    println!("SELFTEST ok   documento: abre, guarda a edição e salva o .docx");
+
+    let window = app
+        .get_webview_window(&label)
+        .ok_or("janela do documento sumiu")?;
+    let set_locked = |locked: bool| {
+        app.state::<AppState>().lock().locked = locked;
+        crate::webviews::apply_layout(app);
+    };
+    set_locked(true);
+    let hidden = wait_for(
+        "documento esconder no bloqueio",
+        Duration::from_secs(5),
+        || !window.is_visible().unwrap_or(true),
+    );
+    set_locked(false);
+    hidden?;
+    wait_for(
+        "documento voltar no desbloqueio",
+        Duration::from_secs(5),
+        || window.is_visible().unwrap_or(false),
+    )?;
+    println!("SELFTEST ok   documento: bloqueio esconde e devolve a janela");
+
+    let _ = window.destroy();
+    wait_for(
+        "registro do documento liberado",
+        Duration::from_secs(5),
+        || crate::writer::windows(app).len() == before,
+    )?;
+    println!("SELFTEST ok   documento: fechar libera a janela");
     Ok(())
 }
 

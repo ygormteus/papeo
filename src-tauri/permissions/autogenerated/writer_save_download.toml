@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-writer-save-download"
+description = "Enables the writer_save_download command without any pre-configured scope."
+commands.allow = ["writer_save_download"]
+
+[[permission]]
+identifier = "deny-writer-save-download"
+description = "Denies the writer_save_download command without any pre-configured scope."
+commands.deny = ["writer_save_download"]

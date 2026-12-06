@@ -45,6 +45,8 @@ pub struct AttachmentInfo {
     editable: bool,
     /// `.pdf`: dá para abrir no leitor do Papeo (spec 36 R12).
     pdf: bool,
+    /// `.docx`: dá para editar no Papeo (spec 50 R19).
+    document: bool,
 }
 
 struct Current {
@@ -90,7 +92,7 @@ fn temp_root(app: &AppHandle) -> Option<PathBuf> {
 }
 
 /// Apaga a pasta de um anexo (só dentro da pasta temporária do Papeo).
-fn remove_temp(app: &AppHandle, file: &Path) {
+pub(crate) fn remove_temp(app: &AppHandle, file: &Path) {
     let (Some(root), Some(dir)) = (temp_root(app), file.parent()) else {
         return;
     };
@@ -309,6 +311,15 @@ fn open(app: &AppHandle, service_id: &str, file: PathBuf) {
         remove_temp(app, &file);
         return;
     }
+    // Sem visualização do Office (Windows): o `.docx` abre na janela de
+    // documento em modo leitura (spec 50 R19), que fica com o temporário.
+    // Se não abrir (corrompido, por exemplo), segue para a janela de anexo.
+    if view == AttachmentView::External
+        && crate::writer::is_docx(&file)
+        && crate::writer::view_attachment(app, service_id, file.clone(), &file_name).is_ok()
+    {
+        return;
+    }
 
     // Janela fechando: espera ela sumir antes de criar outra (mesmo rótulo).
     // O id é lido uma vez: um "Fechar" no meio do caminho zera `ALIVE`, e a
@@ -329,6 +340,7 @@ fn open(app: &AppHandle, service_id: &str, file: PathBuf) {
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("xlsx")),
             pdf: crate::pdf::is_pdf_file(Path::new(&file_name)),
+            document: crate::writer::is_docx(Path::new(&file_name)),
             file_name,
             view: Some(view),
             saved: false,
@@ -605,7 +617,7 @@ pub fn close_for_lock(app: &AppHandle) {
 
 /// Copia para a pasta de downloads e põe na lista de downloads recentes. A
 /// cópia é feita sem o lock do estado (arquivo grande não trava o app).
-fn save_to_downloads(
+pub(crate) fn save_to_downloads(
     app: &AppHandle,
     service_id: &str,
     temp: &Path,
@@ -770,10 +782,18 @@ pub async fn attachment_pdf(app: AppHandle) -> Result<(), String> {
     hand_over(app, Target::Pdf).await
 }
 
+/// Abre o documento do Word do anexo no editor do Papeo e fecha a
+/// visualização (spec 50 R19). Erros voltam como código (`sheetError`).
+#[tauri::command]
+pub async fn attachment_writer(app: AppHandle) -> Result<(), String> {
+    hand_over(app, Target::Writer).await
+}
+
 #[derive(Clone, Copy)]
 enum Target {
     Sheet,
     Pdf,
+    Writer,
 }
 
 /// Lê o anexo e o entrega ao editor ou ao leitor do Papeo.
@@ -786,6 +806,7 @@ async fn hand_over(app: AppHandle, target: Target) -> Result<(), String> {
         match target {
             Target::Sheet if !c.info.editable => return Err("notXlsx".into()),
             Target::Pdf if !c.info.pdf => return Err("notPdf".into()),
+            Target::Writer if !c.info.document => return Err("notDocx".into()),
             _ => {}
         }
         if c.saving {
@@ -817,6 +838,7 @@ async fn hand_over(app: AppHandle, target: Target) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || match target {
         Target::Sheet => crate::sheets::open_attachment(&handle, bytes, &name),
         Target::Pdf => crate::pdf::open_attachment(&handle, bytes, &name),
+        Target::Writer => crate::writer::open_attachment(&handle, bytes, &name),
     })
     .await
     .map_err(|e| format!("io:{e}"))??;

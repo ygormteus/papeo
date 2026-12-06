@@ -2,8 +2,8 @@
 /// capability liberar: a interface recebe todos os outros; os sites dos
 /// serviços, só `service_notify` e `service_status`; a barra da prévia de
 /// links, só os `preview_*`; a do anexo, só os `attachment_*`; as janelas
-/// de planilha, só os `sheet_*`; as do leitor de PDF, só os `pdf_*`
-/// (ver `capabilities/`).
+/// de planilha, só os `sheet_*`; as do leitor de PDF, só os `pdf_*`; as de
+/// documento de texto, só os `writer_*` (ver `capabilities/`).
 const COMMANDS: &[&str] = &[
     "get_state",
     "add_service",
@@ -149,6 +149,7 @@ const COMMANDS: &[&str] = &[
     "attachment_close",
     "attachment_edit",
     "attachment_pdf",
+    "attachment_writer",
     "sheet_new",
     "sheet_open",
     "sheet_meta",
@@ -206,6 +207,21 @@ const COMMANDS: &[&str] = &[
     "pdf_signature_delete",
     "pdf_unlock",
     "pdf_unlock_owner",
+    "writer_new",
+    "writer_open",
+    "writer_meta",
+    "writer_doc",
+    "writer_image",
+    "writer_open_link",
+    "writer_edit",
+    "writer_save_download",
+    "writer_open_app",
+    "writer_apply",
+    "writer_pick_image",
+    "writer_save",
+    "writer_save_as",
+    "writer_close",
+    "writer_cancel_close",
     "docs_recent",
     "diagnostic_report",
     "diagnostic_save",

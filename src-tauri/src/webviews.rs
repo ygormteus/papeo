@@ -458,6 +458,7 @@ pub fn apply_layout(app: &AppHandle) {
     crate::sheets::sync_lock(app);
     crate::compose_window::sync_lock(app);
     crate::pdf::sync_lock(app);
+    crate::writer::sync_lock(app);
     crate::docs::sync_view(app, docs_area);
 }
 

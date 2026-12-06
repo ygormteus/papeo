@@ -54,6 +54,7 @@ mod vault_key;
 #[cfg(target_os = "macos")]
 mod webcrypto;
 mod webviews;
+mod writer;
 
 use state::{publish, status_of, AppState, Inner, MAIN_WINDOW, UI_WEBVIEW};
 use std::collections::HashMap;
@@ -381,6 +382,7 @@ fn spawn_maintenance(app: AppHandle) {
                 || sheets::windows(&app)
                     .into_iter()
                     .chain(pdf::windows(&app))
+                    .chain(writer::windows(&app))
                     .any(|w| w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false));
             let lock_due = {
                 let inner = state.lock();
@@ -758,6 +760,22 @@ pub fn run() {
             attachment::attachment_close,
             attachment::attachment_edit,
             attachment::attachment_pdf,
+            attachment::attachment_writer,
+            writer::writer_new,
+            writer::writer_open,
+            writer::writer_meta,
+            writer::writer_doc,
+            writer::writer_image,
+            writer::writer_open_link,
+            writer::writer_edit,
+            writer::writer_save_download,
+            writer::writer_open_app,
+            writer::writer_apply,
+            writer::writer_pick_image,
+            writer::writer_save,
+            writer::writer_save_as,
+            writer::writer_close,
+            writer::writer_cancel_close,
             sheets::sheet_new,
             sheets::sheet_open,
             sheets::sheet_meta,

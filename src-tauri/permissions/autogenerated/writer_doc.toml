@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-writer-doc"
+description = "Enables the writer_doc command without any pre-configured scope."
+commands.allow = ["writer_doc"]
+
+[[permission]]
+identifier = "deny-writer-doc"
+description = "Denies the writer_doc command without any pre-configured scope."
+commands.deny = ["writer_doc"]

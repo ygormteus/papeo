@@ -133,7 +133,8 @@ pub struct RecentDoc {
     dir: String,
     at: u64,
     exists: bool,
-    /// `pdf` (abre no leitor) ou `sheet` (no editor).
+    /// `pdf` (abre no leitor), `docx` (no editor de texto) ou `sheet`
+    /// (no de planilhas).
     kind: &'static str,
 }
 
@@ -159,6 +160,8 @@ pub async fn docs_recent(app: AppHandle) -> Result<Vec<RecentDoc>, String> {
                     exists: p.is_file(),
                     kind: if crate::pdf::is_pdf_file(p) {
                         "pdf"
+                    } else if crate::writer::is_docx(p) {
+                        "docx"
                     } else {
                         "sheet"
                     },

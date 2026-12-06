@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-writer-open-link"
+description = "Enables the writer_open_link command without any pre-configured scope."
+commands.allow = ["writer_open_link"]
+
+[[permission]]
+identifier = "deny-writer-open-link"
+description = "Denies the writer_open_link command without any pre-configured scope."
+commands.deny = ["writer_open_link"]
