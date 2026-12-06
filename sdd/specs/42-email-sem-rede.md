@@ -376,6 +376,8 @@ decisão anotada no item.
   - Re-checagem L2: a gravação só vale se a conta de agora tem o mesmo dono
     (usuário, servidor e porta) da que a gravação capturou
     (`mail_cache::mail_owned_by`, sob o lock da área guardada).
+    Autoteste (2026-12-06): gravar com a conta capturada com outro usuário
+    devolve `Failed`; com a conta de agora, `Saved`.
   - Testes com servidor IMAP falso (`open_saves_and_offline_reads`,
     `not_stored_asks_for_connection`, `offline_does_not_mark_seen`,
     `prefetch_does_not_mark_seen_and_yields_to_actions`,
