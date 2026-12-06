@@ -178,6 +178,11 @@ export function createWriterMock() {
       case "writer_save_as":
         meta.modified = false;
         return meta.path;
+      case "writer_export_pdf":
+        return "C:\Users\Ana\Documents\Relatório trimestral.pdf";
+      case "writer_open_export":
+      case "writer_print":
+        return undefined;
       case "writer_save_download":
         return "C:\\Users\\Ana\\Downloads\\Relatório trimestral.docx";
       case "writer_apply":

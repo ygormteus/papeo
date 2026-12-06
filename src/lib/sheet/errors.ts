@@ -95,6 +95,8 @@ export function sheetError(err: unknown): string {
       return t("A imagem não está mais no documento.");
     case "readOnly":
       return t("O documento está aberto só para leitura.");
+    case "pdfFont":
+      return arg ? t("A fonte {fonte} não pôde ir para o PDF.", { fonte: arg }) : t("Uma fonte do documento não pôde ir para o PDF.");
     case "notXlsx":
       return t("Este arquivo não é uma planilha .xlsx.");
     case "locked":

@@ -23,6 +23,7 @@ mod protect;
 mod retext;
 mod stamp;
 
+pub use embed::sans_font;
 pub use pages::{extract, merge, MAX_PAGES, MAX_SIDE};
 pub use protect::{apply as protect, Protect, MAX_PASSWORD};
 pub use retext::{backgrounds, TextRun, MAX_REPLACE};

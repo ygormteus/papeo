@@ -9,6 +9,7 @@
 mod blank;
 mod body;
 pub mod edit;
+pub mod layout;
 pub mod model;
 mod numbering;
 mod props;

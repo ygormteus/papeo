@@ -653,6 +653,35 @@ fn writer_case(app: &AppHandle) -> Result<(), String> {
     }
     println!("SELFTEST ok   documento: digitar na tela e salvar grava o .docx");
 
+    // PDF (R18): o documento como está, paginado, com o texto pesquisável;
+    // "Imprimir" abre o mesmo PDF no leitor.
+    let (pdf, _, _) = crate::writer::render_pdf(&label)?;
+    let pdf_doc = papeo_pdf::Document::open(pdf.clone()).map_err(|e| format!("{e:?}"))?;
+    let page = pdf_doc.page_plain_text(0).map_err(|e| format!("{e:?}"))?;
+    if pdf_doc.page_count() < 1 || !page.contains("Digitado na tela") {
+        return Err(format!("PDF do documento sem o texto: {page:?}"));
+    }
+    let readers: Vec<String> = crate::pdf::windows(app)
+        .iter()
+        .map(|w| w.label().to_string())
+        .collect();
+    crate::pdf::open_generated(app, pdf, "Documento.pdf".into(), false)?;
+    let mut reader = None;
+    wait_for(
+        "PDF do documento abrir no leitor",
+        Duration::from_secs(20),
+        || {
+            reader = crate::pdf::windows(app)
+                .into_iter()
+                .find(|w| !readers.contains(&w.label().to_string()));
+            reader.is_some()
+        },
+    )?;
+    if let Some(w) = reader {
+        let _ = w.destroy();
+    }
+    println!("SELFTEST ok   documento: PDF paginado com o texto e aberto no leitor para imprimir");
+
     let window = app
         .get_webview_window(&label)
         .ok_or("janela do documento sumiu")?;

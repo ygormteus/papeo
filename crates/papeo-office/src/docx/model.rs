@@ -344,6 +344,9 @@ pub struct Table {
     pub align: Align,
     /// Recuo da tabela, em twips.
     pub indent: i32,
+    /// Margens internas das células à esquerda e à direita, em twips
+    /// (`None`: as padrão do Word, 108).
+    pub cell_margins: Option<(u32, u32)>,
     pub rows: Vec<Row>,
     /// A tabela tem alteração controlada (linhas ou células).
     pub lock: Option<Lock>,

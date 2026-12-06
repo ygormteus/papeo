@@ -2227,6 +2227,13 @@ export const writerApi = {
    *  `changedOnDisk`: repetir com `force` para sobrescrever (R17). */
   save: (force?: boolean) => invoke<string | null>("writer_save", { force: force ?? null }),
   saveAs: () => invoke<string | null>("writer_save_as"),
+  /** Exporta o documento como está em PDF paginado (R18); devolve o caminho
+   *  ou `null` se a pessoa cancelar. Erro `pdfFont`: uma fonte não foi. */
+  exportPdf: () => invoke<string | null>("writer_export_pdf"),
+  /** Abre no leitor o último PDF exportado por esta janela. */
+  openExport: () => invoke<void>("writer_open_export"),
+  /** Imprimir (R18): o mesmo PDF, aberto no leitor para imprimir. */
+  print: () => invoke<void>("writer_print"),
   /** Fecha a janela. Com mudanças e sem `discard`, emite `WRITER_ASK_CLOSE`. */
   close: (discard?: boolean) => invoke<void>("writer_close", { discard: discard ?? null }),
   /** A pessoa cancelou a pergunta de fechar: a saída do app para. */

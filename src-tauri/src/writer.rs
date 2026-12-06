@@ -9,6 +9,7 @@
 
 use crate::state::{AppState, MAIN_WINDOW};
 use papeo_core::i18n::tr;
+use papeo_office::docx::layout::{to_pdf, FontBook, PdfOptions};
 use papeo_office::docx::{
     self, Align, Block, BreakKind, Document, Edit, EditBlock, EditCell, EditInline, EditPara,
     EditRow, EditTable, Inline, KeptKind, LineRule, LinkTarget, ListRef, Lock, MarkKind, NoteKind,
@@ -59,6 +60,8 @@ struct Session {
     /// Modo leitura (anexo no Windows, R19) até "Editar".
     read_only: bool,
     source: Option<Source>,
+    /// Último PDF exportado (R18): o único que `writer_open_export` abre.
+    exported: Option<PathBuf>,
 }
 
 struct Entry {
@@ -238,6 +241,7 @@ fn new_session(doc: Document, path: Option<PathBuf>, title: String, internet: bo
         internet,
         read_only: false,
         source: None,
+        exported: None,
     }
 }
 
@@ -1878,6 +1882,171 @@ pub async fn writer_save(webview: Webview, force: Option<bool>) -> CmdResult<Opt
 #[tauri::command]
 pub async fn writer_save_as(webview: Webview) -> CmdResult<Option<String>> {
     save_impl(webview, true, true).await
+}
+
+// --------------------------------------------------------------- PDF (R18)
+
+/// Fontes do PDF: as do sistema e a de reserva do papeo-pdf, varridas uma
+/// vez por execução.
+static BOOK: std::sync::OnceLock<Option<FontBook>> = std::sync::OnceLock::new();
+
+/// Nome do conteúdo travado sem resultado gravado (R12), no idioma do app.
+fn kept_label(k: &KeptKind) -> String {
+    match k {
+        KeptKind::Field(instr) => format!(
+            "{} {}",
+            tr("campo"),
+            instr.split_whitespace().next().unwrap_or("")
+        ),
+        KeptKind::ContentControl => tr("controle de conteúdo").into(),
+        KeptKind::TextBox => tr("caixa de texto").into(),
+        KeptKind::Shape => tr("forma").into(),
+        KeptKind::Chart => tr("gráfico").into(),
+        KeptKind::SmartArt => "SmartArt".into(),
+        KeptKind::Equation => tr("equação").into(),
+        KeptKind::Object => tr("objeto incorporado").into(),
+        KeptKind::LinkedImage => tr("imagem vinculada").into(),
+        KeptKind::Embedded => tr("conteúdo incorporado").into(),
+        KeptKind::SubDocument => tr("subdocumento").into(),
+        KeptKind::Unknown(_) => tr("conteúdo não editável").into(),
+    }
+}
+
+/// O documento como está na tela, em PDF: título e se veio da internet.
+/// Bloqueante (fora da thread principal); a paginação roda sem o lock da
+/// sessão.
+pub(crate) fn render_pdf(label: &str) -> CmdResult<(Vec<u8>, String, bool)> {
+    let session = session_of(label)?;
+    let (docx, title, internet) = {
+        let mut s = lock_session(&session);
+        let mut edit = s
+            .edit
+            .clone()
+            .unwrap_or_else(|| Edit::unchanged(s.doc.body()));
+        edit.images = std::mem::take(&mut s.images);
+        let bytes = s.doc.save(&edit);
+        s.images = std::mem::take(&mut edit.images);
+        let internet = s.internet
+            || s.path
+                .as_deref()
+                .is_some_and(crate::mailbox::is_marked_downloaded);
+        (bytes.map_err(|e| code(&e))?, s.title.clone(), internet)
+    };
+    let doc = Document::open(docx).map_err(|e| code(&e))?;
+    let book = BOOK
+        .get_or_init(|| {
+            FontBook::new(
+                &papeo_office::fonts::system_font_dirs(),
+                papeo_pdf::edit::sans_font(),
+            )
+            .ok()
+        })
+        .as_ref()
+        .ok_or_else(|| "pdfFont".to_string())?;
+    let lang = match papeo_core::i18n::lang() {
+        papeo_core::i18n::Lang::Pt => "pt-BR",
+        papeo_core::i18n::Lang::En => "en-US",
+    };
+    let pdf = to_pdf(
+        &doc,
+        book,
+        &PdfOptions {
+            title: &title,
+            lang,
+            label: &kept_label,
+        },
+    )
+    .map_err(|e| format!("pdfFont:{}", e.font))?;
+    Ok((pdf, title, internet))
+}
+
+/// "Exportar PDF…" (R18): grava onde a pessoa escolher (por temporário e
+/// troca). `None` se ela cancelar.
+#[tauri::command]
+pub async fn writer_export_pdf(webview: Webview) -> CmdResult<Option<String>> {
+    let app = webview.app_handle().clone();
+    if locked(&app) {
+        return Err("locked".into());
+    }
+    let label = webview.label().to_string();
+    let (path, title) = with(&webview, |_, _, s| Ok((s.path.clone(), s.title.clone()))).await?;
+    let dir = path
+        .as_deref()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| crate::downloads::downloads_dir(&app));
+    let picker = app.clone();
+    let parent = label.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = picker
+            .dialog()
+            .file()
+            .add_filter(tr("Documento PDF"), &["pdf"])
+            .set_file_name(format!("{title}.pdf"))
+            .set_directory(dir);
+        if let Some(w) = picker.get_webview_window(&parent) {
+            dialog = dialog.set_parent(&w);
+        }
+        dialog.blocking_save_file().and_then(|p| p.into_path().ok())
+    })
+    .await
+    .map_err(|e| format!("io:{e}"))?;
+    let Some(mut target) = picked else {
+        return Ok(None);
+    };
+    if !target
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+    {
+        target.set_extension("pdf");
+    }
+    let out = target.clone();
+    let lbl = label.clone();
+    tauri::async_runtime::spawn_blocking(move || -> CmdResult<()> {
+        let (pdf, _, internet) = render_pdf(&lbl)?;
+        papeo_core::write_atomic(&out, &pdf).map_err(|e| format!("io:{e}"))?;
+        if internet {
+            crate::mailbox::mark_downloaded(&out);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("io:{e}"))??;
+    let shown = target.display().to_string();
+    with(&webview, move |_, _, s| {
+        s.exported = Some(target);
+        Ok(())
+    })
+    .await?;
+    Ok(Some(shown))
+}
+
+/// Abre no leitor o último PDF exportado desta janela (R18).
+#[tauri::command]
+pub async fn writer_open_export(webview: Webview) -> CmdResult<()> {
+    let exported = with(&webview, |_, _, s| Ok(s.exported.clone())).await?;
+    let path = exported.ok_or_else(|| "io:none".to_string())?;
+    let app = webview.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::pdf::open_path(&app, path))
+        .await
+        .map_err(|e| format!("io:{e}"))?
+}
+
+/// "Imprimir" (R18): o mesmo PDF, aberto no leitor (só na memória), de
+/// onde vai à impressão.
+#[tauri::command]
+pub async fn writer_print(webview: Webview) -> CmdResult<()> {
+    let app = webview.app_handle().clone();
+    if locked(&app) {
+        return Err("locked".into());
+    }
+    let label = webview.label().to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (pdf, title, internet) = render_pdf(&label)?;
+        crate::pdf::open_generated(&app, pdf, format!("{title}.pdf"), internet)
+    })
+    .await
+    .map_err(|e| format!("io:{e}"))?
 }
 
 /// Fecha a janela. Com mudanças e sem `discard`, pergunta de novo.

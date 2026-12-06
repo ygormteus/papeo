@@ -110,6 +110,11 @@ const en: Record<string, string> = {
   "{n} de {total} palavras": "{n} of {total} words",
   "Linhas": "Rows",
   "Colunas": "Columns",
+  "Exportar PDF…": "Export PDF…",
+  "Imprimir": "Print",
+  "PDF salvo em {caminho}": "PDF saved to {caminho}",
+  "Uma fonte do documento não pôde ir para o PDF.": "A font in the document couldn't go into the PDF.",
+  "A fonte {fonte} não pôde ir para o PDF.": "The font {fonte} couldn't go into the PDF.",
 };
 
 export default en;

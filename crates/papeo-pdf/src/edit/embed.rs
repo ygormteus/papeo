@@ -16,6 +16,12 @@ use subsetter::GlyphRemapper;
 static SANS: &[u8] = include_bytes!("../../fonts/NotoSans-Regular.ttf");
 static SCRIPT: &[u8] = include_bytes!("../../fonts/DancingScript-Regular.ttf");
 
+/// Noto Sans regular (OFL): a fonte de reserva do PDF de documentos de
+/// texto (spec 50 R18), sem uma segunda cópia no binário.
+pub fn sans_font() -> &'static [u8] {
+    SANS
+}
+
 /// Qual fonte do Papeo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Face {
