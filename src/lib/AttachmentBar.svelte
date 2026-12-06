@@ -55,6 +55,7 @@
     }
   }
   const edit = () => handOver(api.attachmentEdit);
+  const write = () => handOver(api.attachmentWriter);
   const read = () => handOver(api.attachmentPdf);
   // Fechar não espera um salvamento em curso (a cópia termina sozinha).
   const close = () => api.attachmentClose().catch(() => {});
@@ -107,6 +108,11 @@
       <FilePen size={15} /> {t("Editar no Papeo")}
     </button>
   {/if}
+  {#if info.document}
+    <button class="btn small" onclick={write} disabled={busy} title={t("Abre o documento no editor do Papeo; salvar pede o local")}>
+      <FilePen size={15} /> {t("Editar no Papeo")}
+    </button>
+  {/if}
   {#if info.pdf}
     <button class="btn small" onclick={read} disabled={busy} title={t("Abre o PDF no leitor do Papeo, com busca, miniaturas e impressão")}>
       <BookOpen size={15} /> {t("Abrir no leitor do Papeo")}
@@ -135,8 +141,10 @@
     <div class="external-actions">
       {#if info.editable}
         <button class="btn btn-primary" onclick={edit} disabled={busy}><FilePen size={16} /> {t("Editar no Papeo")}</button>
+      {:else if info.document}
+        <button class="btn btn-primary" onclick={write} disabled={busy}><FilePen size={16} /> {t("Editar no Papeo")}</button>
       {/if}
-      <button class="btn" class:btn-primary={!info.editable} onclick={openApp} disabled={busy}><AppWindow size={16} /> {t("Abrir no app")}</button>
+      <button class="btn" class:btn-primary={!info.editable && !info.document} onclick={openApp} disabled={busy}><AppWindow size={16} /> {t("Abrir no app")}</button>
     </div>
   </main>
 {/if}

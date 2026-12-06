@@ -1,0 +1,25 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "writer",
+  "description": "Janelas de documento de texto (interface local `writer-<n>`, spec 50): só os comandos `writer_*` do próprio documento, identificado pelo rótulo da webview. Nenhum comando recebe caminho de arquivo para ler ou gravar.",
+  "webviews": [
+    "writer-*"
+  ],
+  "permissions": [
+    "core:event:default",
+    "core:window:allow-start-dragging",
+    "allow-writer-meta",
+    "allow-writer-doc",
+    "allow-writer-image",
+    "allow-writer-open-link",
+    "allow-writer-edit",
+    "allow-writer-save-download",
+    "allow-writer-open-app",
+    "allow-writer-apply",
+    "allow-writer-pick-image",
+    "allow-writer-save",
+    "allow-writer-save-as",
+    "allow-writer-close",
+    "allow-writer-cancel-close"
+  ]
+}

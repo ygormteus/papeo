@@ -4,6 +4,7 @@ import type { Component } from "svelte";
 import { locale, t, tk } from "./i18n.svelte";
 import { setTranslator } from "./tasks";
 import type { SplitDir, SplitSide } from "./splitLayout";
+import type { BlockIn, DocOut, PickedImage, WriterMeta } from "./writer/types";
 export type { SplitDir, SplitSide } from "./splitLayout";
 
 // `tasks.ts` também roda no Node (testes): recebe o tradutor daqui.
@@ -908,6 +909,8 @@ export const api = {
   attachmentEdit: () => invoke<void>("attachment_edit"),
   /** PDF do anexo no leitor do Papeo (spec 36 R12); erro como código. */
   attachmentPdf: () => invoke<void>("attachment_pdf"),
+  /** Documento do Word do anexo no editor do Papeo (spec 50 R19); erro como código. */
+  attachmentWriter: () => invoke<void>("attachment_writer"),
   attachmentReveal: () => invoke<void>("attachment_reveal"),
   attachmentClose: () => invoke<void>("attachment_close"),
 };
@@ -959,6 +962,8 @@ export interface AttachmentInfo {
   editable?: boolean;
   /** `.pdf`: "Abrir no leitor do Papeo". */
   pdf?: boolean;
+  /** `.docx`: "Editar no Papeo" (spec 50 R19). */
+  document?: boolean;
 }
 
 export function onAttachment(cb: (a: AttachmentInfo) => void): Promise<UnlistenFn> {
@@ -1668,8 +1673,8 @@ export interface RecentDoc {
   dir: string;
   at: number;
   exists: boolean;
-  /** `pdf` abre no leitor; `sheet`, no editor. */
-  kind: "sheet" | "pdf";
+  /** `pdf` abre no leitor; `sheet`, no editor de planilhas; `docx`, no de documentos. */
+  kind: "sheet" | "pdf" | "docx";
 }
 
 /** A lista de documentos recentes mudou. */
@@ -1783,6 +1788,10 @@ export const sheetApi = {
   openSheet: (path?: string) => invoke<void>("sheet_open", { path: path ?? null }),
   /** Abre um PDF no leitor (spec 36 R11); sem caminho, pergunta. */
   openPdf: (path?: string) => invoke<void>("pdf_open", { path: path ?? null }),
+  /** Documento de texto novo, em A4 (spec 50 R1). */
+  newDoc: () => invoke<void>("writer_new"),
+  /** Abre um `.docx` (R2); sem caminho, pergunta. */
+  openDoc: (path?: string) => invoke<void>("writer_open", { path: path ?? null }),
   /** "Juntar PDFs…" (spec 37 R26): a pessoa escolhe os arquivos no diálogo
    *  do sistema; o resultado abre numa janela nova, ainda sem arquivo, sem
    *  proteção. Arquivo com senha (spec 46 R20): erro `mergePassword:<nome>`
@@ -2187,3 +2196,40 @@ export const PDF_WORKER_FAILED = "pdf-worker-failed";
 
 /** O app bloqueou: apagar o que foi digitado nos campos de senha (spec 46 R24). */
 export const PDF_LOCKED = "pdf-locked";
+
+// ---- Documentos de texto (spec 50) ----
+
+/** O documento é sempre o da janela que chama; nenhum comando recebe
+ *  caminho. Erros vêm como código (`badEdit:…`, `changedOnDisk`, `locked`…):
+ *  `sheetError` traduz. */
+export const writerApi = {
+  meta: () => invoke<WriterMeta>("writer_meta"),
+  /** O documento como foi aberto (o modelo da tela). */
+  doc: () => invoke<DocOut>("writer_doc"),
+  /** Bytes de uma imagem do documento ou inserida na sessão (`new:<n>`). */
+  image: (part: string) => invoke<ArrayBuffer>("writer_image", { part }),
+  /** Abre o link `index` de `DocOut.links` no navegador (só http, https e mailto, R21). */
+  openLink: (index: number) => invoke<void>("writer_open_link", { index }),
+  /** Sai do modo leitura do anexo (R19). */
+  edit: () => invoke<void>("writer_edit"),
+  /** Anexo visto: copia para os downloads; devolve o caminho. */
+  saveDownload: () => invoke<string>("writer_save_download"),
+  /** Anexo visto: salva nos downloads e abre no programa do sistema. */
+  openApp: () => invoke<void>("writer_open_app"),
+  /** Guarda a edição atual (R10). Inválida: `badEdit:<motivo>`, nada muda. */
+  apply: (body: BlockIn[]) => invoke<void>("writer_apply", { body }),
+  /** Escolhe uma imagem no disco (R9); `null` se a pessoa cancelar. Erros:
+   *  `notImage` (não é PNG, JPEG nem GIF), `imageTooLarge` (mais de 20 MB). */
+  pickImage: () => invoke<PickedImage | null>("writer_pick_image"),
+  /** Salva (R15); `null` se a pessoa cancelar o diálogo. Erro
+   *  `changedOnDisk`: repetir com `force` para sobrescrever (R17). */
+  save: (force?: boolean) => invoke<string | null>("writer_save", { force: force ?? null }),
+  saveAs: () => invoke<string | null>("writer_save_as"),
+  /** Fecha a janela. Com mudanças e sem `discard`, emite `WRITER_ASK_CLOSE`. */
+  close: (discard?: boolean) => invoke<void>("writer_close", { discard: discard ?? null }),
+  /** A pessoa cancelou a pergunta de fechar: a saída do app para. */
+  cancelClose: () => invoke<void>("writer_cancel_close"),
+};
+
+/** Fechar com alterações não salvas: perguntar Salvar / Não salvar / Cancelar (R16). */
+export const WRITER_ASK_CLOSE = "writer-ask-close";

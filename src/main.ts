@@ -29,6 +29,8 @@ const sheet = view === "sheet" || location.hash === "#sheet";
 // E a camada da tela Documentos, que aceita soltar arquivos (`src-tauri/src/docs.rs`).
 const pdf = view === "pdf" || location.hash === "#pdf";
 const documents = view === "documents";
+// E a janela de um documento de texto (`src-tauri/src/writer.rs`, spec 50); `#writer`.
+const writer = view === "writer" || location.hash === "#writer";
 
 // Cada janela baixa só o código da própria tela (spec 39): a mini janela e as
 // barras de prévia e de anexo não carregam o app inteiro.
@@ -46,9 +48,11 @@ const { default: Root } = await (popover
             ? import("./lib/Pdf.svelte")
             : sheet
               ? import("./lib/Sheet.svelte")
-              : documents
-                ? import("./lib/Documents.svelte")
-                : import("./App.svelte"));
+              : writer
+                ? import("./lib/Writer.svelte")
+                : documents
+                  ? import("./lib/Documents.svelte")
+                  : import("./App.svelte"));
 
 await i18nReady;
 const app = mount(Root, { target: document.getElementById("app")! });

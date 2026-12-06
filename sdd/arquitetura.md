@@ -156,6 +156,7 @@ voz do WhatsApp).
 | `webcrypto.rs` | Chave mestra do WebCrypto do WebKit em arquivo (macOS 15+), sem pedir senha a cada versão |
 | `docs.rs` | Documentos recentes (spec 35 R30, R31): `recent-docs.json`, comandos `docs_*`, evento `papeo://docs`; camada `docs-<n>` sobre a área de conteúdo na tela Documentos, com o soltar de arquivos nativo (posicionada por `apply_layout`) |
 | `sheets.rs` | Planilhas (spec 35): janela `sheet-<n>` por documento; o `Workbook` (`papeo-office`) vive numa thread própria por documento, que executa as tarefas dos comandos em ordem; registro com lock próprio; desfazer/refazer (conteúdo anterior ou reconstrução a partir da última gravação), copiar/colar, salvar por temporário e troca, pergunta ao fechar ou sair, janelas escondidas no bloqueio; `.csv` aberto pela conversão do crate e gravado pela extensão do caminho: `sheet_save(sheet, csvOk)`/`sheet_save_as(sheet)` recebem a aba ativa e, num `.csv` ainda não confirmado na janela, falham com `csvConfirm` guardando o caminho para o salvar confirmado (R26) |
+| `writer.rs` | Documentos de texto (spec 50): janela `writer-<n>` por documento, registro `rótulo → sessão` com lock próprio (nunca junto do `AppState::lock()` nem durante criar janela); a sessão guarda o `Document` aberto (imutável), a última edição aceita (`writer_apply` valida gravando na memória), as imagens inseridas (`new:<n>`), caminho, data de modificação no disco (R17) e se é anexo em modo leitura (R19); abrir, salvar e gravar por temporário e troca fora da thread principal; pergunta ao fechar ou sair pelo mesmo fluxo das planilhas (`sheets::all_documents`/`continue_quit`); esconde as janelas no bloqueio; no Windows, o `.docx` de um anexo sem visualização abre aqui só para leitura e a janela fica com o temporário |
 | `selftest.rs` | Autoteste no app de verdade (só com `--features selftest`) |
 | `pdf.rs`, `pdf_worker.rs`, `pdf_positions.rs`, `pdf_signatures.rs` | Leitor de PDF (spec 36): posição de leitura por arquivo em `pdf_positions.rs`; assinaturas guardadas do editor (spec 37 R18), cifradas com chave do cofre, em `pdf_signatures.rs`; janela `pdf-<n>` por documento, cada uma com um processo `papeo --pdf-worker` (o mesmo executável, sai antes do `Builder`) que recebe os bytes do PDF e responde por stdin/stdout em quadros `u32 cabeçalho | u32 carga | JSON | bytes` com tetos; um pedido por vez, prazo por pedido, teto de memória (Job Object no Windows, vigia por `sysinfo` no macOS); queda, prazo ou memória encerram o processo e emitem `pdf-worker-failed` à janela. Pedidos: abrir, metadados (com `signed` e `form`), anotações da página, campos de formulário da página, trechos de texto da página (sobre o original com as operações guardadas da última edição; fundo lido da imagem da página mostrada), PNG, texto, busca por faixa (corta o lote acima de 2 000 resultados), sumário, links, edição (spec 37: a lista inteira de operações em JSON, montada sobre o original pelo `papeo-pdf::edit`; o editado passa a ser o mostrado; com operações de páginas o arquivo é reescrito por inteiro), documentos de origem para `insertPages` (`AddSource`, apagados ao abrir outro), páginas extraídas num PDF novo, os documentos de origem juntados num PDF só, bytes do documento mostrado e o mostrado com o formulário achatado (sem mudá-lo), esses três com a proteção escolhida (spec 46); `Unlock { password }` para o PDF cifrado guardado na abertura; respostas grandes vão em JSON no payload. PDF com senha (spec 46): a senha vai no cabeçalho JSON do quadro (buffers zerados, `Debug` redigido), fica só em memória no trabalhador e na `Entry` da janela (para refazer o trabalhador caído) e nunca vai a disco, log, argumento ou variável de ambiente; o `/P` vale por operação no `papeo-pdf` (e na impressão), a cópia só na interface; gravar mantém o algoritmo, as senhas e as permissões do arquivo; inserir e juntar exigem que a fonte permita copiar e montar páginas (ou a senha de dono). Edição por janela (spec 37) com lock próprio, tomado antes do registro e do trabalhador e nunca na thread principal: lista de operações, cursor do desfazer, ponto salvo, bytes originais e os PDFs inseridos (para refazer o trabalhador caído com as operações; inseridos até 256 MB por janela) e tamanho/data do arquivo; "Juntar PDFs…" junta num trabalhador próprio e abre o resultado numa janela nova sem arquivo, marcada como não salva; o registro guarda uma cópia de "modificado" para fechar, sair e atualizar. Salvar grava por temporário e troca e põe de novo a marca de arquivo vindo da internet. Imagens das páginas pelo esquema `papeo-pdf` (`<base>/<rótulo>/<página>/<escala>.png`, escalas 0,25–4, só para a própria webview, `no-store`, 503 com mais de 12 na fila); registro com lock próprio; janelas escondidas no bloqueio |
 
@@ -236,7 +237,8 @@ com os bytes originais.
 
 ### 4.1.2 Documentos de texto (`crates/papeo-office/src/docx`, spec 50)
 
-Etapas 1 e 2: leitura e gravação no crate; o app ainda não abre `.docx`.
+Etapas 1 e 2: leitura e gravação no crate; etapa 3: a janela de documento
+(`writer.rs`, `Writer.svelte`) mostra o documento.
 `Document::open(bytes)` devolve o modelo (`docx/model.rs`): blocos
 `Paragraph`, `Table` e `Kept` com id estável e o intervalo de bytes no XML
 de origem (`src`), parágrafo com itens em linha na ordem do arquivo
@@ -252,7 +254,6 @@ são a base da gravação por recorte da etapa 2.
 | `docx/styles.rs` | `styles.xml`: padrões do documento, cadeia `basedOn` sem ciclos (até 32), estilos de parágrafo, caractere, tabela (bordas, alinhamento, recuo; sem formatação condicional) e numeração |
 | `docx/numbering.rs` | `numbering.xml` e contagem como o Word: contador por definição abstrata, `startOverride` no primeiro uso do `numId`, `lvlRestart`, `isLgl`, `numStyleLink`, formatos (decimal, romanos, letras repetidas, `decimalZero`), marcadores das fontes Symbol/Wingdings em Unicode |
 | `docx/body.rs` | Histórias: ordem de resolução padrões → estilo da tabela → estilo do parágrafo → nível da lista → direta (parágrafo) e → estilo de caractere → direta (trecho); campos complexos e simples pelo último resultado (campo que atravessa parágrafos trava os parágrafos, `Lock::Field`); alterações controladas travam o parágrafo (`Lock::Revision`); desenho, VML, objeto, equação, controle de conteúdo, `altChunk` e elementos desconhecidos viram itens/blocos travados com o texto gravado; `mc:AlternateContent` lido pela primeira escolha; tabelas com `gridSpan`, `vMerge` (`row_span` calculado), linhas embrulhadas em `sdt`; aninhamento limitado a 64 níveis |
-
 | `docx/edit.rs` | Edição que a interface manda: o corpo na ordem nova, `Keep(id)` ou bloco reescrito com `from`; tabelas por linha e célula (mantida ou nova); listas novas por chave; imagens novas por índice |
 | `docx/write.rs` | `Document::save(&Edit)`: valida (`Error::BadEdit`), recorta o `document.xml` (blocos e lacunas originais byte a byte), funde filhos de `pPr`/`rPr`/`tcPr`/`trPr` na ordem do esquema, acrescenta listas (`numbering.xml`), estilos embutidos, imagens (relação, `Default`, `docPr` único); demais partes sem recomprimir |
 | `docx/blank.rs` | Documento novo (A4, margens de 2,5 cm, Calibri 11) e estilos embutidos |
@@ -266,7 +267,10 @@ Relações externas (`TargetMode="External"`) só entram como texto de link
 `main.ts` escolhe o componente raiz por `window.__PAPEO_VIEW` ou pelo hash
 da URL e o importa com `import()`: cada janela baixa só o código da própria
 tela (spec 39). As demais raízes (`reader`, `compose`, `pdf`, `sheet`,
-`documents`) seguem o mesmo caminho:
+`writer`, `documents`) seguem o mesmo caminho. A janela de documento de
+texto (`Writer.svelte`, spec 50) desenha o modelo pelo DOM (`writer/render.ts`,
+nunca HTML do arquivo) a partir de `writer/model.ts`, puro e testado em
+`tests/writer-model.test.mjs`:
 
 | Valor | Raiz | Janela |
 |---|---|---|
@@ -404,7 +408,7 @@ aceito e documentado nas notas da versão.
 
 ### 7.1 Comandos e ACL
 
-Os 208 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
+Os 225 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
 `generate_handler!` (`lib.rs`). As duas listas são mantidas à mão. Cada
 janela só chama o que sua capability libera:
 
@@ -414,13 +418,14 @@ janela só chama o que sua capability libera:
 | `popover` | `popover` | `get_state`, `send_reply`, `show_app`, `hide_popover`, `set_dnd`, `lock_now`, `get_organizer`, `set_task_done`, `show_task`, `reply_later` |
 | `services` | `svc-*` (remoto `http(s)://*`) | **só** `service_notify` e `service_status` |
 | `preview` | `preview-bar` | `preview_state`, `preview_open_browser`, `preview_close` |
-| `attachment` | `attachment-bar` | `attachment_state`, `attachment_save`, `attachment_open_app`, `attachment_reveal`, `attachment_close`, `attachment_edit` (planilha no editor, spec 35), `attachment_pdf` (PDF no leitor, spec 36 R12: bytes só na memória, cópia com a marca de internet; "Esqueci o PIN" fecha) |
-| `docs` | `docs-*` (camada da tela Documentos, spec 35 R29) | `docs_recent`, `docs_forget`, `docs_clear`, `docs_reveal`, `docs_ready`, `sheet_new`, `sheet_open`, `pdf_open` (spec 36 R11), `pdf_merge` (spec 37 R26: diálogo do sistema; `mergeFew`, `mergeMany`; spec 46 R20: arquivo com senha devolve `mergePassword:<nome>`/`mergeWrongPassword:<nome>` e a chamada com `password` continua com os mesmos arquivos, `cancel` desiste; senha sem pedido à espera, depois de cancelar, bloquear o app ou começar outro "Juntar": `mergeExpired`; resultado sem proteção) |
+| `attachment` | `attachment-bar` | `attachment_state`, `attachment_save`, `attachment_open_app`, `attachment_reveal`, `attachment_close`, `attachment_edit` (planilha no editor, spec 35), `attachment_writer` (documento do Word no editor, spec 50 R19), `attachment_pdf` (PDF no leitor, spec 36 R12: bytes só na memória, cópia com a marca de internet; "Esqueci o PIN" fecha) |
+| `docs` | `docs-*` (camada da tela Documentos, spec 35 R29) | `docs_recent`, `docs_forget`, `docs_clear`, `docs_reveal`, `docs_ready`, `sheet_new`, `sheet_open`, `writer_new`, `writer_open` (spec 50 R1, R2), `pdf_open` (spec 36 R11), `pdf_merge` (spec 37 R26: diálogo do sistema; `mergeFew`, `mergeMany`; spec 46 R20: arquivo com senha devolve `mergePassword:<nome>`/`mergeWrongPassword:<nome>` e a chamada com `password` continua com os mesmos arquivos, `cancel` desiste; senha sem pedido à espera, depois de cancelar, bloquear o app ou começar outro "Juntar": `mergeExpired`; resultado sem proteção) |
 | `sheets` | `sheet-*` (editor de planilhas, spec 35) | os `sheet_*` do próprio documento (o rótulo da webview identifica o documento; nenhum recebe caminho), menos `sheet_new` e `sheet_open`, que ficam na `default` |
 | `pdf` | `pdf-*` (leitor de PDF, spec 36) | `pdf_meta` (com `locked` e `protection`: algoritmo, revisão, permissões do `/P`, se foi liberado como dono e `upgradeBlocked` quando "Atualizar para AES-256" não dá; nunca a senha; `protectedSources` no resultado de "Juntar" com arquivo que pedia senha), `pdf_unlock(password)` (senha de abertura da janela bloqueada; `wrongPassword`, `encryptedUnsupported`), `pdf_unlock_owner(password)` ("Desbloquear permissões…"; `notOwner`), `pdf_text`, `pdf_find` (lotes de 25 páginas; `next` continua), `pdf_outline`, `pdf_links`, `pdf_open_link` (relê o link pelo trabalhador; só `http`/`https`/`mailto`, pelo `webviews::open_link` das contas), `pdf_position`, `pdf_print` (impressão da webview), `pdf_save_copy` (diálogo do sistema; cópia por temporário e troca do arquivo do disco), `pdf_edit`, `pdf_undo`, `pdf_redo` (spec 37: uma operação validada no trabalhador; erro não muda a lista), `pdf_save` (`force` depois de `changedOnDisk`; `needsSaveAs` no anexo), `pdf_save_as` (diálogo do sistema; `exists`, `openElsewhere`; `flatten` grava cópia com o formulário achatado e a janela continua no documento dela; `protect` escolhe a proteção da cópia, spec 46: `keep`, `none`, `upgrade` ou `new` com senhas e permissões, sempre AES-256 R6; trocar exige o documento liberado como dono, `ownerRequired`; `upgradePassword`/`upgradeSamePassword` quando a atualização não dá; só a troca de fato refaz o trabalhador e o histórico), `pdf_cancel_close`, `pdf_annots` (anotações da página, com a posição bruta e o tipo refeito quando possível), `pdf_fields` (campos de formulário da página: nome completo, tipo, valor, opções, widgets na tela), `pdf_text_runs` (trechos de texto da página do original com as trocas da lista, com motivo de recusa e cor de fundo, spec 37 R21–R22), `pdf_insert_from` (diálogo do sistema; as páginas do PDF escolhido entram como operação `insertPages`, spec 37 R25; `sourceTooLarge`; arquivo com senha: `sourceEncrypted`/`sourceWrongPassword` e a chamada com `password` usa o mesmo arquivo), `pdf_extract` (páginas do documento mostrado num PDF novo pelo diálogo do sistema; a janela continua no documento dela; `protect` como no `pdf_save_as`), `pdf_author`/`pdf_set_author` (autor padrão das anotações), `pdf_signatures`/`pdf_signature_save`/`pdf_signature_delete` (assinaturas guardadas, spec 37 R18: `full`, `badSignature`, `signatureTooLarge`, `signaturesUnreadable`; excluir com `id` nulo apaga todas), `pdf_close` (`discard`; com alteração não salva emite `pdf-ask-close` em vez de fechar; o rótulo da webview identifica o documento; nenhum recebe caminho nem endereço) |
+| `writer` | `writer-*` (documentos de texto, spec 50) | `writer_meta`, `writer_doc` (o documento como foi aberto: blocos, formatações sem repetição em `fmts`, cabeçalho e rodapé da primeira seção, notas, comentários, estilos, links só como texto, seções), `writer_image` (bytes de uma imagem ligada por relação de imagem ou inserida na sessão), `writer_open_link` (só `http`/`https`/`mailto`, R21), `writer_edit` (sai do modo leitura do anexo), `writer_save_download`, `writer_open_app` (anexo visto, R19), `writer_apply` (corpo inteiro como edição; inválida: `badEdit:<motivo>`, nada muda), `writer_pick_image` (diálogo do sistema; `notImage`, `imageTooLarge`), `writer_save` (`force` depois de `changedOnDisk`, R17), `writer_save_as`, `writer_close` (`discard`; com mudança emite `writer-ask-close`), `writer_cancel_close`; `writer_new` e `writer_open` ficam na `default` e na `docs`. O rótulo da webview identifica o documento; nenhum comando recebe caminho |
 
 `tests/capabilities.test.mjs` confere que todo comando chamado em `api.ts`
-(`api`, `syncApi`, `sheetApi` e `pdfApi`) está liberado na capability da janela que o
+(`api`, `syncApi`, `sheetApi`, `pdfApi` e `writerApi`) está liberado na capability da janela que o
 usa.
 
 Comando novo: entra em `COMMANDS`, no `generate_handler!`, na capability
@@ -444,6 +449,7 @@ certa, em `api.ts` e em `devMock.ts`.
 | `papeo://talk-rooms` | lista de conversas de cada consulta do vigia do Talk (`{id, rooms}`), só para a `ui` e o leitor separado da conta e só desbloqueado; a tela não consulta por conta própria |
 | `papeo://preview`, `papeo://attachment` | estado das janelas de prévia e anexo |
 | `sheet-ask-close` | pede à janela de planilha a pergunta Salvar/Descartar/Cancelar (fechar ou sair com mudanças; spec 35 R15) |
+| `writer-ask-close` | o mesmo para a janela de documento de texto (spec 50 R16) |
 | `papeo://docs` | a lista de documentos recentes mudou (`ui` e camada `docs-*`): a tela Documentos e o cartão do Início releem `docs_recent` |
 | `papeo://docs-drag` | arquivo arrastado por cima da camada `docs-*` (`true`/`false`), para realçar |
 | `sheet-error` | código de erro fora de um comando (arquivo arrastado que não abriu) |
@@ -833,6 +839,11 @@ qualquer domínio: a tela de visitante (`#body-login`) marca
   (`{ why: "cell" | "merge" | "edge" | "size", at? }`) no `#SPILL!`; o
   erro `blocked.spill` recusa editar célula derramada (spec 45). Formato
   `.xlsx` gravado: `cm`, `ref` e `xl/metadata.xml` das matrizes dinâmicas.
+- Documentos de texto: o contrato `writer_doc`/`writer_apply`
+  (`src-tauri/src/writer.rs` ↔ `src/lib/writer/types.ts`): intervalos
+  `src` (`[início, fim]` em bytes do XML aberto) e ids de bloco são a
+  identidade dos originais durante a sessão; mudar o desenho do modelo no
+  crate muda os dois lados.
 - Leitor de PDF: `pdf.rs` (registro e esquema `papeo-pdf`), `pdf_worker.rs`
   (quadros app↔trabalhador, inclusive a senha do PDF cifrado no `Unlock`/`AddSource`; os dois lados vêm do mesmo executável) e a CSP
   (`img-src` com `papeo-pdf:`/`http://papeo-pdf.localhost`).

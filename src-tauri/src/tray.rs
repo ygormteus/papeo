@@ -450,6 +450,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
                     }) || crate::sheets::windows(&app)
                         .into_iter()
                         .chain(crate::pdf::windows(&app))
+                        .chain(crate::writer::windows(&app))
                         .any(|w| {
                             w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false)
                         });
@@ -477,6 +478,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
                 crate::detach::close_windows(&app);
                 crate::sheets::close_all(&app);
                 crate::pdf::close_all(&app);
+                crate::writer::close_all(&app);
             });
         }
         // Alt+F4/Cmd+W na mini janela só esconde (ela fecha sozinha depois).

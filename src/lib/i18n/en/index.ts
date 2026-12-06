@@ -9,5 +9,6 @@ import settings from "./settings";
 import sheet from "./sheet";
 import shell from "./shell";
 import tasks from "./tasks";
+import writer from "./writer";
 
-export const en: Record<string, string> = Object.assign({}, home, mail, pdf, settings, sheet, shell, tasks);
+export const en: Record<string, string> = Object.assign({}, home, mail, pdf, settings, sheet, shell, tasks, writer);

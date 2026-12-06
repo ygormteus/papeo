@@ -12,7 +12,7 @@
   "app": {
     "windows": [],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: https: http: papeo-pdf: http://papeo-pdf.localhost; font-src 'self' data: https:; style-src 'self' 'unsafe-inline' https:; frame-src 'self' about:; connect-src ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; img-src 'self' data: blob: https: http: papeo-pdf: http://papeo-pdf.localhost; font-src 'self' data: https:; style-src 'self' 'unsafe-inline' https:; frame-src 'self' about:; connect-src ipc: http://ipc.localhost"
     }
   },
   "bundle": {

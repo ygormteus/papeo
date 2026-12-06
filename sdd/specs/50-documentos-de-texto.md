@@ -243,13 +243,16 @@ segundo passo da suíte.
 - **Comandos e permissões:** capability `default` ganha `writer_new` e
   `writer_open`; capability `docs` (camada de soltar) também. Janelas
   `writer-*`, capability nova `writer` (só `writer_*` e
-  `core:event:default`): `writer_meta`, `writer_blocks`, `writer_apply`,
-  `writer_insert_image` (diálogo do sistema; PNG/JPEG/GIF até 20 MB),
-  `writer_fonts`, `writer_open_link`, `writer_save`, `writer_save_as`,
-  `writer_export_pdf`, `writer_print`, `writer_close`,
-  `writer_cancel_close`, `writer_edit` (sai do modo leitura, R19). O
-  documento é sempre o da janela que chama; nenhum comando recebe
-  caminho. Capability `attachment` ganha `attachment_edit` para `.docx`.
+  `core:event:default`): `writer_meta`, `writer_doc` (o documento como
+  foi aberto), `writer_image` (bytes de imagem do documento ou inserida),
+  `writer_apply`, `writer_pick_image` (diálogo do sistema; PNG/JPEG/GIF
+  até 20 MB), `writer_open_link`, `writer_save`, `writer_save_as`,
+  `writer_close`, `writer_cancel_close`, `writer_edit` (sai do modo
+  leitura, R19), `writer_save_download` e `writer_open_app` (anexo visto,
+  R19); a etapa 4 acrescenta `writer_fonts` e a 5 `writer_export_pdf` e
+  `writer_print`. O documento é sempre o da janela que chama; nenhum
+  comando recebe caminho. Capability `attachment` ganha
+  `attachment_writer` para `.docx`.
   Contrato em `src/lib/api.ts` (`writerApi`) e `devMock.ts`. Nunca na
   capability `services`. `build.rs` (`COMMANDS`) e `arquitetura.md` §12
   no mesmo commit.
@@ -334,12 +337,19 @@ pessoais), geradas no Word e montadas no próprio teste.
    (`w:sym`) viram o caractere Unicode. R8 (recusar a operação na célula
    mesclada) é da interface; o crate recusa só tabela inconsistente
    (linha mais larga que a grade, mescla vertical sem célula em cima).
-4. [ ] **Etapa 3 — app em modo leitura:** `writer.rs`, capability
+4. [x] **Etapa 3 — app em modo leitura:** `writer.rs`, capability
    `writer`, `Writer.svelte` mostrando o documento, tela Documentos,
    recentes, "Abrir com", bloqueio, anexos no Windows (R2, R19, R22–R24,
    R27) — autoteste `--features selftest`. O crate entrega o alvo de
    link cru: o app só abre `http`, `https` e `mailto` (R21); SVG só por
-   `<img>`/`data:`, nunca como HTML.
+   `<img>`/`data:`, nunca como HTML. Feito: `writer.rs`, `Writer.svelte`
+   com `writer/model.ts` (modelo da tela e conversão para `writer_apply`,
+   já usada pela etapa 4), `writer/render.ts` (desenho pelo DOM) e
+   `writer/style.ts`; folha contínua na largura da página da primeira
+   seção, sem paginação (a da etapa 5); tela Documentos e paleta com
+   "Novo documento" e "Abrir documento…"; ProgID `Papeo.docx` e tipo no
+   `Info.plist`; autoteste `writer_case`. Links para marcadores do próprio
+   documento ainda não navegam.
 5. [ ] **Etapa 4 — edição:** `contenteditable` controlado, barra de
    formatação, estilos, listas, tabelas, imagens, desfazer, área de
    transferência, localizar e substituir, salvar e fechar (R4–R10,
@@ -361,7 +371,9 @@ pessoais), geradas no Word e montadas no próprio teste.
 | R1 | etapa 2, crate: `new_list_image_and_style_read_back` (A4, margens 2,5 cm, estilos de título) | não verificado | não verificado |
 | R7–R9, R11 | etapa 2, crate: `saving_keeps_what_was_not_edited`, `reformatting_writes_props_in_schema_order`, `splitting_a_paragraph_keeps_one_section_break`, `deleting_and_inserting_blocks`, `table_rows_columns_and_merges`, `new_list_image_and_style_read_back`, `resized_image_and_restarted_list`, `invalid_edits_are_refused` | não verificado | não verificado |
 | R14 | etapa 2: amostra (`samples_for_manual_check`) aberta pelo LibreOffice 26 com todo o texto, lista, tabela e imagem (Windows, 2026-12-06); Word não conferido | não verificado | não verificado |
-| R2, R4–R6, R10, R15–R19, R22–R25, R27–R28 | não verificado | — | — |
+| R2, R24, R27 | etapa 3, autoteste `writer_case` (abre por "Abrir com", lê, guarda a edição e salva; bloqueio esconde; fechar libera) | não verificado | `cargo run -p papeo --features selftest`, saída 0 (Windows, 2026-12-06) |
+| R3 (tela), R13 (tela), R28 (palavras e zoom) | etapa 3: `tests/writer-model.test.mjs` (modelo e CSS) e captura no navegador com o `devMock` (`work/visual/writer-light.png`) | não verificado | não verificado |
+| R4–R6, R10, R15–R19, R22, R23, R25 | não verificado | — | — |
 | R3 | etapa 1, só o modelo: `formatting_is_inherited_like_word`, `numbering_like_word`, `style_linked_list_starts_at_its_start`, `tables_with_merges_and_style_borders`, `images_and_links`, `sections_headers_notes_and_comments` (Windows, 2026-12-06); a tela fica para a etapa 3 | não verificado | não verificado |
 | R12 | etapa 1, só o modelo: `unsupported_content_is_kept_and_shown`, `fields_show_their_last_result`, `hostile_input_and_field_spans` | não verificado | não verificado |
 | R13 | etapa 1, só o modelo: `tracked_changes_lock_the_paragraph` | não verificado | não verificado |

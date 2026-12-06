@@ -74,7 +74,27 @@ export function sheetError(err: unknown): string {
     case "editVerify":
       return t("Um dos PDFs tem a estrutura fora do padrão e não pode ser juntado.");
     case "notDocument":
-      return t("O Papeo abre planilhas .xlsx ou .csv e PDFs.");
+      return t("O Papeo abre planilhas .xlsx ou .csv, documentos .docx e PDFs.");
+    case "notDocx":
+      return t("Este arquivo não é um documento .docx.");
+    case "oldWord":
+      return t("Formato antigo do Word: salve como .docx no Word para abrir no Papeo.");
+    case "macro":
+      return t("Documentos com macros (.docm, .dotm) não abrem no Papeo, para sua segurança.");
+    case "badEdit":
+      return t("Não foi possível guardar esta alteração no documento.");
+    case "changedOnDisk":
+      return t("O arquivo foi alterado fora do Papeo depois de aberto.");
+    case "notImage":
+      return t("A imagem precisa ser PNG, JPEG ou GIF.");
+    case "imageTooLarge":
+      return t("A imagem passa de 20 MB.");
+    case "badLink":
+      return t("O Papeo só abre links da web (http, https) e de e-mail (mailto).");
+    case "badImage":
+      return t("A imagem não está mais no documento.");
+    case "readOnly":
+      return t("O documento está aberto só para leitura.");
     case "notXlsx":
       return t("Este arquivo não é uma planilha .xlsx.");
     case "locked":

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-writer-open"
+description = "Enables the writer_open command without any pre-configured scope."
+commands.allow = ["writer_open"]
+
+[[permission]]
+identifier = "deny-writer-open"
+description = "Denies the writer_open command without any pre-configured scope."
+commands.deny = ["writer_open"]

@@ -674,23 +674,27 @@ pub fn is_sheet_file(path: &Path) -> bool {
     is_xlsx(path) || is_csv(path)
 }
 
-/// O que o Papeo abre como documento: planilha ou PDF (spec 36 R10, R11).
+/// O que o Papeo abre como documento: planilha, PDF (spec 36 R10, R11) ou
+/// documento do Word (spec 50 R2).
 pub fn is_document(path: &Path) -> bool {
-    is_sheet_file(path) || crate::pdf::is_pdf_file(path)
+    is_sheet_file(path) || crate::pdf::is_pdf_file(path) || crate::writer::is_docx(path)
 }
 
-/// Abre um documento pela extensão: PDF no leitor, o resto no editor.
-/// Bloqueante: chamar fora da thread principal.
+/// Abre um documento pela extensão: PDF no leitor, `.docx` no editor de
+/// texto, o resto no de planilhas. Bloqueante: chamar fora da thread
+/// principal.
 pub(crate) fn open_document(app: &AppHandle, path: PathBuf) -> CmdResult<()> {
     if crate::pdf::is_pdf_file(&path) {
         crate::pdf::open_path(app, path)
+    } else if crate::writer::is_docx(&path) {
+        crate::writer::open_path(app, path)
     } else {
         open_path(app, path)
     }
 }
 
-/// Arquivo solto numa janela (planilha ou tela Documentos): `.xlsx`,
-/// `.csv` ou `.pdf`.
+/// Arquivo solto numa janela (planilha, documento ou tela Documentos):
+/// `.xlsx`, `.csv`, `.docx` ou `.pdf`.
 pub(crate) fn open_dropped(app: &AppHandle, path: PathBuf) -> CmdResult<()> {
     if !is_document(&path) {
         return Err("notDocument".into());
@@ -874,7 +878,12 @@ fn open_failed(app: &AppHandle, path: &Path, code: &str) {
     let why = match code.split(':').next().unwrap_or_default() {
         "notSheet" | "notXlsx" => tr("O arquivo não é uma planilha .xlsx ou .csv."),
         "notPdf" => tr("O arquivo não é um PDF."),
-        "notDocument" => tr("O Papeo abre planilhas .xlsx ou .csv e PDFs."),
+        "notDocument" => tr("O Papeo abre planilhas .xlsx ou .csv, documentos .docx e PDFs."),
+        "notDocx" => tr("Este arquivo não é um documento .docx."),
+        "oldWord" => tr("Formato antigo do Word: salve como .docx no Word para abrir no Papeo."),
+        "macro" => {
+            tr("Documentos com macros (.docm, .dotm) não abrem no Papeo, para sua segurança.")
+        }
         "tooLarge" => tr("O arquivo é grande demais."),
         "pdfTooLarge" => tr("O PDF passa de 500 MB ou pede memória demais para abrir."),
         "corrupt" => tr("O arquivo está corrompido ou não pôde ser lido."),
@@ -919,6 +928,7 @@ pub fn sync_lock(app: &AppHandle) {
 pub fn any_modified() -> bool {
     docs_snapshot().iter().any(|(_, m)| *m)
         || !crate::pdf::modified_labels().is_empty()
+        || crate::writer::labels_snapshot().iter().any(|(_, m)| *m)
         || crate::compose_window::labels_snapshot()
             .iter()
             .any(|(_, d)| *d)
@@ -934,6 +944,7 @@ fn all_documents() -> Vec<(String, bool)> {
         (l, modified)
     }));
     all.extend(crate::compose_window::labels_snapshot());
+    all.extend(crate::writer::labels_snapshot());
     all
 }
 
@@ -1015,6 +1026,8 @@ fn continue_quit(app: &AppHandle) {
                 crate::pdf::ASK_CLOSE
             } else if label.starts_with(crate::compose_window::PREFIX) {
                 crate::compose_window::ASK_CLOSE
+            } else if label.starts_with(crate::writer::PREFIX) {
+                crate::writer::ASK_CLOSE
             } else {
                 ASK_CLOSE
             };

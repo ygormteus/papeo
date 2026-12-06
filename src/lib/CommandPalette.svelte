@@ -3,7 +3,7 @@
   import { sheetError } from "./sheet/errors";
   import { mergeWithPasswords } from "./pdfMerge";
   import { t, tk } from "./i18n.svelte";
-  import { Activity, ChevronDown, CirclePlus, FileSpreadsheet, FileStack, FileText, FolderOpen, House, Info, ListTodo, Mail, MessageCircle, MessagesSquare, NotebookPen, Search, Settings, SquareCheck } from "@lucide/svelte";
+  import { Activity, ChevronDown, CirclePlus, FilePen, FileSpreadsheet, FileStack, FileText, FolderOpen, House, Info, ListTodo, Mail, MessageCircle, MessagesSquare, NotebookPen, Search, Settings, SquareCheck } from "@lucide/svelte";
   import Modal from "./Modal.svelte";
   import ServiceAvatar from "./ServiceAvatar.svelte";
   import {
@@ -74,7 +74,7 @@
   } = $props();
 
   type Kind =
-    | "service" | "chat" | "search" | "home" | "add" | "task" | "note" | "tasks" | "setting" | "sheet"
+    | "service" | "chat" | "search" | "home" | "add" | "task" | "note" | "tasks" | "setting" | "sheet" | "writer"
     | "open-sheet" | "open-pdf" | "merge-pdf" | "diagnostic" | "mail" | "talk" | "doc" | "more" | "info";
   type Entry = {
     key: string;
@@ -224,7 +224,8 @@
     onclose();
     // Arquivo que sumiu: o mesmo aviso dos recentes (R6).
     if (!d.exists) return onerror(t("Não encontrado: {pasta}", { pasta: d.dir }));
-    (d.kind === "pdf" ? sheetApi.openPdf(d.path) : sheetApi.openSheet(d.path)).catch((e) => onerror(sheetError(e)));
+    const opener = d.kind === "pdf" ? sheetApi.openPdf : d.kind === "docx" ? sheetApi.openDoc : sheetApi.openSheet;
+    opener(d.path).catch((e) => onerror(sheetError(e)));
   }
 
   const entries = $derived.by<Entry[]>(() => {
@@ -429,6 +430,8 @@
       { key: "settings", kind: "setting", group: "Papeo", label: tk("Configurações"), run: () => onsetting() },
       { key: "sheet-new", kind: "sheet", group: "Papeo", label: tk("Nova planilha"), run: () => launch(sheetApi.newSheet()) },
       { key: "sheet-open", kind: "open-sheet", group: "Papeo", label: tk("Abrir planilha…"), run: () => launch(sheetApi.openSheet()) },
+      { key: "writer-new", kind: "writer", group: "Papeo", label: tk("Novo documento"), run: () => launch(sheetApi.newDoc()) },
+      { key: "writer-open", kind: "open-sheet", group: "Papeo", label: tk("Abrir documento…"), run: () => launch(sheetApi.openDoc()) },
       { key: "pdf-open", kind: "open-pdf", group: "Papeo", label: tk("Abrir PDF…"), run: () => launch(sheetApi.openPdf()) },
       { key: "pdf-merge", kind: "merge-pdf", group: "Papeo", label: tk("Juntar PDFs…"), run: () => launch(mergeWithPasswords()) },
       { key: "diagnostic", kind: "diagnostic", group: "Papeo", label: tk("Copiar diagnóstico"), run: ondiagnostic },
@@ -544,6 +547,8 @@
             <span class="glyph"><ListTodo size={17} /></span>
           {:else if entry.kind === "sheet"}
             <span class="glyph"><FileSpreadsheet size={17} /></span>
+          {:else if entry.kind === "writer"}
+            <span class="glyph"><FilePen size={17} /></span>
           {:else if entry.kind === "open-sheet"}
             <span class="glyph"><FolderOpen size={17} /></span>
           {:else if entry.kind === "open-pdf" || entry.kind === "doc"}
