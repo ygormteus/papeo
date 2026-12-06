@@ -393,6 +393,10 @@ pub(crate) fn save_with(
     d.trailer.remove(b"Prev");
     d.trailer.remove(b"XRefStm");
     d.prune_objects();
+    // `/Size` é o maior número de objeto + 1: depois de tirar os que
+    // sobraram, o `max_id` antigo deixaria o `/Size` maior (o `qpdf`
+    // avisa).
+    d.max_id = d.objects.keys().map(|id| id.0).max().unwrap_or(0);
     d.encryption_state = None;
     if let Some(state) = state {
         d.encrypt(state)

@@ -128,7 +128,8 @@ fn protect_new(
         return Err(EditError::Invalid("owner password"));
     }
     let owner = if owner.is_empty() { user } else { owner };
-    let d = load(bytes, from.password())?;
+    let mut d = load(bytes, from.password())?;
+    ensure_id(&mut d)?;
     let pages = d.get_pages().len();
     let mut key = Zeroizing::new([0u8; 32]);
     getrandom::fill(key.as_mut_slice()).map_err(|_| EditError::Verify("random".into()))?;
@@ -150,6 +151,25 @@ fn protect_new(
     let opener = if user.is_empty() { owner } else { user };
     check(&out, opener, pages, Some("aes-256"))?;
     Ok(out)
+}
+
+/// O arquivo cifrado precisa do `/ID` no trailer (ISO 32000, 7.5.5): sem
+/// ele, ou inválido, entra um aleatório de 16 bytes, igual nas duas partes.
+fn ensure_id(d: &mut lopdf::Document) -> Result<(), EditError> {
+    let valid = d
+        .trailer
+        .get(b"ID")
+        .and_then(|o| o.as_array())
+        .is_ok_and(|a| a.len() == 2 && a.iter().all(|x| x.as_str().is_ok_and(|s| !s.is_empty())));
+    if valid {
+        return Ok(());
+    }
+    let mut id = [0u8; 16];
+    getrandom::fill(&mut id).map_err(|_| EditError::Verify("random".into()))?;
+    let part = || lopdf::Object::String(id.to_vec(), lopdf::StringFormat::Hexadecimal);
+    d.trailer
+        .set("ID", lopdf::Object::Array(vec![part(), part()]));
+    Ok(())
 }
 
 /// O `lopdf` com `bytes` decifrado por `password`.
