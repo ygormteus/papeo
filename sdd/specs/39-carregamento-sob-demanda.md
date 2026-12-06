@@ -87,10 +87,10 @@ Nenhuma.
 
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
-| R1 | `pnpm build` (pedaços por tela) | — | — |
-| R2 | `pnpm build`; navegador | — | — |
-| R3 | navegador | — | — |
-| R4 | `pnpm build`; navegador em inglês | — | — |
+| R1 | `pnpm build` (pedaços por tela) | — | ok no app 0.24.0 (2026-12-06, conferência manual I11) |
+| R2 | `pnpm build`; navegador | — | ok no app 0.24.0 (2026-12-06, conferência manual I11) |
+| R3 | navegador | — | ok no app 0.24.0 (2026-12-06, conferência manual I11) |
+| R4 | `pnpm build`; navegador em inglês | — | ok no app 0.24.0 (2026-12-06, conferência manual I12) |
 | R5 | revisão de código (`apply`/`wanted`) | — | — |
 | R6 | `pnpm build` | — | — |
 | R7 | revisão de código (`lazy`) | — | — |
