@@ -33,26 +33,42 @@ const documents = view === "documents";
 const writer = view === "writer" || location.hash === "#writer";
 
 // Cada janela baixa só o código da própria tela (spec 39): a mini janela e as
-// barras de prévia e de anexo não carregam o app inteiro.
-const { default: Root } = await (popover
-  ? import("./lib/Popover.svelte")
+// barras de prévia e de anexo não carregam o app inteiro. Um `import()` por
+// carregador, numa tabela: numa cadeia de ternários com `import()` o Vite 8
+// anexa o CSS de um ramo só (o do `App`), e as outras janelas abriam sem os
+// estilos próprios.
+const screens = {
+  popover: () => import("./lib/Popover.svelte"),
+  preview: () => import("./lib/PreviewBar.svelte"),
+  attachment: () => import("./lib/AttachmentBar.svelte"),
+  reader: () => import("./lib/DetachedReader.svelte"),
+  compose: () => import("./lib/ComposeWindow.svelte"),
+  pdf: () => import("./lib/Pdf.svelte"),
+  sheet: () => import("./lib/Sheet.svelte"),
+  writer: () => import("./lib/Writer.svelte"),
+  documents: () => import("./lib/Documents.svelte"),
+  app: () => import("./App.svelte"),
+};
+const screen: keyof typeof screens = popover
+  ? "popover"
   : preview
-    ? import("./lib/PreviewBar.svelte")
+    ? "preview"
     : attachment
-      ? import("./lib/AttachmentBar.svelte")
+      ? "attachment"
       : reader
-        ? import("./lib/DetachedReader.svelte")
+        ? "reader"
         : compose
-          ? import("./lib/ComposeWindow.svelte")
+          ? "compose"
           : pdf
-            ? import("./lib/Pdf.svelte")
+            ? "pdf"
             : sheet
-              ? import("./lib/Sheet.svelte")
+              ? "sheet"
               : writer
-                ? import("./lib/Writer.svelte")
+                ? "writer"
                 : documents
-                  ? import("./lib/Documents.svelte")
-                  : import("./App.svelte"));
+                  ? "documents"
+                  : "app";
+const { default: Root } = await screens[screen]();
 
 await i18nReady;
 const app = mount(Root, { target: document.getElementById("app")! });

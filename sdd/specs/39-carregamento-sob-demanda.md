@@ -95,3 +95,4 @@ Nenhuma.
 | R6 | `pnpm build` | — | — |
 | R7 | revisão de código (`lazy`) | — | — |
 | R8 | `pnpm check/test/build`; navegador | — | — |
+| R1 (correção 2026-12) | Uma cadeia de ternários com `import()` em `src/main.ts` fazia o Vite anexar só o CSS do `App`: janelas fora a principal abriam sem os estilos próprios no app instalado (visto no documento `.docx` no macOS). Agora uma tabela de carregadores, um `import()` por tela; o plugin `papeo-css-reachable` (`vite.config.ts`) faz o `pnpm build` falhar se algum CSS gerado não for carregado por ninguém (falha com o `main.ts` antigo, passa com o novo) | pendente no app | pendente no app |
