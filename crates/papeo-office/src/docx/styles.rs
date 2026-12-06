@@ -222,6 +222,7 @@ fn parse_style(
             priority: None,
             hidden: false,
             quick: false,
+            next: None,
         },
         based_on: None,
         ppr: PPr::default(),
@@ -239,6 +240,7 @@ fn parse_style(
                     }
                 }
                 "basedOn" => st.based_on = attr(c, "val"),
+                "next" => st.info.next = attr(c, "val"),
                 "uiPriority" => st.info.priority = num(c, "val"),
                 "semiHidden" | "hidden" => st.info.hidden = on_off(c),
                 "qFormat" => st.info.quick = on_off(c),

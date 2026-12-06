@@ -618,6 +618,41 @@ fn writer_case(app: &AppHandle) -> Result<(), String> {
     }
     println!("SELFTEST ok   documento: abre, guarda a edição e salva o .docx");
 
+    // Etapa 4: digitar pela tela (o `beforeinput` vira operação no modelo,
+    // que vai ao backend na pausa) e salvar. A tela não conhece a edição
+    // mandada direto acima: o arquivo fica com o que ela mostra.
+    lock(&JS_REPLIES).clear();
+    let listener = app.listen_any("papeo-selftest", |event| {
+        lock(&JS_REPLIES).push(event.payload().to_string());
+    });
+    let typing = format!(
+        r#"try {{ const b = document.querySelector(".w-body"); const p = b && b.querySelector(".w-p"); if (!p) throw new Error("sem parágrafo"); b.focus(); const r = document.createRange(); r.selectNodeContents(p); r.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(r); b.dispatchEvent(new InputEvent("beforeinput", {{ inputType: "insertText", data: "Digitado na tela", bubbles: true, cancelable: true }})); setTimeout(() => {INVOKE}("writer_save", {{ force: null }}).then((r) => {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "ok " + JSON.stringify(r) }}), (e) => {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "erro " + String(e) }})), 800); }} catch (e) {{ {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "exceção " + String(e) }}); }}"#
+    );
+    let old = read();
+    eval(app, &label, &typing)?;
+    let typed = wait_for("documento salvo pela tela", Duration::from_secs(15), || {
+        read() != old
+    });
+    app.unlisten(listener);
+    typed.map_err(|e| format!("{e} (respostas da página: {:?})", lock(&JS_REPLIES)))?;
+    let saved = Document::open(read()).map_err(|e| e.to_string())?;
+    let first = saved.body().iter().find_map(|b| match b {
+        Block::Paragraph(p) => Some(
+            p.items
+                .iter()
+                .filter_map(|i| match i {
+                    Inline::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<String>(),
+        ),
+        _ => None,
+    });
+    if first.as_deref() != Some("Digitado na tela") {
+        return Err(format!("texto digitado na tela não foi salvo: {first:?}"));
+    }
+    println!("SELFTEST ok   documento: digitar na tela e salvar grava o .docx");
+
     let window = app
         .get_webview_window(&label)
         .ok_or("janela do documento sumiu")?;

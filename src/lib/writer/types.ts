@@ -147,6 +147,14 @@ export interface StyleOut {
   priority: number | null;
   hidden: boolean;
   quick: boolean;
+  /** Estilo do parágrafo seguinte (Enter no fim). */
+  next?: string;
+}
+
+/** Parágrafo sem formatação direta com o estilo; `run` aponta para `fmts`. */
+export interface LookOut {
+  fmt: ParaFmt;
+  run: number;
 }
 
 export interface DocOut {
@@ -164,6 +172,8 @@ export interface DocOut {
   sections: { width: number; height: number; margins: [number, number, number, number] }[];
   trackRevisions: boolean;
   defaultTab: number;
+  /** Por estilo de parágrafo (`""`: o padrão), com os embutidos. */
+  looks: Record<string, LookOut>;
 }
 
 export interface WriterMeta {

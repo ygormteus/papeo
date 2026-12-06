@@ -1105,6 +1105,18 @@ pub struct StyleOut {
     priority: Option<u32>,
     hidden: bool,
     quick: bool,
+    /// Estilo do parágrafo seguinte (Enter no fim, R4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next: Option<String>,
+}
+
+/// Formatação que um parágrafo sem formatação direta tem com o estilo
+/// (para a tela trocar de estilo, R6); `run` aponta para `fmts`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LookOut {
+    fmt: ParaOut,
+    run: usize,
 }
 
 #[derive(Serialize)]
@@ -1139,6 +1151,41 @@ pub struct DocOut {
     sections: Vec<SectionOut>,
     track_revisions: bool,
     default_tab: u32,
+    /// Por estilo de parágrafo (`""`: o padrão), inclusive os embutidos que
+    /// o Papeo acrescenta ao gravar (Título, Título 1–3, Citação…).
+    looks: HashMap<String, LookOut>,
+}
+
+/// Estilos embutidos que a tela oferece mesmo sem estarem no arquivo.
+const BUILTIN_STYLES: [&str; 7] = [
+    "Normal", "Title", "Subtitle", "Heading1", "Heading2", "Heading3", "Quote",
+];
+
+fn looks_out(doc: &Document, f: &mut Fmts) -> HashMap<String, LookOut> {
+    let mut ids: Vec<Option<&str>> = vec![None];
+    ids.extend(
+        doc.styles()
+            .iter()
+            .filter(|s| s.kind == docx::StyleKind::Paragraph)
+            .map(|s| Some(s.id.as_str())),
+    );
+    ids.extend(BUILTIN_STYLES.iter().map(|s| Some(*s)));
+    let mut out = HashMap::new();
+    for id in ids {
+        let key = id.unwrap_or_default().to_string();
+        if out.contains_key(&key) {
+            continue;
+        }
+        let (p, r) = doc.style_format(id);
+        out.insert(
+            key,
+            LookOut {
+                fmt: ParaOut::from(&p),
+                run: f.id(&r),
+            },
+        );
+    }
+    out
 }
 
 fn doc_out(doc: &Document) -> DocOut {
@@ -1193,6 +1240,7 @@ fn doc_out(doc: &Document) -> DocOut {
                 priority: s.priority,
                 hidden: s.hidden,
                 quick: s.quick,
+                next: s.next.clone(),
             })
             .collect(),
         links: doc
@@ -1225,6 +1273,7 @@ fn doc_out(doc: &Document) -> DocOut {
             .collect(),
         track_revisions: doc.track_revisions(),
         default_tab: doc.default_tab(),
+        looks: looks_out(doc, &mut f),
         fmts: f.list,
     }
 }
@@ -1655,6 +1704,23 @@ pub async fn writer_apply(webview: Webview, body: Vec<BlockIn>) -> CmdResult<()>
         Ok(())
     })
     .await
+}
+
+/// Famílias de fontes instaladas (R5), lidas uma vez por execução.
+static FONTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+#[tauri::command]
+pub async fn writer_fonts() -> CmdResult<Vec<String>> {
+    if let Some(v) = FONTS.get() {
+        return Ok(v.clone());
+    }
+    tauri::async_runtime::spawn_blocking(|| {
+        FONTS
+            .get_or_init(|| papeo_office::fonts::families(&papeo_office::fonts::system_font_dirs()))
+            .clone()
+    })
+    .await
+    .map_err(|e| format!("io:{e}"))
 }
 
 /// Lê uma imagem do disco para inserir (R9): PNG, JPEG ou GIF até 20 MB.

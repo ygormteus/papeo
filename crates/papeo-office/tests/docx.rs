@@ -1833,3 +1833,38 @@ fn document_without_namespace_prefix() {
     assert_eq!(q.fmt.align, Align::Center);
     assert_eq!(q.list.as_ref().unwrap().label, "•");
 }
+
+/// Etapa 4 (R4, R6): formatação de um estilo para a tela e o estilo
+/// seguinte do Enter; estilo embutido que o arquivo não tem vem da
+/// definição do Papeo sobre o padrão do documento.
+#[test]
+fn style_format_for_the_editor() {
+    let mut pkg = Pkg::new(r#"<w:p><w:r><w:t>x</w:t></w:r></w:p>"#);
+    pkg.styles = Some(styles_xml(""));
+    pkg.theme = Some(THEME.into());
+    let doc = pkg.open();
+    let (p, r) = doc.style_format(Some("Ttulo1"));
+    assert_eq!(
+        (p.space_before, p.space_after, p.keep_next, p.outline),
+        (240, 0, true, Some(0))
+    );
+    assert_eq!(
+        (r.font.as_deref(), r.size, r.bold, r.color.as_deref()),
+        (Some("Aptos Display"), Some(32), true, Some("2F5496"))
+    );
+    let heading = doc.styles().iter().find(|s| s.id == "Ttulo1").unwrap();
+    assert_eq!(heading.next.as_deref(), Some("Normal"));
+    let (p, r) = doc.style_format(None);
+    assert_eq!(
+        (p.space_after, p.line, r.size, r.font.as_deref()),
+        (160, Some((259, LineRule::Auto)), Some(22), Some("Aptos"))
+    );
+    // Embutido ausente: Quote sobre o Normal do arquivo.
+    let (p, r) = doc.style_format(Some("Quote"));
+    assert_eq!(
+        (p.align, p.ind_left, p.space_after, r.italic, r.size),
+        (Align::Center, 864, 160, true, Some(22))
+    );
+    // Desconhecido e não embutido: o padrão.
+    assert_eq!(doc.style_format(Some("Nada")), doc.style_format(None));
+}

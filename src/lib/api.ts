@@ -2221,6 +2221,8 @@ export const writerApi = {
   /** Escolhe uma imagem no disco (R9); `null` se a pessoa cancelar. Erros:
    *  `notImage` (não é PNG, JPEG nem GIF), `imageTooLarge` (mais de 20 MB). */
   pickImage: () => invoke<PickedImage | null>("writer_pick_image"),
+  /** Famílias de fontes instaladas (R5), em ordem alfabética. */
+  fonts: () => invoke<string[]>("writer_fonts"),
   /** Salva (R15); `null` se a pessoa cancelar o diálogo. Erro
    *  `changedOnDisk`: repetir com `force` para sobrescrever (R17). */
   save: (force?: boolean) => invoke<string | null>("writer_save", { force: force ?? null }),
