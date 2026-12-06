@@ -38,11 +38,8 @@ Abra a [página de download](https://github.com/ygormteus/papeo/releases/latest)
 
 | Seu computador | Arquivo |
 |---|---|
-| Mac com chip Apple (M1, M2, M3, M4…) | o que termina em `aarch64.dmg` |
-| Mac com processador Intel | o que termina em `x64.dmg` |
+| Mac (chip Apple ou processador Intel) | o que termina em `universal.dmg` |
 | Windows 10 ou 11 | o que termina em `setup.exe` |
-
-> **Não sabe qual é o seu Mac?** Clique na maçã no canto superior esquerdo da tela → **Sobre Este Mac**. Se aparecer "Chip Apple M…", é o primeiro; se aparecer "Processador Intel", é o segundo.
 
 ### 2. Instale
 
