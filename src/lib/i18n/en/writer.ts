@@ -35,6 +35,7 @@ const en: Record<string, string> = {
   "Parágrafo com alterações controladas: aceite ou rejeite no Word para editar.": "Paragraph with tracked changes: accept or reject them in Word to edit it.",
   "Parágrafo com campo que o Papeo não edita.": "Paragraph with a field Papeo doesn't edit.",
   "{tecla}+clique para abrir": "{tecla}+click to open",
+  "O marcador {nome} não está no texto do documento.": "The bookmark {nome} isn't in the document text.",
   "Salvo em {caminho}": "Saved to {caminho}",
   "Salvar nos downloads": "Save to Downloads",
   "Abrir no app": "Open in app",
@@ -110,6 +111,11 @@ const en: Record<string, string> = {
   "{n} de {total} palavras": "{n} of {total} words",
   "Linhas": "Rows",
   "Colunas": "Columns",
+  "Exportar PDF…": "Export PDF…",
+  "Imprimir": "Print",
+  "PDF salvo em {caminho}": "PDF saved to {caminho}",
+  "Uma fonte do documento não pôde ir para o PDF.": "A font in the document couldn't go into the PDF.",
+  "A fonte {fonte} não pôde ir para o PDF.": "The font {fonte} couldn't go into the PDF.",
 };
 
 export default en;

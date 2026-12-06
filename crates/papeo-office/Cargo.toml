@@ -9,3 +9,21 @@ publish = false
 # Planilhas (spec 35): pacote .xlsx e XML. Mesmas versões já usadas no workspace.
 zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 quick-xml = "0.42"
+# Motor de páginas do .docx (spec 50 R18). Leitura de fontes e subconjunto no
+# PDF: as mesmas versões do papeo-pdf. O modelador é o porte do HarfBuzz que
+# usa o mesmo `read-fonts` do `skrifa` 0.49 (0.15: read-fonts 0.46; a 0.16 já
+# pede a 0.47 e duplicaria os crates de fontes).
+skrifa = "0.49"
+harfrust = "0.15"
+subsetter = { version = "0.2.6", default-features = false }
+# Quebra de linha pelo algoritmo Unicode (UAX 14) e texto bidirecional (o
+# mesmo `unicode-bidi` do papeo-pdf).
+unicode-linebreak = "0.1.5"
+unicode-bidi = "0.3"
+# Imagens PNG no PDF (a mesma versão do workspace) e fluxos comprimidos.
+png = "0.18"
+flate2 = "1.1"
+
+[dev-dependencies]
+# Testes do PDF do .docx (spec 50 R18): texto e links lidos de volta.
+papeo-pdf = { path = "../papeo-pdf" }

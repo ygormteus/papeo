@@ -112,6 +112,9 @@ segundo passo da suíte.
   deve pedir outro nome. Documento novo ou vindo de anexo sempre pede o
   local na primeira gravação (padrão: Downloads). Gravação por temporário
   e troca; cópia de anexo marcada como vinda da internet (spec 06 R2).
+  Nome escolhido sem a extensão ganha `.docx` (ou `.pdf` ao exportar); se
+  o nome com a extensão já existe, o Papeo recusa e pede outro, em vez de
+  sobrescrever um arquivo que o diálogo não confirmou.
 - **R16.** Se a pessoa fechar o documento ou sair do Papeo com mudanças
   não salvas, então o Papeo deve perguntar: Salvar, Descartar ou
   Cancelar (como na spec 35 R15).
@@ -126,7 +129,8 @@ segundo passo da suíte.
   documento com as mesmas fontes deve dar o mesmo PDF no Windows e no
   Mac. As quebras de página podem diferir das do Word; quebras de página
   explícitas são respeitadas. Depois de exportar, o Papeo oferece abrir o
-  PDF no leitor (spec 36).
+  PDF no leitor (spec 36). Links para marcadores do documento levam à
+  página do marcador no PDF.
 
 ### Anexos, recentes e sistema
 
@@ -143,7 +147,9 @@ segundo passo da suíte.
 - **R21.** O editor não deve acessar a rede, executar macros nem buscar
   imagens ou partes vinculadas fora do arquivo (aparecem como bloco
   "imagem vinculada"); links só abrem com `Ctrl`+clique (⌘ no Mac) e só
-  `http`, `https` e `mailto`, pelo navegador do sistema.
+  `http`, `https` e `mailto`, pelo navegador do sistema. Link para um
+  marcador do próprio documento (`w:anchor`) não sai do Papeo: o mesmo
+  `Ctrl`+clique rola a tela até o marcador.
 - **R22.** Abrir e salvar um `.docx` do disco deve pô-lo nos recentes da
   tela Documentos (spec 35 R30, R31), com ícone de documento de texto.
 - **R23.** Na instalação, o Papeo deve se registrar como app capaz de
@@ -283,9 +289,11 @@ segundo passo da suíte.
     sistema) escolhidas na etapa 5 com versões compatíveis com o
     `read-fonts`/`skrifa` do `Cargo.lock`, para não duplicar crates de
     fontes; o motivo de cada uma vai no `Cargo.toml`.
-  Imprimir manda esse PDF à impressão (o mesmo caminho do `pdf_print` do
-  leitor). Exportar roda fora da thread principal com progresso e grava
-  por temporário e troca; depois oferece abrir no leitor (`pdf_open`).
+  Imprimir abre esse PDF no leitor, só na memória, e a pessoa imprime de
+  lá (a impressão do leitor, spec 36). Exportar roda fora da thread
+  principal (os botões ficam desativados enquanto isso) e grava por
+  temporário e troca; depois oferece abrir no leitor
+  (`writer_open_export`, só o último PDF exportado pela janela).
   Testes na LXC: número de páginas, posição das quebras, cabeçalho e
   rodapé e texto extraído de volta pelo `papeo-pdf`, com fontes livres
   fixas nas fixtures.
@@ -349,7 +357,14 @@ pessoais), geradas no Word e montadas no próprio teste.
    seção, sem paginação (a da etapa 5); tela Documentos e paleta com
    "Novo documento" e "Abrir documento…"; ProgID `Papeo.docx` e tipo no
    `Info.plist`; autoteste `writer_case`. Links para marcadores do próprio
-   documento ainda não navegam.
+   documento passaram a navegar depois da etapa 5 (tela e PDF; o modelo
+   lê o nome do marcador, `Inline::Mark::name`): no PDF o destino é o
+   topo do parágrafo do marcador e vale o primeiro com o nome; marcador
+   fora de um parágrafo (em volta de uma tabela inteira) não é alvo, e o
+   link fica como texto. Teste `link_to_a_bookmark_goes_to_its_page`;
+   na tela, roteiro no navegador com o `devMock` (Ctrl+clique leva o
+   cursor ao título marcado). "Salvar como" e "Exportar PDF…" recusam
+   com `exists` o nome que só ganhou a extensão e já existe.
 5. [x] **Etapa 4 — edição:** `contenteditable` controlado, barra de
    formatação, estilos, listas, tabelas, imagens, desfazer, área de
    transferência, localizar e substituir, salvar e fechar (R4–R10,
@@ -374,12 +389,38 @@ pessoais), geradas no Word e montadas no próprio teste.
    o parágrafo que termina uma seção faz o junto vir dele (a quebra mora
    nas propriedades do original); edição recusada pelo backend faz salvar
    recusar e fechar perguntar até um envio dar certo.
-6. [ ] **Etapa 5 — motor de páginas, PDF e impressão** (R18), dividida
-   em commits: fontes e modelagem; linhas e parágrafos; páginas, seções,
-   cabeçalho e rodapé; tabelas e imagens; gravação do PDF; app
-   (exportar, imprimir, abrir no leitor) — testes na LXC com fontes
-   fixas: páginas, quebras, texto extraído pelo `papeo-pdf`, mesmo PDF
-   em execuções repetidas; conferência visual contra o PDF do Word.
+6. [x] **Etapa 5 — motor de páginas, PDF e impressão** (R18): fontes e
+   modelagem (`harfrust` 0.15, o mesmo `read-fonts` 0.46 do `skrifa`),
+   linhas e parágrafos, páginas, seções, cabeçalho e rodapé, tabelas e
+   imagens, gravação do PDF e app (exportar, imprimir, abrir no leitor)
+   num commit só, porque as partes só se testam juntas — testes
+   `crates/papeo-office/tests/docx_pdf.rs` com as fontes livres do
+   `papeo-pdf`: páginas, quebras, seções, cabeçalho e rodapé com número
+   de página, "manter com o próximo" e viúvas em várias posições da
+   página, cabeçalho de tabela repetido, nota de rodapé na página da
+   chamada, links só `http`/`https`/`mailto`, imagem, fonte ausente,
+   mesmos bytes em duas exportações, texto lido de volta pelo
+   `papeo-pdf`; conferência visual contra o PDF do LibreOffice 26 do
+   mesmo `.docx` (o Word não está nesta máquina). Decisões: "Imprimir"
+   abre o PDF no leitor (só na memória), de onde a pessoa imprime (o
+   leitor já tem a impressão por páginas da spec 36), em vez de uma
+   segunda impressão; a fonte de reserva é a Noto Sans do `papeo-pdf`
+   (`sans_font`), sem outra cópia no binário; o modelo passou a ler as
+   margens internas das células (`Table::cell_margins`, `tblCellMar`).
+   Limites conhecidos: várias colunas saem numa coluna só; imagem
+   flutuante sai no lugar da âncora, como em linha; linha de tabela mais
+   alta que a página não é dividida; deslocamento vertical por
+   `w:position` (sem `vertAlign`) não é lido; campo `PAGE` no corpo mostra
+   o resultado gravado (nos cabeçalhos e rodapés é calculado); caractere
+   que nenhuma fonte tem sai com o glifo vazio. Revisão independente
+   corrigida: `gridSpan`/`gridBefore` limitados a 1000 colunas (arquivo
+   hostil alocava a grade inteira), margens extremas sem estouro, ordem
+   e alinhamento de parágrafos da direita para a esquerda, notas
+   chamadas em células, buscas lineares nas tabelas e nas quebras,
+   teto de 400 megapixels de imagens por exportação (o resto vira
+   quadro), JPEG só de 8 bits sem codificação aritmética, margens de
+   célula por lado (`nil`, herança do estilo) e o nome da fonte no erro
+   `pdfFont`.
 7. [ ] Conferência manual no Windows e no Mac, incluindo abrir no Word os
    arquivos salvos (R14) e a matriz visual do editor.
 
@@ -395,7 +436,8 @@ pessoais), geradas no Word e montadas no próprio teste.
 | R4–R10 (tela) | etapa 4: `tests/writer-edit.test.mjs` (operações e a edição que vai ao backend) e roteiro no navegador com o `devMock` (digitar, Enter com estilo seguinte, desfazer e refazer, juntar, listas, linha nova e Tab em tabela, colar, localizar; `work/visual/writer-edit.png`) | não verificado | não verificado |
 | R4, R15 | etapa 4, autoteste `writer_case`: digitar na tela (`beforeinput`) e salvar grava o `.docx` | não verificado | autoteste passou (Windows, 2026-12-06) |
 | R5 (fontes) | etapa 4, crate: `fonts::tests` (tabela `name`, coleções, lixo) e `lists_system_fonts` (manual, 118 famílias no Windows) | não verificado | não verificado |
-| R16–R19, R22, R23, R25 | não verificado | — | — |
+| R18 | etapa 5, crate: `docx_pdf.rs` (8 testes, fontes fixas, com arquivo hostil, parágrafo da direita para a esquerda e nota em tabela) e `visual_check_with_system_fonts` (manual: amostra rica em 6 páginas, 0,26 s, comparada ao PDF do LibreOffice; `work/docx-visual/`); autoteste `writer_case`: o documento digitado sai no PDF e "Imprimir" abre no leitor | não verificado | testes do crate e autoteste passaram (49 casos, Windows, 2026-12-06); conferência contra o Word pendente |
+| R16–R17, R19, R22, R23, R25 | não verificado | — | — |
 | R3 | etapa 1, só o modelo: `formatting_is_inherited_like_word`, `numbering_like_word`, `style_linked_list_starts_at_its_start`, `tables_with_merges_and_style_borders`, `images_and_links`, `sections_headers_notes_and_comments` (Windows, 2026-12-06); a tela fica para a etapa 3 | não verificado | não verificado |
 | R12 | etapa 1, só o modelo: `unsupported_content_is_kept_and_shown`, `fields_show_their_last_result`, `hostile_input_and_field_spans` | não verificado | não verificado |
 | R13 | etapa 1, só o modelo: `tracked_changes_lock_the_paragraph` | não verificado | não verificado |

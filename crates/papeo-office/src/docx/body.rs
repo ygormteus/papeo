@@ -17,8 +17,15 @@ use crate::xml::{attr, push_ref};
 
 type Rd<'a> = Reader<&'a [u8]>;
 
+/// Teto de colunas de grade de uma célula ou recuo de linha (o Word usa até
+/// 63; arquivo hostil não aloca uma grade gigante).
+const MAX_GRID: u32 = 1000;
+
 /// Profundidade máxima de tabelas e blocos aninhados (arquivo hostil).
 const MAX_DEPTH: u32 = 64;
+
+/// Teto do nome de marcador guardado (o Word usa até 40 caracteres).
+const MAX_BOOKMARK_NAME: usize = 256;
 
 /// O que as histórias acumulam juntas.
 #[derive(Debug, Default)]
@@ -657,9 +664,14 @@ impl<'a> Story<'a> {
                     "commentRangeStart" => MarkKind::CommentStart,
                     _ => MarkKind::CommentEnd,
                 };
+                let name = (kind == MarkKind::BookmarkStart)
+                    .then(|| attr(e, "name"))
+                    .flatten()
+                    .filter(|n| !n.is_empty() && n.len() <= MAX_BOOKMARK_NAME);
                 let item = Inline::Mark {
                     kind,
                     id: num(e, "id"),
+                    name,
                     src: at..rd.buffer_position() as usize,
                 };
                 self.push(st, item);
@@ -705,6 +717,7 @@ impl<'a> Story<'a> {
             let item = Inline::Mark {
                 kind: MarkKind::Other,
                 id: None,
+                name: None,
                 src: at..rd.buffer_position() as usize,
             };
             self.push(st, item);
@@ -1089,12 +1102,14 @@ impl<'a> Story<'a> {
             borders: Borders::default(),
             align: Align::Left,
             indent: 0,
+            cell_margins: None,
             rows: Vec::new(),
             lock: None,
         };
         let mut direct_borders: Option<Borders> = None;
         let mut direct_align = None;
         let mut direct_indent = None;
+        let mut direct_mar: super::styles::CellMar = (None, None);
         let outer = self.table.take();
         let mut style_set = false;
         loop {
@@ -1125,6 +1140,10 @@ impl<'a> Story<'a> {
                                 })
                             }
                             "tblInd" => direct_indent = twips(c, "w"),
+                            "tblCellMar" if open => {
+                                direct_mar = super::styles::cell_margins(rd)?;
+                                return Ok(());
+                            }
                             "tblPrChange" => t.lock = Some(Lock::Revision),
                             _ => {}
                         }
@@ -1156,6 +1175,12 @@ impl<'a> Story<'a> {
                         t.borders = direct_borders.take().unwrap_or(ts.borders.clone());
                         t.align = direct_align.or(ts.align).unwrap_or_default();
                         t.indent = direct_indent.or(ts.indent).unwrap_or(0);
+                        let (l, r) = (
+                            direct_mar.0.or(ts.cell_margins.0),
+                            direct_mar.1.or(ts.cell_margins.1),
+                        );
+                        t.cell_margins = (l.is_some() || r.is_some())
+                            .then(|| (l.unwrap_or(108), r.unwrap_or(108)));
                         self.table = Some(ts);
                     }
                     if e.local_name().as_ref() == "tr" {
@@ -1255,7 +1280,9 @@ impl<'a> Story<'a> {
                                         row.height = Some((h.max(0) as u32, exact));
                                     }
                                 }
-                                "gridBefore" => row.grid_before = num(c, "val").unwrap_or(0),
+                                "gridBefore" => {
+                                    row.grid_before = num(c, "val").unwrap_or(0).min(MAX_GRID)
+                                }
                                 "ins" | "del" | "trPrChange" => *lock = Some(Lock::Revision),
                                 _ => {}
                             }
@@ -1317,7 +1344,9 @@ impl<'a> Story<'a> {
                 if open {
                     children(rd, |rd, c, open| {
                         match local(c).as_str() {
-                            "gridSpan" => cell.grid_span = num(c, "val").unwrap_or(1).max(1),
+                            "gridSpan" => {
+                                cell.grid_span = num(c, "val").unwrap_or(1).clamp(1, MAX_GRID)
+                            }
                             "vMerge" => {
                                 cell.v_merge = match attr(c, "val").as_deref() {
                                     Some("restart") => VMerge::Restart,

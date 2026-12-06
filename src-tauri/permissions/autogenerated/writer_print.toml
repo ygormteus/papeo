@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-writer-print"
+description = "Enables the writer_print command without any pre-configured scope."
+commands.allow = ["writer_print"]
+
+[[permission]]
+identifier = "deny-writer-print"
+description = "Denies the writer_print command without any pre-configured scope."
+commands.deny = ["writer_print"]

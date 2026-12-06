@@ -841,6 +841,35 @@ fn open_new(app: &AppHandle, path: &Path, canon: PathBuf) -> CmdResult<()> {
     Ok(())
 }
 
+/// Abre um PDF gerado por outra janela (o documento de texto para
+/// imprimir, spec 50 R18): só na memória, como o de "Juntar PDFs", e
+/// marcado como vindo da internet se a origem era. Bloqueante.
+pub(crate) fn open_generated(
+    app: &AppHandle,
+    bytes: Vec<u8>,
+    title: String,
+    from_internet: bool,
+) -> CmdResult<()> {
+    if locked(app) {
+        return Err("locked".into());
+    }
+    if bytes.len() > papeo_pdf::MAX_BYTES {
+        return Err("pdfTooLarge".into());
+    }
+    start(
+        app,
+        bytes,
+        None,
+        None,
+        None,
+        title,
+        Origin::Merged {
+            from_internet,
+            protected_sources: false,
+        },
+    )
+}
+
 /// Abre um anexo PDF no leitor (R12): sem arquivo no disco, fora dos
 /// recentes e da posição; "Salvar uma cópia" grava os bytes com a marca de
 /// arquivo vindo da internet. Bloqueante: chamar fora da thread principal.

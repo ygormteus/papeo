@@ -234,6 +234,8 @@ pub enum Inline {
         kind: MarkKind,
         /// `id` do marcador ou do comentário, quando houver.
         id: Option<i64>,
+        /// Nome do início de marcador (`w:name`), alvo dos links internos.
+        name: Option<String>,
         src: Span,
     },
     /// Conteúdo travado, mostrado pelo último resultado gravado (`text`).
@@ -344,6 +346,9 @@ pub struct Table {
     pub align: Align,
     /// Recuo da tabela, em twips.
     pub indent: i32,
+    /// Margens internas das células à esquerda e à direita, em twips
+    /// (`None`: as padrão do Word, 108).
+    pub cell_margins: Option<(u32, u32)>,
     pub rows: Vec<Row>,
     /// A tabela tem alteração controlada (linhas ou células).
     pub lock: Option<Lock>,

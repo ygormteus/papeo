@@ -621,16 +621,17 @@ fn writer_case(app: &AppHandle) -> Result<(), String> {
     // Etapa 4: digitar pela tela (o `beforeinput` vira operação no modelo,
     // que vai ao backend na pausa) e salvar. A tela não conhece a edição
     // mandada direto acima: o arquivo fica com o que ela mostra.
+    // A página pode ainda não ter desenhado: espera o parágrafo até 10 s.
     lock(&JS_REPLIES).clear();
     let listener = app.listen_any("papeo-selftest", |event| {
         lock(&JS_REPLIES).push(event.payload().to_string());
     });
     let typing = format!(
-        r#"try {{ const b = document.querySelector(".w-body"); const p = b && b.querySelector(".w-p"); if (!p) throw new Error("sem parágrafo"); b.focus(); const r = document.createRange(); r.selectNodeContents(p); r.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(r); b.dispatchEvent(new InputEvent("beforeinput", {{ inputType: "insertText", data: "Digitado na tela", bubbles: true, cancelable: true }})); setTimeout(() => {INVOKE}("writer_save", {{ force: null }}).then((r) => {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "ok " + JSON.stringify(r) }}), (e) => {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "erro " + String(e) }})), 800); }} catch (e) {{ {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "exceção " + String(e) }}); }}"#
+        r#"const go = (n) => {{ try {{ const b = document.querySelector(".w-body"); const p = b && b.querySelector(".w-p"); if (!p && n < 100) return setTimeout(() => go(n + 1), 100); if (!p) throw new Error("sem parágrafo"); b.focus(); const r = document.createRange(); r.selectNodeContents(p); r.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(r); b.dispatchEvent(new InputEvent("beforeinput", {{ inputType: "insertText", data: "Digitado na tela", bubbles: true, cancelable: true }})); setTimeout(() => {INVOKE}("writer_save", {{ force: null }}).then((r) => {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "ok " + JSON.stringify(r) }}), (e) => {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "erro " + String(e) }})), 800); }} catch (e) {{ {INVOKE}("plugin:event|emit", {{ event: "papeo-selftest", payload: "exceção " + String(e) }}); }} }}; go(0);"#
     );
     let old = read();
     eval(app, &label, &typing)?;
-    let typed = wait_for("documento salvo pela tela", Duration::from_secs(15), || {
+    let typed = wait_for("documento salvo pela tela", Duration::from_secs(25), || {
         read() != old
     });
     app.unlisten(listener);
@@ -652,6 +653,35 @@ fn writer_case(app: &AppHandle) -> Result<(), String> {
         return Err(format!("texto digitado na tela não foi salvo: {first:?}"));
     }
     println!("SELFTEST ok   documento: digitar na tela e salvar grava o .docx");
+
+    // PDF (R18): o documento como está, paginado, com o texto pesquisável;
+    // "Imprimir" abre o mesmo PDF no leitor.
+    let (pdf, _, _) = crate::writer::render_pdf(&label)?;
+    let pdf_doc = papeo_pdf::Document::open(pdf.clone()).map_err(|e| format!("{e:?}"))?;
+    let page = pdf_doc.page_plain_text(0).map_err(|e| format!("{e:?}"))?;
+    if pdf_doc.page_count() < 1 || !page.contains("Digitado na tela") {
+        return Err(format!("PDF do documento sem o texto: {page:?}"));
+    }
+    let readers: Vec<String> = crate::pdf::windows(app)
+        .iter()
+        .map(|w| w.label().to_string())
+        .collect();
+    crate::pdf::open_generated(app, pdf, "Documento.pdf".into(), false)?;
+    let mut reader = None;
+    wait_for(
+        "PDF do documento abrir no leitor",
+        Duration::from_secs(20),
+        || {
+            reader = crate::pdf::windows(app)
+                .into_iter()
+                .find(|w| !readers.contains(&w.label().to_string()));
+            reader.is_some()
+        },
+    )?;
+    if let Some(w) = reader {
+        let _ = w.destroy();
+    }
+    println!("SELFTEST ok   documento: PDF paginado com o texto e aberto no leitor para imprimir");
 
     let window = app
         .get_webview_window(&label)

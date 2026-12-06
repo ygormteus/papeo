@@ -22,6 +22,7 @@ pub(crate) struct Style {
     pub tbl_borders: Option<Borders>,
     pub tbl_align: Option<Align>,
     pub tbl_indent: Option<i32>,
+    pub tbl_cell_mar: CellMar,
 }
 
 /// Formatação de tabela vinda do estilo.
@@ -32,6 +33,7 @@ pub(crate) struct TableStyle {
     pub borders: Borders,
     pub align: Option<Align>,
     pub indent: Option<i32>,
+    pub cell_margins: CellMar,
 }
 
 #[derive(Debug, Default)]
@@ -188,6 +190,10 @@ impl Styles {
             if s.tbl_indent.is_some() {
                 t.indent = s.tbl_indent;
             }
+            t.cell_margins = (
+                s.tbl_cell_mar.0.or(t.cell_margins.0),
+                s.tbl_cell_mar.1.or(t.cell_margins.1),
+            );
         }
         t
     }
@@ -230,6 +236,7 @@ fn parse_style(
         tbl_borders: None,
         tbl_align: None,
         tbl_indent: None,
+        tbl_cell_mar: (None, None),
     };
     if open {
         children(rd, |rd, c, open| {
@@ -269,6 +276,10 @@ fn parse_style(
                                 })
                             }
                             "tblInd" => st.tbl_indent = twips(t, "w"),
+                            "tblCellMar" if open => {
+                                st.tbl_cell_mar = cell_margins(rd)?;
+                                return Ok(());
+                            }
                             _ => {}
                         }
                         if open {
@@ -287,4 +298,31 @@ fn parse_style(
         })?;
     }
     Ok((st, is_default))
+}
+
+/// Margens internas das células à esquerda e à direita (twips), cada lado
+/// só se o arquivo diz.
+pub(crate) type CellMar = (Option<u32>, Option<u32>);
+
+/// `w:tblCellMar`: esquerda e direita em twips; `nil` é zero e porcentagem
+/// fica de fora (vale a herdada).
+pub(crate) fn cell_margins(rd: &mut Reader<&[u8]>) -> Result<CellMar, Error> {
+    let (mut l, mut r) = (None, None);
+    children(rd, |rd, c, open| {
+        let v = match attr(c, "type").as_deref() {
+            Some("nil") => Some(0),
+            Some("pct" | "auto") => None,
+            _ => twips(c, "w").map(|v| v.clamp(0, 31_680) as u32),
+        };
+        match local(c).as_str() {
+            "left" | "start" => l = v.or(l),
+            "right" | "end" => r = v.or(r),
+            _ => {}
+        }
+        if open {
+            skip(rd)?;
+        }
+        Ok(())
+    })?;
+    Ok((l, r))
 }

@@ -10,7 +10,7 @@
   // só para leitura até "Editar" (R19).
   import { onMount, tick } from "svelte";
   import { listen } from "@tauri-apps/api/event";
-  import { Download, ExternalLink, Minus, Pencil, Plus, Save, Trash2, X } from "@lucide/svelte";
+  import { Download, ExternalLink, FileDown, Minus, Pencil, Plus, Printer, Save, Trash2, X } from "@lucide/svelte";
   import Modal from "./Modal.svelte";
   import { WRITER_ASK_CLOSE, isMac, writerApi } from "./api";
   import { t, tk } from "./i18n.svelte";
@@ -39,6 +39,9 @@
   let ver = $state(0);
   let failure = $state("");
   let notice = $state("");
+  /** Caminho do PDF recém-exportado (oferece abrir no leitor, R18). */
+  let exported = $state<string | null>(null);
+  let exporting = $state(false);
   let theme = $state("light");
   let zoom = $state(1);
   let askClose = $state(false);
@@ -907,9 +910,27 @@
     if (!a) return;
     e.preventDefault();
     if (!(isMac ? e.metaKey : e.ctrlKey)) return;
-    const i = Number(a.dataset.link);
-    // Link para um marcador do próprio documento: o Papeo ainda não navega.
-    if (doc?.links[i]?.url) writerApi.openLink(i).catch(fail);
+    const l = doc?.links[Number(a.dataset.link)];
+    if (l?.url) writerApi.openLink(Number(a.dataset.link)).catch(fail);
+    else if (l?.anchor) goToBookmark(l.anchor);
+  }
+
+  /** Link para um marcador do próprio documento: rola até ele e põe o
+   *  cursor no ponto (R21). Marcador fora do corpo: avisa. */
+  function goToBookmark(name: string) {
+    const target = [...(bodyEl?.querySelectorAll<HTMLElement>(".w-mark[data-bookmark]") ?? [])].find((m) => m.dataset.bookmark === name);
+    if (!target) {
+      say(t("O marcador {nome} não está no texto do documento.", { nome: name }));
+      return;
+    }
+    target.scrollIntoView({ block: "center" });
+    bodyEl?.focus({ preventScroll: true });
+    const r = document.createRange();
+    r.setStartAfter(target);
+    r.collapse(true);
+    const s = window.getSelection();
+    s?.removeAllRanges();
+    s?.addRange(r);
   }
 
   // ---- modo leitura do anexo (R19) ----
@@ -977,6 +998,34 @@
       if (path) say(t("Salvo em {caminho}", { caminho: path }));
     } catch (e) {
       fail(e);
+    }
+  }
+
+  /** "Exportar PDF…" e "Imprimir" (R18): o documento como está na tela. */
+  async function exportPdf() {
+    if (exporting) return;
+    exporting = true;
+    try {
+      await flush();
+      const path = await writerApi.exportPdf();
+      if (path) exported = path;
+    } catch (e) {
+      fail(e);
+    } finally {
+      exporting = false;
+    }
+  }
+
+  async function print() {
+    if (exporting) return;
+    exporting = true;
+    try {
+      await flush();
+      await writerApi.print();
+    } catch (e) {
+      fail(e);
+    } finally {
+      exporting = false;
     }
   }
 
@@ -1076,6 +1125,9 @@
     if (key === "s") {
       e.preventDefault();
       if (!askClose && !diskAsk) void save(e.shiftKey);
+    } else if (key === "p") {
+      e.preventDefault();
+      void print();
     } else if (key === "w") {
       e.preventDefault();
       void requestClose();
@@ -1124,6 +1176,8 @@
   <header class="bar">
     <span class="title" title={meta.path ?? meta.title}>{meta.title}</span>
     <span class="grow"></span>
+    <button class="btn small" onclick={() => void exportPdf()} disabled={exporting}><FileDown size={15} />{t("Exportar PDF…")}</button>
+    <button class="btn small" onclick={() => void print()} disabled={exporting} title={`${isMac ? "⌘" : "Ctrl"}+P`}><Printer size={15} />{t("Imprimir")}</button>
     {#if meta.readOnly}
       <button class="btn small" onclick={() => void startEditing()}><Pencil size={15} />{t("Editar")}</button>
       {#if meta.attachment}
@@ -1204,6 +1258,13 @@
     <div class="banner" role="status">
       <span>{t("O controle de alterações está ligado neste documento, mas as edições feitas no Papeo não serão marcadas como alterações.")}</span>
       <button class="icon-btn ghost" onclick={() => (trackSeen = true)} aria-label={t("Fechar aviso")}><X size={14} /></button>
+    </div>
+  {/if}
+  {#if exported}
+    <div class="banner" role="status">
+      <span>{t("PDF salvo em {caminho}", { caminho: exported })}</span>
+      <button class="btn small" onclick={() => writerApi.openExport().then(() => (exported = null), fail)}>{t("Abrir no leitor")}</button>
+      <button class="icon-btn ghost" onclick={() => (exported = null)} aria-label={t("Fechar aviso")}><X size={14} /></button>
     </div>
   {/if}
   {#if notice}

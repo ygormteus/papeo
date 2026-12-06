@@ -19,6 +19,12 @@ const para = (over: Partial<ParaFmt> = {}): ParaFmt => ({
   ...over,
 });
 
+/** Início de marcador no começo do parágrafo (alvo de link interno). */
+function withBookmark(b: BlockOut, name: string): BlockOut {
+  if (b.t === "p") b.items.unshift({ t: "mark", kind: "bookmarkStart", id: 0, name, src: src() });
+  return b;
+}
+
 let at = 0;
 const src = (): [number, number] => [at, (at += 10)];
 let ids = 0;
@@ -57,7 +63,7 @@ export function createWriterMock() {
   const border = { style: "single", size: 4, color: "BFBFBF" };
   const body: BlockOut[] = [
     p("Relatório trimestral", 1, { after: 0, line: [240, 0] }, "Title"),
-    p("Resumo", 2, { before: 240, after: 0, keepNext: true, outline: 0 }, "Heading1"),
+    withBookmark(p("Resumo", 2, { before: 240, after: 0, keepNext: true, outline: 0 }, "Heading1"), "_Resumo"),
     {
       t: "p",
       id: ids++,
@@ -111,6 +117,8 @@ export function createWriterMock() {
         { t: "kept", kind: "field:DATE \\@ \"dd/MM/yyyy\"", text: "06/12/2026", f: 0, src: src() },
         { t: "text", text: " · ", f: 0, src: src() },
         { t: "kept", kind: "textBox", text: "", f: 0, src: src() },
+        { t: "text", text: " · ", f: 0, src: src() },
+        { t: "text", text: "voltar ao resumo", f: 5, link: 1, src: src() },
       ],
       section: false,
     },
@@ -141,7 +149,7 @@ export function createWriterMock() {
       { id: "Title", name: "Title", kind: "p", priority: 10, hidden: false, quick: true },
       { id: "Heading1", name: "heading 1", kind: "p", priority: 9, hidden: false, quick: true, next: "Normal" },
     ],
-    links: [{ url: "https://exemplo.com" }],
+    links: [{ url: "https://exemplo.com" }, { anchor: "_Resumo" }],
     sections: [{ width: 11906, height: 16838, margins: [1417, 1417, 1417, 1417] }],
     trackRevisions: false,
     defaultTab: 708,
@@ -178,6 +186,11 @@ export function createWriterMock() {
       case "writer_save_as":
         meta.modified = false;
         return meta.path;
+      case "writer_export_pdf":
+        return "C:\\Users\\Ana\\Documents\\Relatório trimestral.pdf";
+      case "writer_open_export":
+      case "writer_print":
+        return undefined;
       case "writer_save_download":
         return "C:\\Users\\Ana\\Downloads\\Relatório trimestral.docx";
       case "writer_apply":
