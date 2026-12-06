@@ -218,6 +218,7 @@ const COMMANDS: &[&str] = &[
     "writer_open_app",
     "writer_apply",
     "writer_pick_image",
+    "writer_fonts",
     "writer_save",
     "writer_save_as",
     "writer_close",

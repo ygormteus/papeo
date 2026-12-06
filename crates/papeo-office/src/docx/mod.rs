@@ -497,6 +497,48 @@ impl Document {
         &self.styles
     }
 
+    /// Formatação que um parágrafo sem formatação direta teria com o estilo
+    /// `id` (`None`: o padrão), com os padrões do documento: o que a tela
+    /// mostra quando a pessoa troca o estilo (spec 50 R6). Estilo embutido
+    /// que o arquivo ainda não tem ([`blank`]): a definição que o Papeo
+    /// acrescenta ao gravar, sobre o estilo padrão do documento.
+    pub fn style_format(&self, id: Option<&str>) -> (ParaFmt, RunFmt) {
+        let defs = &self.style_defs;
+        let mut p = defs.default_ppr.clone();
+        let mut r = defs.default_rpr.clone();
+        let own = id
+            .and_then(|i| defs.get(i))
+            .filter(|s| s.info.kind == StyleKind::Paragraph);
+        match (own, id) {
+            (None, Some(i)) if blank::BUILTIN.contains(&i) => {
+                if let Some(base) = defs.para_id(None) {
+                    let (sp, sr) = defs.para(base);
+                    p.merge(&sp);
+                    r.merge(&sr);
+                }
+                let xml = format!(
+                    r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{}</w:styles>"#,
+                    blank::style_xml(i, "w:")
+                );
+                if let Ok(extra) = Styles::parse(xml.as_bytes()) {
+                    let (sp, sr) = extra.para(i);
+                    p.merge(&sp);
+                    r.merge(&sr);
+                }
+            }
+            _ => {
+                if let Some(sid) = defs.para_id(id) {
+                    let (sp, sr) = defs.para(sid);
+                    p.merge(&sp);
+                    r.merge(&sr);
+                }
+            }
+        }
+        let mut f = r.resolve(&self.theme);
+        f.style = None;
+        (p.resolve(), f)
+    }
+
     /// "Controlar alterações" ligado no arquivo (R13).
     pub fn track_revisions(&self) -> bool {
         self.track_revisions

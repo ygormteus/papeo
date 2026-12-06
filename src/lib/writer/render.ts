@@ -110,7 +110,10 @@ const visible = (it: Item) =>
   it.t === "text" ? it.text.length > 0 && !it.f.hidden : it.t !== "keep" || it.item.t === "kept" || it.item.t === "note";
 
 function run(f: RunFmt, cls: string, tag: "span" | "ins" | "del" = "span"): HTMLElement {
-  return styled(el(tag, cls), runStyle(f));
+  const e = styled(el(tag, cls), runStyle(f));
+  // Idioma do trecho para o corretor do sistema (R25).
+  if (f.lang && /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(f.lang)) e.lang = f.lang;
+  return e;
 }
 
 function renderItem(it: Item, ctx: RenderCtx): HTMLElement {

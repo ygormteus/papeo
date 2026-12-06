@@ -772,6 +772,7 @@ pub fn run() {
             writer::writer_open_app,
             writer::writer_apply,
             writer::writer_pick_image,
+            writer::writer_fonts,
             writer::writer_save,
             writer::writer_save_as,
             writer::writer_close,

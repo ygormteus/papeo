@@ -10,6 +10,7 @@ mod calc;
 mod csv;
 pub mod docx;
 mod error;
+pub mod fonts;
 pub mod formula;
 mod grid;
 pub mod numfmt;

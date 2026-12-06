@@ -350,11 +350,30 @@ pessoais), geradas no Word e montadas no próprio teste.
    "Novo documento" e "Abrir documento…"; ProgID `Papeo.docx` e tipo no
    `Info.plist`; autoteste `writer_case`. Links para marcadores do próprio
    documento ainda não navegam.
-5. [ ] **Etapa 4 — edição:** `contenteditable` controlado, barra de
+5. [x] **Etapa 4 — edição:** `contenteditable` controlado, barra de
    formatação, estilos, listas, tabelas, imagens, desfazer, área de
    transferência, localizar e substituir, salvar e fechar (R4–R10,
    R15–R17, R25, R26, R28) — testes `node` do modelo da interface
-   (`tests/writer-*.test.mjs`) e autoteste editando e salvando.
+   (`tests/writer-*.test.mjs`) e autoteste editando e salvando. Feito:
+   `writer/edit.ts` (operações puras: digitar, apagar, Enter com o estilo
+   seguinte, juntar, formatar trecho e parágrafo, estilo, listas,
+   tabelas, imagens, colar, localizar e substituir), `writer/dom.ts`
+   (seleção ↔ posição), `Toolbar.svelte`, `FindBar.svelte`; desfazer por
+   cópias do corpo (digitação seguida é um passo); envio ao backend 300 ms
+   depois da última mudança e antes de salvar ou fechar. No crate,
+   `Document::style_format` (aparência de cada estilo, inclusive os
+   embutidos ausentes, para a tela) e `fonts.rs` (famílias das fontes do
+   sistema pela tabela `name`; a etapa 5 usa as mesmas pastas). Decisões:
+   a imagem muda de tamanho por uma barra de largura (porcentagem da
+   largura do texto) em vez de alça de arrastar; colar de outro documento
+   do Papeo (ou de outra abertura do mesmo, identificada por um valor
+   aleatório) tira links e imagens (os índices e as partes são do outro
+   arquivo), e o trecho colado passa por uma lista do que o editor cria;
+   trecho travado colado vira o texto que mostra; Enter no fim de título
+   usa o `w:next` do estilo (ou Normal nos títulos embutidos); juntar com
+   o parágrafo que termina uma seção faz o junto vir dele (a quebra mora
+   nas propriedades do original); edição recusada pelo backend faz salvar
+   recusar e fechar perguntar até um envio dar certo.
 6. [ ] **Etapa 5 — motor de páginas, PDF e impressão** (R18), dividida
    em commits: fontes e modelagem; linhas e parágrafos; páginas, seções,
    cabeçalho e rodapé; tabelas e imagens; gravação do PDF; app
@@ -373,7 +392,10 @@ pessoais), geradas no Word e montadas no próprio teste.
 | R14 | etapa 2: amostra (`samples_for_manual_check`) aberta pelo LibreOffice 26 com todo o texto, lista, tabela e imagem (Windows, 2026-12-06); Word não conferido | não verificado | não verificado |
 | R2, R24, R27 | etapa 3, autoteste `writer_case` (abre por "Abrir com", lê, guarda a edição e salva; bloqueio esconde; fechar libera) | não verificado | `cargo run -p papeo --features selftest`, saída 0 (Windows, 2026-12-06) |
 | R3 (tela), R13 (tela), R28 (palavras e zoom) | etapa 3: `tests/writer-model.test.mjs` (modelo e CSS) e captura no navegador com o `devMock` (`work/visual/writer-light.png`) | não verificado | não verificado |
-| R4–R6, R10, R15–R19, R22, R23, R25 | não verificado | — | — |
+| R4–R10 (tela) | etapa 4: `tests/writer-edit.test.mjs` (operações e a edição que vai ao backend) e roteiro no navegador com o `devMock` (digitar, Enter com estilo seguinte, desfazer e refazer, juntar, listas, linha nova e Tab em tabela, colar, localizar; `work/visual/writer-edit.png`) | não verificado | não verificado |
+| R4, R15 | etapa 4, autoteste `writer_case`: digitar na tela (`beforeinput`) e salvar grava o `.docx` | não verificado | autoteste passou (Windows, 2026-12-06) |
+| R5 (fontes) | etapa 4, crate: `fonts::tests` (tabela `name`, coleções, lixo) e `lists_system_fonts` (manual, 118 famílias no Windows) | não verificado | não verificado |
+| R16–R19, R22, R23, R25 | não verificado | — | — |
 | R3 | etapa 1, só o modelo: `formatting_is_inherited_like_word`, `numbering_like_word`, `style_linked_list_starts_at_its_start`, `tables_with_merges_and_style_borders`, `images_and_links`, `sections_headers_notes_and_comments` (Windows, 2026-12-06); a tela fica para a etapa 3 | não verificado | não verificado |
 | R12 | etapa 1, só o modelo: `unsupported_content_is_kept_and_shown`, `fields_show_their_last_result`, `hostile_input_and_field_spans` | não verificado | não verificado |
 | R13 | etapa 1, só o modelo: `tracked_changes_lock_the_paragraph` | não verificado | não verificado |

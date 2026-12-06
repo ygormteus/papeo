@@ -476,6 +476,8 @@ pub struct StyleInfo {
     pub priority: Option<u32>,
     pub hidden: bool,
     pub quick: bool,
+    /// Estilo do parágrafo seguinte (`w:next`), para o Enter (spec 50 R4).
+    pub next: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

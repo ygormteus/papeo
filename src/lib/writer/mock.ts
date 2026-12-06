@@ -139,12 +139,20 @@ export function createWriterMock() {
     styles: [
       { id: "Normal", name: "Normal", kind: "p", priority: 0, hidden: false, quick: true },
       { id: "Title", name: "Title", kind: "p", priority: 10, hidden: false, quick: true },
-      { id: "Heading1", name: "heading 1", kind: "p", priority: 9, hidden: false, quick: true },
+      { id: "Heading1", name: "heading 1", kind: "p", priority: 9, hidden: false, quick: true, next: "Normal" },
     ],
     links: [{ url: "https://exemplo.com" }],
     sections: [{ width: 11906, height: 16838, margins: [1417, 1417, 1417, 1417] }],
     trackRevisions: false,
     defaultTab: 708,
+    looks: {
+      "": { fmt: para(), run: 0 },
+      Normal: { fmt: para(), run: 0 },
+      Title: { fmt: para({ after: 0, line: [240, 0] }), run: 1 },
+      Heading1: { fmt: para({ before: 240, after: 0, keepNext: true, outline: 0 }), run: 2 },
+      Heading2: { fmt: para({ before: 40, after: 0, keepNext: true, outline: 1 }), run: 2 },
+      Quote: { fmt: para({ before: 200, indLeft: 864, indRight: 864, align: 1 }), run: 4 },
+    },
   };
   const meta: WriterMeta = {
     title: "Relatório trimestral",
@@ -177,6 +185,8 @@ export function createWriterMock() {
         return undefined;
       case "writer_pick_image":
         return null;
+      case "writer_fonts":
+        return ["Arial", "Calibri", "Calibri Light", "Cambria", "Courier New", "Georgia", "Segoe UI", "Times New Roman", "Verdana"];
       default:
         return undefined;
     }

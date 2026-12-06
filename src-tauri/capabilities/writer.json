@@ -17,6 +17,7 @@
     "allow-writer-open-app",
     "allow-writer-apply",
     "allow-writer-pick-image",
+    "allow-writer-fonts",
     "allow-writer-save",
     "allow-writer-save-as",
     "allow-writer-close",
