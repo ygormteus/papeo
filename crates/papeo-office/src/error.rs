@@ -7,6 +7,12 @@ pub enum Error {
     NotXlsx,
     /// Arquivo do Office protegido por senha (contêiner OLE cifrado).
     Encrypted,
+    /// Não é um documento do Word `.docx` (spec 50 R20).
+    NotDocx,
+    /// Documento do Word no formato antigo (`.doc`, binário).
+    OldWord,
+    /// Documento com macros (`.docm`, `.dotm` ou `vbaProject.bin`).
+    MacroEnabled,
     /// Passa do limite descompactado (spec 35 R22).
     TooLarge,
     /// Pacote ou XML inválido; o texto diz onde.
@@ -59,6 +65,9 @@ impl fmt::Display for Error {
         match self {
             Error::NotXlsx => write!(f, "not an xlsx package"),
             Error::Encrypted => write!(f, "password-protected file"),
+            Error::NotDocx => write!(f, "not a docx package"),
+            Error::OldWord => write!(f, "old binary Word document (.doc)"),
+            Error::MacroEnabled => write!(f, "document with macros"),
             Error::TooLarge => write!(f, "uncompressed size over the limit"),
             Error::Corrupt(why) => write!(f, "corrupt file: {why}"),
             Error::NoSheet => write!(f, "sheet not found"),

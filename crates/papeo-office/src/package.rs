@@ -72,10 +72,13 @@ impl<'a> Package<'a> {
 }
 
 /// Uma relação de `.rels` com o alvo já resolvido para o caminho no pacote.
+#[derive(Debug, Clone)]
 pub(crate) struct Rel {
     pub id: String,
     pub kind: String,
     pub target: String,
+    /// `TargetMode="External"`: `target` é o endereço como está, nunca lido.
+    pub external: bool,
 }
 
 /// `xl/workbook.xml` → `xl/_rels/workbook.xml.rels`.
@@ -116,18 +119,35 @@ pub(crate) fn resolve(base_dir: &str, target: &str) -> String {
 
 /// Relações internas (as externas, `TargetMode="External"`, nunca são seguidas).
 pub(crate) fn parse_rels(xml: &[u8], base_dir: &str) -> Result<Vec<Rel>, Error> {
+    rels(xml, base_dir, false)
+}
+
+/// Relações internas e externas. As externas vêm só como texto (endereço de
+/// link), para a pessoa abrir; o crate nunca as segue (spec 50 R21).
+pub(crate) fn parse_rels_with_external(xml: &[u8], base_dir: &str) -> Result<Vec<Rel>, Error> {
+    rels(xml, base_dir, true)
+}
+
+fn rels(xml: &[u8], base_dir: &str, keep_external: bool) -> Result<Vec<Rel>, Error> {
     let mut v = Vec::new();
     let mut rd = Reader::from_reader(xml);
     loop {
         match rd.read_event().map_err(corrupt)? {
             Event::Empty(e) | Event::Start(e) if e.local_name().as_ref() == "Relationship" => {
-                if attr(&e, "TargetMode").as_deref() == Some("External") {
+                let external = attr(&e, "TargetMode").as_deref() == Some("External");
+                if external && !keep_external {
                     continue;
                 }
+                let raw = attr(&e, "Target").unwrap_or_default();
                 v.push(Rel {
                     id: attr(&e, "Id").unwrap_or_default(),
                     kind: attr(&e, "Type").unwrap_or_default(),
-                    target: resolve(base_dir, &attr(&e, "Target").unwrap_or_default()),
+                    target: if external {
+                        raw
+                    } else {
+                        resolve(base_dir, &raw)
+                    },
+                    external,
                 });
             }
             Event::Eof => return Ok(v),
