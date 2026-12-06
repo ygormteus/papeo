@@ -45,6 +45,11 @@ digitada à mão.
   conta removida, sem o leitor ou com mais de 30 dias é apagada ao abrir.
 - **R11.** Se a conta de envio (usuário, servidor ou porta) mudar durante a
   espera, então o Papeo não deve enviar e deve devolver o e-mail ao editor.
+- **R14.** Se o servidor de envio já tinha o e-mail e não respondeu (tempo
+  esgotado, conexão caída depois do corpo), então o Papeo deve devolvê-lo
+  ao editor como "pode ter saído", com o aviso para conferir em Enviados
+  antes de mandar de novo, e não como falha comum (revisão 2026-12; o
+  envio direto, sem espera, dá o mesmo aviso).
 
 ### Assinatura
 
@@ -185,4 +190,5 @@ devolvido duas vezes numa corrida), corrigido com o conjunto `inEditor`.
 | R10 | `MailReader.svelte` (nova, resposta, encaminhar) | não verificado | — |
 | R11 | testes `prune_drops_old_orphan_and_broken_files` | ok (teste) | — |
 | R12 | `outbox::waiting`, `outbox.svelte.ts` | não verificado no app | — |
+| R14 | código: `outbox::fire` usa `mailbox::send_full` e grava a marca `sending` com o erro (`Outcome.maybe_sent`); `outbox.svelte.ts` mostra o aviso; `SendFailure::message` no envio direto | não verificado (precisa de SMTP que cai depois do corpo) | — |
 | R13 | testes `forget_all_clears_everything_and_late_writes_are_dropped`, `forget_one_account_keeps_the_others`; autoteste `recovery_case` (envio na espera durante a recuperação) | ok (teste, autoteste) | não verificado |

@@ -383,6 +383,7 @@ export function installDevMock() {
       systemAuth,
       update: structuredClone(update),
       appVersion,
+      configProvisional: params.has("provisional"),
       recent:
         locked || settings.notificationPreview === "hidden"
           ? []
@@ -434,6 +435,7 @@ export function installDevMock() {
           id,
           error: fail ? "O servidor recusou o envio (simulado)." : null,
           draft: fail ? draft : null,
+          maybeSent: false,
         });
       }, secs * 1000),
     );

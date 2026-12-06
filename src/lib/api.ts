@@ -447,6 +447,9 @@ export interface Snapshot {
   systemAuth: boolean;
   update: UpdateStatus;
   appVersion: string;
+  /** A configuração não pôde ser gravada no lugar: o que mudar nesta sessão
+   *  não fica (arquivo preso ou de uma versão mais nova do Papeo). */
+  configProvisional: boolean;
   /** Conversas com mensagens recentes, mais nova primeiro. Só na memória;
    * vazia com o app bloqueado ou a prévia oculta. */
   recent: RecentChat[];
@@ -570,6 +573,7 @@ export const EMPTY_SNAPSHOT: Snapshot = {
   systemAuth: false,
   update: { state: "idle" },
   appVersion: "",
+  configProvisional: false,
   recent: [],
   silenceSummary: null,
   tasks: { overdue: 0, today: 0 },
@@ -1244,6 +1248,8 @@ export interface MailSendOutcome {
   id: string;
   error: string | null;
   draft: MailDraft | null;
+  /** O servidor já tinha o e-mail e não respondeu: pode ter saído. */
+  maybeSent: boolean;
 }
 
 export function onMailSend(cb: (o: MailSendOutcome) => void): Promise<UnlistenFn> {
@@ -1840,7 +1846,10 @@ export const sheetApi = {
    *  `csvOk`, um `.csv` ainda não confirmado nesta janela falha com
    *  `csvConfirm`: a interface avisa da perda e chama de novo com `true`
    *  (o caminho escolhido fica guardado no backend). `null`: cancelado. */
-  save: (sheet: number, csvOk = false) => invoke<string | null>("sheet_save", { sheet, csvOk }),
+  /** Erros: `csvConfirm` (repetir com `csvOk`), `changedOnDisk` (o arquivo
+   *  mudou fora do Papeo; repetir com `force` para sobrescrever). */
+  save: (sheet: number, csvOk = false, force = false) =>
+    invoke<string | null>("sheet_save", { sheet, csvOk, force }),
   saveAs: (sheet: number) => invoke<string | null>("sheet_save_as", { sheet }),
   /** Fecha a janela; `discard` descarta mudanças (depois da pergunta R15). */
   close: (discard: boolean) => invoke<void>("sheet_close", { discard }),

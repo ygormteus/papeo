@@ -913,6 +913,7 @@ fn kept_name(k: &KeptKind) -> String {
         KeptKind::Embedded => "embedded".into(),
         KeptKind::SubDocument => "subDocument".into(),
         KeptKind::Unknown(n) => format!("unknown:{n}"),
+        KeptKind::Hidden(n) => format!("hidden:{n}"),
     }
 }
 
@@ -1932,7 +1933,7 @@ fn kept_label(k: &KeptKind) -> String {
         KeptKind::LinkedImage => tr("imagem vinculada").into(),
         KeptKind::Embedded => tr("conteúdo incorporado").into(),
         KeptKind::SubDocument => tr("subdocumento").into(),
-        KeptKind::Unknown(_) => tr("conteúdo não editável").into(),
+        KeptKind::Unknown(_) | KeptKind::Hidden(_) => tr("conteúdo não editável").into(),
     }
 }
 

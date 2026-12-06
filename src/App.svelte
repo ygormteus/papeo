@@ -557,6 +557,28 @@
 
   const showError = (err: unknown) => showToast({ text: errorMessage(err) });
 
+  // Configuração que não grava no lugar: avisa uma vez por abertura, com a
+  // janela à vista (aberta escondida no início do sistema, espera aparecer).
+  let provisionalShown = false;
+  let pageVisible = $state(document.visibilityState === "visible");
+  $effect(() => {
+    const onVisibility = () => (pageVisible = document.visibilityState === "visible");
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  });
+  $effect(() => {
+    if (!ready || !pageVisible || snap.locked || !snap.configProvisional || provisionalShown) return;
+    provisionalShown = true;
+    showToast(
+      {
+        text: t(
+          "O Papeo não pôde gravar a configuração no lugar de sempre (arquivo de uma versão mais nova, em uso ou com itens ilegíveis). O que você mudar agora não fica salvo. Atualize o Papeo; se continuar, confira o services.json na pasta de configuração.",
+        ),
+      },
+      15000,
+    );
+  });
+
   /** Executa a ação; `false` se falhou (o erro já apareceu). */
   async function run(action: Promise<Snapshot | void>): Promise<boolean> {
     try {

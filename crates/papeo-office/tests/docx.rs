@@ -1040,6 +1040,30 @@ fn reformatting_writes_props_in_schema_order() {
 }
 
 #[test]
+fn unknown_run_content_survives_rewriting_the_paragraph() {
+    // Revisão 2026-12: filhos de `w:r` que o modelo não entende (número de
+    // página, conteúdo de tinta) não somem quando o parágrafo é reescrito e
+    // não aparecem na tela; a quebra com `clear` continua quebrando a linha.
+    let body = r#"<w:p><w:r><w:t xml:space="preserve">Página </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:pgNum/></w:r><w:r><w:br w:clear="all"/><w:t>fim</w:t></w:r></w:p>"#;
+    let doc = Pkg::new(body).open();
+    let mut p = para_edit(&doc, 0);
+    set_text(&mut p, 0, "Folha ");
+    let saved = doc
+        .save(&replace(&doc, 0, EditBlock::Paragraph(p)))
+        .unwrap();
+    let xml = doc_xml(&saved);
+    assert!(xml.contains("<w:pgNum/>"), "{xml}");
+    let again = Document::open(saved).unwrap();
+    let p = paragraphs(again.body())[0];
+    assert!(text(p).starts_with("Folha "));
+    assert!(p.items.iter().any(|i| matches!(
+        i,
+        Inline::Kept { kind: KeptKind::Hidden(n), .. } if n == "pgNum"
+    )));
+    assert!(p.items.iter().any(|i| matches!(i, Inline::Break { .. })));
+}
+
+#[test]
 fn splitting_a_paragraph_keeps_one_section_break() {
     let body = concat!(
         r#"<w:p w14:paraId="00000001" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:pPr><w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:pPr><w:r><w:t>antes depois</w:t></w:r></w:p>"#,

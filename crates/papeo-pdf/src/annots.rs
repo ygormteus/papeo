@@ -26,6 +26,9 @@ const MAX_AUTHOR: usize = 200;
 /// disso a anotação só pode ser excluída).
 const MAX_QUADS: usize = 2_000;
 const MAX_POINTS: usize = 20_000;
+/// Traços de tinta lidos por anotação (inclui os vazios, que não gastam
+/// pontos).
+const MAX_STROKES: usize = 1_000;
 /// Somando a página inteira (entradas repetidas ou que apontam para o
 /// mesmo objeto grande não multiplicam a resposta): caracteres de texto e
 /// pontos de desenho (cada retângulo de marcação conta 4).
@@ -347,8 +350,17 @@ fn rebuild(
             let list = d.get::<Array<'_>>("InkList")?;
             let mut strokes = Vec::new();
             let mut total = 0;
-            for stroke in list.iter::<Array<'_>>() {
+            for (n, stroke) in list.iter::<Array<'_>>().enumerate() {
+                // Traços vazios não custam pontos: o teto conta as entradas.
+                if n >= MAX_STROKES {
+                    return None;
+                }
                 let v = numbers(&stroke, MAX_POINTS * 2)?;
+                if v.len() < 2 {
+                    // Sem ponto nenhum não há o que desenhar (e o `edit`
+                    // recusaria o traço vazio): ignora.
+                    continue;
+                }
                 total += v.len() / 2;
                 if total > MAX_POINTS || !budget.points(v.len() / 2) {
                     return None;

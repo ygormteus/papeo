@@ -798,6 +798,23 @@ fn add_kid(d: &mut lopdf::Document, parent: ObjectId, kid: ObjectId) {
     }
 }
 
+/// `/Rotate` da página (já materializado), em `0..360`. Aceita referência
+/// indireta e número real; ausente, ilegível ou não finito vale 0.
+fn current_rotation(d: &lopdf::Document, page: ObjectId) -> i64 {
+    let Some(raw) = d
+        .get_dictionary(page)
+        .ok()
+        .and_then(|p| p.get(b"Rotate").ok())
+    else {
+        return 0;
+    };
+    match d.dereference(raw).map(|(_, o)| o) {
+        Ok(Object::Integer(n)) => n.rem_euclid(360),
+        Ok(Object::Real(r)) if r.is_finite() => (f64::from(*r).round() as i64).rem_euclid(360),
+        _ => 0,
+    }
+}
+
 /// Fase 2: reescrita com a ordem final (`order`: base e quartos de volta),
 /// o `/Rotate` somado e a limpeza das páginas que saíram (R27). `doc` é o
 /// documento das bases (lido pelo `hayro`).
@@ -813,11 +830,11 @@ pub(crate) fn arrange(doc: &Document, order: &[(usize, u8)]) -> Result<Vec<u8>, 
         }
         materialize(&mut d, id)?;
         if q % 4 != 0 {
+            let current = current_rotation(&d, id);
             let dict = d
                 .get_dictionary_mut(id)
                 .map_err(|_| EditError::Unsupported)?;
-            let r = dict.get(b"Rotate").and_then(Object::as_i64).unwrap_or(0);
-            dict.set("Rotate", (r + 90 * i64::from(q)).rem_euclid(360));
+            dict.set("Rotate", (current + 90 * i64::from(q % 4)).rem_euclid(360));
         }
         kept.push(id);
     }

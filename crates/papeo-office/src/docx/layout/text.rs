@@ -310,6 +310,11 @@ fn collect(
                     note,
                 );
             }
+            // Guardado só para não sumir: nada a desenhar.
+            Inline::Kept {
+                kind: KeptKind::Hidden(_),
+                ..
+            } => {}
             Inline::Kept {
                 kind, text, fmt, ..
             } => {
@@ -447,6 +452,7 @@ fn shape(full: &str, start: usize, end: usize, pick: &Pick, size: f32, rtl: bool
     }
     // Texto de cada aglomerado no primeiro glifo (para o `/ToUnicode`).
     let len = end - start;
+    let sorted = glyphs.windows(2).all(|w| w[0].0 <= w[1].0);
     let mut i = 0;
     while i < glyphs.len() {
         let c = glyphs[i].0 as usize;
@@ -454,12 +460,17 @@ fn shape(full: &str, start: usize, end: usize, pick: &Pick, size: f32, rtl: bool
         while j < glyphs.len() && glyphs[j].0 as usize == c {
             j += 1;
         }
-        let next = glyphs[j..]
-            .iter()
-            .map(|g| g.0 as usize)
-            .filter(|&x| x > c)
-            .min()
-            .unwrap_or(len);
+        let next = if sorted {
+            // Aglomerados em ordem: o próximo é o do glifo seguinte.
+            glyphs.get(j).map_or(len, |g| g.0 as usize)
+        } else {
+            glyphs[j..]
+                .iter()
+                .map(|g| g.0 as usize)
+                .filter(|&x| x > c)
+                .min()
+                .unwrap_or(len)
+        };
         let text = full
             .get(start + c.min(len)..start + next.min(len))
             .unwrap_or("");
@@ -494,6 +505,9 @@ fn shape_at(
 
 /// Desenha o parágrafo na largura `col_w` (pontos).
 pub(crate) fn layout_para(ctx: &Ctx, p: &Paragraph, col_w: f32) -> ParaBox {
+    // Coluna mínima: margens maiores que a página dariam largura nula ou
+    // negativa (e NaN).
+    let col_w = col_w.max(1.0);
     let f = &p.fmt;
     let ind_l = f.ind_left as f32 * PT_PER_TWIP;
     let ind_r = f.ind_right as f32 * PT_PER_TWIP;
@@ -682,12 +696,16 @@ pub(crate) fn layout_para(ctx: &Ctx, p: &Paragraph, col_w: f32) -> ParaBox {
                     break;
                 }
                 // Sem ponto de quebra na linha: corta a palavra.
-                if let Some(rest) =
-                    split_piece(&mut pieces[i], (right - x).max(0.0), line.is_empty())
-                {
+                let tails = split_piece(
+                    &mut pieces[i],
+                    (right - x).max(0.0),
+                    line.is_empty(),
+                    (right - ind_l).max(0.0),
+                );
+                if !tails.is_empty() {
                     line.push(i);
                     xs.push(x);
-                    pieces.insert(i + 1, rest);
+                    pieces.splice(i + 1..i + 1, tails);
                     i += 1;
                     break;
                 }
@@ -976,51 +994,104 @@ fn next_tab(x: f32, ind_l: f32, ind_1: f32, tab: f32) -> f32 {
 }
 
 /// Corta um pedaço de glifos para caber em `room` (ao menos um aglomerado
-/// se `force`); devolve o resto.
-fn split_piece(p: &mut Piece, room: f32, force: bool) -> Option<Piece> {
+/// se `force`) e devolve o resto já repartido em pedaços que cabem numa
+/// linha nova de largura `fresh` (um só passo, linear no tamanho da palavra).
+/// Vazio se não houve corte.
+fn split_piece(p: &mut Piece, room: f32, force: bool, fresh: f32) -> Vec<Piece> {
     let PieceKind::Glyphs { glyphs, pick } = &mut p.kind else {
-        return None;
+        return Vec::new();
     };
-    // Último começo de aglomerado (glifo com texto) com tudo antes cabendo.
-    let (mut w, mut bytes) = (0.0, 0);
-    let (mut cut, mut cut_at) = (0, p.start);
-    let mut first_start = None;
-    for (j, g) in glyphs.iter().enumerate() {
-        if j > 0 && !g.text.is_empty() {
-            first_start.get_or_insert((j, p.start + bytes));
-            if w > room {
+    let total: f32 = glyphs.iter().map(|g| g.adv).sum();
+    // Pontos de corte (índice do glifo, byte no texto): o último começo de
+    // aglomerado (glifo com texto) com tudo antes cabendo na linha.
+    let mut cuts: Vec<(usize, usize)> = Vec::new();
+    let (mut from, mut from_at) = (0, p.start);
+    let (mut room, mut force) = (room, force);
+    let mut rest_w = total;
+    loop {
+        let (mut w, mut bytes) = (0.0, 0);
+        let (mut cut, mut cut_at) = (from, from_at);
+        let mut first_start = None;
+        for (j, g) in glyphs.iter().enumerate().skip(from) {
+            if j > from && !g.text.is_empty() {
+                first_start.get_or_insert((j, from_at + bytes));
+                if w > room {
+                    break;
+                }
+                (cut, cut_at) = (j, from_at + bytes);
+            }
+            w += g.adv;
+            bytes += g.text.len();
+        }
+        if cut == from {
+            if !force {
                 break;
             }
-            (cut, cut_at) = (j, p.start + bytes);
+            let Some(fs) = first_start else { break };
+            (cut, cut_at) = fs;
         }
-        w += g.adv;
-        bytes += g.text.len();
-    }
-    if cut == 0 {
-        if !force {
-            return None;
+        let chunk_w: f32 = glyphs[from..cut].iter().map(|g| g.adv).sum();
+        cuts.push((cut, cut_at));
+        rest_w -= chunk_w;
+        (from, from_at) = (cut, cut_at);
+        // O resto ainda não cabe numa linha nova: corta de novo.
+        let trail = p.trail.min(rest_w);
+        if rest_w - trail <= fresh + 0.01 {
+            break;
         }
-        (cut, cut_at) = first_start?;
+        (room, force) = (fresh, true);
     }
-    let rest: Vec<Glyph> = glyphs.split_off(cut);
+    if cuts.is_empty() {
+        return Vec::new();
+    }
+    let all = std::mem::take(glyphs);
     let pick = pick.clone();
-    let rest_w: f32 = rest.iter().map(|g| g.adv).sum();
-    let tail = Piece {
-        start: cut_at,
-        end: p.end,
-        kind: PieceKind::Glyphs { glyphs: rest, pick },
-        style: p.style,
-        w: rest_w,
-        trail: p.trail.min(rest_w),
-        brk: p.brk,
-        level: p.level,
-        note: p.note,
-    };
-    p.w -= rest_w;
-    p.end = cut_at;
+    let mut it = all.into_iter();
+    let mut out = Vec::with_capacity(cuts.len());
+    let (mut prev_idx, mut prev_at) = (0, p.start);
+    let (end, trail, brk) = (p.end, p.trail, p.brk);
+    let mut head_done = false;
+    let mut head_w = 0.0;
+    let bounds = cuts
+        .iter()
+        .copied()
+        .chain(std::iter::once((usize::MAX, end)));
+    for (idx, at) in bounds {
+        let chunk: Vec<Glyph> = if idx == usize::MAX {
+            it.by_ref().collect()
+        } else {
+            it.by_ref().take(idx - prev_idx).collect()
+        };
+        let w: f32 = chunk.iter().map(|g| g.adv).sum();
+        if !head_done {
+            // O primeiro pedaço continua em `p`.
+            head_done = true;
+            head_w = w;
+            *glyphs = chunk;
+        } else {
+            let last = idx == usize::MAX;
+            out.push(Piece {
+                start: prev_at,
+                end: at,
+                kind: PieceKind::Glyphs {
+                    glyphs: chunk,
+                    pick: pick.clone(),
+                },
+                style: p.style,
+                w,
+                trail: if last { trail.min(w) } else { 0.0 },
+                brk: if last { brk } else { true },
+                level: p.level,
+                note: p.note,
+            });
+        }
+        (prev_idx, prev_at) = (idx, at);
+    }
+    p.w = head_w;
+    p.end = cuts[0].1;
     p.trail = 0.0;
     p.brk = true;
-    Some(tail)
+    out
 }
 
 /// Sublinhado e tachado do trecho.

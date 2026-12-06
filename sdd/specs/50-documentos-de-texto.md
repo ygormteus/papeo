@@ -342,7 +342,12 @@ pessoais), geradas no Word e montadas no próprio teste.
    dividido: abertura (`w14:paraId`) na primeira parte, quebra de seção
    na última. Num parágrafo reescrito, invólucros `smartTag`/`customXml`/
    `dir`/`bdo` em volta de trechos saem (o texto fica) e símbolos
-   (`w:sym`) viram o caractere Unicode. R8 (recusar a operação na célula
+   (`w:sym`) viram o caractere Unicode. Outros filhos de `w:r` que o
+   modelo não entende (`w:pgNum`, `w:contentPart`, datas) ficam inteiros
+   como item guardado e invisível (`KeptKind::Hidden`; revisão 2026-12,
+   teste `unknown_run_content_survives_rewriting_the_paragraph`); a quebra
+   `w:br` com `clear` continua quebrando a linha e, num parágrafo
+   reescrito, sai sem o `clear`. R8 (recusar a operação na célula
    mesclada) é da interface; o crate recusa só tabela inconsistente
    (linha mais larga que a grade, mescla vertical sem célula em cima).
 4. [x] **Etapa 3 — app em modo leitura:** `writer.rs`, capability

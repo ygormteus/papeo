@@ -133,6 +133,9 @@ pub enum KeptKind {
     SubDocument,
     /// Elemento que o Papeo não conhece.
     Unknown(String),
+    /// Filho de `w:r` que o Papeo não mostra (`w:pgNum`, `w:contentPart`,
+    /// datas): guardado só para não sumir ao reescrever o parágrafo.
+    Hidden(String),
 }
 
 /// Tipo de alteração controlada.

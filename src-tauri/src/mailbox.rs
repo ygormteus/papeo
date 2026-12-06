@@ -1536,8 +1536,18 @@ fn build_as(
 
 /// Envia por SMTP; guarda em Enviados (se o provedor não guarda sozinho) e
 /// marca a original como respondida.
+///
+/// Falha em que o SMTP já tinha o e-mail e não respondeu (`unsure`) diz
+/// que ele pode ter saído, para a pessoa conferir antes de mandar de novo.
 pub async fn send(app: AppHandle, id: String, draft: Draft) -> Result<(), String> {
-    blocking(move || send_checked(app, id, draft).map_err(|f| f.text)).await
+    send_full(app, id, draft).await.map_err(|f| f.message())
+}
+
+/// Como `send`, sem juntar a dúvida ao texto (a fila de envio a guarda).
+pub async fn send_full(app: AppHandle, id: String, draft: Draft) -> Result<(), SendFailure> {
+    tauri::async_runtime::spawn_blocking(move || send_checked(app, id, draft))
+        .await
+        .unwrap_or_else(|e| Err(e.to_string().into()))
 }
 
 /// Falha de um envio. `unsure`: o SMTP não respondeu (tempo esgotado,
@@ -1547,6 +1557,20 @@ pub async fn send(app: AppHandle, id: String, draft: Draft) -> Result<(), String
 pub struct SendFailure {
     pub text: String,
     pub unsure: bool,
+}
+
+impl SendFailure {
+    /// Texto para a pessoa: com a dúvida, avisa que pode ter saído.
+    pub fn message(self) -> String {
+        if self.unsure {
+            trf(
+                "Pode ter sido enviado: {erro}. Confira em Enviados antes de mandar de novo.",
+                &[("erro", &self.text)],
+            )
+        } else {
+            self.text
+        }
+    }
 }
 
 impl From<String> for SendFailure {

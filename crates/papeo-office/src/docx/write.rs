@@ -160,6 +160,18 @@ fn bad(msg: impl Into<String>) -> Error {
     Error::BadEdit(msg.into())
 }
 
+/// Próximo id de um contador: o valor atual e avança. No limite do `u32`
+/// (que pode já estar em uso, pois os contadores partem do maior id + 1
+/// saturado) recusa a gravação em vez de repetir ids.
+fn bump(counter: &mut u32) -> Result<u32, Error> {
+    let id = *counter;
+    if id == u32::MAX {
+        return Err(bad("ids exhausted"));
+    }
+    *counter = id + 1;
+    Ok(id)
+}
+
 /// Tipo e tamanho em pixels de uma imagem que pode ser inserida.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImageInfo {
@@ -741,7 +753,7 @@ impl<'d> Writer<'d> {
                             self.uses.from.push(o.src.clone());
                         }
                         Some(Block::Paragraph(_)) => {
-                            return Err(bad(format!("paragraph {f} is locked")))
+                            return Err(bad(format!("paragraph {f} is locked")));
                         }
                         _ => return Err(bad(format!("{f} is not a paragraph"))),
                     }
@@ -824,7 +836,7 @@ impl<'d> Writer<'d> {
                 }
                 match src {
                     Some(s) if !self.ix.images.contains(&key(s)) => {
-                        return Err(bad("unknown image"))
+                        return Err(bad("unknown image"));
                     }
                     Some(s) => self.uses.items.push(s.clone()),
                     None => {
@@ -1015,7 +1027,7 @@ impl<'d> Writer<'d> {
                 max_rid = max_rid.max(n);
             }
         }
-        self.x.next_rid = max_rid + 1;
+        self.x.next_rid = max_rid.saturating_add(1);
         let mut max_pr = 0u32;
         // Em todas as partes XML do Word (corpo, cabeçalhos, notas…).
         let dir = dir_slash(&self.doc.main);
@@ -1055,12 +1067,11 @@ impl<'d> Writer<'d> {
         Ok(())
     }
 
-    fn rid(&mut self) -> String {
+    fn rid(&mut self) -> Result<String, Error> {
         loop {
-            let id = format!("rId{}", self.x.next_rid);
-            self.x.next_rid += 1;
+            let id = format!("rId{}", bump(&mut self.x.next_rid)?);
             if self.x.used_rids.insert(id.clone()) {
-                return id;
+                return Ok(id);
             }
         }
     }
@@ -1074,7 +1085,7 @@ impl<'d> Writer<'d> {
         let body_start = loop {
             match rd.read_event().map_err(corrupt)? {
                 Event::Start(e) if e.local_name().as_ref() == "body" => {
-                    break rd.buffer_position() as usize
+                    break rd.buffer_position() as usize;
                 }
                 Event::Eof => return Err(Error::NotDocx),
                 _ => {}
@@ -1336,7 +1347,7 @@ impl<'d> Writer<'d> {
                 bullet,
                 level,
                 restart_of,
-            }) => Some((self.new_list(key, bullet, restart_of), level)),
+            }) => Some((self.new_list(key, bullet, restart_of)?, level)),
             None => None,
         };
         if want != orig_list || (orig.is_none() && want.is_some()) {
@@ -1389,13 +1400,12 @@ impl<'d> Writer<'d> {
 
     /// Lista nova (uma por `key`): `w:num` novo e, sem `restart_of`, uma
     /// definição abstrata nova.
-    fn new_list(&mut self, key: u32, bullet: bool, restart_of: Option<u32>) -> u32 {
+    fn new_list(&mut self, key: u32, bullet: bool, restart_of: Option<u32>) -> Result<u32, Error> {
         if let Some(n) = self.x.lists.get(&key) {
-            return *n;
+            return Ok(*n);
         }
         let p = self.p.clone();
-        let num = self.x.next_num;
-        self.x.next_num += 1;
+        let num = bump(&mut self.x.next_num)?;
         let mut overrides = String::new();
         let abs = match restart_of.and_then(|r| self.doc.numbering.abstract_id(r).map(|a| (r, a))) {
             Some((r, a)) => {
@@ -1412,8 +1422,7 @@ impl<'d> Writer<'d> {
                 a
             }
             None => {
-                let a = self.x.next_abs;
-                self.x.next_abs += 1;
+                let a = bump(&mut self.x.next_abs)?;
                 self.x.abs.push_str(&abstract_xml(&p, a, bullet));
                 a
             }
@@ -1422,7 +1431,7 @@ impl<'d> Writer<'d> {
             r#"<{p}num {p}numId="{num}"><{p}abstractNumId {p}val="{abs}"/>{overrides}</{p}num>"#
         ));
         self.x.lists.insert(key, num);
-        num
+        Ok(num)
     }
 
     fn inline(&mut self, it: &EditInline, base_r: &RPr, out: &mut String) -> Result<(), Error> {
@@ -1500,8 +1509,7 @@ impl<'d> Writer<'d> {
                     ),
                     None => {
                         let rid = self.image_rel(part)?;
-                        let id = self.x.next_doc_pr;
-                        self.x.next_doc_pr += 1;
+                        let id = bump(&mut self.x.next_doc_pr)?;
                         (new_drawing(&p, &rid, id, *width_emu, *height_emu, alt), "")
                     }
                 };
@@ -1593,7 +1601,7 @@ impl<'d> Writer<'d> {
             }
             part.to_string()
         };
-        let rid = self.rid();
+        let rid = self.rid()?;
         let target = relative(&self.doc.main, &target_part);
         self.x.rels.push_str(&format!(
             r#"<Relationship Id="{rid}" Type="{REL_IMAGE}" Target="{}"/>"#,
@@ -1812,7 +1820,7 @@ impl<'d> Writer<'d> {
                         reprefix(&self.x.abs, &self.p, "w:"),
                         reprefix(&self.x.nums, &self.p, "w:"),
                     );
-                    let rid = self.rid();
+                    let rid = self.rid()?;
                     self.x.rels.push_str(&format!(
                         r#"<Relationship Id="{rid}" Type="{REL_NUMBERING}" Target="{}"/>"#,
                         relative(&main, &part)
@@ -2158,7 +2166,11 @@ fn resize(x: &str, cx: u64, cy: u64) -> Result<String, Error> {
 }
 
 fn new_drawing(p: &str, rid: &str, id: u32, cx: u64, cy: u64, alt: &str) -> String {
-    let alt = escape(&clean(alt)).into_owned();
+    // Em atributo, tabulação e quebra de linha viram espaço no leitor de XML:
+    // saem como referência de caractere para chegarem intactas.
+    let alt = escape(&clean(alt))
+        .replace('\n', "&#10;")
+        .replace('\t', "&#9;");
     format!(
         concat!(
             r#"<{p}drawing><wp:inline distT="0" distB="0" distL="0" distR="0" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">"#,
@@ -2382,5 +2394,28 @@ fn run_changes(p: &str, want: &RunFmt, r: &RunFmt, ch: &mut Vec<(&'static str, O
                 .as_ref()
                 .map(|l| format!(r#"<{p}lang {p}val="{}"/>"#, escape(l))),
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counters_refuse_to_wrap_at_the_u32_limit() {
+        let mut n = u32::MAX - 2;
+        assert_eq!(bump(&mut n).unwrap(), u32::MAX - 2);
+        assert_eq!(bump(&mut n).unwrap(), u32::MAX - 1);
+        // O limite pode já estar em uso (os contadores saturam): recusa.
+        assert!(matches!(bump(&mut n), Err(Error::BadEdit(_))));
+        assert_eq!(n, u32::MAX);
+        assert!(bump(&mut n).is_err());
+    }
+
+    #[test]
+    fn image_alt_keeps_tabs_and_line_breaks_in_the_attribute() {
+        let xml = new_drawing("w:", "rId9", 7, 10, 10, "a\nb\tc <d>");
+        assert!(xml.contains(r#"descr="a&#10;b&#9;c &lt;d&gt;""#), "{xml}");
+        assert!(!xml.contains('\n') && !xml.contains('\t'));
     }
 }

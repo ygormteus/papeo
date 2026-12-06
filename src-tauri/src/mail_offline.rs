@@ -281,6 +281,12 @@ fn read_message(dir: &Path, key: &SyncKey, entry: &Entry, owner: &str) -> Option
         .then_some(stored)
 }
 
+/// O arquivo existe mas não abre agora (preso por outro programa, erro
+/// passageiro de disco): não é cópia inválida.
+fn busy(path: &Path) -> bool {
+    std::fs::File::open(path).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound)
+}
+
 /// Lê e confere um anexo guardado (tamanho e SHA-256, R25).
 fn read_attachment(dir: &Path, key: &SyncKey, file: &str, a: &StoredAttachment) -> Option<Vec<u8>> {
     let bytes = std::fs::read(attachment_path(dir, file, a.index)).ok()?;
@@ -689,6 +695,11 @@ fn get_in(scope: &Scope, folder: &str, validity: u32, uid: u32) -> Option<Messag
             };
             let stored = key.and_then(|k| read_message(dir, k, &entry, &scope.owner));
             let Some(stored) = stored else {
+                // Preso agora (antivírus, outro programa): fica para a
+                // próxima; só a cópia que abre e não confere sai.
+                if key.is_none() || busy(&message_path(dir, &entry.file)) {
+                    return (None, false);
+                }
                 index.remove(folder, validity, uid);
                 remove_files(dir, std::slice::from_ref(&entry));
                 return (None, true);
@@ -734,6 +745,9 @@ pub fn attachment(
         };
         match key.and_then(|k| read_attachment(dir, k, &entry.file, &a)) {
             Some(bytes) => (Some((a.name, bytes)), false),
+            None if key.is_none() || busy(&attachment_path(dir, &entry.file, index_no)) => {
+                (None, false)
+            }
             None => {
                 remove(&attachment_path(dir, &entry.file, index_no));
                 entry.attachments.retain(|s| s.index != index_no);

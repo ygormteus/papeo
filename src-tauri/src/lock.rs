@@ -719,10 +719,12 @@ mod tests {
         };
 
         // Bloqueia só a escrita final. O rollback seguinte pode gravar normalmente.
-        let blocked = state.store_path.with_extension("tmp-papeo");
+        // (Uma pasta no lugar do arquivo: a troca do temporário falha.)
+        let blocked = state.store_path.clone();
+        let _ = fs::remove_file(&blocked);
         fs::create_dir(&blocked).unwrap();
         assert!(state.write(staged).is_err());
-        fs::remove_dir(blocked).unwrap();
+        fs::remove_dir(&blocked).unwrap();
         restore_config(&state, before, &ids, integrations);
         assert_eq!(fs::read(&state.store_path).unwrap(), expected);
         assert_eq!(

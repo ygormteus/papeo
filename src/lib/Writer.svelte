@@ -987,7 +987,9 @@
       }
     } finally {
       busy = false;
-      meta = await writerApi.meta().catch(() => meta);
+      const m = await writerApi.meta().catch(() => meta);
+      // Digitado durante a gravação e ainda não enviado: continua modificado.
+      meta = unsent && !m.modified ? { ...m, modified: true } : m;
     }
   }
 
@@ -1154,8 +1156,8 @@
     theme = systemDark.matches ? "dark" : "light";
     systemDark.addEventListener("change", onScheme);
     document.addEventListener("selectionchange", onselectionchange);
-    let unlisten: (() => void) | undefined;
-    listen(WRITER_ASK_CLOSE, () => void requestClose()).then((fn) => (unlisten = fn));
+    // Desmontar antes de o `listen` responder também solta o ouvinte.
+    const unlisten = listen(WRITER_ASK_CLOSE, () => void requestClose());
     void load();
     writerApi
       .fonts()
@@ -1164,7 +1166,7 @@
     return () => {
       systemDark.removeEventListener("change", onScheme);
       document.removeEventListener("selectionchange", onselectionchange);
-      unlisten?.();
+      void unlisten.then((off) => off());
       for (const u of urls.values()) void u.then((x) => URL.revokeObjectURL(x)).catch(() => {});
     };
   });

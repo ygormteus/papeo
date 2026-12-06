@@ -86,6 +86,44 @@ fn rotate_adds_quarters_to_the_page() {
 }
 
 #[test]
+fn rotate_sums_indirect_real_and_inherited_values() {
+    // /Rotate indireto (90), real (90.0 e -90.0) e herdado do pai (270).
+    let pdf = build(
+        &[
+            obj(1, "<< /Type /Catalog /Pages 2 0 R >>"),
+            obj(
+                2,
+                "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 /Rotate 270 >>",
+            ),
+            obj(
+                3,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Rotate 7 0 R >>",
+            ),
+            obj(
+                4,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Rotate 90.0 >>",
+            ),
+            obj(
+                5,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Rotate -90.0 >>",
+            ),
+            obj(6, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >>"),
+            obj(7, "90"),
+        ],
+        "",
+    );
+    let ops = [Op::RotatePages {
+        pages: vec![0, 1, 2, 3],
+        quarters: 1,
+    }];
+    let bytes = edit::build(&open(pdf), &ops).unwrap();
+    assert_eq!(rotate_of(&bytes, 0), 180);
+    assert_eq!(rotate_of(&bytes, 1), 180);
+    assert_eq!(rotate_of(&bytes, 2), 0);
+    assert_eq!(rotate_of(&bytes, 3), 0);
+}
+
+#[test]
 fn text_added_after_rotation_is_where_the_screen_was() {
     let ops = [
         Op::RotatePages {

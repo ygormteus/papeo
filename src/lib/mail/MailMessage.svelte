@@ -127,7 +127,14 @@
   function link(href: string | null) {
     if (!href) return;
     if (/^mailto:/i.test(href)) {
-      const to = decodeURIComponent(href.slice(7).split("?")[0] ?? "");
+      const raw = href.slice(7).split("?")[0] ?? "";
+      // `%` solto no link do e-mail: usa o endereço como veio.
+      let to = raw;
+      try {
+        to = decodeURIComponent(raw);
+      } catch {
+        /* endereço malformado */
+      }
       oncompose(to);
     } else if (/^https?:/i.test(href)) {
       void api.openUrl(href);

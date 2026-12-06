@@ -971,21 +971,33 @@ impl<'a> Story<'a> {
                         items.push(it);
                         continue;
                     }
-                    "ruby" => {
+                    // Refeitos pelo Word; nada a guardar.
+                    "lastRenderedPageBreak"
+                    | "separator"
+                    | "continuationSeparator"
+                    | "annotationRef" => {}
+                    // O resto (`ruby`, `pgNum`, `contentPart`, datas...) fica
+                    // inteiro, como está no arquivo: reescrever o parágrafo
+                    // não o perde. Só o `ruby` aparece (com o texto dele).
+                    name => {
+                        let name = String::from_utf8_lossy(name.as_ref()).into_owned();
                         let mut s = Scan::default();
                         scan(rd, open, &e, &mut s)?;
                         if self.body {
                             self.shared.in_run.insert(el, rpr_span.clone());
                         }
                         items.push(Inline::Kept {
-                            kind: KeptKind::Unknown("ruby".into()),
+                            kind: if name == "ruby" {
+                                KeptKind::Unknown(name)
+                            } else {
+                                KeptKind::Hidden(name)
+                            },
                             text: s.text,
                             fmt: fmt.clone(),
                             src: el..rd.buffer_position() as usize,
                         });
                         continue;
                     }
-                    _ => {}
                 }
                 if open {
                     skip(rd)?;

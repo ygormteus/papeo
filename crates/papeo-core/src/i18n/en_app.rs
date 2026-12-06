@@ -187,6 +187,7 @@ pub(super) fn get(pt: &str) -> Option<&'static str> {
             "Fila de envio indisponível." => "Send queue unavailable.",
             "A conta de e-mail mudou durante a espera. Confira antes de enviar." => "The email account changed while waiting. Check it before sending.",
             "Não deu para preparar o envio: {erro}" => "Couldn't prepare sending: {erro}",
+            "Pode ter sido enviado: {erro}. Confira em Enviados antes de mandar de novo." => "It may have been sent: {erro}. Check Sent before sending it again.",
             "Prévia" => "Preview",
             "Nenhum link aberto na prévia." => "No link open in the preview.",
             "Escreva a mensagem." => "Write the message.",

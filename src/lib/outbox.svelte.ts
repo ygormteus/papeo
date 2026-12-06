@@ -74,7 +74,9 @@ export function startOutbox() {
       finished.add(o.holdId);
       outbox.pending = outbox.pending.filter((p) => p.holdId !== o.holdId);
       if (o.error && o.draft) {
-        giveBack({ holdId: o.holdId, id: o.id, draft: o.draft, notice: o.error, error: true });
+        // Pode ter saído: aviso (não erro) para conferir antes de mandar de novo.
+        const notice = o.maybeSent ? maybeSentNotice(o.error) : o.error;
+        giveBack({ holdId: o.holdId, id: o.id, draft: o.draft, notice, error: !o.maybeSent });
       } else if (!o.error) {
         outbox.sent = { id: o.id, n: ++sentCount };
       }
@@ -133,11 +135,18 @@ export async function loadUnsent(id: string) {
       id,
       draft: u.draft,
       notice: u.maybeSent
-        ? t("O app fechou durante o envio deste e-mail. Confira em Enviados antes de mandar de novo.")
+        ? u.error
+          ? maybeSentNotice(u.error)
+          : t("O app fechou durante o envio deste e-mail. Confira em Enviados antes de mandar de novo.")
         : (u.error ?? t("Este e-mail não foi enviado.")),
       error: !u.maybeSent && !!u.error,
     });
   }
+}
+
+/** O servidor recebeu o e-mail e não respondeu: pode ter saído. */
+function maybeSentNotice(error: string): string {
+  return t("O servidor não confirmou o envio ({erro}). Ele pode ter saído: confira em Enviados antes de mandar de novo.", { erro: error });
 }
 
 /** Tira o próximo e-mail devolvido da conta, se houver. */

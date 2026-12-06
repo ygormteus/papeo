@@ -54,7 +54,10 @@ estragar o que o arquivo já tem.
   levar também fórmulas e formatos.
 - **R8.** Salvar (Ctrl+S) deve gravar no mesmo arquivo; "Salvar como" deve
   pedir outro nome. Uma planilha nova ou vinda de anexo sempre pede o local
-  na primeira gravação (padrão: Downloads).
+  na primeira gravação (padrão: Downloads). Se o arquivo mudou no disco
+  depois de aberto ou da última gravação, salvar deve perguntar antes de
+  sobrescrever; "Salvar como" com um nome sem extensão não deve sobrescrever
+  o arquivo que já existe com a extensão completada (revisão 2026-12).
 - **R9.** Ao salvar, o Papeo deve manter intacto tudo o que a pessoa não
   editou: gráficos, imagens, notas, validação de dados, filtros, tabelas
   dinâmicas, macros, partes desconhecidas e as próprias células não
@@ -487,6 +490,7 @@ Cada etapa sai pronta e testável.
 | R27, R28 | `path_tests::files_from_the_command_line`; autoteste `open_with_case` (Windows, local); conferido pelo Ygor no Windows com o instalador (2026-11-29): Papeo no "Abrir com" com o padrão intocado, abrir com o app fechado, aberto e bloqueado, mesmo arquivo sem duplicar, erro em diálogo. Falta: desinstalar remove a entrada; macOS | ok | ok |
 | R25, R26 | `csv::tests` (separadores, `sep=`, empate `;`/`,`, UTF-8/BOM, UTF-16, Windows-1252, aspas e quebras, números/%/datas em pt e en, textos preservados, controles, gravação pt/en e reabrir), `path_tests::csv_files_and_sheet_names`; release, 100 mil linhas × 10 colunas (4 MB): converter 1,1 s, abrir 0,75 s, gravar 1,3 s. Conferido pelo Ygor no Windows (2026-11-29): abrir, salvar com o aviso, salvar como CSV, trocar de aba, abrir no Excel. Falta macOS | ok | ok |
 | R21 | código: `papeo-office` sem dependência de rede; a capability `sheets` só tem os comandos do editor (sem `http`/`shell`); abre só `.xlsx` e `.csv` (sem macros); vínculos externos (`REL_EXTERNAL`) e partes desconhecidas são guardados sem seguir, e a tela mostra os valores salvos | ok | ok |
+| R8 (revisão 2026-12) | código: `Session::mtime` conferido no `save_impl` (`changedOnDisk`, repetir com `force`), nome completado que existe dá `exists`, bloqueio conferido depois do diálogo, `OPENING` contra duas janelas do mesmo arquivo; interface pergunta "Sobrescrever o arquivo?" | ok | — |
 | R24 | `tests/i18n.test.mjs` (catálogo en completo, interface e Rust); troca de idioma relê as janelas de planilha (etapa 8) | ok | ok |
 
 Conferência final do Ygor (2026-11-29), Windows e macOS com os pacotes da branch (número 0.19.0 no pacote; código da 0.20.0): todos os testes manuais da spec, inclusive abrir no Excel o arquivo salvo, nomes de função num Excel pt-BR, desinstalar removendo o "Abrir com" e a interface com 100 mil linhas (R16 aprovado).

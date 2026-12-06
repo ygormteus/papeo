@@ -22,11 +22,16 @@ export class EditError extends Error {
   }
 }
 
-/** Marcador e âncora de comentário não ocupam lugar; o resto ocupa o
- *  próprio texto ou 1 (tabulação, quebra, imagem, travado, nota). */
+/** Guardado só para não sumir ao gravar (`w:pgNum`...): não aparece. */
+export const hiddenItem = (it: Item) => it.t === "keep" && it.item.t === "kept" && it.item.kind.startsWith("hidden:");
+
+/** Marcador, âncora de comentário e item oculto não ocupam lugar (e
+ *  sobrevivem a apagar o trecho em volta); o resto ocupa o próprio texto
+ *  ou 1 (tabulação, quebra, imagem, travado, nota). */
 export function itemLen(it: Item): number {
   if (it.t === "text") return it.text.length;
   if (it.t === "keep" && (it.item.t === "mark" || it.item.t === "comment")) return 0;
+  if (hiddenItem(it)) return 0;
   return 1;
 }
 
@@ -864,7 +869,7 @@ function copyItem(it: Item): Item | null {
       return { t: "img", part: it.part, w: it.w, h: it.h, alt: it.alt };
     case "keep":
       // Travado colado vira o texto que mostra.
-      return it.item.t === "kept" && it.item.text ? { t: "text", text: it.item.text, f: it.f ?? {} } : null;
+      return it.item.t === "kept" && it.item.text && !hiddenItem(it) ? { t: "text", text: it.item.text, f: it.f ?? {} } : null;
   }
 }
 

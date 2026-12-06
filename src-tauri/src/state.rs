@@ -1225,6 +1225,9 @@ pub struct Snapshot {
     pub system_auth: bool,
     pub update: UpdateStatus,
     pub app_version: String,
+    /// A configuração não pôde ser gravada no lugar (arquivo preso ou com
+    /// contas de uma versão mais nova): as mudanças desta sessão não ficam.
+    pub config_provisional: bool,
     /// Mensagens recentes, mais nova primeiro (vazia com o app bloqueado).
     pub recent: Vec<RecentView>,
     /// Tarefas atrasadas e para hoje (zero com o app bloqueado).
@@ -1385,6 +1388,7 @@ pub fn snapshot(app: &AppHandle) -> Snapshot {
         system_auth: inner.system_auth,
         update: inner.update.clone(),
         app_version: app.package_info().version.to_string(),
+        config_provisional: state.config_fallback(),
         recent,
         silence_summary: silence_view(&inner, mode),
         tasks: crate::organizer::counts(&inner),

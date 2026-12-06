@@ -46,6 +46,16 @@ check(b[0].items[0].text === "Ah, " && b[0].items[0].f.bold && !b[0].items[0].fr
 check(throws(() => E.insertText(b, { path: [2], off: 0 }, "x"), "locked"), "parágrafo travado recusa (R13)");
 check(b[0].dirty && !b[1].dirty, "só o parágrafo editado muda");
 
+// Item oculto (`w:pgNum`, revisão 2026-12): não ocupa lugar e sobrevive a
+// apagar o trecho em volta.
+{
+  const hidden = { t: "keep", item: { t: "kept", kind: "hidden:pgNum", text: "", f: 0, src: [5, 9] }, f: base };
+  const hb = [para(0, [text("ab", base, [1, 3]), hidden, text("cd", base, [9, 11])])];
+  check(E.paraLen(hb[0]) === 4, "item oculto tem comprimento 0");
+  E.deleteRange(hb, { path: [0], off: 1 }, { path: [0], off: 3 });
+  check(hb[0].items.some((i) => i.t === "keep" && i.item.kind === "hidden:pgNum"), "apagar em volta mantém o item oculto");
+}
+
 // Apagar: marcador fica (R11).
 b = doc();
 E.deleteRange(b, { path: [0], off: 3 }, { path: [0], off: 9 });

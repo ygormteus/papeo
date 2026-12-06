@@ -331,15 +331,43 @@
     });
   }
 
-  /** Salvar (ou Salvar como) com o aviso do CSV. `null`: cancelado. */
+  /** O arquivo mudou fora do Papeo depois de aberto: sobrescrever?
+   *  `false`: a pessoa desistiu. */
+  function askDisk(): Promise<boolean> {
+    return new Promise((resolve) => {
+      confirm = {
+        title: t("Sobrescrever o arquivo?"),
+        message: t(
+          "O arquivo foi alterado fora do Papeo depois de aberto. Salvar agora substitui essa versão pela desta janela; para manter as duas, use Salvar como.",
+        ),
+        label: t("Sobrescrever"),
+        warnings: [],
+        run: () => resolve(true),
+        cancel: () => resolve(false),
+      };
+    });
+  }
+
+  /** Salvar (ou Salvar como) com os avisos do CSV e do arquivo mudado no
+   *  disco. `null`: cancelado. */
   async function store(as: boolean): Promise<string | null> {
     const sheet = active;
-    try {
-      return await (as ? sheetApi.saveAs(sheet) : sheetApi.save(sheet));
-    } catch (e) {
-      if (e !== "csvConfirm") throw e;
-      if (!(await askCsv())) return null;
-      return await sheetApi.save(sheet, true);
+    let csvOk = false;
+    let force = false;
+    for (;;) {
+      try {
+        return await (as && !csvOk ? sheetApi.saveAs(sheet) : sheetApi.save(sheet, csvOk, force));
+      } catch (e) {
+        if (e === "csvConfirm" && !csvOk) {
+          if (!(await askCsv())) return null;
+          csvOk = true;
+        } else if (e === "changedOnDisk" && !force) {
+          if (!(await askDisk())) return null;
+          force = true;
+        } else {
+          throw e;
+        }
+      }
     }
   }
 
@@ -805,13 +833,12 @@
     document.addEventListener("copy", oncopy);
     document.addEventListener("cut", cut);
     document.addEventListener("paste", onpaste);
-    let unlisten: (() => void) | undefined;
-    let unlistenError: (() => void) | undefined;
-    listen(SHEET_ASK_CLOSE, () => {
+    // Desmontar antes de o `listen` responder também solta o ouvinte.
+    const unlisten = listen(SHEET_ASK_CLOSE, () => {
       void requestClose();
-    }).then((fn) => (unlisten = fn));
+    });
     // Arquivo arrastado para a janela que não abriu (R2, R22).
-    listen<string>(SHEET_ERROR, (e) => fail(e.payload)).then((fn) => (unlistenError = fn));
+    const unlistenError = listen<string>(SHEET_ERROR, (e) => fail(e.payload));
     sheetApi
       .meta()
       .then((m) => (meta = m))
@@ -821,8 +848,8 @@
       document.removeEventListener("copy", oncopy);
       document.removeEventListener("cut", cut);
       document.removeEventListener("paste", onpaste);
-      unlisten?.();
-      unlistenError?.();
+      void unlisten.then((off) => off());
+      void unlistenError.then((off) => off());
     };
   });
 </script>
