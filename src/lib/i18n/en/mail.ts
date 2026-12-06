@@ -216,6 +216,7 @@ const en: Record<string, string> = {
   "em {n} s": "in {n} s",
   "Desfazer": "Undo",
   "O app fechou durante o envio deste e-mail. Confira em Enviados antes de mandar de novo.": "The app closed while this email was being sent. Check Sent before sending it again.",
+  "O servidor não confirmou o envio ({erro}). Ele pode ter saído: confira em Enviados antes de mandar de novo.": "The server didn't confirm the send ({erro}). It may have gone out: check Sent before sending it again.",
   "Este e-mail não foi enviado.": "This email wasn't sent.",
   "Escrever para {nome}": "Write to {nome}",
   "Copiar endereço": "Copy address",

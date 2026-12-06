@@ -171,10 +171,14 @@ pub fn build_page_text(glyphs: Vec<Glyph>, page_w: f32, page_h: f32) -> PageText
     let mut lines: Vec<Vec<Placed>> = Vec::new();
     for g in placed {
         let found = if g.g.upright {
-            lines
+            // Só as últimas `RECENT_LINES`: a última linha compatível, se
+            // estiver nessa janela (o mesmo que varrer tudo e filtrar depois,
+            // sem custo quadrático).
+            let from = lines.len().saturating_sub(RECENT_LINES);
+            lines[from..]
                 .iter()
                 .rposition(|l| same_line(&l[0], &g))
-                .filter(|k| lines.len() - k <= RECENT_LINES)
+                .map(|k| from + k)
         } else {
             None
         };

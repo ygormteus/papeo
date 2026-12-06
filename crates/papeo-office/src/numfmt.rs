@@ -362,7 +362,7 @@ impl Lexer {
                 let mut n = 0u8;
                 while self.peek(0) == Some('0') {
                     self.i += 1;
-                    n += 1;
+                    n = n.saturating_add(1);
                 }
                 if n > 3 {
                     return None;
@@ -1973,6 +1973,17 @@ mod tests {
             let _ = format(&Value::text("t"), code, Locale::En, true);
             let _ = code_to_file(code, Locale::PtBr);
             let _ = code_to_display(code, Locale::PtBr);
+        }
+    }
+
+    #[test]
+    fn hundreds_of_zeros_after_seconds_do_not_overflow() {
+        // 256+ zeros estouravam o contador de casas (u8) em debug.
+        for zeros in [4, 255, 256, 300, 5000] {
+            let code = format!("h:mm:ss.{}", "0".repeat(zeros));
+            let _ = format(&n(0.5), &code, Locale::PtBr, false);
+            let _ = code_to_file(&code, Locale::PtBr);
+            let _ = code_to_display(&code, Locale::PtBr);
         }
     }
 

@@ -175,10 +175,19 @@ pub fn is_date(value: &str) -> bool {
             .then(|| s.parse().ok())
             .flatten()
     };
-    matches!(
-        (num(0..4), num(5..7), num(8..10)),
-        (Some(1970..=9999), Some(1..=12), Some(1..=31))
-    )
+    let (Some(y @ 1970..=9999), Some(m @ 1..=12), Some(d)) = (num(0..4), num(5..7), num(8..10))
+    else {
+        return false;
+    };
+    // Dia que o mês tem (30/02 não existe).
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let days = match m {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    (1..=days).contains(&d)
 }
 
 fn clean_text(text: &str, max: usize) -> String {
@@ -950,6 +959,10 @@ mod tests {
         assert!(!is_date("2026-1-25"));
         assert!(!is_date("2026-00-10"));
         assert!(!is_date("abcd-11-25"));
+        assert!(!is_date("2026-02-29"));
+        assert!(is_date("2028-02-29"));
+        assert!(!is_date("2026-04-31"));
+        assert!(!is_date("2100-02-29"));
         assert!(!is_date("2026-11-25T"));
     }
 }

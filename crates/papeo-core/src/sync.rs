@@ -322,7 +322,11 @@ pub fn merge(base: &Organizer, local: &Organizer, remote: &Organizer, now_ms: u6
                     } else {
                         format!("{mine}\n\n{CONFLICT_MARK}\n{other}")
                     };
-                    win.updated_at = win.updated_at.max(l.updated_at).max(r.updated_at) + 1;
+                    win.updated_at = win
+                        .updated_at
+                        .max(l.updated_at)
+                        .max(r.updated_at)
+                        .saturating_add(1);
                 }
                 win
             }

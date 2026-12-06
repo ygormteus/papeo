@@ -231,7 +231,7 @@ export function paraText(p: Para): string {
     if (it.t === "text") s += it.rev && !it.rev.insert ? "" : it.text;
     else if (it.t === "tab") s += "\t";
     else if (it.t === "br") s += "\n";
-    else if (it.t === "keep" && it.item.t === "kept") s += it.item.text;
+    else if (it.t === "keep" && it.item.t === "kept" && !it.item.kind.startsWith("hidden:")) s += it.item.text;
   }
   return s;
 }

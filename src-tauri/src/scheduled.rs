@@ -697,7 +697,10 @@ fn send_one(app: &AppHandle, s: &Scheduled, sched: &str, item: &Item, late: bool
         Ok(true) => {}
         Ok(false) => return,
         Err(err) => {
+            // A marca não chegou ao disco: o SMTP não começou, então não é
+            // "pode ter sido enviado" (`write_live` já a pôs na memória).
             let _ = write_live(s, sched, |i| {
+                i.sending = false;
                 i.state = State::Failed;
                 i.error = Some(err.clone());
             });

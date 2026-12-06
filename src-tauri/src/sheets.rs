@@ -221,6 +221,9 @@ struct Session {
     /// `.csv` já confirmado nesta janela: gravar nele de novo não pergunta.
     /// (e a aba gravada: outra aba pergunta de novo).
     csv_confirmed: Option<(PathBuf, usize)>,
+    /// Data de modificação do arquivo ao abrir ou na última gravação:
+    /// mudou no disco, salvar pergunta antes de sobrescrever.
+    mtime: Option<std::time::SystemTime>,
     doc: Doc,
 }
 
@@ -438,6 +441,7 @@ impl Session {
         let bytes = self.wb.save().map_err(|e| code(&e))?;
         papeo_core::write_atomic(path, file.as_deref().unwrap_or(&bytes))
             .map_err(|e| format!("io:{e}"))?;
+        self.mtime = mtime_of(path);
         if csv {
             self.csv_confirmed = Some((path.to_path_buf(), sheet));
         }
@@ -514,6 +518,7 @@ fn start(
     let session_label = label.clone();
     let session_path = path.clone();
     let session_title = title.clone();
+    let mtime = path.as_deref().and_then(mtime_of);
     std::thread::Builder::new()
         .name(label.clone())
         .stack_size(8 << 20)
@@ -535,6 +540,7 @@ fn start(
                 shown_title: session_title,
                 csv_pending: None,
                 csv_confirmed: None,
+                mtime,
                 doc: Doc::new(wb, loc, bytes),
             };
             let _ = ready_tx.send(Ok(()));
@@ -761,12 +767,38 @@ fn canonical(path: &Path) -> PathBuf {
     plain_path(std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
 }
 
+fn mtime_of(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// Caminhos sendo abertos agora: o caminho só entra no registro depois de
+/// a planilha carregar, e duas aberturas no meio dariam duas janelas
+/// editando o mesmo arquivo.
+static OPENING: Mutex<Option<std::collections::HashSet<PathBuf>>> = Mutex::new(None);
+
 /// Abre o arquivo; se ele já está aberto, traz a janela dele.
 fn open_path(app: &AppHandle, path: PathBuf) -> CmdResult<()> {
     if locked(app) {
         return Err("locked".into());
     }
     let canon = canonical(&path);
+    let reserved = OPENING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(Default::default)
+        .insert(canon.clone());
+    if !reserved {
+        // A mesma abertura já está em andamento: ela traz a janela.
+        return Ok(());
+    }
+    let result = open_new(app, &path, canon.clone());
+    if let Some(set) = OPENING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        set.remove(&canon);
+    }
+    result
+}
+
+fn open_new(app: &AppHandle, path: &Path, canon: PathBuf) -> CmdResult<()> {
     // Os caminhos saem do registro e são comparados fora do lock (disco de
     // rede lento não trava os outros comandos).
     let paths: Vec<(String, PathBuf)> = docs()
@@ -790,15 +822,15 @@ fn open_path(app: &AppHandle, path: PathBuf) -> CmdResult<()> {
         crate::docs::touch(app, &canon);
         return Ok(());
     }
-    let len = std::fs::metadata(&path)
+    let len = std::fs::metadata(path)
         .map_err(|e| format!("io:{e}"))?
         .len();
-    let csv = is_csv(&path);
+    let csv = is_csv(path);
     if len > if csv { MAX_CSV_BYTES } else { MAX_UNCOMPRESSED } {
         return Err("tooLarge".into());
     }
-    let bytes = std::fs::read(&path).map_err(|e| format!("io:{e}"))?;
-    let title = title_of(&path);
+    let bytes = std::fs::read(path).map_err(|e| format!("io:{e}"))?;
+    let title = title_of(path);
     // CSV (R25): vira uma pasta de uma aba; gravar de novo no mesmo caminho
     // escreve CSV.
     let bytes = if csv {
@@ -2073,6 +2105,7 @@ async fn save_impl(
     ask: bool,
     sheet: usize,
     csv_ok: bool,
+    force: bool,
 ) -> CmdResult<Option<String>> {
     let (path, title, pending) = run(&webview, move |s| {
         // Um salvar sem confirmação esquece o aviso deixado sem resposta.
@@ -2090,6 +2123,7 @@ async fn save_impl(
         None => {
             let label = webview.label().to_string();
             let dir = path_dir(&app, &webview, ask).await;
+            let app = app.clone();
             let picked = tauri::async_runtime::spawn_blocking(move || {
                 let xlsx = (tr("Planilha do Excel"), "xlsx");
                 let csv = (tr("CSV UTF-8 (só os valores da aba atual)"), "csv");
@@ -2120,12 +2154,34 @@ async fn save_impl(
                 let mut s = p.into_os_string();
                 s.push(if current_csv { ".csv" } else { ".xlsx" });
                 p = PathBuf::from(s);
+                // O diálogo só confirmou o nome digitado; o completado que
+                // já existe não é sobrescrito sem perguntar.
+                if p.exists() {
+                    return Err("exists".into());
+                }
             }
             p
         }
     };
+    // O app pode ter sido bloqueado com o diálogo aberto.
+    if locked(&app) {
+        return Err("locked".into());
+    }
     let shown = target.display().to_string();
     run(&webview, move |s| {
+        // Mudou no disco desde a abertura ou a última gravação. No "Salvar
+        // como" o diálogo já confirmou a troca do arquivo escolhido.
+        let same = !ask
+            && s.path
+                .as_deref()
+                .is_some_and(|p| canonical(p) == canonical(&target));
+        if same && !force {
+            if let (Some(before), Some(now)) = (s.mtime, mtime_of(&target)) {
+                if before != now {
+                    return Err("changedOnDisk".into());
+                }
+            }
+        }
         if is_csv(&target) && !csv_ok && s.csv_confirmed != Some((target.clone(), sheet)) {
             s.csv_pending = Some(target);
             return Err("csvConfirm".into());
@@ -2149,13 +2205,20 @@ async fn path_dir(app: &AppHandle, webview: &Webview, ask: bool) -> PathBuf {
 }
 
 #[tauri::command]
-pub async fn sheet_save(webview: Webview, sheet: usize, csv_ok: bool) -> CmdResult<Option<String>> {
-    save_impl(webview, false, sheet, csv_ok).await
+/// `force`: grava mesmo que o arquivo tenha mudado no disco desde a
+/// abertura (senão, erro `changedOnDisk`).
+pub async fn sheet_save(
+    webview: Webview,
+    sheet: usize,
+    csv_ok: bool,
+    force: Option<bool>,
+) -> CmdResult<Option<String>> {
+    save_impl(webview, false, sheet, csv_ok, force.unwrap_or(false)).await
 }
 
 #[tauri::command]
 pub async fn sheet_save_as(webview: Webview, sheet: usize) -> CmdResult<Option<String>> {
-    save_impl(webview, true, sheet, false).await
+    save_impl(webview, true, sheet, false, false).await
 }
 
 /// A pessoa respondeu "Cancelar" à pergunta (ou o salvar não foi até o

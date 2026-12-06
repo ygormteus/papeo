@@ -177,8 +177,17 @@ pub(crate) fn ymd_to_serial(y: i64, m: i64, d: i64, date1904: bool) -> Option<f6
     let y = if y < 1900 { y + 1900 } else { y };
     let total = y * 12 + (m - 1);
     let (yy, mm) = (total.div_euclid(12), total.rem_euclid(12) + 1);
-    let days = days_from_civil(yy, mm, 1) + d - 1;
-    serial_from_days(days, date1904).map(|s| s as f64)
+    let first = days_from_civil(yy, mm, 1);
+    if date1904 {
+        return serial_from_days(first + d - 1, true).map(|s| s as f64);
+    }
+    // Sistema 1900: o dia 1 do mês na série e depois soma linear, que passa
+    // pelo 29/02/1900 fictício (série 60) como o Excel: DATE(1900;2;29) e
+    // DATE(1900;3;0) dão 60.
+    let e = first + OFFSET_1900;
+    let base = if e <= 60 { e - 1 } else { e };
+    let s = base + d - 1;
+    (0..=MAX_1900).contains(&s).then_some(s as f64)
 }
 
 /// Data válida (sem normalizar) de 1900 em diante; 29/02/1900 vale 60.
@@ -840,6 +849,14 @@ mod tests {
         assert_eq!(e("DATE(1900,1,1)"), n(1.0));
         assert_eq!(e("DATE(1900,3,1)"), n(61.0));
         assert_eq!(e("DATE(1900,1,0)"), n(0.0));
+        // 29/02/1900 fictício do Excel (série 60), por qualquer caminho.
+        assert_eq!(e("DATE(1900,2,29)"), n(60.0));
+        assert_eq!(e("DATE(1900,3,0)"), n(60.0));
+        assert_eq!(e("DATE(1900,1,60)"), n(60.0));
+        assert_eq!(e("DATE(1900,2,28)"), n(59.0));
+        assert_eq!(e("DATE(1900,3,-1)"), n(59.0));
+        assert_eq!(e("DATE(1900,2,30)"), n(61.0));
+        assert_eq!(e("DATE(1900,1,1)"), n(1.0));
         assert_eq!(e("DATE(9999,12,31)"), n(2958465.0));
         assert_eq!(e("DATE(0,1,1)"), n(1.0));
         assert_eq!(e("DATE(99,1,1)"), n(36161.0));

@@ -45,6 +45,7 @@ const en: Record<string, string> = {
   "Restaurar": "Restore",
   "Configuração restaurada.": "Configuration restored.",
   "Verificar atualizações?": "Check for updates?",
+  "O Papeo não pôde gravar a configuração no lugar de sempre (arquivo de uma versão mais nova, em uso ou com itens ilegíveis). O que você mudar agora não fica salvo. Atualize o Papeo; se continuar, confira o services.json na pasta de configuração.": "Papeo couldn't save its settings in the usual place (file from a newer version, in use, or with unreadable items). What you change now won't be saved. Update Papeo; if it keeps happening, check services.json in the settings folder.",
   "A cada 2 horas, o Papeo consulta o GitHub para saber se há versão nova. O GitHub vê o seu endereço IP; nada mais é enviado. A instalação só acontece quando você clica em Atualizar. Dá para mudar em Configurações → Sistema.": "Every 2 hours, Papeo asks GitHub whether there is a new version. GitHub sees your IP address; nothing else is sent. Installation only happens when you click Update. You can change this in Settings → System.",
   "Manter ligada": "Keep on",
   "Desligar": "Turn off",

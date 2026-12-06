@@ -185,6 +185,10 @@ pub fn create_service_webview(
         })
         .on_permission_request(|webview, kind| permission_for(&webview, kind))
         .on_download(|webview, event| crate::downloads::handle(&webview, event))
+        // Página remota não abre arquivos do computador (`file:`). Os
+        // esquemas de outros programas (reunião, telefone) seguem com o
+        // aviso do próprio WebView.
+        .on_navigation(|url| url.scheme() != "file")
         .on_new_window({
             let app = app.clone();
             move |url, _features| {

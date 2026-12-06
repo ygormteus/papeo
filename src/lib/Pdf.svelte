@@ -913,12 +913,10 @@
       dppx.addEventListener("change", onDpr);
     };
     watchDpr();
-    let unlisten: (() => void) | undefined;
-    listen<string>(PDF_WORKER_FAILED, (e) => (failure = e.payload || "crashed")).then((fn) => (unlisten = fn));
-    let unlistenClose: (() => void) | undefined;
-    listen(PDF_ASK_CLOSE, () => (ask = { kind: "close" })).then((fn) => (unlistenClose = fn));
-    let unlistenLocked: (() => void) | undefined;
-    listen(PDF_LOCKED, () => passwordAsk.clear()).then((fn) => (unlistenLocked = fn));
+    // Desmontar antes de o `listen` responder também solta os ouvintes.
+    const unlisten = listen<string>(PDF_WORKER_FAILED, (e) => (failure = e.payload || "crashed"));
+    const unlistenClose = listen(PDF_ASK_CLOSE, () => (ask = { kind: "close" }));
+    const unlistenLocked = listen(PDF_LOCKED, () => passwordAsk.clear());
     pdfApi
       .meta()
       .then(async (m) => {
@@ -947,9 +945,9 @@
       el.removeEventListener("wheel", onwheel);
       ro.disconnect();
       dppx?.removeEventListener("change", onDpr);
-      unlisten?.();
-      unlistenClose?.();
-      unlistenLocked?.();
+      void unlisten.then((off) => off());
+      void unlistenClose.then((off) => off());
+      void unlistenLocked.then((off) => off());
     };
   });
 </script>

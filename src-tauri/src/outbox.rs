@@ -175,6 +175,8 @@ struct Outcome {
     error: Option<String>,
     /// Com erro, o e-mail volta ao editor.
     draft: Option<Draft>,
+    /// O SMTP já tinha o e-mail e não respondeu: pode ter saído.
+    maybe_sent: bool,
 }
 
 fn now() -> u64 {
@@ -655,19 +657,22 @@ async fn fire(app: AppHandle, hold_id: String) {
         sending,
         error,
     };
-    let result = if fingerprint(&app, &id).as_deref() != Some(from.as_str()) {
-        Err(tr("A conta de e-mail mudou durante a espera. Confira antes de enviar.").to_owned())
+    let result: Result<(), mailbox::SendFailure> = if fingerprint(&app, &id).as_deref()
+        != Some(from.as_str())
+    {
+        Err(
+            tr("A conta de e-mail mudou durante a espera. Confira antes de enviar.")
+                .to_owned()
+                .into(),
+        )
     } else {
         match write_live(&outbox, key.as_ref(), &hold_id, &held(true, None), live) {
             // Sem a marca, um fechamento no meio do envio viraria "não
             // enviado".
-            Err(err) => Err(trf(
-                "Não deu para preparar o envio: {erro}",
-                &[("erro", &err)],
-            )),
+            Err(err) => Err(trf("Não deu para preparar o envio: {erro}", &[("erro", &err)]).into()),
             // Saiu da fila (`forget`) antes do SMTP: não envia.
-            Ok(false) => Err(tr("O envio foi cancelado.").to_owned()),
-            Ok(true) => mailbox::send(app.clone(), id.clone(), draft.clone()).await,
+            Ok(false) => Err(tr("O envio foi cancelado.").to_owned().into()),
+            Ok(true) => mailbox::send_full(app.clone(), id.clone(), draft.clone()).await,
         }
     };
     let outcome = match result {
@@ -678,9 +683,15 @@ async fn fire(app: AppHandle, hold_id: String) {
                 id,
                 error: None,
                 draft: None,
+                maybe_sent: false,
             }
         }
-        Err(error) => {
+        Err(failure) => {
+            // O SMTP tinha o e-mail e não respondeu: pode ter saído. Fica
+            // marcado como "enviando" (o mesmo de um fechamento no meio),
+            // para o editor avisar antes de mandar de novo.
+            let maybe_sent = failure.unsure;
+            let error = failure.text;
             // Fica no disco até voltar ao editor (`taken`), a não ser que a
             // conta tenha saído do IMAP na espera (`forget`): aí o e-mail
             // não volta a ser gravado.
@@ -689,7 +700,7 @@ async fn fire(app: AppHandle, hold_id: String) {
                     &outbox,
                     key.as_ref(),
                     &hold_id,
-                    &held(false, Some(error.clone())),
+                    &held(maybe_sent, Some(error.clone())),
                     live,
                 )
                 .unwrap_or(false);
@@ -701,6 +712,7 @@ async fn fire(app: AppHandle, hold_id: String) {
                 id,
                 error: Some(error),
                 draft: Some(draft),
+                maybe_sent,
             }
         }
     };

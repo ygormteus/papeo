@@ -383,6 +383,36 @@ fn hostile_tables_and_margins_do_not_break_the_export() {
 }
 
 #[test]
+fn a_word_without_break_points_is_cut_in_linear_time() {
+    // Palavra de 600 letras: cortada em linhas, sem perder nem trocar nada.
+    let word: String = (0..600).map(|i| (b'a' + (i % 26) as u8) as char).collect();
+    let body = format!("{}{A4}", p(&word));
+    let text: String = pages(&pdf(&Pkg::new(&body).open()))
+        .join("")
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    assert_eq!(text, word);
+    // 200 mil letras seguidas (antes, quadrático nos cortes).
+    let huge = "m".repeat(200_000);
+    let body = format!("{}{A4}", p(&huge));
+    let start = std::time::Instant::now();
+    let bytes = pdf(&Pkg::new(&body).open());
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    assert!(!pages(&bytes).is_empty());
+}
+
+#[test]
+fn margins_wider_than_the_page_still_lay_out_text() {
+    let sect = r#"<w:sectPr><w:pgSz w:w="2000" w:h="4000"/><w:pgMar w:top="200" w:right="3000" w:bottom="200" w:left="3000" w:header="100" w:footer="100" w:gutter="0"/></w:sectPr>"#;
+    let body = format!("{}{sect}", p(&"palavra ".repeat(200)));
+    let start = std::time::Instant::now();
+    let bytes = pdf(&Pkg::new(&body).open());
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+    assert!(!pages(&bytes).is_empty());
+}
+
+#[test]
 fn right_to_left_paragraph_and_footnote_in_a_table() {
     let mut pkg = Pkg::new(&format!(
         "{}{}{}{}",

@@ -213,6 +213,52 @@ fn malformed_entries_are_skipped_or_left_without_kind() {
     assert!(list.iter().all(|a| a.kind.is_none()));
 }
 
+fn ink_page(ink_list: &str) -> Vec<u8> {
+    build(
+        &[
+            obj(1, "<< /Type /Catalog /Pages 2 0 R >>"),
+            obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj(
+                3,
+                &format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] \
+                     /Annots [<< /Subtype /Ink /Rect [0 0 100 100] /InkList {ink_list} >>] >>"
+                ),
+            ),
+        ],
+        "",
+    )
+}
+
+#[test]
+fn ink_ignores_empty_strokes_and_caps_the_number_of_strokes() {
+    // Traços vazios são ignorados; o que sobra continua editável.
+    let pdf = ink_page("[[] [10 10 20 20] []]");
+    let list = Document::open(pdf).unwrap().annotations(0).unwrap();
+    match &list[0].kind {
+        Some(AnnotKind::Ink { strokes, .. }) => {
+            assert_eq!(strokes.len(), 1);
+            assert_eq!(strokes[0].len(), 2);
+        }
+        other => panic!("esperava tinta, veio {other:?}"),
+    }
+    // Só traços vazios: sem o que desenhar, só excluir.
+    let list = Document::open(ink_page("[[] []]"))
+        .unwrap()
+        .annotations(0)
+        .unwrap();
+    assert!(list[0].kind.is_none());
+    // Traços demais (mesmo vazios, que não gastam pontos): só excluir.
+    for stroke in ["[]", "[1 2]"] {
+        let many = format!("[{}]", stroke.repeat(5_000));
+        let list = Document::open(ink_page(&many))
+            .unwrap()
+            .annotations(0)
+            .unwrap();
+        assert!(list[0].kind.is_none(), "traço {stroke}");
+    }
+}
+
 /// Anotação com balão antes de outra: `[A (Text, /Popup P), P, B]`.
 fn with_popup() -> Vec<u8> {
     build(

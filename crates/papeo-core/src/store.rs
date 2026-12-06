@@ -99,7 +99,11 @@ fn sanitize(file: StoreFile, strict: bool) -> Result<(Config, usize), String> {
             }
             Err(err) => return Err(err),
         };
-        if ids.insert(service.id.clone()) && sessions.insert(service.session.clone()) {
+        // Os dois livres antes de reservar: um serviço descartado por
+        // sessão repetida não deixa o id dele valendo em `open`.
+        if !ids.contains(&service.id) && !sessions.contains(&service.session) {
+            ids.insert(service.id.clone());
+            sessions.insert(service.session.clone());
             services.push(service);
         }
     }
@@ -149,6 +153,25 @@ fn read_retrying(path: &Path) -> std::io::Result<Vec<u8>> {
     }
 }
 
+/// Troca o temporário pelo destino, tentando de novo por um instante se o
+/// destino estiver preso (antivírus ou indexador, no Windows).
+fn rename_retrying(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match fs::rename(from, to) {
+            Err(err)
+                if err.kind() == std::io::ErrorKind::PermissionDenied
+                    && tries < 5
+                    && !to.is_dir() =>
+            {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Onde guardar um arquivo ilegível ou inválido: `.corrompido`, ou com a
 /// hora no nome se já houver um (o mais antigo não é substituído).
 fn kept_path(path: &Path) -> std::path::PathBuf {
@@ -187,11 +210,21 @@ pub fn load_guarded(path: &Path) -> (Config, bool) {
             return (defaults(), moved);
         }
     };
-    let parsed = serde_json::from_slice::<StoreFile>(&bytes)
-        .map_err(|e| e.to_string())
-        .and_then(|file| sanitize(file, false));
+    let parsed = lenient(&bytes).and_then(|(file, bad, newer)| {
+        sanitize(file, false).map(|(config, dropped)| (config, dropped + bad, newer))
+    });
     match parsed {
-        Ok((config, dropped)) => {
+        // Gravado por uma versão mais nova (o app voltou de versão), ou com
+        // conta ou configuração que só ela entende: mostra o que este
+        // formato entende, mas não grava por cima; esta sessão usa o arquivo
+        // provisório e o original fica para a versão nova.
+        Ok((config, _, true)) => {
+            eprintln!(
+                "papeo: services.json com itens de uma versão mais nova; sem gravar por cima"
+            );
+            (config, false)
+        }
+        Ok((config, dropped, false)) => {
             if dropped > 0 {
                 // Guarda o original antes que o app regrave sem os descartados.
                 let _ = fs::copy(path, kept_path(path));
@@ -204,6 +237,69 @@ pub fn load_guarded(path: &Path) -> (Config, bool) {
             (defaults(), moved)
         }
     }
+}
+
+/// Lê `services.json` campo a campo: um serviço ou campo que este formato
+/// não entende (tipo novo de serviço, valor fora da faixa) é descartado sem
+/// levar o resto junto. Retorna o arquivo (com a versão limitada à atual),
+/// quantos itens saíram e se o arquivo não pode ser gravado por cima: de uma
+/// versão mais nova, ou com serviço ou configurações que só uma versão mais
+/// nova entende (um tipo novo de serviço não muda `version`). `Err`: nem é
+/// um objeto JSON com a lista de serviços.
+fn lenient(bytes: &[u8]) -> Result<(StoreFile, usize, bool), String> {
+    use serde::de::DeserializeOwned;
+    use serde_json::Value;
+    let Value::Object(mut obj) =
+        serde_json::from_slice::<Value>(bytes).map_err(|e| e.to_string())?
+    else {
+        return Err("não é um objeto".into());
+    };
+    let version = obj
+        .get("version")
+        .and_then(Value::as_u64)
+        .ok_or("sem versão")?;
+    let newer = version > u64::from(STORE_VERSION);
+    let mut bad = 0;
+    // Campo presente que não desserializa conta como descartado.
+    let mut field = |name: &str| -> Option<Value> {
+        match obj.remove(name) {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v),
+        }
+    };
+    fn parse<T: DeserializeOwned>(v: Option<Value>, bad: &mut usize) -> Option<T> {
+        let v = v?;
+        serde_json::from_value(v).inspect_err(|_| *bad += 1).ok()
+    }
+    let services = match field("services") {
+        Some(Value::Array(items)) => items
+            .into_iter()
+            .filter_map(|v| parse::<Service>(Some(v), &mut bad))
+            .collect(),
+        _ => return Err("services não é uma lista".into()),
+    };
+    let settings = match field("settings") {
+        None => Settings::legacy(),
+        v => parse(v, &mut bad).unwrap_or_default(),
+    };
+    let kind = parse(field("kind"), &mut bad);
+    let pending_removal = parse(field("pending_removal"), &mut bad).unwrap_or_default();
+    let open = parse(field("open"), &mut bad).unwrap_or_default();
+    let lock_pin = parse(field("lock_pin"), &mut bad);
+    // Contas, configurações ou o PIN que não abrem: gravar por cima os
+    // perderia (e um PIN perdido desligaria o bloqueio).
+    let newer = newer || bad > 0;
+    let file = StoreFile {
+        version: if newer { STORE_VERSION } else { version as u32 },
+        kind,
+        services,
+        settings,
+        pending_removal,
+        open,
+        lock_pin,
+        organizer: None,
+    };
+    Ok((file, bad, newer))
 }
 
 fn to_json(
@@ -253,15 +349,34 @@ pub fn write_atomic(path: &Path, body: &[u8]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let tmp = path.with_extension("tmp-papeo");
-    {
+    // Temporário só desta gravação, ao lado do destino: `a.docx` e `a.pdf`
+    // na mesma pasta (ou duas gravações do mesmo arquivo) não disputam o
+    // mesmo nome, e um arquivo do usuário não é sobrescrito.
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = path.with_file_name(format!(
+        ".{name}.{}.tmp-papeo",
+        &crate::service::random_hex()[..12]
+    ));
+    let written = (|| {
         use std::io::Write;
-        let mut file = fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        file.write_all(body).map_err(|e| e.to_string())?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(body)?;
         // No disco antes de trocar: queda de energia não deixa arquivo vazio.
-        file.sync_all().map_err(|e| e.to_string())?;
-    }
-    fs::rename(&tmp, path).map_err(|e| e.to_string())
+        file.sync_all()?;
+        drop(file);
+        rename_retrying(&tmp, path)
+    })();
+    written.map_err(|e| {
+        // Disco cheio ou destino preso: o pedaço gravado não fica para trás.
+        let _ = fs::remove_file(&tmp);
+        e.to_string()
+    })
 }
 
 /// Exporta serviços, cores, ordem e configurações. Não inclui cookies nem
@@ -537,6 +652,101 @@ mod tests {
             organizer: None,
         };
         assert!(sanitize(file, false).is_err());
+    }
+
+    /// Revisão 2026-12: o app que voltou de versão não troca as contas
+    /// gravadas pela versão nova pelos padrões.
+    #[test]
+    fn newer_file_is_read_but_not_overwritten() {
+        let dir = temp_dir();
+        let path = dir.join("services.json");
+        let mut config = defaults();
+        config.services.truncate(1);
+        save(&path, &config).unwrap();
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        json["version"] = (STORE_VERSION + 1).into();
+        let mut future = json["services"][0].clone();
+        future["kind"] = "servicoDoFuturo".into();
+        future["id"] = "svc-aaaaaaaaaaaa".into();
+        json["services"].as_array_mut().unwrap().push(future);
+        let original = serde_json::to_vec(&json).unwrap();
+        fs::write(&path, &original).unwrap();
+        let (loaded, writable) = load_guarded(&path);
+        assert!(!writable);
+        assert_eq!(loaded.services.len(), 1);
+        assert_eq!(loaded.services[0].id, config.services[0].id);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Um serviço ou campo que não desserializa sai da memória sozinho (as
+    /// outras contas continuam) e o arquivo não é gravado por cima: um tipo
+    /// novo de serviço não muda `version`.
+    #[test]
+    fn unknown_service_kind_and_bad_field_drop_only_themselves() {
+        let dir = temp_dir();
+        let path = dir.join("services.json");
+        let config = defaults();
+        save(&path, &config).unwrap();
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        json["services"][1]["kind"] = "servicoDoFuturo".into();
+        json["settings"]["mailUndoSecs"] = 300.into();
+        let original = serde_json::to_vec(&json).unwrap();
+        fs::write(&path, &original).unwrap();
+        let (loaded, writable) = load_guarded(&path);
+        assert!(!writable);
+        assert_eq!(loaded.services.len(), 1);
+        assert_eq!(loaded.services[0].id, config.services[0].id);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        // Sem lista de serviços (ou nula): ilegível, como antes.
+        fs::write(&path, br#"{"version":2,"services":null}"#).unwrap();
+        assert_eq!(load(&path).services.len(), 2);
+        assert!(path.with_extension("json.corrompido").exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn duplicate_session_leaves_no_ghost_open_id() {
+        let mut a = Service::new(ServiceKind::Whatsapp, None, None).unwrap();
+        a.session = crate::new_session();
+        let mut b = Service::new(ServiceKind::Telegram, None, None).unwrap();
+        b.session = a.session.clone();
+        let file = StoreFile {
+            version: STORE_VERSION,
+            kind: None,
+            services: vec![a.clone(), b.clone()],
+            settings: Settings::default(),
+            pending_removal: Vec::new(),
+            open: vec![a.id.clone(), b.id.clone()],
+            lock_pin: None,
+            organizer: None,
+        };
+        let (config, _) = sanitize(file, false).unwrap();
+        assert_eq!(config.services.len(), 1);
+        assert_eq!(config.open, vec![a.id]);
+    }
+
+    #[test]
+    fn write_atomic_uses_its_own_temp_and_cleans_up() {
+        let dir = temp_dir();
+        // Arquivo do usuário com o nome do temporário antigo fica intacto.
+        fs::write(dir.join("x.tmp-papeo"), b"meu").unwrap();
+        write_atomic(&dir.join("x.docx"), b"docx").unwrap();
+        write_atomic(&dir.join("x.pdf"), b"pdf").unwrap();
+        assert_eq!(fs::read(dir.join("x.tmp-papeo")).unwrap(), b"meu");
+        assert_eq!(fs::read(dir.join("x.docx")).unwrap(), b"docx");
+        // Destino que não pode ser trocado (é uma pasta): erro e sem sobra.
+        fs::create_dir(dir.join("y.json")).unwrap();
+        assert!(write_atomic(&dir.join("y.json"), b"y").is_err());
+        let names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names.len(), 4, "{names:?}");
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

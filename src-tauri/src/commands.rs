@@ -1259,6 +1259,10 @@ pub async fn import_config(app: AppHandle, state: State<'_, AppState>, path: Str
         // Medir o tempo de uso é escolha deste computador (o histórico
         // também fica nele): o backup não liga nem desliga.
         config.settings.usage_tracking = inner.config.settings.usage_tracking;
+        // A pasta de downloads é deste computador e só muda pelo seletor
+        // (que confere a pasta): um backup de outro computador, ou
+        // adulterado, não manda os arquivos dos sites para outro lugar.
+        config.settings.downloads_dir = inner.config.settings.downloads_dir.clone();
         let old_org = backup
             .organizer
             .map(|organizer| std::mem::replace(&mut inner.organizer, organizer));

@@ -107,7 +107,9 @@ const itemLink = (it: Item) => (it.t === "text" || it.t === "img" ? it.link : un
 
 /** O item ocupa espaço na linha? (parágrafo só com marcadores é vazio). */
 const visible = (it: Item) =>
-  it.t === "text" ? it.text.length > 0 && !it.f.hidden : it.t !== "keep" || it.item.t === "kept" || it.item.t === "note";
+  it.t === "text"
+    ? it.text.length > 0 && !it.f.hidden
+    : it.t !== "keep" || (it.item.t === "kept" && !it.item.kind.startsWith("hidden:")) || it.item.t === "note";
 
 function run(f: RunFmt, cls: string, tag: "span" | "ins" | "del" = "span"): HTMLElement {
   const e = styled(el(tag, cls), runStyle(f));
@@ -179,6 +181,8 @@ function renderKept(it: Extract<Item, { t: "keep" }>, ctx: RenderCtx): HTMLEleme
       e = run(it.f ?? {}, "w-kept", "span");
       e.dataset.kind = k.kind;
       e.title = ctx.kindLabel(k.kind);
+      // Guardado só para não sumir ao gravar (`w:pgNum`...): nada aparece.
+      if (k.kind.startsWith("hidden:")) break;
       // Sem resultado gravado: um quadro com o nome do tipo (R12).
       e.textContent = k.text || `[${ctx.kindLabel(k.kind)}]`;
       if (!k.text) e.classList.add("empty");

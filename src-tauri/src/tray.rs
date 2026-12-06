@@ -409,9 +409,14 @@ pub fn refresh(app: &AppHandle, snap: &Snapshot) {
         }
         *current = sig;
     }
-    if let Ok((menu, chats)) = build_menu(app, snap) {
-        *handles.chats.lock().unwrap_or_else(|e| e.into_inner()) = chats;
-        let _ = tray.set_menu(Some(menu));
+    match build_menu(app, snap) {
+        Ok((menu, chats)) => {
+            *handles.chats.lock().unwrap_or_else(|e| e.into_inner()) = chats;
+            let _ = tray.set_menu(Some(menu));
+        }
+        // Sem menu novo, a assinatura não vale: a próxima publicação tenta
+        // de novo mesmo sem mudança.
+        Err(_) => *handles.signature.lock().unwrap_or_else(|e| e.into_inner()) = Default::default(),
     }
 }
 
