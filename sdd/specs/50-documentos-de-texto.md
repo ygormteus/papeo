@@ -1,7 +1,7 @@
 # 50 — Documentos de texto (.docx)
 
-- **Estado:** em andamento (aprovada por Ygor, 2026-12-06)
-- **Versão:** —
+- **Estado:** implementada (aprovada por Ygor, 2026-12-06; conferência no Word, no Mac e no app nativo pendente)
+- **Versão:** 0.25.0
 - **Relacionadas:** 05, 06, 20, 21, 34, 35, 36
 
 ## Problema
