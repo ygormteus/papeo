@@ -209,10 +209,20 @@ segundo passo da suíte.
     sem mexer nos existentes; imagens novas entram em `word/media/` com
     relação, `Default` no `[Content_Types].xml` e `wp:docPr/@id` único.
     As demais partes vão sem recomprimir.
-  - `blank.rs`: documento vazio (R1).
-  - API: `Document::open(bytes)`, `blocks()` (modelo para a tela),
-    `apply(changes)` (lista de blocos trocados, inseridos e excluídos,
-    validada), `save() -> Vec<u8>`, `page_setup()` (seções para R18).
+  - `blank.rs`: documento vazio (R1) e os estilos embutidos (Normal,
+    Title, Subtitle, Heading1–3, Quote, ListParagraph) acrescentados a um
+    documento que não os tenha.
+  - `edit.rs`: a edição que a interface manda. O documento aberto fica
+    imutável na sessão (ids e intervalos estáveis); a edição é o corpo
+    inteiro na ordem nova: `Keep(id)` (original byte a byte) ou bloco
+    reescrito com `from` (o original de onde veio). Formatação de
+    parágrafo e de trecho é a desejada (resolvida): só o que difere da
+    referência (a do original, ou a herdada do estilo e da lista) vira
+    formatação direta; `None` mantém a do original.
+  - API: `Document::open(bytes)`, `body()` (modelo para a tela),
+    `sections()` (R18), `Document::blank(lang)`,
+    `save(&Edit) -> Vec<u8>` (validada: `Error::BadEdit` sem gravar),
+    `image_info(bytes)` (PNG, JPEG, GIF pelo conteúdo).
 - **Edição (R4–R10):** a interface é dona do modelo em edição e do
   desfazer. `Writer.svelte` (`__PAPEO_VIEW = 'writer'`) desenha os blocos
   em HTML num `contenteditable` controlado: `beforeinput` vira operação
@@ -312,14 +322,18 @@ pessoais), geradas no Word e montadas no próprio teste.
    gravado. A conferir num Word: lista que volta a um `numId` sem
    `startOverride` depois de outro `numId` da mesma abstrata com
    `startOverride` (o Papeo continua a contagem da abstrata).
-3. [ ] **Etapa 2 — gravação sem perdas (crate):** `apply`, `save`,
+3. [x] **Etapa 2 — gravação sem perdas (crate):** `save(&Edit)`,
    `blank` (R1, R7–R9, R11, R14) — testes: partes e blocos não editados
    iguais byte a byte; itens travados no mesmo ponto; ordem do esquema;
    tabela com mescla recusada; imagem, lista e estilo novos relidos.
-   Copiar também as lacunas entre intervalos (invólucros `customXml`/
-   `smartTag` de bloco e marcadores fora de parágrafo não têm `src`).
-   Campo que atravessa parágrafos tem `src` igual ao parágrafo inteiro
-   (sobrepõe os itens antes do `begin`): parágrafo travado sai como está.
+   Feito em `docx/edit.rs`, `write.rs`, `blank.rs`; lacunas entre blocos
+   (marcadores, invólucros) copiadas mesmo quando o bloco sai; parágrafo
+   dividido: abertura (`w14:paraId`) na primeira parte, quebra de seção
+   na última. Num parágrafo reescrito, invólucros `smartTag`/`customXml`/
+   `dir`/`bdo` em volta de trechos saem (o texto fica) e símbolos
+   (`w:sym`) viram o caractere Unicode. R8 (recusar a operação na célula
+   mesclada) é da interface; o crate recusa só tabela inconsistente
+   (linha mais larga que a grade, mescla vertical sem célula em cima).
 4. [ ] **Etapa 3 — app em modo leitura:** `writer.rs`, capability
    `writer`, `Writer.svelte` mostrando o documento, tela Documentos,
    recentes, "Abrir com", bloqueio, anexos no Windows (R2, R19, R22–R24,
@@ -344,7 +358,10 @@ pessoais), geradas no Word e montadas no próprio teste.
 
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
-| R1–R2, R4–R11, R14–R19, R22–R25, R27–R28 | não verificado | — | — |
+| R1 | etapa 2, crate: `new_list_image_and_style_read_back` (A4, margens 2,5 cm, estilos de título) | não verificado | não verificado |
+| R7–R9, R11 | etapa 2, crate: `saving_keeps_what_was_not_edited`, `reformatting_writes_props_in_schema_order`, `splitting_a_paragraph_keeps_one_section_break`, `deleting_and_inserting_blocks`, `table_rows_columns_and_merges`, `new_list_image_and_style_read_back`, `resized_image_and_restarted_list`, `invalid_edits_are_refused` | não verificado | não verificado |
+| R14 | etapa 2: amostra (`samples_for_manual_check`) aberta pelo LibreOffice 26 com todo o texto, lista, tabela e imagem (Windows, 2026-12-06); Word não conferido | não verificado | não verificado |
+| R2, R4–R6, R10, R15–R19, R22–R25, R27–R28 | não verificado | — | — |
 | R3 | etapa 1, só o modelo: `formatting_is_inherited_like_word`, `numbering_like_word`, `style_linked_list_starts_at_its_start`, `tables_with_merges_and_style_borders`, `images_and_links`, `sections_headers_notes_and_comments` (Windows, 2026-12-06); a tela fica para a etapa 3 | não verificado | não verificado |
 | R12 | etapa 1, só o modelo: `unsupported_content_is_kept_and_shown`, `fields_show_their_last_result`, `hostile_input_and_field_spans` | não verificado | não verificado |
 | R13 | etapa 1, só o modelo: `tracked_changes_lock_the_paragraph` | não verificado | não verificado |

@@ -236,7 +236,7 @@ com os bytes originais.
 
 ### 4.1.2 Documentos de texto (`crates/papeo-office/src/docx`, spec 50)
 
-Etapa 1: só leitura, no crate; o app ainda não abre `.docx`.
+Etapas 1 e 2: leitura e gravação no crate; o app ainda não abre `.docx`.
 `Document::open(bytes)` devolve o modelo (`docx/model.rs`): blocos
 `Paragraph`, `Table` e `Kept` com id estável e o intervalo de bytes no XML
 de origem (`src`), parágrafo com itens em linha na ordem do arquivo
@@ -252,6 +252,10 @@ são a base da gravação por recorte da etapa 2.
 | `docx/styles.rs` | `styles.xml`: padrões do documento, cadeia `basedOn` sem ciclos (até 32), estilos de parágrafo, caractere, tabela (bordas, alinhamento, recuo; sem formatação condicional) e numeração |
 | `docx/numbering.rs` | `numbering.xml` e contagem como o Word: contador por definição abstrata, `startOverride` no primeiro uso do `numId`, `lvlRestart`, `isLgl`, `numStyleLink`, formatos (decimal, romanos, letras repetidas, `decimalZero`), marcadores das fontes Symbol/Wingdings em Unicode |
 | `docx/body.rs` | Histórias: ordem de resolução padrões → estilo da tabela → estilo do parágrafo → nível da lista → direta (parágrafo) e → estilo de caractere → direta (trecho); campos complexos e simples pelo último resultado (campo que atravessa parágrafos trava os parágrafos, `Lock::Field`); alterações controladas travam o parágrafo (`Lock::Revision`); desenho, VML, objeto, equação, controle de conteúdo, `altChunk` e elementos desconhecidos viram itens/blocos travados com o texto gravado; `mc:AlternateContent` lido pela primeira escolha; tabelas com `gridSpan`, `vMerge` (`row_span` calculado), linhas embrulhadas em `sdt`; aninhamento limitado a 64 níveis |
+
+| `docx/edit.rs` | Edição que a interface manda: o corpo na ordem nova, `Keep(id)` ou bloco reescrito com `from`; tabelas por linha e célula (mantida ou nova); listas novas por chave; imagens novas por índice |
+| `docx/write.rs` | `Document::save(&Edit)`: valida (`Error::BadEdit`), recorta o `document.xml` (blocos e lacunas originais byte a byte), funde filhos de `pPr`/`rPr`/`tcPr`/`trPr` na ordem do esquema, acrescenta listas (`numbering.xml`), estilos embutidos, imagens (relação, `Default`, `docPr` único); demais partes sem recomprimir |
+| `docx/blank.rs` | Documento novo (A4, margens de 2,5 cm, Calibri 11) e estilos embutidos |
 
 Relações externas (`TargetMode="External"`) só entram como texto de link
 (`parse_rels_with_external`); imagem ligada (`r:link`) vira

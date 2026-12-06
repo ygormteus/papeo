@@ -24,6 +24,17 @@ const MAX_DEPTH: u32 = 64;
 #[derive(Debug, Default)]
 pub(crate) struct Shared {
     pub links: Vec<LinkTarget>,
+    /// Abertura original de cada link (`<w:hyperlink …>`), para regravar.
+    pub link_tags: Vec<String>,
+    /// Início dos itens do corpo que ficam dentro de um `w:r` (imagem,
+    /// chamada de nota…) → o `w:rPr` desse trecho: regravados dentro de um
+    /// trecho novo com a mesma formatação.
+    pub in_run: HashMap<usize, Option<Span>>,
+    /// Intervalo de cada link no corpo (`None`: link de outra parte).
+    pub link_spans: Vec<Option<Span>>,
+    /// Campo que atravessa parágrafos do corpo: parágrafo → grupo (o id do
+    /// primeiro parágrafo do campo).
+    pub field_groups: HashMap<u32, u32>,
     pub next_id: u32,
     pub footnotes: u32,
     pub endnotes: u32,
@@ -78,6 +89,8 @@ pub(crate) struct Story<'a> {
     /// Contêiner em linha atual e o último número dado (um por entrada).
     cont: u32,
     conts: u32,
+    /// Grupo do campo aberto que atravessa parágrafos.
+    group: u32,
 }
 
 /// Texto de um elemento aberto (`w:t`, `w:instrText`).
@@ -263,6 +276,7 @@ impl<'a> Story<'a> {
             depth: 0,
             cont: 0,
             conts: 0,
+            group: 0,
         }
     }
 
@@ -439,6 +453,9 @@ impl<'a> Story<'a> {
             base: RPr::default(),
             lock: (!self.fields.is_empty()).then_some(Lock::Field),
         };
+        if !self.fields.is_empty() && self.body {
+            self.shared.field_groups.insert(id, self.group);
+        }
         let mut based = false;
         if open {
             loop {
@@ -474,6 +491,10 @@ impl<'a> Story<'a> {
                 });
                 f.para = u32::MAX;
                 lock_field(&mut st.lock);
+                self.group = id;
+                if self.body {
+                    self.shared.field_groups.insert(id, id);
+                }
             }
         }
         let style = direct.style.clone();
@@ -599,9 +620,15 @@ impl<'a> Story<'a> {
                 let mut w = wrap.clone();
                 if let Some(t) = target {
                     self.shared.links.push(t);
+                    self.shared.link_tags.push(format!("<{}>", &e[..]));
+                    self.shared.link_spans.push(None);
                     w.link = Some(self.shared.links.len() as u32 - 1);
                 }
-                return self.container(rd, open, st, &w);
+                self.container(rd, open, st, &w)?;
+                if let (Some(i), true) = (w.link.filter(|_| w.link != wrap.link), self.body) {
+                    self.shared.link_spans[i as usize] = Some(at..rd.buffer_position() as usize);
+                }
+                return Ok(());
             }
             "ins" | "moveTo" | "del" | "moveFrom" => {
                 let kind = if matches!(name.as_ref(), "ins" | "moveTo") {
@@ -744,9 +771,12 @@ impl<'a> Story<'a> {
         // o início do intervalo.
         let mut closed: Vec<(usize, bool, usize)> = Vec::new();
         let mut fld = false;
+        let mut rpr_span: Option<Span> = None;
         let mut changed = false;
         if open {
             loop {
+                // Itens que não são texto guardam o intervalo do elemento.
+                let el = rd.buffer_position() as usize;
                 let (e, open) = match rd.read_event().map_err(corrupt)? {
                     Event::Start(e) => (e.into_owned(), true),
                     Event::Empty(e) => (e.into_owned(), false),
@@ -764,6 +794,7 @@ impl<'a> Story<'a> {
                 match e.local_name().as_ref() {
                     "rPr" => {
                         let direct = RPr::parse(rd, open)?;
+                        rpr_span = Some(el..rd.buffer_position() as usize);
                         changed |= direct.changed;
                         let mut r = st.base.clone();
                         if let Some(cs) = &direct.style {
@@ -919,17 +950,25 @@ impl<'a> Story<'a> {
                         let object = e.local_name().as_ref() == "object";
                         let mut s = Scan::default();
                         scan(rd, open, &e, &mut s)?;
-                        items.push(self.graphic(s, object, &fmt, wrap.link));
+                        let mut it = self.graphic(s, object, &fmt, wrap.link);
+                        set_src(&mut it, el..rd.buffer_position() as usize);
+                        if self.body {
+                            self.shared.in_run.insert(el, rpr_span.clone());
+                        }
+                        items.push(it);
                         continue;
                     }
                     "ruby" => {
                         let mut s = Scan::default();
                         scan(rd, open, &e, &mut s)?;
+                        if self.body {
+                            self.shared.in_run.insert(el, rpr_span.clone());
+                        }
                         items.push(Inline::Kept {
                             kind: KeptKind::Unknown("ruby".into()),
                             text: s.text,
                             fmt: fmt.clone(),
-                            src: 0..0,
+                            src: el..rd.buffer_position() as usize,
                         });
                         continue;
                     }
@@ -937,6 +976,17 @@ impl<'a> Story<'a> {
                 }
                 if open {
                     skip(rd)?;
+                }
+                // Chamadas de nota e de comentário: o próprio elemento.
+                if let Some(Inline::NoteRef { src, .. } | Inline::CommentRef { src, .. }) =
+                    items.last_mut()
+                {
+                    if src.start == 0 && src.end == 0 {
+                        *src = el..rd.buffer_position() as usize;
+                        if self.body {
+                            self.shared.in_run.insert(el, rpr_span.clone());
+                        }
+                    }
                 }
             }
         }
@@ -950,8 +1000,11 @@ impl<'a> Story<'a> {
         if fld && !items.is_empty() {
             lock_field(&mut st.lock);
         }
+        // Texto, tabulação e quebra: o trecho (`w:r`) inteiro.
         for it in &mut items {
-            set_src(it, at..end);
+            if src_of(it).is_empty() {
+                set_src(it, at..end);
+            }
         }
         for it in items {
             self.push(st, it);
@@ -1348,6 +1401,19 @@ impl<'a> Story<'a> {
 fn lock_field(lock: &mut Option<Lock>) {
     if *lock != Some(Lock::Revision) {
         *lock = Some(Lock::Field);
+    }
+}
+
+fn src_of(it: &Inline) -> &Span {
+    match it {
+        Inline::Text { src, .. }
+        | Inline::Tab { src, .. }
+        | Inline::Break { src, .. }
+        | Inline::Image { src, .. }
+        | Inline::NoteRef { src, .. }
+        | Inline::CommentRef { src, .. }
+        | Inline::Mark { src, .. }
+        | Inline::Kept { src, .. } => src,
     }
 }
 
