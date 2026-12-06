@@ -3,6 +3,9 @@
 
   export interface ToolState {
     run: Run;
+    /** Formatação efetiva (estilo por baixo da direta): o que a fonte e o
+     *  tamanho mostram. */
+    shown: Run;
     style: string;
     align: number;
     /** Linha: `""` simples ou o múltiplo (`"1.5"`, `"2"`). */
@@ -97,8 +100,9 @@
   } = $props();
 
   const SIZES = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
-  const size = $derived(s.run.size ? s.run.size / 2 : 11);
-  const fontList = $derived(s.run.font && !fonts.includes(s.run.font) ? [s.run.font, ...fonts] : fonts);
+  const size = $derived(s.shown.size ? s.shown.size / 2 : 11);
+  const font = $derived(s.shown.font ?? "");
+  const fontList = $derived(font && !fonts.includes(font) ? [font, ...fonts] : fonts);
   const off = $derived(readOnly || s.locked);
   const hex = (c: string | null) => (c ? c.replace("#", "").toUpperCase() : null);
   // Impede que o clique tire o foco (e a seleção) do texto.
@@ -113,9 +117,11 @@
   </div>
   <span class="sep"></span>
   <select class="style" value={s.style} onchange={(e) => onstyle(e.currentTarget.value)} disabled={off} aria-label={t("Estilo")} title={t("Estilo")}>
+    {#if !styles.some((st) => st.id === s.style)}<option value={s.style} disabled>{s.style || "—"}</option>{/if}
     {#each styles as st (st.id)}<option value={st.id}>{st.name}</option>{/each}
   </select>
-  <select class="font" value={s.run.font ?? ""} onchange={(e) => onrun({ font: e.currentTarget.value })} disabled={off} aria-label={t("Fonte")} title={t("Fonte")}>
+  <select class="font" value={font} onchange={(e) => onrun({ font: e.currentTarget.value })} disabled={off} aria-label={t("Fonte")} title={t("Fonte")}>
+    {#if !font}<option value="" disabled>—</option>{/if}
     {#each fontList as f (f)}<option value={f}>{f}</option>{/each}
   </select>
   <select class="size" value={String(size)} onchange={(e) => onrun({ size: Math.round(+e.currentTarget.value * 2) })} disabled={off} aria-label={t("Tamanho")} title={t("Tamanho")}>

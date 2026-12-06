@@ -301,16 +301,20 @@
 
   const tools = $derived.by<ToolState>(() => {
     void ver;
-    const empty: ToolState = { run: {}, style: "", align: 0, line: "", bullet: false, numbered: false, inTable: false, locked: true };
+    // Sem cursor no texto, a barra mostra o estilo Normal (não caixas vazias).
+    const normal = styleList.find((s) => s.id === "Normal")?.id ?? "";
+    const empty: ToolState = { run: {}, shown: look(normal || undefined).run, style: normal, align: 0, line: "", bullet: false, numbered: false, inTable: false, locked: true };
     if (!sel) return empty;
     const [a] = ordered(sel);
     const p = para(a.path);
     if (!p) return empty;
     const run = pending ?? E.fmtAt(p, collapsed(sel) ? a.off : a.off + 1);
+    const shown = { ...look(p.style).run, ...Object.fromEntries(Object.entries(run ?? {}).filter(([, v]) => v !== undefined && v !== null)) };
     const line = p.fmt.line && p.fmt.line[1] === 0 ? String(+(p.fmt.line[0] / 240).toFixed(2)) : p.fmt.line ? "" : "1";
     return {
       run,
-      style: p.style ?? styleList.find((s) => s.id === "Normal")?.id ?? "",
+      shown,
+      style: p.style ?? normal,
       align: p.fmt.align,
       line,
       bullet: !!p.list?.bullet,
@@ -1070,7 +1074,28 @@
 
   // ---- zoom e teclado (R10, R28) ----
 
-  const setZoom = (z: number) => (zoom = Math.min(2, Math.max(0.5, Math.round(z * 10) / 10)));
+  const setZoom = (z: number) => {
+    fit = false;
+    zoom = Math.min(2, Math.max(0.5, Math.round(z * 10) / 10));
+  };
+
+  // Janela mais estreita que a folha: o zoom acompanha a largura (sem rolagem
+  // lateral) até a pessoa escolher um zoom; Ctrl+0 volta a esse modo.
+  let fit = $state(true);
+  let scrollEl = $state<HTMLElement>();
+  let viewWidth = $state(0);
+  $effect(() => {
+    if (!scrollEl) return;
+    const ro = new ResizeObserver(() => (viewWidth = scrollEl!.clientWidth));
+    ro.observe(scrollEl);
+    return () => ro.disconnect();
+  });
+  $effect(() => {
+    if (!fit || !viewWidth) return;
+    // Folha em px (twips / 15), margens da mesa e a coluna de comentários.
+    const need = section.width / 15 + 32 + (comments.length ? 236 : 0);
+    zoom = Math.max(0.5, Math.min(1, Math.floor((viewWidth / need) * 20) / 20));
+  });
 
   /** Tab: nível da lista, próxima célula ou tabulação. */
   function onTab(back: boolean) {
@@ -1155,6 +1180,7 @@
       setZoom(zoom - 0.1);
     } else if (key === "0") {
       e.preventDefault();
+      fit = true;
       zoom = 1;
     }
   }
@@ -1284,7 +1310,7 @@
     </div>
   {/if}
 
-  <main class="scroll" onclick={onclick} role="presentation">
+  <main class="scroll" bind:this={scrollEl} onclick={onclick} role="presentation">
     {#if failure}
       <p class="failure" role="alert">{failure}</p>
     {:else}
