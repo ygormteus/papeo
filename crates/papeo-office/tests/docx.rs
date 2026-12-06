@@ -1,5 +1,5 @@
-//! Spec 50, etapa 1: leitura de `.docx`. Pacotes montados à mão, com dados
-//! sintéticos.
+//! Spec 50, etapas 1 e 2: leitura e gravação de `.docx`. Pacotes montados à
+//! mão, com dados sintéticos.
 
 use std::io::{Cursor, Write};
 
@@ -1004,4 +1004,832 @@ fn hostile_input_and_field_spans() {
 
     assert_eq!(text(ps[5]), "[7]");
     assert_eq!(ps[5].lock, Some(Lock::Field));
+}
+
+// ---------------------------------------------------------------- etapa 2
+
+fn parts_of(bytes: &[u8]) -> std::collections::BTreeMap<String, Vec<u8>> {
+    use std::io::Read;
+    let mut z = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    (0..z.len())
+        .map(|i| {
+            let mut f = z.by_index(i).unwrap();
+            let mut v = Vec::new();
+            f.read_to_end(&mut v).unwrap();
+            (f.name().unwrap().to_string(), v)
+        })
+        .collect()
+}
+
+fn doc_xml(bytes: &[u8]) -> String {
+    String::from_utf8(parts_of(bytes)["word/document.xml"].clone()).unwrap()
+}
+
+fn para_edit(doc: &Document, i: usize) -> EditPara {
+    EditPara::from_paragraph(paragraphs(doc.body())[i])
+}
+
+/// Edição que troca só o bloco `i` do corpo.
+fn replace(doc: &Document, i: usize, b: EditBlock) -> Edit {
+    let mut e = Edit::unchanged(doc.body());
+    e.body[i] = b;
+    e
+}
+
+fn set_text(p: &mut EditPara, k: usize, t: &str) {
+    match &mut p.items[k] {
+        EditInline::Text { text, .. } => *text = t.into(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn saving_keeps_what_was_not_edited() {
+    let body = concat!(
+        r#"<w:p w14:paraId="1A2B3C4D" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:pPr><w:pStyle w:val="Ttulo1"/></w:pPr><w:r><w:t>Título</w:t></w:r></w:p>"#,
+        "\n  ",
+        r#"<w:bookmarkStart w:id="9" w:name="solto"/>"#,
+        r#"<w:p><w:r><w:rPr><w:b/><w:color w:val="FF0000"/></w:rPr><w:t xml:space="preserve">Olá </w:t></w:r><w:bookmarkStart w:id="1" w:name="m"/><w:r><w:t>mundo</w:t></w:r><w:bookmarkEnd w:id="1"/><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>4</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t xml:space="preserve"> fim</w:t></w:r></w:p>"#,
+        r#"<w:bookmarkEnd w:id="9"/>"#,
+        r#"<w:p><w:r><w:t>terceiro</w:t></w:r></w:p>"#,
+        r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>"#,
+    );
+    let mut pkg = Pkg::new(body);
+    pkg.styles = Some(styles_xml(""));
+    pkg.theme = Some(THEME.into());
+    let original = pkg.build();
+    let doc = Document::open(original.clone()).unwrap();
+
+    // Sem edição: o mesmo arquivo.
+    assert_eq!(doc.save(&Edit::unchanged(doc.body())).unwrap(), original);
+
+    // Troca uma palavra do segundo parágrafo.
+    let mut p = para_edit(&doc, 1);
+    set_text(&mut p, 2, "Papeo");
+    let saved = doc
+        .save(&replace(&doc, 1, EditBlock::Paragraph(p)))
+        .unwrap();
+    let (a, b) = (parts_of(&original), parts_of(&saved));
+    assert_eq!(a.keys().collect::<Vec<_>>(), b.keys().collect::<Vec<_>>());
+    for (name, data) in &a {
+        if name != "word/document.xml" {
+            assert_eq!(data, &b[name], "{name}");
+        }
+    }
+    let old = doc_xml(&original);
+    let new = doc_xml(&saved);
+    let ps = paragraphs(doc.body());
+    // O primeiro e o terceiro parágrafos e o que fica entre os blocos saem iguais.
+    assert!(new.contains(&old[ps[0].src.clone()]));
+    assert!(new.contains(&old[ps[2].src.clone()]));
+    assert!(new.contains("\n  <w:bookmarkStart w:id=\"9\" w:name=\"solto\"/>"));
+    assert!(new.contains(r#"<w:bookmarkEnd w:id="9"/><w:p><w:r><w:t>terceiro"#));
+    assert!(new.ends_with(&old[old.find("<w:sectPr>").unwrap()..]));
+    // O trecho não reformatado mantém o rPr; marcador e campo no lugar.
+    assert!(new.contains(
+        r#"<w:rPr><w:b/><w:color w:val="FF0000"/></w:rPr><w:t xml:space="preserve">Olá </w:t>"#
+    ));
+    let again = Document::open(saved).unwrap();
+    let qs = paragraphs(again.body());
+    assert_eq!(text(qs[1]), "Olá Papeo[4] fim");
+    let kinds: Vec<_> = qs[1]
+        .items
+        .iter()
+        .map(|i| match i {
+            Inline::Text { text, .. } => text.clone(),
+            Inline::Mark { kind, .. } => format!("{kind:?}"),
+            Inline::Kept { kind, .. } => format!("{kind:?}"),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "Olá ",
+            "BookmarkStart",
+            "Papeo",
+            "BookmarkEnd",
+            "Field(\"PAGE\")",
+            " fim"
+        ]
+    );
+    assert!(texts(qs[1])[0].1.bold);
+    assert_eq!(qs[0].style.as_deref(), Some("Ttulo1"));
+}
+
+#[test]
+fn reformatting_writes_props_in_schema_order() {
+    let body = concat!(
+        r#"<w:p><w:pPr><w:pStyle w:val="Normal"/><w:spacing w:after="0"/><w:rPr><w:sz w:val="30"/></w:rPr></w:pPr>"#,
+        r#"<w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="28"/><w:lang w:val="pt-BR"/></w:rPr><w:t>um</w:t></w:r></w:p>"#,
+    );
+    let mut pkg = Pkg::new(body);
+    pkg.styles = Some(styles_xml(""));
+    let doc = pkg.open();
+    let mut p = para_edit(&doc, 0);
+    // Centraliza, recua 1 cm e põe itálico e realce amarelo.
+    let f = p.fmt.as_mut().unwrap();
+    f.align = Align::Center;
+    f.ind_left = 567;
+    if let EditInline::Text { fmt: Some(r), .. } = &mut p.items[0] {
+        r.italic = true;
+        r.highlight = Some("FFFF00".into());
+    }
+    let saved = doc
+        .save(&replace(&doc, 0, EditBlock::Paragraph(p)))
+        .unwrap();
+    let xml = doc_xml(&saved);
+    assert!(
+        xml.contains(r#"<w:pPr><w:pStyle w:val="Normal"/><w:spacing w:after="0"/><w:ind w:left="567" w:right="0" w:firstLine="0"/><w:jc w:val="center"/><w:rPr><w:sz w:val="30"/></w:rPr></w:pPr>"#),
+        "{xml}"
+    );
+    assert!(
+        xml.contains(r#"<w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:i/><w:iCs/><w:sz w:val="28"/><w:highlight w:val="yellow"/><w:lang w:val="pt-BR"/></w:rPr>"#),
+        "{xml}"
+    );
+    let again = Document::open(saved).unwrap();
+    let q = paragraphs(again.body())[0];
+    assert_eq!(q.fmt.align, Align::Center);
+    assert_eq!(q.fmt.ind_left, 567);
+    let r = texts(q)[0].1;
+    assert!(r.italic);
+    assert_eq!(r.highlight.as_deref(), Some("FFFF00"));
+    assert_eq!(r.font.as_deref(), Some("Arial"));
+}
+
+#[test]
+fn splitting_a_paragraph_keeps_one_section_break() {
+    let body = concat!(
+        r#"<w:p w14:paraId="00000001" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:pPr><w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:pPr><w:r><w:t>antes depois</w:t></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t>seção 2</w:t></w:r></w:p>"#,
+        r#"<w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/></w:sectPr>"#,
+    );
+    let doc = Pkg::new(body).open();
+    let mut a = para_edit(&doc, 0);
+    let mut b = a.clone();
+    set_text(&mut a, 0, "antes");
+    set_text(&mut b, 0, "depois");
+    let mut e = Edit::unchanged(doc.body());
+    e.body
+        .splice(0..1, [EditBlock::Paragraph(a), EditBlock::Paragraph(b)]);
+    let saved = doc.save(&e).unwrap();
+    let xml = doc_xml(&saved);
+    assert_eq!(xml.matches("w14:paraId").count(), 1);
+    assert_eq!(xml.matches("<w:sectPr>").count(), 2);
+    let again = Document::open(saved).unwrap();
+    let ps = paragraphs(again.body());
+    assert_eq!(
+        ps.iter().map(|p| text(p)).collect::<Vec<_>>(),
+        ["antes", "depois", "seção 2"]
+    );
+    assert_eq!(ps[0].section_end, None);
+    assert_eq!(ps[1].section_end, Some(0));
+    assert_eq!(again.sections().len(), 2);
+}
+
+#[test]
+fn deleting_and_inserting_blocks() {
+    let body = concat!(
+        r#"<w:p><w:r><w:t>um</w:t></w:r></w:p>"#,
+        r#"<w:bookmarkStart w:id="3" w:name="b"/><w:p><w:r><w:t>dois</w:t></w:r></w:p><w:bookmarkEnd w:id="3"/>"#,
+        r#"<w:p><w:r><w:t>três</w:t></w:r></w:p>"#,
+    );
+    let mut pkg = Pkg::new(body);
+    pkg.styles = Some(styles_xml(""));
+    let doc = pkg.open();
+    let ids: Vec<u32> = doc.body().iter().map(|b| b.id()).collect();
+    let novo = EditPara {
+        style: Some("Ttulo1".into()),
+        items: vec![EditInline::Text {
+            text: "novo\tcom tab".into(),
+            fmt: None,
+            link: None,
+            from: None,
+        }],
+        ..EditPara::default()
+    };
+    let e = Edit {
+        body: vec![
+            EditBlock::Keep(ids[0]),
+            EditBlock::Paragraph(novo),
+            EditBlock::Keep(ids[2]),
+        ],
+        images: vec![],
+    };
+    let saved = doc.save(&e).unwrap();
+    let xml = doc_xml(&saved);
+    // Os marcadores em volta do excluído ficam.
+    assert!(xml.contains(r#"<w:bookmarkStart w:id="3" w:name="b"/>"#));
+    assert!(xml.contains(r#"<w:bookmarkEnd w:id="3"/>"#));
+    let again = Document::open(saved).unwrap();
+    let ps = paragraphs(again.body());
+    assert_eq!(
+        ps.iter().map(|p| text(p)).collect::<Vec<_>>(),
+        ["um", "novo\tcom tab", "três"]
+    );
+    assert_eq!(ps[1].style.as_deref(), Some("Ttulo1"));
+
+    // Tudo apagado: sobra um parágrafo vazio.
+    let saved = doc
+        .save(&Edit {
+            body: vec![],
+            images: vec![],
+        })
+        .unwrap();
+    let again = Document::open(saved).unwrap();
+    assert_eq!(paragraphs(again.body()).len(), 1);
+}
+
+#[test]
+fn table_rows_columns_and_merges() {
+    let body = concat!(
+        r#"<w:tbl><w:tblPr><w:tblStyle w:val="Grade"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>"#,
+        r#"<w:tr><w:trPr><w:tblHeader/></w:trPr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/><w:shd w:val="clear" w:fill="EEEEEE"/></w:tcPr><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc></w:tr>"#,
+        r#"<w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/><w:vMerge/></w:tcPr><w:p/></w:tc><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>D</w:t></w:r></w:p></w:tc></w:tr>"#,
+        r#"</w:tbl><w:p/>"#,
+    );
+    let mut pkg = Pkg::new(body);
+    pkg.styles = Some(styles_xml(""));
+    let doc = pkg.open();
+    let Block::Table(t) = &doc.body()[0] else {
+        panic!()
+    };
+    // Edita o texto de B e acrescenta uma linha no fim e uma coluna.
+    let b = paragraphs(&t.rows[0].cells[1].blocks)[0];
+    let mut pb = EditPara::from_paragraph(b);
+    set_text(&mut pb, 0, "B2");
+    let mut et = EditTable::from_table(t);
+    et.rows[0] = EditRow::New {
+        like: Some(t.rows[0].src.clone()),
+        grid_before: 0,
+        cells: vec![
+            EditCell::Keep(t.rows[0].cells[0].src.clone()),
+            EditCell::New {
+                like: Some(t.rows[0].cells[1].src.clone()),
+                width: None,
+                grid_span: 1,
+                v_merge: VMerge::None,
+                blocks: vec![EditBlock::Paragraph(pb)],
+            },
+        ],
+    };
+    let new_cell = |t: &str| EditCell::New {
+        like: None,
+        width: Some(3000),
+        grid_span: 1,
+        v_merge: VMerge::None,
+        blocks: vec![EditBlock::Paragraph(EditPara {
+            items: vec![EditInline::Text {
+                text: t.into(),
+                fmt: None,
+                link: None,
+                from: None,
+            }],
+            ..EditPara::default()
+        })],
+    };
+    et.rows.push(EditRow::New {
+        like: Some(t.rows[1].src.clone()),
+        grid_before: 0,
+        cells: vec![new_cell("E"), new_cell("F")],
+    });
+    let saved = doc
+        .save(&replace(&doc, 0, EditBlock::Table(et.clone())))
+        .unwrap();
+    let xml = doc_xml(&saved);
+    assert!(xml.contains(
+        r#"<w:tcPr><w:tcW w:w="3000" w:type="dxa"/><w:shd w:val="clear" w:fill="EEEEEE"/></w:tcPr>"#
+    ));
+    assert!(xml.contains(r#"<w:trPr><w:tblHeader/></w:trPr>"#));
+    let again = Document::open(saved).unwrap();
+    let Block::Table(u) = &again.body()[0] else {
+        panic!()
+    };
+    let cell_text = |r: usize, c: usize| text(paragraphs(&u.rows[r].cells[c].blocks)[0]);
+    assert_eq!(u.rows.len(), 3);
+    assert_eq!(cell_text(0, 1), "B2");
+    assert_eq!(cell_text(2, 0), "E");
+    assert_eq!(u.rows[0].cells[0].row_span, 2);
+    assert_eq!(u.rows[0].cells[1].shading.as_deref(), Some("EEEEEE"));
+    assert!(u.rows[0].header);
+
+    // Mescla vertical sem célula em cima e linha mais larga que a grade: recusadas.
+    let mut bad = et.clone();
+    bad.rows.insert(
+        0,
+        EditRow::New {
+            like: None,
+            grid_before: 0,
+            cells: vec![
+                EditCell::New {
+                    like: None,
+                    width: None,
+                    grid_span: 1,
+                    v_merge: VMerge::Continue,
+                    blocks: vec![],
+                },
+                new_cell("x"),
+            ],
+        },
+    );
+    assert!(matches!(
+        doc.save(&replace(&doc, 0, EditBlock::Table(bad))),
+        Err(Error::BadEdit(_))
+    ));
+    let mut wide = et.clone();
+    wide.rows.push(EditRow::New {
+        like: None,
+        grid_before: 1,
+        cells: vec![new_cell("1"), new_cell("2")],
+    });
+    assert!(matches!(
+        doc.save(&replace(&doc, 0, EditBlock::Table(wide))),
+        Err(Error::BadEdit(_))
+    ));
+
+    // Tabela nova no fim do corpo: o Word quer um parágrafo depois dela.
+    let mut e = Edit::unchanged(doc.body());
+    e.body.pop();
+    e.body.push(EditBlock::Table(EditTable {
+        from: None,
+        grid: vec![4000],
+        rows: vec![EditRow::New {
+            like: None,
+            grid_before: 0,
+            cells: vec![new_cell("só")],
+        }],
+    }));
+    let xml = doc_xml(&doc.save(&e).unwrap());
+    assert!(
+        xml.contains("</w:tbl><w:p/><w:sectPr")
+            || xml.ends_with("</w:tbl><w:p/></w:body></w:document>"),
+        "{xml}"
+    );
+}
+
+#[test]
+fn new_list_image_and_style_read_back() {
+    let doc = Document::blank("pt-BR").unwrap();
+    let sec = &doc.sections()[0];
+    assert_eq!((sec.page_width, sec.page_height), (11_906, 16_838));
+    assert_eq!((sec.margin_left, sec.margin_top), (1417, 1417));
+    assert!(doc.styles().iter().any(|s| s.id == "Heading1"));
+    // PNG 2×1 válido o bastante para o cabeçalho.
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend_from_slice(&2u32.to_be_bytes());
+    png.extend_from_slice(&1u32.to_be_bytes());
+    png.extend_from_slice(b"\x08\x06\0\0\0rest");
+    assert_eq!(
+        image_info(&png),
+        Some(ImageInfo {
+            ext: "png",
+            width: 2,
+            height: 1
+        })
+    );
+    assert_eq!(image_info(b"<svg/>"), None);
+    let item = |t: &str| EditInline::Text {
+        text: t.into(),
+        fmt: None,
+        link: None,
+        from: None,
+    };
+    let list = |level| {
+        Some(ListRef::New {
+            key: 1,
+            bullet: false,
+            level,
+            restart_of: None,
+        })
+    };
+    let mut first = para_edit(&doc, 0);
+    first.style = Some("Heading1".into());
+    first.items = vec![item("Capítulo")];
+    let body = vec![
+        EditBlock::Paragraph(first),
+        EditBlock::Paragraph(EditPara {
+            list: list(0),
+            items: vec![item("um")],
+            ..EditPara::default()
+        }),
+        EditBlock::Paragraph(EditPara {
+            list: list(1),
+            items: vec![item("um.a")],
+            ..EditPara::default()
+        }),
+        EditBlock::Paragraph(EditPara {
+            list: list(0),
+            items: vec![item("dois")],
+            ..EditPara::default()
+        }),
+        EditBlock::Paragraph(EditPara {
+            style: Some("Quote".into()),
+            items: vec![EditInline::Image {
+                src: None,
+                part: "new:0".into(),
+                width_emu: 2 * 9525,
+                height_emu: 9525,
+                alt: "logo <teste>".into(),
+                link: None,
+            }],
+            ..EditPara::default()
+        }),
+    ];
+    let saved = doc
+        .save(&Edit {
+            body,
+            images: vec![png.clone()],
+        })
+        .unwrap();
+    let parts = parts_of(&saved);
+    assert!(parts.contains_key("word/numbering.xml"));
+    assert_eq!(parts["word/media/papeo1.png"], png);
+    let ct = String::from_utf8(parts["[Content_Types].xml"].clone()).unwrap();
+    assert!(ct.contains(r#"<Default Extension="png" ContentType="image/png"/>"#));
+    assert!(ct.contains("numbering+xml"));
+    let again = Document::open(saved).unwrap();
+    let ps = paragraphs(again.body());
+    assert_eq!(ps[0].style.as_deref(), Some("Heading1"));
+    assert_eq!(ps[0].fmt.outline, Some(0));
+    let labels: Vec<_> = ps[1..4]
+        .iter()
+        .map(|p| p.list.as_ref().unwrap().label.clone())
+        .collect();
+    assert_eq!(labels, ["1.", "a.", "2."]);
+    assert_eq!(ps[2].fmt.ind_left, 1440);
+    let Inline::Image { image, .. } = &ps[4].items[0] else {
+        panic!("{:?}", ps[4].items)
+    };
+    assert_eq!(image.part, "word/media/papeo1.png");
+    assert_eq!(image.alt, "logo <teste>");
+    assert_eq!(again.image(&image.part).unwrap(), png);
+
+    // Estilo que o documento não tinha entra no styles.xml.
+    let mut pkg = Pkg::new(r#"<w:p><w:r><w:t>x</w:t></w:r></w:p>"#);
+    pkg.styles = Some(styles_xml(""));
+    let doc = pkg.open();
+    let mut p = para_edit(&doc, 0);
+    p.style = Some("Quote".into());
+    let saved = doc
+        .save(&replace(&doc, 0, EditBlock::Paragraph(p)))
+        .unwrap();
+    let again = Document::open(saved).unwrap();
+    let q = paragraphs(again.body())[0];
+    assert_eq!(q.style.as_deref(), Some("Quote"));
+    assert_eq!(q.fmt.align, Align::Center);
+    assert!(texts(q)[0].1.italic);
+}
+
+#[test]
+fn resized_image_and_restarted_list() {
+    let mut body = format!(r#"<w:p>{}</w:p>"#, drawing(r#"r:embed="rImg""#, false, PIC));
+    body.push_str(concat!(
+        r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>a</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>b</w:t></w:r></w:p>"#,
+    ));
+    let mut pkg = Pkg::new(&body);
+    pkg.rels = vec![("rImg", "image", "media/image1.png", false)];
+    pkg.parts = vec![(
+        "word/media/image1.png".into(),
+        b"\x89PNG\r\n\x1a\nfalso".to_vec(),
+    )];
+    pkg.numbering = Some(format!(
+        r#"<w:numbering {NS}><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1)"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#
+    ));
+    let doc = pkg.open();
+    let mut img = para_edit(&doc, 0);
+    if let EditInline::Image {
+        width_emu,
+        height_emu,
+        ..
+    } = &mut img.items[0]
+    {
+        *width_emu /= 2;
+        *height_emu /= 2;
+    }
+    let mut b = para_edit(&doc, 2);
+    b.list = Some(ListRef::New {
+        key: 7,
+        bullet: false,
+        level: 0,
+        restart_of: Some(1),
+    });
+    let mut e = Edit::unchanged(doc.body());
+    e.body[0] = EditBlock::Paragraph(img);
+    e.body[2] = EditBlock::Paragraph(b);
+    let saved = doc.save(&e).unwrap();
+    let numbering = String::from_utf8(parts_of(&saved)["word/numbering.xml"].clone()).unwrap();
+    // `num` novo depois dos existentes, apontando a mesma definição.
+    assert!(numbering.ends_with(r#"<w:num w:numId="2"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride><w:lvlOverride w:ilvl="1"><w:startOverride w:val="1"/></w:lvlOverride><w:lvlOverride w:ilvl="2"><w:startOverride w:val="1"/></w:lvlOverride><w:lvlOverride w:ilvl="3"><w:startOverride w:val="1"/></w:lvlOverride><w:lvlOverride w:ilvl="4"><w:startOverride w:val="1"/></w:lvlOverride><w:lvlOverride w:ilvl="5"><w:startOverride w:val="1"/></w:lvlOverride><w:lvlOverride w:ilvl="6"><w:startOverride w:val="1"/></w:lvlOverride><w:lvlOverride w:ilvl="7"><w:startOverride w:val="1"/></w:lvlOverride><w:lvlOverride w:ilvl="8"><w:startOverride w:val="1"/></w:lvlOverride></w:num></w:numbering>"#), "{numbering}");
+    let again = Document::open(saved).unwrap();
+    let ps = paragraphs(again.body());
+    let Inline::Image { image, .. } = &ps[0].items[0] else {
+        panic!()
+    };
+    assert_eq!((image.width_emu, image.height_emu), (952_500, 476_250));
+    assert_eq!(ps[1].list.as_ref().unwrap().label, "1)");
+    assert_eq!(ps[2].list.as_ref().unwrap().label, "1)");
+}
+
+#[test]
+fn invalid_edits_are_refused() {
+    let fld = |t: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{t}"/></w:r>"#);
+    let body = format!(
+        concat!(
+            r#"<w:p><w:r><w:t>livre</w:t></w:r></w:p>"#,
+            r#"<w:p><w:ins w:author="Ana"><w:r><w:t>revisado</w:t></w:r></w:ins></w:p>"#,
+            r#"<w:p>{}<w:r><w:instrText>TOC</w:instrText></w:r>{}<w:r><w:t>1</w:t></w:r></w:p>"#,
+            r#"<w:p><w:r><w:t>2</w:t></w:r>{}</w:p>"#,
+        ),
+        fld("begin"),
+        fld("separate"),
+        fld("end")
+    );
+    let doc = Pkg::new(&body).open();
+    let ids: Vec<u32> = doc.body().iter().map(|b| b.id()).collect();
+    let refused = |e: &Edit| matches!(doc.save(e), Err(Error::BadEdit(_)));
+    // Parágrafo travado não se reescreve (mas pode sair inteiro).
+    assert!(refused(&replace(
+        &doc,
+        1,
+        EditBlock::Paragraph(para_edit(&doc, 1))
+    )));
+    let mut e = Edit::unchanged(doc.body());
+    e.body.remove(1);
+    assert!(doc.save(&e).is_ok());
+    // Sumário que atravessa parágrafos: inteiro ou nada.
+    let mut e = Edit::unchanged(doc.body());
+    e.body.remove(3);
+    assert!(refused(&e));
+    e.body.remove(2);
+    assert!(doc.save(&e).is_ok());
+    // Fora de ordem, repetido, id que não existe.
+    assert!(refused(&Edit {
+        body: vec![EditBlock::Keep(ids[1]), EditBlock::Keep(ids[0])],
+        images: vec![]
+    }));
+    assert!(refused(&Edit {
+        body: vec![EditBlock::Keep(ids[0]), EditBlock::Keep(ids[0])],
+        images: vec![]
+    }));
+    assert!(refused(&Edit {
+        body: vec![EditBlock::Keep(999)],
+        images: vec![]
+    }));
+    // Trecho de outro lugar, imagem que não é imagem, link inexistente.
+    let mut p = para_edit(&doc, 0);
+    p.items.push(EditInline::Keep(0..5));
+    assert!(refused(&replace(&doc, 0, EditBlock::Paragraph(p))));
+    let mut p = para_edit(&doc, 0);
+    p.items.push(EditInline::Image {
+        src: None,
+        part: "new:0".into(),
+        width_emu: 1,
+        height_emu: 1,
+        alt: String::new(),
+        link: None,
+    });
+    let mut e = replace(&doc, 0, EditBlock::Paragraph(p));
+    e.images.push(b"<svg onload=x/>".to_vec());
+    assert!(refused(&e));
+    let mut p = para_edit(&doc, 0);
+    if let EditInline::Text { link, .. } = &mut p.items[0] {
+        *link = Some(3);
+    }
+    assert!(refused(&replace(&doc, 0, EditBlock::Paragraph(p))));
+}
+
+/// Grava amostras para conferir em outros programas (R14):
+/// `PAPEO_DOCX_SAMPLES=<pasta> cargo test -p papeo-office --test docx -- --ignored samples`.
+#[test]
+#[ignore]
+fn samples_for_manual_check() {
+    let Ok(dir) = std::env::var("PAPEO_DOCX_SAMPLES") else {
+        return;
+    };
+    let dir = std::path::Path::new(&dir);
+    let doc = Document::blank("pt-BR").unwrap();
+    let item = |t: &str| EditInline::Text {
+        text: t.into(),
+        fmt: None,
+        link: None,
+        from: None,
+    };
+    let para = |style: Option<&str>, list: Option<ListRef>, t: &str| {
+        EditBlock::Paragraph(EditPara {
+            style: style.map(str::to_string),
+            list,
+            items: vec![item(t)],
+            ..EditPara::default()
+        })
+    };
+    // PNG 1×1 completo (IHDR, IDAT, IEND).
+    let png = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, 0x49, 0x48, 0x44, 0x52, 0,
+        0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1F, 0x15, 0xC4, 0x89, 0, 0, 0, 0x0D, 0x49, 0x44,
+        0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0xF0, 0x1F, 0, 0x05, 0x00, 0x01, 0xFF,
+        0x89, 0x99, 0x3D, 0x1D, 0, 0, 0, 0, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let cell = |t: &str| EditCell::New {
+        like: None,
+        width: Some(3000),
+        grid_span: 1,
+        v_merge: VMerge::None,
+        blocks: vec![para(None, None, t)],
+    };
+    let list = |level| {
+        Some(ListRef::New {
+            key: 1,
+            bullet: true,
+            level,
+            restart_of: None,
+        })
+    };
+    let body = vec![
+        para(Some("Title"), None, "Documento de teste"),
+        para(Some("Heading1"), None, "Primeira parte"),
+        para(None, None, "Texto comum com acentuação: ção, ã, é."),
+        para(None, list(0), "item um"),
+        para(None, list(1), "item um.a"),
+        EditBlock::Table(EditTable {
+            from: None,
+            grid: vec![3000, 3000],
+            rows: vec![
+                EditRow::New {
+                    like: None,
+                    grid_before: 0,
+                    cells: vec![cell("A1"), cell("B1")],
+                },
+                EditRow::New {
+                    like: None,
+                    grid_before: 0,
+                    cells: vec![cell("A2"), cell("B2")],
+                },
+            ],
+        }),
+        EditBlock::Paragraph(EditPara {
+            style: Some("Quote".into()),
+            items: vec![
+                item("Imagem: "),
+                EditInline::Image {
+                    src: None,
+                    part: "new:0".into(),
+                    width_emu: 914_400,
+                    height_emu: 914_400,
+                    alt: "ponto".into(),
+                    link: None,
+                },
+            ],
+            ..EditPara::default()
+        }),
+    ];
+    let bytes = doc
+        .save(&Edit {
+            body,
+            images: vec![png],
+        })
+        .unwrap();
+    std::fs::write(dir.join("papeo-novo.docx"), bytes).unwrap();
+}
+
+/// Achados da revisão da etapa 2: o que a interface manda não gera arquivo
+/// inválido nem perde o que não foi editado.
+#[test]
+fn review_of_saving() {
+    let fld = |t: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{t}"/></w:r>"#);
+    let body = format!(
+        concat!(
+            // 0: linha de sumário: link com texto, tabulação e campo.
+            r#"<w:p><w:hyperlink w:anchor="_Toc1"><w:r><w:t>Intro</w:t></w:r><w:r><w:tab/></w:r>{b}<w:r><w:instrText>PAGEREF _Toc1</w:instrText></w:r>{s}<w:r><w:t>3</w:t></w:r>{e}</w:hyperlink></w:p>"#,
+            // 1: imagem e chamada de comentário com formatação no trecho.
+            r#"<w:p>{img}<w:r><w:rPr><w:rStyle w:val="Ref"/><w:noProof/></w:rPr><w:commentReference w:id="0"/></w:r><w:r><w:t>fim</w:t></w:r></w:p>"#,
+            // 2–3 e 4–5: dois campos que atravessam parágrafos, lado a lado.
+            r#"<w:p>{b}<w:r><w:instrText>TOC</w:instrText></w:r>{s}<w:r><w:t>a</w:t></w:r></w:p><w:p><w:r><w:t>b</w:t></w:r>{e}</w:p>"#,
+            r#"<w:p>{b}<w:r><w:instrText>INDEX</w:instrText></w:r>{s}<w:r><w:t>c</w:t></w:r></w:p><w:p><w:r><w:t>d</w:t></w:r>{e}</w:p>"#,
+            // 6: tabela.
+            r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/>"#,
+        ),
+        b = fld("begin"),
+        s = fld("separate"),
+        e = fld("end"),
+        img = drawing(r#"r:embed="rImg""#, false, PIC),
+    );
+    let mut pkg = Pkg::new(&body);
+    pkg.rels = vec![("rImg", "image", "media/image1.png", false)];
+    pkg.parts = vec![(
+        "word/media/image1.png".into(),
+        b"\x89PNG\r\n\x1a\nfalso".to_vec(),
+    )];
+    let doc = pkg.open();
+    let refused = |e: &Edit| matches!(doc.save(e), Err(Error::BadEdit(_)));
+
+    // Linha de sumário reescrita: tabulação e campo continuam no link.
+    let mut toc = para_edit(&doc, 0);
+    set_text(&mut toc, 0, "Introdução");
+    let xml = doc_xml(
+        &doc.save(&replace(&doc, 0, EditBlock::Paragraph(toc)))
+            .unwrap(),
+    );
+    let link = &xml[xml.find("<w:hyperlink").unwrap()..xml.find("</w:hyperlink>").unwrap()];
+    assert!(
+        link.contains("Introdução") && link.contains("<w:tab/>") && link.contains("PAGEREF"),
+        "{link}"
+    );
+    assert_eq!(xml.matches("<w:hyperlink").count(), 1);
+
+    // Itens dentro do trecho saem com o rPr original.
+    let mut p1 = para_edit(&doc, 1);
+    set_text(&mut p1, 2, "final");
+    let saved = doc
+        .save(&replace(&doc, 1, EditBlock::Paragraph(p1.clone())))
+        .unwrap();
+    let xml = doc_xml(&saved);
+    assert!(xml.contains(r#"<w:r><w:rPr><w:rStyle w:val="Ref"/><w:noProof/></w:rPr><w:commentReference w:id="0"/></w:r>"#), "{xml}");
+    assert_eq!(xml.matches("<wp:docPr").count(), 1);
+
+    // Nada do original sai duas vezes.
+    let mut twice = p1.clone();
+    twice.items.push(p1.items[0].clone()); // a mesma imagem
+    assert!(refused(&replace(&doc, 1, EditBlock::Paragraph(twice))));
+    let mut both = Edit::unchanged(doc.body());
+    both.body.insert(2, EditBlock::Paragraph(p1.clone())); // parágrafo mantido e reescrito
+    assert!(refused(&both));
+    let Block::Table(t) = &doc.body()[6] else {
+        panic!()
+    };
+    let inner = t.rows[0].cells[0].blocks[0].id();
+    let mut nested = Edit::unchanged(doc.body());
+    nested.body.push(EditBlock::Keep(inner)); // de dentro da tabela mantida
+    assert!(refused(&nested));
+
+    // Grupos de campo são por campo: tirar um inteiro pode.
+    let ids: Vec<u32> = doc.body().iter().map(|b| b.id()).collect();
+    let mut one = Edit::unchanged(doc.body());
+    one.body
+        .retain(|b| !matches!(b, EditBlock::Keep(id) if *id == ids[4] || *id == ids[5]));
+    assert!(doc.save(&one).is_ok());
+    one.body
+        .retain(|b| !matches!(b, EditBlock::Keep(id) if *id == ids[2]));
+    assert!(refused(&one));
+
+    // Nomes com caracteres de controle e link de outra parte: recusados.
+    let mut bad_style = para_edit(&doc, 1);
+    bad_style.style = Some("a\u{1}b".into());
+    assert!(refused(&replace(&doc, 1, EditBlock::Paragraph(bad_style))));
+    let mut bad_font = para_edit(&doc, 1);
+    if let EditInline::Text { fmt: Some(f), .. } = &mut bad_font.items[2] {
+        f.font = Some("Arial\u{0}".into());
+    }
+    assert!(refused(&replace(&doc, 1, EditBlock::Paragraph(bad_font))));
+}
+
+#[test]
+fn document_without_namespace_prefix() {
+    let ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let doc_xml_src = format!(
+        r#"<?xml version="1.0"?><document xmlns="{ns}"><body><p><r><t>um</t></r></p><sectPr/></body></document>"#
+    );
+    let num = format!(
+        r#"<numbering xmlns="{ns}"><abstractNum abstractNumId="0"><lvl ilvl="0"><start val="1"/><numFmt val="decimal"/><lvlText val="%1."/></lvl></abstractNum><num numId="1"><abstractNumId val="0"/></num></numbering>"#
+    );
+    let parts = vec![
+        (
+            "[Content_Types].xml".to_string(),
+            format!(r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{MAIN_CT}"/></Types>"#).into_bytes(),
+        ),
+        (
+            "_rels/.rels".to_string(),
+            format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL}/officeDocument" Target="word/document.xml"/></Relationships>"#).into_bytes(),
+        ),
+        (
+            "word/_rels/document.xml.rels".to_string(),
+            format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL}/numbering" Target="numbering.xml"/></Relationships>"#).into_bytes(),
+        ),
+        ("word/document.xml".to_string(), doc_xml_src.into_bytes()),
+        ("word/numbering.xml".to_string(), num.into_bytes()),
+    ];
+    let doc = Document::open(zip_of(&parts)).unwrap();
+    let mut p = para_edit(&doc, 0);
+    p.fmt.as_mut().unwrap().align = Align::Center;
+    p.list = Some(ListRef::New {
+        key: 1,
+        bullet: true,
+        level: 0,
+        restart_of: None,
+    });
+    let saved = doc
+        .save(&replace(&doc, 0, EditBlock::Paragraph(p)))
+        .unwrap();
+    let xml = doc_xml(&saved);
+    assert!(
+        xml.starts_with(&format!(
+            r#"<?xml version="1.0"?><document xmlns:w="{ns}" xmlns="{ns}">"#
+        )),
+        "{xml}"
+    );
+    assert!(xml.contains(r#"<w:jc w:val="center"/>"#));
+    let again = Document::open(saved).unwrap();
+    let q = paragraphs(again.body())[0];
+    assert_eq!(q.fmt.align, Align::Center);
+    assert_eq!(q.list.as_ref().unwrap().label, "•");
 }

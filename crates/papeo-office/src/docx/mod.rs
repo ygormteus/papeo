@@ -6,18 +6,23 @@
 //! conteúdo travado, alterações controladas, seções, cabeçalhos, rodapés,
 //! notas e comentários. Nada é buscado fora do arquivo (R21).
 
+mod blank;
 mod body;
+pub mod edit;
 pub mod model;
 mod numbering;
 mod props;
 mod styles;
+mod write;
 
 use std::collections::{HashMap, HashSet};
 
 use quick_xml::events::Event;
 use quick_xml::Reader;
 
+pub use edit::*;
 pub use model::*;
+pub use write::{image_info, ImageInfo, MAX_IMAGE};
 
 use crate::error::{corrupt, Error};
 use crate::package::{dir_of, parse_rels, parse_rels_with_external, rels_name, Package, Rel};
@@ -59,6 +64,15 @@ pub struct Document {
     track_revisions: bool,
     even_and_odd: bool,
     default_tab: u32,
+    // Para a gravação (etapa 2).
+    style_defs: Styles,
+    numbering: Numbering,
+    theme: Theme,
+    rels: Vec<Rel>,
+    link_tags: Vec<String>,
+    link_spans: Vec<Option<Span>>,
+    in_run: HashMap<usize, Option<Span>>,
+    field_groups: HashMap<u32, u32>,
 }
 
 /// Classifica um contêiner OLE: `.doc`, Office cifrado ou outro.
@@ -420,6 +434,10 @@ impl Document {
 
         let images = std::mem::take(&mut shared.images);
         let links = std::mem::take(&mut shared.links);
+        let link_tags = std::mem::take(&mut shared.link_tags);
+        let in_run = std::mem::take(&mut shared.in_run);
+        let link_spans = std::mem::take(&mut shared.link_spans);
+        let field_groups = std::mem::take(&mut shared.field_groups);
         drop(pkg);
         Ok(Document {
             bytes,
@@ -436,6 +454,14 @@ impl Document {
             track_revisions: set.track,
             even_and_odd: set.even_odd,
             default_tab: set.tab,
+            style_defs: styles,
+            numbering,
+            theme,
+            rels,
+            link_tags,
+            link_spans,
+            in_run,
+            field_groups,
         })
     }
 

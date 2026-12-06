@@ -188,6 +188,18 @@ impl Numbering {
         None
     }
 
+    /// Definição abstrata de `num_id`, como está no `w:num`.
+    pub fn abstract_id(&self, num_id: u32) -> Option<u32> {
+        self.nums.get(&num_id).map(|n| n.abstract_id)
+    }
+
+    /// Próximos ids livres de `w:abstractNum` e `w:num`.
+    pub fn next_ids(&self) -> (u32, u32) {
+        let a = self.abs.keys().max().map_or(0, |m| m.saturating_add(1));
+        let n = self.nums.keys().max().map_or(1, |m| m.saturating_add(1));
+        (a, n.max(1))
+    }
+
     /// O nível `level` de `num_id` (sobreposição do `num` antes da abstrata).
     pub fn level(&self, styles: &Styles, num_id: u32, level: u8) -> Option<&Level> {
         let i = usize::from(level).min(LEVELS - 1);

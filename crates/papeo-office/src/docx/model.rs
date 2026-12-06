@@ -186,6 +186,14 @@ pub struct Image {
 }
 
 /// Item de um parágrafo, na ordem do arquivo.
+///
+/// `src` é o trecho do XML que o item reproduz na gravação: o `w:r`
+/// inteiro para texto, tabulação e quebra (de onde sai o `w:rPr`); o
+/// próprio elemento para imagem, chamada de nota ou de comentário e
+/// travados dentro de um trecho (`w:drawing`, `w:pict`, `w:ruby`…); os
+/// trechos do `begin` ao `end` para campos; o próprio elemento para
+/// marcadores e travados no nível do parágrafo (`w:sdt`, `w:fldSimple`).
+/// Num parágrafo travado o intervalo pode não descrever o item sozinho.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Inline {
     Text {

@@ -15,6 +15,9 @@ pub enum Error {
     MacroEnabled,
     /// Passa do limite descompactado (spec 35 R22).
     TooLarge,
+    /// Edição de documento de texto que não bate com o documento aberto
+    /// (spec 50); o texto diz o quê. Nada é gravado.
+    BadEdit(String),
     /// Pacote ou XML inválido; o texto diz onde.
     Corrupt(String),
     /// Aba inexistente.
@@ -70,6 +73,7 @@ impl fmt::Display for Error {
             Error::MacroEnabled => write!(f, "document with macros"),
             Error::TooLarge => write!(f, "uncompressed size over the limit"),
             Error::Corrupt(why) => write!(f, "corrupt file: {why}"),
+            Error::BadEdit(why) => write!(f, "invalid edit: {why}"),
             Error::NoSheet => write!(f, "sheet not found"),
             Error::OutOfRange => write!(f, "cell out of range"),
             Error::TooLong => write!(f, "cell content over the Excel limit"),
