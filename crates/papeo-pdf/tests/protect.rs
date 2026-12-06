@@ -447,3 +447,48 @@ fn upgrade_with_the_same_owner_and_user_password_is_refused_with_the_reason() {
         pdf
     );
 }
+
+/// `qpdf --check` (spec 46, R15–R20): a proteção nova de um PDF sem `/ID`
+/// grava um `/ID` válido, e o `/Size` do trailer é o maior número de objeto
+/// + 1 também depois de juntar (objetos que sobraram saem).
+#[test]
+fn saved_files_have_a_valid_id_and_size() {
+    let trailer_of = |bytes: &[u8]| {
+        let d = lopdf::Document::load_mem(bytes).unwrap();
+        let highest = d.objects.keys().map(|id| id.0).max().unwrap();
+        (d.trailer.clone(), highest)
+    };
+    let plain = Document::open(many_pages(2)).unwrap();
+    assert!(lopdf::Document::load_mem(plain.bytes())
+        .unwrap()
+        .trailer
+        .get(b"ID")
+        .is_err());
+    let out = edit::protect(
+        &plain,
+        plain.bytes().to_vec(),
+        &Protect::New {
+            user: pw("abrir"),
+            owner: pw("dono"),
+            permissions: Permissions::ALL,
+        },
+    )
+    .unwrap();
+    let (trailer, _) = trailer_of(&out);
+    let id = trailer.get(b"ID").unwrap().as_array().unwrap();
+    assert_eq!(id.len(), 2);
+    assert!(id.iter().all(|x| x.as_str().unwrap().len() == 16));
+    assert!(Document::open_with_password(out, &pw("abrir")).is_ok());
+
+    let free = encrypt(&many_pages(1), Alg::Aes256, "a", "dono", P::all());
+    let merged = edit::merge(&[
+        Document::open_with_password(free, &pw("a")).unwrap(),
+        Document::open(sample()).unwrap(),
+    ])
+    .unwrap();
+    let (trailer, highest) = trailer_of(&merged);
+    assert_eq!(
+        trailer.get(b"Size").unwrap().as_i64().unwrap(),
+        i64::from(highest) + 1
+    );
+}
