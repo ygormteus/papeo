@@ -17,8 +17,8 @@ de memória.
 
 A partir da spec 35, o Papeo também edita documentos localmente,
 começando pelas planilhas (`.xlsx` e `.csv`). O motor é próprio, em Rust,
-e preserva o que não foi editado. Documentos de texto virão em uma
-especificação própria.
+e preserva o que não foi editado. Documentos de texto (`.docx`) seguem a
+spec 50, com o mesmo princípio; por enquanto só a leitura no crate.
 
 Este documento descreve **como o Papeo é construído hoje**. O
 comportamento esperado de cada recurso fica nas especificações de
@@ -233,6 +233,29 @@ células da área só com valor; o `metadata.xml` é criado (parte, `Override`
 `XLDAPR`, a fórmula nova sai como matriz antiga, sem tocar no metadado.
 Metadado, `cm` ou `ref` inconsistente mantém a célula como matriz antiga,
 com os bytes originais.
+
+### 4.1.2 Documentos de texto (`crates/papeo-office/src/docx`, spec 50)
+
+Etapa 1: só leitura, no crate; o app ainda não abre `.docx`.
+`Document::open(bytes)` devolve o modelo (`docx/model.rs`): blocos
+`Paragraph`, `Table` e `Kept` com id estável e o intervalo de bytes no XML
+de origem (`src`), parágrafo com itens em linha na ordem do arquivo
+(trechos com formatação resolvida, tabulações, quebras, imagens, chamadas de
+nota e de comentário, marcas invisíveis e conteúdo travado), seções,
+cabeçalhos e rodapés por parte, notas, comentários e links. Os intervalos
+são a base da gravação por recorte da etapa 2.
+
+| Módulo | Conteúdo |
+|---|---|
+| `docx/mod.rs` | Abertura: pacote (o `package.rs` das planilhas), `[Content_Types].xml`, parte principal pela relação `officeDocument`; recusas (R20): não-zip e pacote sem parte do Word `NotDocx`, contêiner OLE com `WordDocument` `OldWord`, com `EncryptedPackage` `Encrypted`, tipo `macroEnabled` ou `vbaProject.bin` `MacroEnabled`, limite de 500 MB `TooLarge`. Tema (fontes `+mj`/`+mn`), `settings.xml` (`trackRevisions`, `evenAndOddHeaders`, `defaultTabStop`), seções com cabeçalhos/rodapés herdados da anterior, histórias de cabeçalho, rodapé, notas (sem separadores) e comentários. `image(part)` só lê partes usadas como imagem |
+| `docx/props.rs` | `rPr`/`pPr`/`sectPr`/bordas em camadas (`None` = não diz); medidas em twips, aceitando `pt`/`in`/`cm` do OOXML estrito |
+| `docx/styles.rs` | `styles.xml`: padrões do documento, cadeia `basedOn` sem ciclos (até 32), estilos de parágrafo, caractere, tabela (bordas, alinhamento, recuo; sem formatação condicional) e numeração |
+| `docx/numbering.rs` | `numbering.xml` e contagem como o Word: contador por definição abstrata, `startOverride` no primeiro uso do `numId`, `lvlRestart`, `isLgl`, `numStyleLink`, formatos (decimal, romanos, letras repetidas, `decimalZero`), marcadores das fontes Symbol/Wingdings em Unicode |
+| `docx/body.rs` | Histórias: ordem de resolução padrões → estilo da tabela → estilo do parágrafo → nível da lista → direta (parágrafo) e → estilo de caractere → direta (trecho); campos complexos e simples pelo último resultado (campo que atravessa parágrafos trava os parágrafos, `Lock::Field`); alterações controladas travam o parágrafo (`Lock::Revision`); desenho, VML, objeto, equação, controle de conteúdo, `altChunk` e elementos desconhecidos viram itens/blocos travados com o texto gravado; `mc:AlternateContent` lido pela primeira escolha; tabelas com `gridSpan`, `vMerge` (`row_span` calculado), linhas embrulhadas em `sdt`; aninhamento limitado a 64 níveis |
+
+Relações externas (`TargetMode="External"`) só entram como texto de link
+(`parse_rels_with_external`); imagem ligada (`r:link`) vira
+`KeptKind::LinkedImage` e nunca é buscada (R21).
 
 ### 4.2 Interface (`src/`)
 

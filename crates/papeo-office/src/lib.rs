@@ -8,6 +8,7 @@
 
 mod calc;
 mod csv;
+pub mod docx;
 mod error;
 pub mod formula;
 mod grid;
