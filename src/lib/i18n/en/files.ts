@@ -1,0 +1,36 @@
+// Catálogo inglês da interface (arquivos do Nextcloud, spec 51) — ver `index.ts`.
+
+const en: Record<string, string> = {
+  "Abrir do Nextcloud": "Open from Nextcloud",
+  "Planilhas, documentos e PDFs da sua nuvem": "Spreadsheets, documents and PDFs from your cloud",
+  "Nextcloud": "Nextcloud",
+  "Conta do Nextcloud": "Nextcloud account",
+  "Conecte {nome} para ver os arquivos. O Talk continua abrindo pelo site.": "Connect {nome} to see the files. Talk keeps opening on the website.",
+  "Conectar ao Nextcloud": "Connect to Nextcloud",
+  "Desconectar os arquivos": "Disconnect the files",
+  "Mostrar no Finder": "Show in Finder",
+  "Mostrar no Explorer": "Show in Explorer",
+  "Esta pasta tem criptografia de ponta a ponta e só abre no site ou no app do Nextcloud.": "This folder has end-to-end encryption and only opens on the website or in the Nextcloud app.",
+  "{nome} foi salvo em Downloads.": "{nome} was saved to Downloads.",
+  "Arquivos do Nextcloud": "Nextcloud files",
+  "Favoritos": "Favorites",
+  "Compartilhados comigo": "Shared with me",
+  "Buscar em todos os arquivos": "Search all files",
+  "Caminho": "Path",
+  "Esta pasta também está no computador, pelo app do Nextcloud.": "This folder is also on this computer, through the Nextcloud app.",
+  "No computador": "On this computer",
+  "Resultados da busca no Nextcloud": "Search results in Nextcloud",
+  "Modificado": "Modified",
+  "Digite para buscar.": "Type to search.",
+  "Nenhum favorito.": "No favorites.",
+  "Nada compartilhado com você.": "Nothing shared with you.",
+  "Pasta vazia.": "Empty folder.",
+  "Favorito": "Favorite",
+  "Compartilhado": "Shared",
+  "Baixar {nome}": "Download {nome}",
+  "Baixar": "Download",
+  "Conectar de novo": "Connect again",
+  "Esta pasta tem itens demais; o Papeo mostra os primeiros 5000. Use a busca ou o site para o resto.": "This folder has too many items; Papeo shows the first 5,000. Use search or the website for the rest.",
+};
+
+export default en;

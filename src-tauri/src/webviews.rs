@@ -746,6 +746,22 @@ pub fn show_site(app: &AppHandle, id: &str, site: bool) -> Result<Snapshot, Stri
         }
     }
     if !site {
+        // Conectada só para os arquivos (spec 51, P2): passar ao leitor
+        // liga o Talk pela API com a mesma senha de app.
+        let state = app.state::<AppState>();
+        let files_only = state
+            .lock()
+            .service(id)
+            .is_ok_and(|s| s.talk.as_ref().is_some_and(|t| t.site));
+        if files_only {
+            state.update(|inner| {
+                if let Some(t) = inner.service_mut(id)?.talk.as_mut() {
+                    t.site = false;
+                }
+                Ok(())
+            })?;
+            crate::talk::restart(app, id);
+        }
         hibernate(app, id);
     }
     activate(app, Some(id.to_owned()))

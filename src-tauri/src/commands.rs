@@ -2126,7 +2126,7 @@ pub async fn mail_reveal_file(app: AppHandle, path: String) -> CmdResult<()> {
 #[tauri::command]
 pub async fn talk_login(app: AppHandle, id: String) -> CmdResult<()> {
     ensure_unlocked(&app)?;
-    crate::talk::login(app, id).await
+    crate::talk::login(app, id, false).await
 }
 
 #[tauri::command]

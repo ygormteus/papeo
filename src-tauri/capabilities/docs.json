@@ -17,6 +17,18 @@
     "allow-pdf-open",
     "allow-writer-new",
     "allow-writer-open",
-    "allow-pdf-merge"
+    "allow-pdf-merge",
+    "allow-cloud-accounts",
+    "allow-cloud-login",
+    "allow-cloud-login-cancel",
+    "allow-cloud-logout",
+    "allow-cloud-list",
+    "allow-cloud-favorites",
+    "allow-cloud-shared",
+    "allow-cloud-search",
+    "allow-cloud-thumb",
+    "allow-cloud-open",
+    "allow-cloud-download",
+    "allow-cloud-reveal"
   ]
 }

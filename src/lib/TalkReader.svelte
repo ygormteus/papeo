@@ -5,6 +5,7 @@
     CircleAlert,
     Download,
     FileText,
+    FolderOpen,
     Globe,
     LoaderCircle,
     LogOut,
@@ -22,6 +23,7 @@
   import { tick } from "svelte";
   import { open as pickFile } from "@tauri-apps/plugin-dialog";
   import { locale, t } from "./i18n.svelte";
+  import CloudBrowser from "./files/CloudBrowser.svelte";
   import {
     api,
     errorMessage,
@@ -50,6 +52,9 @@
   } = $props();
 
   const QUICK = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
+
+  /** Aba "Arquivos" do Nextcloud (spec 51) no lugar das conversas. */
+  let files = $state(false);
 
   const status = $derived(service.mailStatus?.state);
   const connected = $derived(!!service.talk && status !== "noPassword" && status !== "auth");
@@ -672,6 +677,18 @@
       {/if}
       {#if connectError}<p class="error" role="alert">{connectError}</p>{/if}
     </div>
+  {:else if files}
+    <section class="files" aria-label={t("Arquivos")}>
+      <CloudBrowser
+        id={service.id}
+        server={service.talk?.server ?? ""}
+        backLabel={t("Voltar às conversas")}
+        onback={() => (files = false)}
+        onnotice={(text, action) => ontoast(text, action)}
+        openUrl={(url) => void api.openUrl(url)}
+        revealSaved={(path) => void api.mailRevealFile(path).catch(() => {})}
+      />
+    </section>
   {:else}
     <section class="rooms" class:hide-narrow={!!token} aria-label={t("Conversas")}>
       <div class="rooms-bar">
@@ -682,6 +699,9 @@
         </div>
         <button class="icon-btn ghost" onclick={() => loadRooms()} aria-label={t("Atualizar")} title={t("Atualizar")}>
           <RefreshCw size={15} class={loadingRooms ? "spin" : ""} />
+        </button>
+        <button class="icon-btn ghost" onclick={() => (files = true)} aria-label={t("Arquivos do Nextcloud")} title={t("Arquivos do Nextcloud")}>
+          <FolderOpen size={15} />
         </button>
       </div>
       <ul class="room-list">
@@ -853,6 +873,10 @@
     grid-template-columns: minmax(240px, 320px) 1fr;
     background: var(--bg);
     color: var(--text);
+    min-height: 0;
+  }
+  .files {
+    grid-column: 1 / -1;
     min-height: 0;
   }
   .notice {

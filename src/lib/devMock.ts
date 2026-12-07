@@ -6,6 +6,7 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import notes020 from "../../release-notes/0.2.0.md?raw";
 import {
   EMPTY_SNAPSHOT,
+  type CloudEntry,
   type Contact,
   type DownloadEntry,
   type Mode,
@@ -74,6 +75,10 @@ export function installDevMock() {
       Object.assign(mk("svc-f", "nextcloud", "Talk da empresa", "https://nuvem.exemplo.com.br/apps/spreed", true, 2), {
         talk: { server: "https://nuvem.exemplo.com.br", user: "voce", uid: "voce" },
         mailStatus: { state: "ok" },
+        context: undefined,
+      }),
+      // Nextcloud com o Talk pelo site e os arquivos ainda sem conexão (spec 51, P2).
+      Object.assign(mk("svc-g", "nextcloud", "Nuvem pessoal", "https://casa.exemplo.com.br/apps/spreed", false, 0), {
         context: undefined,
       }),
     );
@@ -357,7 +362,7 @@ export function installDevMock() {
     const list = structuredClone(services).map((s) => ({
       ...s,
       inMode: inMode(s, mode),
-      reader: (!!s.mail || !!s.talk || mailSetup.has(s.id)) && !siteView.has(s.id),
+      reader: (!!s.mail || (!!s.talk && !s.talk.site) || mailSetup.has(s.id)) && !siteView.has(s.id),
     }));
     const hidden = new Set(list.filter((s) => !s.inMode).map((s) => s.id));
     return {
@@ -467,12 +472,107 @@ export function installDevMock() {
     { path: "C:\Users\Ana\Downloads\Relatório.xlsx", name: "Relatório.xlsx", dir: "C:\Users\Ana\Downloads", at: Math.floor(Date.now() / 1000) - 86400 * 3, exists: false, kind: "sheet" },
   ];
 
+
+  // Arquivos do Nextcloud (spec 51): uma árvore de exemplo, sem servidor.
+  const day = 86400;
+  const now0 = Math.floor(Date.now() / 1000);
+  const cloudTree: CloudEntry[] = [
+    ["Documentos", true, 4_200_000, 2],
+    ["Fotos", true, 9_800_000, 9],
+    ["Equipe", true, 1_500_000, 1, { shared: true }],
+    ["Plano 2027.xlsx", false, 48_000, 0.1, { favorite: true }],
+    ["Contrato.pdf", false, 320_000, 3, { hasPreview: true }],
+    ["Ata da reunião.docx", false, 21_000, 5],
+    ["notas.txt", false, 900, 40],
+    ["Documentos/Relatório anual.pdf", false, 2_100_000, 12, { hasPreview: true, shared: true }],
+    ["Documentos/Orçamento.xlsx", false, 64_000, 1],
+    ["Fotos/Praia.jpg", false, 3_400_000, 30, { hasPreview: true, favorite: true }],
+    ["Fotos/Serra.jpg", false, 2_900_000, 31, { hasPreview: true }],
+    ["Equipe/Cofre", true, 0, 60, { encrypted: true }],
+    ["Equipe/Projetos", true, 1_500_000, 4],
+    ["Equipe/Projetos/Cronograma.xlsx", false, 1_500_000, 4],
+  ].map(([path, dir, size, age, extra], i) => ({
+    path: path as string,
+    name: (path as string).split("/").pop()!,
+    dir: dir as boolean,
+    size: size as number,
+    modified: now0 - Math.round((age as number) * day),
+    etag: `"e${i}"`,
+    fileId: String(100 + i),
+    mime: dir ? "httpd/unix-directory" : "",
+    favorite: false,
+    shared: false,
+    hasPreview: false,
+    encrypted: false,
+    ...((extra as object) ?? {}),
+  }));
+  const parentOf = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
+  const cloudMock = (cmd: string, args: Record<string, unknown>) => {
+    const id = String(args.id ?? "");
+    const svc = services.find((s) => s.id === id);
+    if (cmd !== "cloud_accounts" && cmd !== "cloud_login" && cmd !== "cloud_login_cancel" && !svc?.talk)
+      throw "Conecte o Nextcloud para ver os arquivos.";
+    const byPath = (p: unknown) => cloudTree.find((e) => e.path === p);
+    switch (cmd) {
+      case "cloud_accounts":
+        return services
+          .filter((s) => s.kind === "nextcloud")
+          .map((s) => ({ id: s.id, name: s.name, connected: !!s.talk, site: !!s.talk?.site }));
+      case "cloud_login":
+        // O backend espera a aprovação no navegador; aqui, um instante.
+        setTimeout(() => {
+          if (svc && !svc.talk) svc.talk = { server: "https://casa.exemplo.com.br", user: "voce", uid: "voce", site: true };
+          void emit("papeo://talk-login", { id, ok: true, error: null });
+        }, 800);
+        return undefined;
+      case "cloud_login_cancel":
+        return undefined;
+      case "cloud_logout":
+        if (svc) svc.talk = null;
+        return undefined;
+      case "cloud_list": {
+        const path = String(args.path ?? "");
+        if (path && !byPath(path)?.dir) throw "Este item não existe mais no Nextcloud.";
+        return {
+          path,
+          entries: cloudTree.filter((e) => parentOf(e.path) === path),
+          synced: path === "" || path.startsWith("Documentos"),
+          truncated: false,
+        };
+      }
+      case "cloud_favorites":
+        return cloudTree.filter((e) => e.favorite);
+      case "cloud_shared":
+        return cloudTree.filter((e) => e.shared).map((e) => ({ ...e, path: e.name }));
+      case "cloud_search": {
+        const q = String(args.query ?? "").trim().toLowerCase();
+        return q ? cloudTree.filter((e) => e.name.toLowerCase().includes(q)) : [];
+      }
+      case "cloud_thumb": {
+        const hue = (Number(args.file) * 47) % 360;
+        return `data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="hsl(${hue},55%,62%)"/><circle cx="44" cy="20" r="8" fill="#fff8"/></svg>`)}`;
+      }
+      case "cloud_open": {
+        const e = byPath(args.path);
+        if (!e) throw "Este item não existe mais no Nextcloud.";
+        if (e.name.endsWith(".txt")) return { how: "saved", path: "C:/Users/Ana/Downloads/" + e.name };
+        return e.path.startsWith("Documentos") ? { how: "local" } : { how: "viewer" };
+      }
+      case "cloud_download":
+        return "C:/Users/Ana/Downloads/" + String(args.path).split("/").pop();
+      case "cloud_reveal":
+        return undefined;
+    }
+    throw `comando desconhecido: ${cmd}`;
+  };
+
   mockIPC((cmd, payload) => {
     const args = (payload ?? {}) as Record<string, unknown>;
     if (cmd.startsWith("sheet_")) return sheetMock(cmd, args);
     if (cmd.startsWith("pdf_")) return pdfMock(cmd, args);
     if (cmd.startsWith("writer_")) return writerMock(cmd);
     if (cmd === "docs_recent") return recentDocs;
+    if (cmd.startsWith("cloud_")) return cloudMock(cmd, args);
     if (cmd === "docs_forget") {
       recentDocs = recentDocs.filter((d) => d.path !== args.path);
       emit("papeo://docs");

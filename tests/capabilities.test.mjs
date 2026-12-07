@@ -67,7 +67,7 @@ const views = {
   pdf: own.pdf,
   writer: own.writer,
   // Camada da tela Documentos (a mesma página também roda na interface).
-  docs: ["src/lib/Documents.svelte", "src/lib/RecentDocs.svelte"],
+  docs: ["src/lib/Documents.svelte", "src/lib/RecentDocs.svelte", "src/lib/files/CloudBrowser.svelte"],
 };
 
 const failures = [];

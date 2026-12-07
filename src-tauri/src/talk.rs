@@ -65,7 +65,7 @@ pub fn init(app: &AppHandle) {
 // ---------------------------------------------------------------------------
 // HTTP
 
-fn http() -> Result<reqwest::Client, String> {
+pub(crate) fn http() -> Result<reqwest::Client, String> {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     if let Some(client) = CLIENT.get() {
         return Ok(client.clone());
@@ -75,20 +75,32 @@ fn http() -> Result<reqwest::Client, String> {
         // A espera longa do chat é de 30 s; o resto é bem mais curto.
         .timeout(Duration::from_secs(60))
         .user_agent(concat!("Papeo/", env!("CARGO_PKG_VERSION")))
-        // Redirecionamento para http: nunca (a senha de app iria aberta).
+        // Redirecionamento para http: nunca (a senha de app iria aberta);
+        // para outro endereço também não (arquivos, spec 51 R27).
         .https_only(true)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            let same = attempt
+                .previous()
+                .first()
+                .is_some_and(|first| first.origin() == attempt.url().origin());
+            if same && attempt.previous().len() < 10 {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }))
         .build()
         .map_err(|e| e.to_string())?;
     Ok(CLIENT.get_or_init(|| client).clone())
 }
 
 /// Conta e senha de app de `id`.
-struct Creds {
-    account: TalkAccount,
-    password: String,
+pub(crate) struct Creds {
+    pub(crate) account: TalkAccount,
+    pub(crate) password: String,
 }
 
-fn creds(app: &AppHandle, id: &str) -> Result<Creds, String> {
+pub(crate) fn creds(app: &AppHandle, id: &str) -> Result<Creds, String> {
     let account = app
         .state::<AppState>()
         .lock()
@@ -112,7 +124,7 @@ fn matches(saved: &Saved, account: &TalkAccount) -> bool {
 
 /// URL da API a partir do servidor e de pedaços de caminho (cada um
 /// codificado: token e caminho de arquivo não escapam da pasta).
-fn url(base: &str, fixed: &str, segments: &[&str]) -> Result<reqwest::Url, String> {
+pub(crate) fn url(base: &str, fixed: &str, segments: &[&str]) -> Result<reqwest::Url, String> {
     let mut url = reqwest::Url::parse(&format!("{base}{fixed}")).map_err(|e| e.to_string())?;
     if !segments.is_empty() {
         url.path_segments_mut()
@@ -123,7 +135,7 @@ fn url(base: &str, fixed: &str, segments: &[&str]) -> Result<reqwest::Url, Strin
     Ok(url)
 }
 
-enum Fail {
+pub(crate) enum Fail {
     /// Senha de app recusada (revogada).
     Auth,
     Other(String),
@@ -138,14 +150,18 @@ impl From<Fail> for String {
     }
 }
 
-fn net(e: reqwest::Error) -> Fail {
+pub(crate) fn net(e: reqwest::Error) -> Fail {
     Fail::Other(trf(
         "Sem conexão com o Nextcloud ({erro}).",
-        &[("erro", &papeo_core::clip(&e.to_string(), 200))],
+        // Sem a URL: ela tem o caminho do arquivo (spec 51, R33).
+        &[("erro", &papeo_core::clip(&e.without_url().to_string(), 200))],
     ))
 }
 
-async fn send(c: &Creds, req: reqwest::RequestBuilder) -> Result<reqwest::Response, Fail> {
+pub(crate) async fn send(
+    c: &Creds,
+    req: reqwest::RequestBuilder,
+) -> Result<reqwest::Response, Fail> {
     let res = req
         .basic_auth(&c.account.user, Some(&c.password))
         .header("OCS-APIRequest", "true")
@@ -160,7 +176,7 @@ async fn send(c: &Creds, req: reqwest::RequestBuilder) -> Result<reqwest::Respon
 }
 
 /// Pedido OCS que precisa dar certo; devolve o `data`.
-async fn ocs(c: &Creds, req: reqwest::RequestBuilder) -> Result<Value, Fail> {
+pub(crate) async fn ocs(c: &Creds, req: reqwest::RequestBuilder) -> Result<Value, Fail> {
     let res = send(c, req).await?;
     let status = res.status();
     let body = res.bytes().await.map_err(net)?;
@@ -191,7 +207,9 @@ struct LoginResult {
 }
 
 /// Começa o login: abre a aprovação no navegador e espera a senha de app.
-pub async fn login(app: AppHandle, id: String) -> Result<(), String> {
+/// `site`: conecta só os arquivos e o Talk continua pelo site (spec 51,
+/// P2); senão, a conta passa ao leitor do Talk.
+pub async fn login(app: AppHandle, id: String, site: bool) -> Result<(), String> {
     let base = {
         let state = app.state::<AppState>();
         let inner = state.lock();
@@ -249,7 +267,7 @@ pub async fn login(app: AppHandle, id: String) -> Result<(), String> {
     let app2 = app.clone();
     let wipes = crate::lock::wipes();
     tauri::async_runtime::spawn(async move {
-        let result = wait_login(&app2, &id, &base, &endpoint, &token, &cancel, wipes).await;
+        let result = wait_login(&app2, &id, &base, (&endpoint, &token), &cancel, wipes, site).await;
         {
             let talks = app2.state::<Talks>();
             let mut logins = talks.logins.lock().unwrap_or_else(|e| e.into_inner());
@@ -281,10 +299,11 @@ async fn wait_login(
     app: &AppHandle,
     id: &str,
     base: &str,
-    endpoint: &str,
-    token: &str,
+    // Endereço e token da espera do Login Flow v2.
+    (endpoint, token): (&str, &str),
     cancel: &AtomicBool,
     wipes: u64,
+    site: bool,
 ) -> Result<(), String> {
     let client = http()?;
     let body = url::form_urlencoded::Serializer::new(String::new())
@@ -329,6 +348,7 @@ async fn wait_login(
             server: base.to_owned(),
             user: user.clone(),
             uid: user.clone(),
+            site,
         },
         password: password.clone(),
     };
@@ -378,7 +398,11 @@ async fn wait_login(
             return Ok(Err(tr("Esta conta não é do Nextcloud.").into()));
         }
         let previous = service.talk.replace(account.clone());
-        inner.mail_setup.remove(id);
+        // Só os arquivos: a conta fica onde estava (inclusive na tela de
+        // conectar do leitor).
+        if !site {
+            inner.mail_setup.remove(id);
+        }
         Ok(Ok(previous))
     });
     let previous = match committed {
@@ -392,6 +416,16 @@ async fn wait_login(
             return Err(err);
         }
     };
+    // Reconectar (spec 51, R3): a senha de app anterior, se ainda existir no
+    // servidor, é revogada depois que a nova estiver gravada.
+    let old = previous.as_ref().and_then(|p| {
+        secrets::read(app, id)
+            .filter(|s| matches(s, p) && s.secret != saved.secret)
+            .map(|s| Creds {
+                account: p.clone(),
+                password: s.secret,
+            })
+    });
     if let Err(err) = secrets::write(app, id, &saved) {
         let _ = state.update(|inner| {
             inner.service_mut(id)?.talk = previous;
@@ -412,23 +446,40 @@ async fn wait_login(
             tr("O Papeo foi bloqueado durante o login. Desbloqueie e conecte de novo.").into(),
         );
     }
+    if let Some(old) = old {
+        tauri::async_runtime::spawn(async move { revoke(&old).await });
+    }
     // Site numa janela separada vira leitor: volta à principal (spec 32).
-    crate::detach::attach_quiet(app, id);
+    // Só os arquivos (spec 51, P2): o site continua onde está.
+    if !site {
+        crate::detach::attach_quiet(app, id);
+    }
     restart(app, id);
     Ok(())
 }
 
 /// Desconecta: revoga a senha de app (melhor esforço) e esquece a conta.
 pub async fn logout(app: AppHandle, id: String) -> Result<(), String> {
-    // Leitor numa janela separada: volta à principal (spec 32).
-    crate::detach::attach_quiet(&app, &id);
+    // Leitor numa janela separada: volta à principal (spec 32). Conectada
+    // só para os arquivos: o site continua onde está.
+    let reader = app
+        .state::<AppState>()
+        .lock()
+        .service(&id)
+        .is_ok_and(|s| s.talk_reader());
+    if reader {
+        crate::detach::attach_quiet(&app, &id);
+    }
     if let Ok(c) = creds(&app, &id) {
         revoke(&c).await;
     }
     app.state::<AppState>().update(|inner| {
-        inner.service_mut(&id)?.talk = None;
+        let was_reader = inner.service_mut(&id)?.talk.take().is_some_and(|t| !t.site);
         // Continua no leitor, na tela de conectar (não volta para o site).
-        inner.mail_setup.insert(id.clone());
+        // Conectada só para os arquivos: o Talk segue pelo site.
+        if was_reader {
+            inner.mail_setup.insert(id.clone());
+        }
         Ok(())
     })?;
     sync(&app);
@@ -969,7 +1020,7 @@ pub async fn preview(app: AppHandle, id: String, file: String) -> Result<Option<
 /// o começo, app desbloqueado e a mesma conta do Talk configurada (não
 /// removida nem trocada). Senão, o resultado é descartado: miniatura não
 /// volta à memória e arquivo não abre nem vai para Downloads.
-fn still_valid(app: &AppHandle, id: &str, c: &Creds, wipes: u64) -> bool {
+pub(crate) fn still_valid(app: &AppHandle, id: &str, c: &Creds, wipes: u64) -> bool {
     if crate::lock::wipes() != wipes {
         return false;
     }
@@ -985,7 +1036,7 @@ fn still_valid(app: &AppHandle, id: &str, c: &Creds, wipes: u64) -> bool {
             })
 }
 
-fn dav_url(c: &Creds, path: &str) -> Result<reqwest::Url, String> {
+pub(crate) fn dav_url(c: &Creds, path: &str) -> Result<reqwest::Url, String> {
     if !core::valid_path(path) {
         return Err(tr("Arquivo inválido.").into());
     }
@@ -1349,7 +1400,8 @@ fn sync_with(app: &AppHandle, fresh: Option<&str>) {
             .config
             .services
             .iter()
-            .filter_map(|s| Some((s.id.clone(), s.talk.clone()?)))
+            // Só os arquivos (spec 51, P2): o site avisa; sem vigia.
+            .filter_map(|s| Some((s.id.clone(), s.talk.clone().filter(|t| !t.site)?)))
             .collect();
         let wanted: HashMap<String, (TalkAccount, Option<Saved>)> = accounts
             .into_iter()
@@ -1559,6 +1611,7 @@ mod tests {
                 server: server.to_owned(),
                 user: "ana".into(),
                 uid: "ana".into(),
+                site: false,
             },
             password: "senha-de-app".into(),
         }

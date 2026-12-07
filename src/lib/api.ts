@@ -72,7 +72,7 @@ export interface ServiceView {
   /** Situação do IMAP ou do Talk pela API (só contas que os usam). */
   mailStatus?: MailStatus;
   /** Leitor do Talk pela API (spec 29): servidor e usuário; a senha de app nunca vem. */
-  talk?: { server: string; user: string; uid: string } | null;
+  talk?: { server: string; user: string; uid: string; site?: boolean } | null;
   /** Abre no leitor de e-mail do Papeo (o site só quando pedido). */
   reader?: boolean;
   /** Servidor de envio (SMTP) usado pelo leitor, `host:porta`. */
@@ -751,6 +751,21 @@ export const api = {
   talkFile: (id: string, path: string, name: string, open: boolean) =>
     invoke<string>("talk_file", { id, path, name, open }),
   talkUpload: (id: string, token: string, path: string) => invoke<void>("talk_upload", { id, token, path }),
+  // Arquivos do Nextcloud (spec 51).
+  cloudAccounts: () => invoke<CloudAccount[]>("cloud_accounts"),
+  /** Conecta só os arquivos (o Talk segue pelo site); resultado em `onTalkLogin`. */
+  cloudLogin: (id: string) => invoke<void>("cloud_login", { id }),
+  cloudLoginCancel: (id: string) => invoke<void>("cloud_login_cancel", { id }),
+  cloudLogout: (id: string) => invoke<void>("cloud_logout", { id }),
+  cloudList: (id: string, path: string) => invoke<CloudListing>("cloud_list", { id, path }),
+  cloudFavorites: (id: string) => invoke<CloudEntry[]>("cloud_favorites", { id }),
+  cloudShared: (id: string) => invoke<CloudEntry[]>("cloud_shared", { id }),
+  cloudSearch: (id: string, query: string) => invoke<CloudEntry[]>("cloud_search", { id, query }),
+  cloudThumb: (id: string, file: string) => invoke<string | null>("cloud_thumb", { id, file }),
+  cloudOpen: (id: string, path: string) => invoke<CloudOpened>("cloud_open", { id, path }),
+  /** Baixa para Downloads; devolve o caminho salvo. */
+  cloudDownload: (id: string, path: string) => invoke<string>("cloud_download", { id, path }),
+  cloudReveal: (id: string, path: string) => invoke<void>("cloud_reveal", { id, path }),
   setNotifications: (id: string, enabled: boolean) =>
     invoke<Snapshot>("set_notifications", { id, enabled }),
   muteService: (id: string, minutes: number) => invoke<Snapshot>("mute_service", { id, minutes }),
@@ -1287,6 +1302,43 @@ export function onMailReveal(
 ): Promise<UnlistenFn> {
   return listen<{ id: string; query: string; uid?: number | null; validity?: number | null; folder?: string | null }>("papeo://mail-reveal", (e) => cb(e.payload));
 }
+
+/** Arquivo ou pasta do Nextcloud (spec 51); `path` relativo à pasta da pessoa. */
+export interface CloudEntry {
+  path: string;
+  name: string;
+  dir: boolean;
+  size: number;
+  /** Segundos Unix (0 = desconhecida). */
+  modified: number;
+  etag: string;
+  fileId: string;
+  mime: string;
+  favorite: boolean;
+  shared: boolean;
+  hasPreview: boolean;
+  encrypted: boolean;
+}
+
+export interface CloudListing {
+  path: string;
+  entries: CloudEntry[];
+  /** Pasta sincronizada pelo app oficial do Nextcloud neste computador. */
+  synced: boolean;
+  /** Mais itens do que o Papeo lista (o resto só no site). */
+  truncated: boolean;
+}
+
+export interface CloudAccount {
+  id: string;
+  name: string;
+  connected: boolean;
+  /** Conectada só para os arquivos (o Talk segue pelo site). */
+  site: boolean;
+}
+
+/** Como o arquivo abriu: local (app oficial), na visualização ou salvo em Downloads. */
+export type CloudOpened = { how: "local" } | { how: "viewer" } | { how: "saved"; path: string };
 
 export function onTalkLogin(cb: (r: { id: string; ok: boolean; error?: string | null }) => void): Promise<UnlistenFn> {
   return listen<{ id: string; ok: boolean; error?: string | null }>("papeo://talk-login", (e) => cb(e.payload));

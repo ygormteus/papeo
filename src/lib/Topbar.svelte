@@ -183,13 +183,13 @@
         ? active.kind === "nextcloud"
           ? t("Abrir o site do Nextcloud (carrega a página)")
           : t("Abrir o site do e-mail (carrega a página)")
-        : active.kind === "nextcloud" && !active.talk
+        : active.kind === "nextcloud" && (!active.talk || active.talk.site)
           ? t("Usar o leitor do Papeo para o Talk (libera a memória do site)")
           : t("Voltar ao leitor do Papeo (libera a memória do site)")}
     >
       {#if active.reader}<Globe size={15} />
         {t("Abrir no site")}{:else if active.kind === "nextcloud"}<MessageCircle size={15} />
-        {active.talk ? t("Voltar ao leitor") : t("Abrir no leitor")}{:else}<Mail size={15} /> {t("Voltar ao leitor")}{/if}
+        {active.talk && !active.talk.site ? t("Voltar ao leitor") : t("Abrir no leitor")}{:else}<Mail size={15} /> {t("Voltar ao leitor")}{/if}
     </button>
   {/if}
   {#if active}

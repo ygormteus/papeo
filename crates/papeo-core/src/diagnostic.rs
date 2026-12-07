@@ -1125,6 +1125,7 @@ mod tests {
             server: format!("https://nuvem.{CANARY}.com"),
             user: format!("{CANARY}user"),
             uid: format!("{CANARY}uid"),
+            site: false,
         });
         s
     }

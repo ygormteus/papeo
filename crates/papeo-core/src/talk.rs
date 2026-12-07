@@ -19,6 +19,10 @@ pub struct TalkAccount {
     /// Id do usuário (o da WebDAV e o `actorId` das mensagens).
     #[serde(default)]
     pub uid: String,
+    /// Conectada só para os arquivos (spec 51, P2): o Talk continua pelo
+    /// site, sem o leitor nem o vigia. Ausente (arquivo antigo) = leitor.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub site: bool,
 }
 
 impl TalkAccount {
@@ -489,6 +493,7 @@ mod tests {
             server: "https://x.com/index.php/apps/spreed/".into(),
             user: " ana ".into(),
             uid: String::new(),
+            site: false,
         }
         .sanitized()
         .unwrap();
@@ -498,6 +503,7 @@ mod tests {
             server: "http://x.com".into(),
             user: "a".into(),
             uid: "a".into(),
+            site: false,
         };
         assert!(bad.sanitized().is_none());
     }

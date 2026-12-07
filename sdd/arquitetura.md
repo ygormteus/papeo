@@ -147,6 +147,7 @@ voz do WhatsApp).
 | `lang.rs` | Idioma (spec 20): escolha + idioma do sistema (`sys-locale`), script `__PAPEO_LANG` das janelas auxiliares |
 | `address_book.rs` | Endereços conhecidos do leitor de e-mail (spec 25): lock próprio, `mail-contacts.json` gravado a cada 15 s se mudou |
 | `outbox.rs` | Envios de e-mail em espera para desfazer (spec 16): fila na memória e em `outbox/` |
+| `cloud.rs` | Arquivos do Nextcloud (spec 51): comandos `cloud_*` pela WebDAV e OCS com a senha de app do Talk (`talk::creds`), download para Downloads sem teto de tamanho (para se sobraria menos de 1 GB livre), arquivo local do cliente oficial do Nextcloud quando é a mesma versão (lê só o `nextcloud.cfg`). Respostas lidas em `papeo_core::cloud_files`. Nada de nome ou caminho de arquivo no log |
 | `microsoft.rs`, `drive.rs` | OAuth de app de computador (PKCE, loopback): Microsoft (IMAP/SMTP) e Google (Drive) |
 | `secrets.rs` | Senhas IMAP: arquivo 0600 (macOS) ou Gerenciador de Credenciais (Windows); `read_checked` separa "não existe" de "não deu para ler" |
 | `vault_key.rs` | Chave aleatória de 32 bytes no cofre para cifrar arquivos locais (e-mails guardados sem rede, spec 42; fila agendada, spec 41; envios em espera, spec 16): só cria a chave quando o cofre diz que ela não existe; erro do cofre não troca a chave nem apaga nada |
@@ -332,7 +333,10 @@ parâmetros `?demo`, `?modos`, `?alertas`, `?semhello`, `?update`,
 `custom`, `slack`, `teams`, `nextcloud`), `name` (até 40), `url`, `session` (32 hex, vira nome de pasta),
 `hibernate_after_minutes`, `notifications`, `muted_until`, `color`,
 `emoji`, `media` (perguntar/permitir/bloquear), `zoom` (0,5–2,0),
-`user_agent`, `context` (trabalho, pessoal ou os dois) e `mail`
+`user_agent`, `context` (trabalho, pessoal ou os dois), `talk`
+(`TalkAccount`, só Nextcloud: `server`, `user`, `uid` e `site`, spec 51
+P2: `true` = conectada só para os arquivos, o Talk segue pelo site, sem
+leitor nem vigia; ausente lê `false`; `Service::talk_reader`) e `mail`
 (`MailAccount`, opcional, com a `signature` do leitor, até 2000
 caracteres, e a `signature_html` formatada, até 600 KB com as imagens,
 spec 22; a formatada não vai no `Snapshot`: `ServiceView.signature_rich`
@@ -432,7 +436,7 @@ janela só chama o que sua capability libera:
 | `services` | `svc-*` (remoto `http(s)://*`) | **só** `service_notify` e `service_status` |
 | `preview` | `preview-bar` | `preview_state`, `preview_open_browser`, `preview_close` |
 | `attachment` | `attachment-bar` | `attachment_state`, `attachment_save`, `attachment_open_app`, `attachment_reveal`, `attachment_close`, `attachment_edit` (planilha no editor, spec 35), `attachment_writer` (documento do Word no editor, spec 50 R19), `attachment_pdf` (PDF no leitor, spec 36 R12: bytes só na memória, cópia com a marca de internet; "Esqueci o PIN" fecha) |
-| `docs` | `docs-*` (camada da tela Documentos, spec 35 R29) | `docs_recent`, `docs_forget`, `docs_clear`, `docs_reveal`, `docs_ready`, `sheet_new`, `sheet_open`, `writer_new`, `writer_open` (spec 50 R1, R2), `pdf_open` (spec 36 R11), `pdf_merge` (spec 37 R26: diálogo do sistema; `mergeFew`, `mergeMany`; spec 46 R20: arquivo com senha devolve `mergePassword:<nome>`/`mergeWrongPassword:<nome>` e a chamada com `password` continua com os mesmos arquivos, `cancel` desiste; senha sem pedido à espera, depois de cancelar, bloquear o app ou começar outro "Juntar": `mergeExpired`; resultado sem proteção) |
+| `docs` | `docs-*` (camada da tela Documentos, spec 35 R29) | `cloud_*` (spec 51, "Abrir do Nextcloud"), `docs_recent`, `docs_forget`, `docs_clear`, `docs_reveal`, `docs_ready`, `sheet_new`, `sheet_open`, `writer_new`, `writer_open` (spec 50 R1, R2), `pdf_open` (spec 36 R11), `pdf_merge` (spec 37 R26: diálogo do sistema; `mergeFew`, `mergeMany`; spec 46 R20: arquivo com senha devolve `mergePassword:<nome>`/`mergeWrongPassword:<nome>` e a chamada com `password` continua com os mesmos arquivos, `cancel` desiste; senha sem pedido à espera, depois de cancelar, bloquear o app ou começar outro "Juntar": `mergeExpired`; resultado sem proteção) |
 | `sheets` | `sheet-*` (editor de planilhas, spec 35) | os `sheet_*` do próprio documento (o rótulo da webview identifica o documento; nenhum recebe caminho), menos `sheet_new` e `sheet_open`, que ficam na `default` |
 | `pdf` | `pdf-*` (leitor de PDF, spec 36) | `pdf_meta` (com `locked` e `protection`: algoritmo, revisão, permissões do `/P`, se foi liberado como dono e `upgradeBlocked` quando "Atualizar para AES-256" não dá; nunca a senha; `protectedSources` no resultado de "Juntar" com arquivo que pedia senha), `pdf_unlock(password)` (senha de abertura da janela bloqueada; `wrongPassword`, `encryptedUnsupported`), `pdf_unlock_owner(password)` ("Desbloquear permissões…"; `notOwner`), `pdf_text`, `pdf_find` (lotes de 25 páginas; `next` continua), `pdf_outline`, `pdf_links`, `pdf_open_link` (relê o link pelo trabalhador; só `http`/`https`/`mailto`, pelo `webviews::open_link` das contas), `pdf_position`, `pdf_print` (impressão da webview), `pdf_save_copy` (diálogo do sistema; cópia por temporário e troca do arquivo do disco), `pdf_edit`, `pdf_undo`, `pdf_redo` (spec 37: uma operação validada no trabalhador; erro não muda a lista), `pdf_save` (`force` depois de `changedOnDisk`; `needsSaveAs` no anexo), `pdf_save_as` (diálogo do sistema; `exists`, `openElsewhere`; `flatten` grava cópia com o formulário achatado e a janela continua no documento dela; `protect` escolhe a proteção da cópia, spec 46: `keep`, `none`, `upgrade` ou `new` com senhas e permissões, sempre AES-256 R6; trocar exige o documento liberado como dono, `ownerRequired`; `upgradePassword`/`upgradeSamePassword` quando a atualização não dá; só a troca de fato refaz o trabalhador e o histórico), `pdf_cancel_close`, `pdf_annots` (anotações da página, com a posição bruta e o tipo refeito quando possível), `pdf_fields` (campos de formulário da página: nome completo, tipo, valor, opções, widgets na tela), `pdf_text_runs` (trechos de texto da página do original com as trocas da lista, com motivo de recusa e cor de fundo, spec 37 R21–R22), `pdf_insert_from` (diálogo do sistema; as páginas do PDF escolhido entram como operação `insertPages`, spec 37 R25; `sourceTooLarge`; arquivo com senha: `sourceEncrypted`/`sourceWrongPassword` e a chamada com `password` usa o mesmo arquivo), `pdf_extract` (páginas do documento mostrado num PDF novo pelo diálogo do sistema; a janela continua no documento dela; `protect` como no `pdf_save_as`), `pdf_author`/`pdf_set_author` (autor padrão das anotações), `pdf_signatures`/`pdf_signature_save`/`pdf_signature_delete` (assinaturas guardadas, spec 37 R18: `full`, `badSignature`, `signatureTooLarge`, `signaturesUnreadable`; excluir com `id` nulo apaga todas), `pdf_close` (`discard`; com alteração não salva emite `pdf-ask-close` em vez de fechar; o rótulo da webview identifica o documento; nenhum recebe caminho nem endereço) |
 | `writer` | `writer-*` (documentos de texto, spec 50) | `writer_meta`, `writer_doc` (o documento como foi aberto: blocos, formatações sem repetição em `fmts`, cabeçalho e rodapé da primeira seção, notas, comentários, estilos, links só como texto, nome dos inícios de marcador para os links internos, seções), `writer_image` (bytes de uma imagem ligada por relação de imagem ou inserida na sessão), `writer_open_link` (só `http`/`https`/`mailto`, R21), `writer_edit` (sai do modo leitura do anexo), `writer_save_download`, `writer_open_app` (anexo visto, R19), `writer_apply` (corpo inteiro como edição; inválida: `badEdit:<motivo>`, nada muda), `writer_pick_image` (diálogo do sistema; `notImage`, `imageTooLarge`), `writer_fonts` (famílias das fontes instaladas, lidas uma vez por execução), `writer_export_pdf` (diálogo do sistema; o documento como está na tela, paginado no crate fora da thread principal e do lock da sessão, gravado por temporário e troca; nome sem a extensão ganha `.pdf` e, se esse já existe, `exists`; `pdfFont`), `writer_open_export` (abre no leitor só o último PDF exportado pela janela), `writer_print` (o mesmo PDF aberto no leitor só na memória, de onde vai à impressão), `writer_save` (`force` depois de `changedOnDisk`, R17), `writer_save_as` (nome sem a extensão ganha `.docx`; se esse já existe, `exists`), `writer_close` (`discard`; com mudança emite `writer-ask-close`), `writer_cancel_close`; `writer_new` e `writer_open` ficam na `default` e na `docs`. O rótulo da webview identifica o documento; nenhum comando recebe caminho |
@@ -510,7 +514,8 @@ mostra um aviso na barra do topo.
 | `login.microsoftonline.com` | `microsoft.rs` | OAuth com PKCE S256 + `state`, volta em `localhost` |
 | `accounts.google.com`, `googleapis.com` | `drive.rs` | OAuth com PKCE + `state`, escopo `drive.appdata` |
 | GitHub Releases (`latest.json`) | `updater.rs` | pacote assinado (minisign, chave pública no `tauri.conf.json`) |
-| Nextcloud da pessoa (`https:` só) | `talk.rs` | Login Flow v2 no navegador → senha de app (Basic, `OCS-APIRequest`); revogada ao desconectar ou remover |
+| Nextcloud da pessoa (`https:` só) | `talk.rs` | Login Flow v2 no navegador → senha de app (Basic, `OCS-APIRequest`); revogada ao desconectar ou remover. Arquivos (spec 51, `cloud.rs`): WebDAV `PROPFIND`/`REPORT`/`SEARCH`/`GET` em `/remote.php/dav/`, compartilhados comigo pela OCS `files_sharing`, miniaturas em `/index.php/core/preview` |
+| Cliente oficial do Nextcloud (só leitura) | `cloud.rs` | `nextcloud.cfg` (`%APPDATA%\Nextcloud\` no Windows, `~/Library/Preferences/Nextcloud/` no macOS), até 1 MB: contas (`url`, `dav_user`) e pastas (`localPath`, `targetPath`); nada é gravado |
 
 ## 8. Fluxos principais
 
@@ -733,6 +738,40 @@ desligado até medir os seletores em conta real
   200 itens e 20 MB). Cliente HTTP só `https:` (redirecionamento para
   `http:` é recusado); downloads lidos aos pedaços com teto (2 MB imagem,
   200 MB arquivo), mesmo sem `Content-Length`.
+
+### 8.5.3 Arquivos do Nextcloud (spec 51)
+
+- **Conexão:** a mesma `TalkAccount` e senha de app do leitor do Talk. Na
+  tela Documentos, uma conta com o Talk pelo site conecta com
+  `cloud_login` (Login Flow v2 com `site = true`): a conta não vira leitor
+  e o vigia não liga. "Abrir no leitor" (`mail_show_site(false)`) zera
+  `site` e liga o vigia; `cloud_logout` só desconecta a conta com `site`.
+- **Navegar:** `cloud_list` (`PROPFIND` `Depth: 1`), `cloud_favorites`
+  (`REPORT oc:filter-files`), `cloud_shared` (OCS
+  `shares?shared_with_me=true`), `cloud_search` (`SEARCH` por
+  `displayname`, até 200). Respostas até 16 MB e 5000 itens; caminhos de
+  `href` decodificados e conferidos (`clean_path`: sem `.`, `..`, `\` ou
+  controle; o `href` precisa ser da pasta do `uid`). Cada comando confere
+  `still_valid` (bloqueio, "Esqueci o PIN", conta trocada) antes de
+  devolver.
+- **Abrir:** `cloud_open` lê o item (`Depth: 0`); se o cliente oficial
+  sincroniza o caminho e o arquivo local tem o mesmo tamanho e data (até
+  2 s) e é PDF, `.xlsx`, `.csv` ou `.docx`, abre o caminho resolvido (e
+  conferido dentro da pasta sincronizada) no leitor/editor do Papeo; nada
+  vai do arquivo local ao app do sistema por um clique;
+  senão, baixa como o anexo do Talk (`talk::file`, teto de 200 MB) para a
+  visualização (spec 21) ou Downloads. Pasta com criptografia de ponta a
+  ponta não abre.
+- **Baixar:** `cloud_download` grava aos pedaços num temporário e move para
+  Downloads com nome exclusivo e marca de internet; sem teto de tamanho,
+  mas recusa ou interrompe se sobraria menos de 1 GB livre no menor dos
+  dois discos (temporário e Downloads).
+- **Reconectar:** `cloud_login` numa conta já conectada refaz o Login Flow
+  v2 com o mesmo `site` e revoga a senha de app anterior depois de gravar
+  a nova; `cloud_accounts` só dá `connected` com a senha no cofre.
+- **Rede:** o cliente de `talk.rs` (também do Talk) segue
+  redirecionamento só para a mesma origem e no máximo 9 vezes; erros de
+  rede saem sem a URL.
   Anexo: WebDAV `GET`; envio grava na pasta de anexos do Talk com
   `If-None-Match: *` e compartilha na conversa (`shareType` 10).
   Chamadas abrem no navegador.
@@ -862,6 +901,10 @@ qualquer domínio: a tela de visitante (`#body-login`) marca
 - Leitor de PDF: `pdf.rs` (registro e esquema `papeo-pdf`), `pdf_worker.rs`
   (quadros app↔trabalhador, inclusive a senha do PDF cifrado no `Unlock`/`AddSource`; os dois lados vêm do mesmo executável) e a CSP
   (`img-src` com `papeo-pdf:`/`http://papeo-pdf.localhost`).
+- Arquivos do Nextcloud: `TalkAccount.site` decide leitor e vigia
+  (`Service::talk_reader`, `Inner::reader`, `can_reply`, `talk::sync`,
+  `diag.rs`, `webviews::show_site`, `Topbar.svelte`, `App.svelte`,
+  `devMock.ts`); mudar o sentido exige mudar todos.
 - Formato persistido: `crates/papeo-core/src/store.rs`, `service.rs`,
   `settings.rs`, `organizer.rs`, `sync.rs`, `pdf_positions.rs`.
 - Idioma: frases marcadas com `t`/`tr` são chaves dos catálogos
@@ -901,6 +944,7 @@ Resumo; os detalhes e o histórico ficam nas especificações.
 | Sincronização pelo `appDataFolder` do Drive com cifra própria | Sem servidor próprio; escopo não restrito | Servidor do Papeo |
 | Atualização só com clique | A pessoa escolhe a hora de reiniciar | Atualização silenciosa |
 | NSIS só (sem MSI) no Windows | O atualizador não mistura formatos | MSI + NSIS |
+| Arquivos do Nextcloud sem sincronização própria | O cliente oficial já sincroniza com arquivos sob demanda (Cloud Files API/File Provider); um motor próprio arriscaria perder dados | Pasta sob demanda feita pelo Papeo |
 | `papeo-core` sem Tauri | Testes rodam em qualquer máquina | Tudo no crate do app |
 | Tradução estilo gettext (frase em português como chave) | Sem inventar nomes de chave para ~1500 frases; sem tradução, mostra o português | Chaves abstratas (`settings.theme.label`), biblioteca de i18n |
 

@@ -117,7 +117,7 @@ pub fn disk_free(app: &AppHandle) -> Option<u64> {
 
 /// Espaço livre do disco que contém `dir` (o ponto de montagem mais longo
 /// que é prefixo dele).
-fn free_space(dir: &Path) -> Option<u64> {
+pub(crate) fn free_space(dir: &Path) -> Option<u64> {
     let mut at = dir.to_path_buf();
     while !at.exists() {
         at = at.parent()?.to_path_buf();

@@ -104,7 +104,7 @@ fn copy_state(app: &AppHandle, identity: Option<&mut Identity>) -> Copied {
                     .get(&s.id)
                     .map_or(MailState::Connecting, |m| mail_state(&m.status)),
             )
-        } else if s.talk.is_some() {
+        } else if s.talk_reader() {
             Some(
                 inner
                     .talk
