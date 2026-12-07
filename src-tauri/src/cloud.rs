@@ -1771,4 +1771,49 @@ mod tests {
         });
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// O `nextcloud.cfg` do cliente oficial instalado nesta máquina (R9,
+    /// R10): contas e pastas lidas e cada pasta resolvendo dentro dela.
+    /// Fora do `cargo test` comum; só conta, nunca mostra endereço,
+    /// usuário ou caminho.
+    #[test]
+    #[ignore]
+    fn real_client_cfg_is_read() {
+        let path = client_cfg().unwrap();
+        let text = std::fs::read_to_string(&path).expect("cliente oficial sem nextcloud.cfg");
+        assert!(text.len() as u64 <= CFG_MAX);
+        let accounts = core::parse_client_cfg(&text);
+        assert!(!accounts.is_empty(), "nenhuma conta lida");
+        let mut folders = 0;
+        let mut files = 0;
+        for a in &accounts {
+            assert!(a.server.starts_with("https://") && !a.user.is_empty());
+            let found = core::folders_for(&accounts, &a.server, &a.user);
+            assert_eq!(found.len(), a.folders.len());
+            for f in &a.folders {
+                folders += 1;
+                assert!(f.local.is_dir(), "pasta sincronizada sem pasta local");
+                // Um arquivo do topo da pasta resolve para dentro dela.
+                let Some(entry) = std::fs::read_dir(&f.local)
+                    .unwrap()
+                    .flatten()
+                    .find(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                else {
+                    continue;
+                };
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let remote = core::join(&f.remote, &name);
+                let (real, meta) = local_file(&found, &remote).expect("arquivo não resolvido");
+                assert!(meta.is_file());
+                assert!(std::fs::canonicalize(&real)
+                    .unwrap()
+                    .starts_with(std::fs::canonicalize(&f.local).unwrap()));
+                files += 1;
+            }
+        }
+        eprintln!(
+            "contas: {}, pastas: {folders}, arquivos conferidos: {files}",
+            accounts.len()
+        );
+    }
 }
