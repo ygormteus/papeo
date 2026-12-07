@@ -524,16 +524,27 @@ export function installDevMock() {
     encrypted: false,
   });
   const parentOf = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
+  let workState: string | null = null;
   const cloudMock = (cmd: string, args: Record<string, unknown>) => {
     const id = String(args.id ?? "");
     const svc = services.find((s) => s.id === id);
     const free = ["cloud_accounts", "cloud_login", "cloud_login_cancel", "cloud_pick", "cloud_transfer_cancel"];
     // Janelas do editor (`?nuvem=saved|failed|conflict`): cópia de trabalho de exemplo.
+    // "Tentar de novo" envia por 2,5 s e termina salvo.
     if (cmd.startsWith("cloud_work_")) {
-      const state = new URLSearchParams(location.search).get("nuvem");
+      workState ??= new URLSearchParams(location.search).get("nuvem");
+      if (cmd === "cloud_work_retry" && workState) {
+        workState = "sending";
+        void emit("papeo://cloud-saved", {});
+        setTimeout(() => {
+          workState = "saved";
+          void emit("papeo://cloud-saved", {});
+        }, 2500);
+      }
+      if (cmd === "cloud_work_discard") console.info("devMock: cloud_work_discard");
       if (cmd !== "cloud_work_info") return undefined;
-      return state
-        ? { account: "Nuvem pessoal", folder: "Documentos", name: "Orçamento.xlsx", state, error: state === "failed" ? "Sem conexão com o Nextcloud." : null }
+      return workState
+        ? { account: "Nuvem pessoal", folder: "Documentos", name: "Orçamento.xlsx", state: workState, error: workState === "failed" ? "Sem conexão com o Nextcloud." : null }
         : null;
     }
     if (!free.includes(cmd) && !svc?.talk)
