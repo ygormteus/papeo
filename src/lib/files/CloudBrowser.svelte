@@ -20,8 +20,10 @@
   import {
     ArrowLeft,
     Copy,
+    FilePen,
     FolderInput,
     FolderPlus,
+    Link2,
     MoreHorizontal,
     Pencil,
     Trash2,
@@ -56,6 +58,7 @@
   } from "../api";
   import ConfirmDialog from "../ConfirmDialog.svelte";
   import ContextMenu from "../ContextMenu.svelte";
+  import CloudShareDialog from "./CloudShareDialog.svelte";
   import Modal from "../Modal.svelte";
   import { t, tk } from "../i18n.svelte";
   import { size, when } from "../mail/format";
@@ -69,6 +72,7 @@
     onnotice,
     openUrl,
     revealSaved,
+    onpick,
   }: {
     id: string;
     /** Endereço do Nextcloud: oferece "Abrir no site" (R30). */
@@ -84,6 +88,9 @@
     openUrl?: (url: string) => void;
     /** Mostra um arquivo salvo em Downloads na pasta dele. */
     revealSaved?: (path: string) => void;
+    /** Modo escolher (anexar, compartilhar): clicar num arquivo o escolhe;
+     * sem enviar, organizar nem baixar. */
+    onpick?: (entry: CloudEntry) => void;
   } = $props();
 
   type View = "folder" | "favorites" | "shared" | "search";
@@ -191,6 +198,7 @@
       query = "";
       return load("folder", entry.path);
     }
+    if (onpick) return onpick(entry);
     if (busy) return;
     busy = entry.path;
     try {
@@ -294,6 +302,8 @@
   /** Nome a digitar: nova pasta ou renomear. */
   let naming = $state<{ entry?: CloudEntry; value: string; error: string } | null>(null);
   let removing = $state<CloudEntry | null>(null);
+  /** Links públicos do item (R25). */
+  let sharing = $state<CloudEntry | null>(null);
   /** Escolhendo a pasta de destino de mover/copiar (R15). */
   let moving = $state<{ entry: CloudEntry; copy: boolean } | null>(null);
   let conflict = $state<{ name: string; resolve: (c: CloudConflict | null) => void } | null>(null);
@@ -395,12 +405,29 @@
   function openMenu(ev: MouseEvent, entry: CloudEntry) {
     const r = (ev.currentTarget as HTMLElement).getBoundingClientRect();
     const items: MenuItem[] = [
+      ...(editable(entry) ? [{ label: tk("Editar no Papeo"), icon: FilePen, run: () => void edit(entry) }] : []),
       { label: tk("Renomear"), icon: Pencil, run: () => (naming = { entry, value: entry.name, error: "" }) },
       { label: tk("Mover para…"), icon: FolderInput, run: () => startMove(entry, false) },
       { label: tk("Copiar para…"), icon: Copy, run: () => startMove(entry, true) },
+      { label: tk("Compartilhar link…"), icon: Link2, run: () => (sharing = entry) },
       { label: tk("Excluir"), icon: Trash2, danger: true, run: () => (removing = entry) },
     ];
     menu = { x: r.left, y: r.bottom + 4, items };
+  }
+
+  /** Planilha, documento ou PDF: o Papeo edita e salva de volta (R18). */
+  const editable = (e: CloudEntry) => !e.dir && /\.(xlsx|csv|docx|pdf)$/i.test(e.name);
+
+  async function edit(entry: CloudEntry) {
+    if (busy) return;
+    busy = entry.path;
+    try {
+      await api.cloudEdit(id, entry.path);
+    } catch (err) {
+      onnotice(errorMessage(err));
+    } finally {
+      busy = null;
+    }
   }
 
   function startMove(entry: CloudEntry, copy: boolean) {
@@ -496,7 +523,7 @@
         <ChevronRight size={13} />
         <button onclick={() => load("folder", c.path)} aria-current={c.path === path ? "page" : undefined}>{c.name}</button>
       {/each}
-      <span class="tools">
+      <span class="tools" hidden={!!onpick}>
         <button class="btn small" onclick={pickAndUpload} disabled={!!moving}><Upload size={14} /> {t("Enviar arquivos")}</button>
         <button class="btn small" onclick={() => (naming = { value: "", error: "" })} disabled={!!moving}><FolderPlus size={14} /> {t("Nova pasta")}</button>
       </span>
@@ -558,13 +585,13 @@
         <span class="col-size" role="cell">{e.dir ? "" : size(e.size)}</span>
         <span class="col-date" role="cell">{when(e.modified)}</span>
         <span class="col-actions" role="cell">
-          {#if !e.dir}
+          {#if !e.dir && !onpick}
             <button class="icon-btn ghost" onclick={() => download(e)} disabled={!!busy} aria-label={t("Baixar {nome}", { nome: e.name })} title={t("Baixar")}><Download size={15} /></button>
           {/if}
-          {#if synced && view === "folder"}
+          {#if synced && view === "folder" && !onpick}
             <button class="icon-btn ghost" onclick={() => reveal(e)} aria-label={`${revealLabel}: ${e.name}`} title={revealLabel}><FolderOpen size={15} /></button>
           {/if}
-          {#if view !== "shared" && !e.encrypted}
+          {#if view !== "shared" && !e.encrypted && !onpick}
             <button class="icon-btn ghost" onclick={(ev) => openMenu(ev, e)} disabled={!!moving} aria-haspopup="menu" aria-label={t("Mais ações: {nome}", { nome: e.name })} title={t("Mais ações")}><MoreHorizontal size={15} /></button>
           {/if}
         </span>
@@ -621,6 +648,10 @@
       </div>
     </form>
   </Modal>
+{/if}
+
+{#if sharing}
+  <CloudShareDialog {id} entry={sharing} onclose={() => (sharing = null)} onnotice={(text) => onnotice(text)} />
 {/if}
 
 {#if removing}
@@ -772,6 +803,9 @@
   }
   .crumbs .site {
     margin-left: auto;
+  }
+  .tools[hidden] {
+    display: none;
   }
   .tools {
     display: inline-flex;

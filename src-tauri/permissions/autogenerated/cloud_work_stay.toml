@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cloud-work-stay"
+description = "Enables the cloud_work_stay command without any pre-configured scope."
+commands.allow = ["cloud_work_stay"]
+
+[[permission]]
+identifier = "deny-cloud-work-stay"
+description = "Denies the cloud_work_stay command without any pre-configured scope."
+commands.deny = ["cloud_work_stay"]

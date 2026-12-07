@@ -189,6 +189,27 @@
     sel?.addRange(range);
   }
 
+  /** Insere um link (ex.: do Nextcloud) onde estava o cursor ou, sem ele,
+   * no fim do texto, antes da assinatura. */
+  export function insertLink(url: string) {
+    if (!editor || !/^https:\/\/\S+$/i.test(url)) return;
+    editor.focus();
+    if (saved) restoreSelection();
+    else {
+      const range = document.createRange();
+      const sig = editor.querySelector(`.${SIG_CLASS}`);
+      if (sig) range.setStartBefore(sig);
+      else range.selectNodeContents(editor);
+      range.collapse(!!sig);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    }
+    const safe = escape(url);
+    document.execCommand("insertHTML", false, `<a href="${safe.replace(/"/g, "&quot;")}">${safe}</a><br>`);
+    sync();
+  }
+
   // Seleção guardada (o campo do link tira o foco do texto).
   let saved: Range | null = null;
   function keepSelection() {

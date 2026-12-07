@@ -1,6 +1,6 @@
 # 51 — Arquivos do Nextcloud
 
-- **Estado:** em andamento (aprovada por Ygor, 2026-12-07; etapa 1 implementada, conferência no navegador e no app nativo pendente)
+- **Estado:** implementada (aprovada por Ygor, 2026-12-07; etapas 1 a 4 conferidas no navegador com `devMock`; servidor Nextcloud real e app nativo pendentes)
 - **Versão:** —
 - **Relacionadas:** 05 (bloqueio), 06 e 21 (arquivos e anexos), 09 e 24
   (e-mail e anexos), 20 (idioma), 26 e 29 (Nextcloud Talk e o login),
@@ -135,7 +135,9 @@ quando não estiver.
   mostra que o arquivo é do Nextcloud e em qual conta e pasta.
 - **R19.** Salvar (Ctrl/⌘+S) deve enviar a cópia de trabalho ao servidor
   com `If-Match` e o ETag da versão aberta, e guardar o ETag novo.
-  "Salvar como" oferece outro nome na nuvem ou um arquivo no computador.
+  "Salvar como" grava um arquivo no computador (a janela passa a ser dele
+  e deixa de enviar ao Nextcloud); outro nome na nuvem é o "Salvar como
+  cópia" do R20.
 - **R20.** Se o arquivo mudou no servidor desde que foi aberto (resposta
   412), então o Papeo não deve sobrescrevê-lo. Deve oferecer "Salvar como
   cópia" (com o nome "<nome> (cópia do Papeo AAAA-MM-DD HH-MM)") ou
@@ -183,7 +185,10 @@ quando não estiver.
   fechar a janela (com o salvamento concluído ou descartado), ao
   desconectar ou remover a conta, em "Esqueci o PIN" e, ao abrir o app,
   as sobras. Nunca entram no backup nem na sincronização. Miniaturas
-  ficam só na memória, com teto.
+  ficam só na memória, com teto. Desconectar ou remover a conta com uma
+  janela aberta não fecha a janela (perderia alterações): os envios dela
+  passam a falhar com o aviso e "Salvar no computador", e a cópia sai
+  quando a janela fecha.
 - **R30.** Se o arquivo estiver numa pasta com criptografia de ponta a
   ponta ou o servidor recusar o conteúdo, então o Papeo deve explicar o
   motivo e oferecer "Abrir no site".
@@ -223,8 +228,8 @@ Todas as propostas aprovadas por Ygor em 2026-12-07.
 
 ## Design
 
-Etapas 1 e 2 implementadas como abaixo (consulta de impacto com RepoWise
-e Graphify em 2026-12-07). Os itens das etapas 3 e 4 continuam rascunho.
+Etapas 1 a 4 implementadas como abaixo (consulta de impacto com RepoWise
+e Graphify em 2026-12-07).
 
 **Etapa 1, como ficou:**
 
@@ -296,6 +301,44 @@ e Graphify em 2026-12-07). Os itens das etapas 3 e 4 continuam rascunho.
   arquivo); lista de envios com progresso, "Cancelar", erro e "Tentar de
   novo".
 
+**Etapa 3, como ficou:**
+
+- `src-tauri/src/cloud_work.rs`: `cloud_edit` (default e docs) e, nas
+  capabilities `sheets`, `writer` e `pdf`, `cloud_work_info`,
+  `cloud_work_retry`, `cloud_work_copy` e `cloud_work_discard` (a janela
+  pelo rótulo, como os comandos dos editores; nenhum recebe caminho).
+  "Editar no Papeo" fica no menu "Mais ações" de `.xlsx`, `.csv`, `.docx`
+  e PDF. Sem destino de salvamento novo nos editores: a cópia de trabalho
+  é um arquivo comum e o envio parte do `save_to` de cada um, que chama
+  `cloud_work::saved` (fora do lock do estado; o aviso e o envio vão numa
+  tarefa).
+- Fechar: com alteração local, a pergunta de sempre do editor; sem ela,
+  mas com envio pendente, falho ou em conflito, `papeo://cloud-unsent` e a
+  pergunta "Fechar sem enviar" (R21). A cópia sai no `Destroyed` (ou no
+  fim do envio em curso); "Esqueci o PIN" fecha as janelas de cópias como
+  as de anexo e apaga `cloud-work/`; ao abrir, as sobras saem.
+- Interface: `src/lib/files/CloudSaveBar.svelte` no alto da planilha, do
+  documento e do PDF: conta, pasta e nome; "Salvo no Nextcloud",
+  "Enviando…", falha com "Tentar de novo" ou conflito com "Salvar como
+  cópia", e o atalho de "Salvar como" para o computador.
+
+**Etapa 4, como ficou:**
+
+- `papeo-core/src/cloud_files.rs`: `parse_shares` (só tipo 3, id
+  numérico, `https:`), `parse_share_policy` (capacidades
+  `files_sharing.public`), `share_permissions` (1; arquivo 3; pasta 15) e
+  `share_date`.
+- `src-tauri/src/cloud_share.rs`: `cloud_share_policy`,
+  `cloud_share_list`, `cloud_share_create` (confere antes a senha e a
+  validade exigidas, R26), `cloud_share_delete` (default e docs);
+  `cloud_share_room` (tipo 10, token conferido) e `cloud_attach` (cópia em
+  base64 até o que cabe nos 25 MB do e-mail), só na default.
+- Interface: `CloudShareDialog.svelte` ("Compartilhar link…" no menu da
+  linha; no e-mail, "Criar e inserir o link" e "Inserir" num link que já
+  existe), `CloudPicker.svelte` (escolher arquivo, só contas conectadas),
+  "Do Nextcloud" no editor de e-mail (cópia ou link; pasta só por link) e
+  botão de nuvem no envio do Talk (a conversa é a do clique).
+
 **Rascunho original:**
 
 - **Módulos:**
@@ -349,6 +392,20 @@ e Graphify em 2026-12-07). Os itens das etapas 3 e 4 continuam rascunho.
 - **Plataformas:** iguais, menos R9–R11: arquivo e chaves do
   `nextcloud.cfg`, pastas do File Provider no Mac e o texto de "Mostrar
   no Explorer/Finder".
+- Revisão crítica independente das etapas 2–4 (2026-12-07): 2 altos, 1
+  médio e 6 baixos, todos corrigidos. Altos: sair do app ou fechar pelo
+  editor (`sheet_close`, `writer_close`, `pdf_close`, "Descartar") apagava
+  a gravação que não chegou ao servidor — agora a saída e o fechar tratam
+  "não enviado" como alteração e fazem a pergunta de R21 ("Voltar" chama
+  `cloud_work_stay` e para a saída); "Fechar sem enviar" com envio em
+  curso — a faixa espera o fim do envio ("Não fechar" desiste) e o
+  descartar cancela o envio. Médio: no envio em partes com "Substituir",
+  a ETag do destino é conferida de novo logo antes do `MOVE` final (o
+  `MOVE` não aceita condição). Baixos: desconectar ou remover a conta
+  cancela também os envios das cópias; resposta sem ETag é conferida pelo
+  tamanho; "Salvar como" no computador desliga a cópia (`cloud_work::moved`);
+  teto do download da cópia; `cloud_upload` recusa arquivos das pastas do
+  próprio app; o progresso dos envios não vai aos sites (`svc-*`).
 - **Arquitetura:** atualizar `sdd/arquitetura.md` (§4 componentes, §6
   `cloud-work/` e `recent-docs.json`, §7 comandos, integrações externas,
   §9, §10 e §12) no mesmo commit de cada etapa.
@@ -368,11 +425,11 @@ e Graphify em 2026-12-07). Os itens das etapas 3 e 4 continuam rascunho.
 4. [x] Etapa 2: enviar, partes, organizar, transferências (R12–R17) —
    testes de envio (`If-None-Match`, `If-Match`, `Overwrite: F`,
    cancelar).
-5. [ ] Etapa 3: cópia de trabalho e salvar de volta (R18–R22) — teste do
+5. [x] Etapa 3: cópia de trabalho e salvar de volta (R18–R22) — teste do
    412 sem sobrescrever; limpeza das cópias.
-6. [ ] Etapa 4: anexar no e-mail, compartilhar no Talk, links públicos
+6. [x] Etapa 4: anexar no e-mail, compartilhar no Talk, links públicos
    (R23–R26).
-7. [ ] Revisão crítica independente (rede, caminhos, credencial,
+7. [x] Revisão crítica independente (rede, caminhos, credencial,
    sobrescrita) e atualização do `arquitetura.md`.
 
 ## Verificação
@@ -384,7 +441,11 @@ e Graphify em 2026-12-07). Os itens das etapas 3 e 4 continuam rascunho.
 | R8 (P3) | teste `cloud_download_keeps_a_free_margin` | não verificado no app | não verificado no app |
 | R1, R2 (P2) | testes `files_only_connection_keeps_the_talk_on_the_site`, `talk_account_only_on_nextcloud` | não verificado (servidor real) | não verificado (servidor real) |
 | R2, R4–R8, R11, R30–R32 (interface) | navegador com `devMock` (2026-12-07): aba Arquivos no leitor e Documentos > Abrir do Nextcloud com conectar; pastas, caminho, ordenação, busca (resultado com a pasta), Favoritos, Compartilhados comigo, miniaturas, pasta cifrada (aviso + Abrir no site), baixar e `.txt` (aviso de Downloads), troca de aba durante a busca, Tab com foco visível e Enter abrindo pasta; claro e escuro, 1280 e 700 px, sem estouro nem erro de console; capturas em `work/visual/51/` | não verificado (app nativo) | não verificado (app nativo) |
-| R28, R29, R33 | código e revisão independente | não verificado | não verificado |
-| R12–R15 (servidor) | testes `cloud_upload_never_overwrites_without_asking`, `cloud_upload_keeps_both_or_replaces_the_seen_version`, `cloud_upload_cancelled_sends_no_whole_file`, `cloud_upload_in_parts_moves_without_overwriting`, `cloud_move_and_mkdir_never_overwrite` (servidor local falso; `cargo test -p papeo --lib cloud_`) | não verificado (servidor real) | ok (teste) |
+| R28, R29, R33 | código e revisões independentes das etapas 1 e 2–4 (2026-12-07) | não verificado (app nativo) | não verificado (app nativo) |
+| R12–R15 (servidor) | testes `cloud_upload_never_overwrites_without_asking`, `cloud_upload_keeps_both_or_replaces_the_seen_version`, `cloud_upload_cancelled_sends_no_whole_file`, `cloud_upload_in_parts_moves_without_overwriting` (inclui o arquivo que aparece durante o envio das partes: sem `MOVE`), `cloud_move_and_mkdir_never_overwrite` (servidor local falso; `cargo test -p papeo --lib cloud_`) | não verificado (servidor real) | ok (teste) |
 | R12, R13, R15–R17 (interface) | navegador com `devMock` (2026-12-07): enviar dois arquivos (fila, progresso), conflito com "Manter os dois" → "Plano 2027 (2).xlsx", nova pasta, renomear para nome existente (erro e outro nome), mover escolhendo a pasta, excluir com confirmação | não verificado (app nativo) | não verificado (app nativo) |
-| R18–R26 | etapas 3 e 4 | — | — |
+| R19, R20 (servidor) | `If-Match` e 412 sem sobrescrever pelo mesmo `Sending::put_single` dos testes `cloud_upload_keeps_both_or_replaces_the_seen_version`; o ciclo da cópia (`cloud_work.rs`) não tem teste automático (precisa do app) | não verificado (app nativo) | não verificado (app nativo) |
+| R18, R20, R21 (interface) | navegador com `devMock` (2026-12-07): faixa na planilha (`?nuvem=conflict#sheet`, claro, 700 px) e no documento (`?nuvem=failed#writer`, escuro); menu "Editar no Papeo" | não verificado (app nativo) | não verificado (app nativo) |
+| R22, R29 | código e revisão | não verificado | não verificado |
+| R25, R26 (núcleo) | testes `cloud_public_links_are_read`, `cloud_share_policy_and_permissions` (`cargo test -p papeo-core cloud_`) | não verificado (testes só no Windows; clippy cruzado ok) | ok (teste) |
+| R23–R26 (interface) | navegador com `devMock` (2026-12-07): link com senha e validade criado e listado; e-mail com "Anexar uma cópia" (anexo entra) e "Inserir um link" (link no texto onde estava o cursor); Talk "Compartilhar do Nextcloud" na conversa aberta (aviso) | não verificado (app nativo) | não verificado (app nativo) |

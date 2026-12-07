@@ -3,6 +3,7 @@
     ArrowLeft,
     AtSign,
     CircleAlert,
+    Cloud,
     Download,
     FileText,
     FolderOpen,
@@ -24,11 +25,13 @@
   import { open as pickFile } from "@tauri-apps/plugin-dialog";
   import { locale, t } from "./i18n.svelte";
   import CloudBrowser from "./files/CloudBrowser.svelte";
+  import CloudPicker from "./files/CloudPicker.svelte";
   import {
     api,
     errorMessage,
     onTalkLogin,
     onTalkRooms,
+    type CloudEntry,
     type ServiceView,
     type TalkFile,
     type TalkMention,
@@ -419,6 +422,22 @@
     } finally {
       sending = false;
       field?.focus();
+    }
+  }
+
+  // "Compartilhar do Nextcloud" (spec 51, R24): um arquivo que já está na
+  // nuvem, na conversa de quando a pessoa pediu.
+  let sharingRoom = $state<string | null>(null);
+
+  async function shareFromCloud(id: string, entry: CloudEntry) {
+    const room = sharingRoom;
+    sharingRoom = null;
+    if (!room) return;
+    try {
+      await api.cloudShareRoom(id, entry.path, room);
+      ontoast(t("{nome} foi compartilhado na conversa.", { nome: entry.name }));
+    } catch (err) {
+      ontoast(errorMessage(err));
     }
   }
 
@@ -844,6 +863,9 @@
               <button class="icon-btn ghost" onclick={attach} disabled={uploading} aria-label={t("Enviar arquivo")} title={t("Enviar arquivo")}>
                 {#if uploading}<LoaderCircle size={16} class="spin" />{:else}<Paperclip size={16} />{/if}
               </button>
+              <button class="icon-btn ghost" onclick={() => (sharingRoom = token)} disabled={!token} aria-label={t("Compartilhar do Nextcloud")} title={t("Compartilhar do Nextcloud")}>
+                <Cloud size={16} />
+              </button>
               <textarea
                 bind:this={field}
                 bind:value={draft}
@@ -864,6 +886,16 @@
     </section>
   {/if}
 </div>
+
+{#if sharingRoom}
+  <CloudPicker
+    title={t("Compartilhar do Nextcloud")}
+    only={service.id}
+    onpick={(id, entry) => void shareFromCloud(id, entry)}
+    onclose={() => (sharingRoom = null)}
+    onnotice={(text) => ontoast(text)}
+  />
+{/if}
 
 <style>
   .talk {

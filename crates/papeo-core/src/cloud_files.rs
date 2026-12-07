@@ -502,6 +502,124 @@ pub fn parse_shared(data: &Value) -> Vec<Entry> {
 }
 
 // ---------------------------------------------------------------------------
+// Links públicos e compartilhar na conversa (R24–R26)
+
+/// Link público de um arquivo ou pasta (`share_type` 3).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Share {
+    /// Id do compartilhamento (só dígitos).
+    pub id: String,
+    pub url: String,
+    /// `AAAA-MM-DD`, se tiver validade.
+    pub expiration: Option<String>,
+    pub password: bool,
+    /// Também envia e edita (não só vê).
+    pub edit: bool,
+}
+
+/// Regras do servidor para links públicos (capacidades `files_sharing`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharePolicy {
+    /// Links públicos liberados no servidor.
+    pub enabled: bool,
+    pub password_required: bool,
+    pub expire_required: bool,
+    /// Validade máxima (dias), quando o servidor a impõe.
+    pub expire_days: Option<u32>,
+}
+
+fn num_of(v: &Value) -> Option<i64> {
+    match v {
+        Value::Number(n) => n.as_i64(),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_i64().is_some_and(|n| n != 0),
+        Value::String(s) => matches!(s.as_str(), "1" | "true" | "yes"),
+        _ => false,
+    }
+}
+
+/// `AAAA-MM-DD` válida (o servidor manda `AAAA-MM-DD HH:MM:SS`).
+pub fn share_date(text: &str) -> Option<String> {
+    let day = text.get(..10)?;
+    let b = day.as_bytes();
+    let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+    let ok = b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && digits(0..4)
+        && digits(5..7)
+        && digits(8..10)
+        && (1..=12).contains(&day[5..7].parse::<u32>().ok()?)
+        && (1..=31).contains(&day[8..10].parse::<u32>().ok()?);
+    ok.then(|| day.to_owned())
+}
+
+/// Os links públicos de uma resposta de `shares` (lista ou um só).
+pub fn parse_shares(data: &Value) -> Vec<Share> {
+    let list: Vec<&Value> = match data {
+        Value::Array(a) => a.iter().collect(),
+        Value::Object(_) => vec![data],
+        _ => Vec::new(),
+    };
+    list.into_iter()
+        .take(MAX_ENTRIES)
+        .filter(|item| num_of(&item["share_type"]) == Some(3))
+        .filter_map(|item| {
+            let id = num_of(&item["id"])?.to_string();
+            let url = item["url"].as_str()?;
+            if !url.starts_with("https://") || url.len() > 2000 {
+                return None;
+            }
+            let permissions = num_of(&item["permissions"]).unwrap_or(1);
+            Some(Share {
+                id,
+                url: url.to_owned(),
+                expiration: item["expiration"].as_str().and_then(share_date),
+                password: item["password"].as_str().is_some_and(|p| !p.is_empty())
+                    || item["share_with"].as_str().is_some_and(|p| !p.is_empty()),
+                edit: permissions & !1 & !16 != 0,
+            })
+        })
+        .collect()
+}
+
+/// Regras de `cloud/capabilities` (o `data` da OCS).
+pub fn parse_share_policy(data: &Value) -> SharePolicy {
+    let public = &data["capabilities"]["files_sharing"]["public"];
+    let expire = &public["expire_date"];
+    let expire_required = truthy(&expire["enforced"]);
+    SharePolicy {
+        enabled: truthy(&public["enabled"]),
+        password_required: truthy(&public["password"]["enforced"]),
+        expire_required,
+        expire_days: expire_required
+            .then(|| num_of(&expire["days"]))
+            .flatten()
+            .and_then(|d| u32::try_from(d).ok())
+            .filter(|d| *d > 0),
+    }
+}
+
+/// Permissões do link: só ver (1); editar um arquivo (1 + 2); numa pasta,
+/// também criar e apagar (1 + 2 + 4 + 8).
+pub fn share_permissions(dir: bool, edit: bool) -> u32 {
+    match (edit, dir) {
+        (false, _) => 1,
+        (true, false) => 3,
+        (true, true) => 15,
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Cliente oficial do Nextcloud (R9, R10)
 
 /// Uma pasta sincronizada pelo cliente oficial: `local` no computador e
@@ -985,5 +1103,54 @@ mod tests {
         assert!(!fits(FREE_MARGIN + 9, 10));
         assert!(!fits(0, 0));
         assert!(!fits(u64::MAX - 1, u64::MAX));
+    }
+
+    #[test]
+    fn cloud_public_links_are_read() {
+        let data: Value = serde_json::from_str(
+            r#"[
+            {"id":"12","share_type":3,"url":"https://nuvem.exemplo/s/abc","expiration":"2027-01-31 00:00:00","share_with":"***","permissions":1},
+            {"id":13,"share_type":"3","url":"https://nuvem.exemplo/s/def","expiration":null,"permissions":15},
+            {"id":"14","share_type":0,"share_with":"ana","permissions":1},
+            {"id":"15","share_type":3,"url":"javascript:alert(1)","permissions":1},
+            {"id":"x","share_type":3,"url":"https://nuvem.exemplo/s/ghi"}
+        ]"#,
+        )
+        .unwrap();
+        let list = parse_shares(&data);
+        assert_eq!(list.len(), 2, "só links públicos com id e https");
+        assert_eq!(list[0].id, "12");
+        assert_eq!(list[0].expiration.as_deref(), Some("2027-01-31"));
+        assert!(list[0].password && !list[0].edit);
+        assert_eq!(list[1].id, "13");
+        assert!(!list[1].password && list[1].edit);
+        // Um só (resposta do criar).
+        let one: Value = serde_json::from_str(
+            r#"{"id":"20","share_type":3,"url":"https://n/s/x","permissions":3}"#,
+        )
+        .unwrap();
+        assert!(parse_shares(&one)[0].edit);
+    }
+
+    #[test]
+    fn cloud_share_policy_and_permissions() {
+        let data: Value = serde_json::from_str(
+            r#"{"capabilities":{"files_sharing":{"public":{"enabled":true,"password":{"enforced":true},"expire_date":{"enabled":true,"enforced":"1","days":"7"}}}}}"#,
+        )
+        .unwrap();
+        let p = parse_share_policy(&data);
+        assert!(p.enabled && p.password_required && p.expire_required);
+        assert_eq!(p.expire_days, Some(7));
+        let none = parse_share_policy(&serde_json::json!({}));
+        assert!(!none.enabled && !none.password_required && none.expire_days.is_none());
+        assert_eq!(share_permissions(false, false), 1);
+        assert_eq!(share_permissions(false, true), 3);
+        assert_eq!(share_permissions(true, true), 15);
+        assert_eq!(
+            share_date("2027-02-03 10:00:00").as_deref(),
+            Some("2027-02-03")
+        );
+        assert_eq!(share_date("2027-13-03"), None);
+        assert_eq!(share_date("27-1-3"), None);
     }
 }

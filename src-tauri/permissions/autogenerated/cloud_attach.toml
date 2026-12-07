@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cloud-attach"
+description = "Enables the cloud_attach command without any pre-configured scope."
+commands.allow = ["cloud_attach"]
+
+[[permission]]
+identifier = "deny-cloud-attach"
+description = "Denies the cloud_attach command without any pre-configured scope."
+commands.deny = ["cloud_attach"]

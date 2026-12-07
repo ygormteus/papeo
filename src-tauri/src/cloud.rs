@@ -41,7 +41,7 @@ const XML_MAX: usize = 16 * 1024 * 1024;
 /// Teto do `nextcloud.cfg` lido.
 const CFG_MAX: u64 = 1024 * 1024;
 
-fn unlocked(app: &AppHandle) -> CmdResult<()> {
+pub(crate) fn unlocked(app: &AppHandle) -> CmdResult<()> {
     if app.state::<AppState>().lock().locked {
         Err(tr("Desbloqueie o Papeo primeiro.").into())
     } else {
@@ -50,11 +50,11 @@ fn unlocked(app: &AppHandle) -> CmdResult<()> {
 }
 
 /// Conta e senha de app, com a mensagem dos arquivos.
-fn creds(app: &AppHandle, id: &str) -> CmdResult<Creds> {
+pub(crate) fn creds(app: &AppHandle, id: &str) -> CmdResult<Creds> {
     talk::creds(app, id).map_err(|_| tr("Conecte o Nextcloud para ver os arquivos.").into())
 }
 
-fn refused(code: u16) -> String {
+pub(crate) fn refused(code: u16) -> String {
     match code {
         401 => tr("O Nextcloud recusou o acesso. Conecte de novo.").into(),
         // Senha de app sem acesso aos arquivos (R3).
@@ -67,7 +67,7 @@ fn refused(code: u16) -> String {
     }
 }
 
-fn fail(f: Fail) -> String {
+pub(crate) fn fail(f: Fail) -> String {
     match f {
         Fail::Auth => refused(401),
         Fail::Other(e) => e,
@@ -80,7 +80,7 @@ fn method(name: &str) -> reqwest::Method {
 
 /// URL da WebDAV de `path` (`""` = a pasta da pessoa), cada pedaço
 /// codificado (R27).
-fn files_url(c: &Creds, path: &str) -> CmdResult<reqwest::Url> {
+pub(crate) fn files_url(c: &Creds, path: &str) -> CmdResult<reqwest::Url> {
     let path = core::clean_path(path).ok_or(tr("Caminho inválido."))?;
     let mut segments: Vec<&str> = vec![&c.account.uid];
     segments.extend(path.split('/').filter(|p| !p.is_empty()));
@@ -135,7 +135,7 @@ async fn dav_with(
 }
 
 /// Um item só (`Depth: 0`), com tamanho, data e ETag atuais.
-async fn stat(c: &Creds, path: &str) -> CmdResult<Entry> {
+pub(crate) async fn stat(c: &Creds, path: &str) -> CmdResult<Entry> {
     dav(
         c,
         "PROPFIND",
@@ -173,7 +173,7 @@ fn client_cfg() -> Option<PathBuf> {
 
 /// Pastas que o cliente oficial sincroniza para esta conta (vazio se ele
 /// não estiver instalado ou configurado para outra conta). Só leitura.
-fn synced_folders(c: &Creds) -> Vec<SyncFolder> {
+pub(crate) fn synced_folders(c: &Creds) -> Vec<SyncFolder> {
     let Some(path) = client_cfg() else {
         return Vec::new();
     };
@@ -196,7 +196,10 @@ fn synced_folders(c: &Creds) -> Vec<SyncFolder> {
 
 /// Arquivo local do cliente oficial para `path`, se existir dentro da
 /// pasta sincronizada (um atalho no meio não leva para fora).
-fn local_file(folders: &[SyncFolder], path: &str) -> Option<(PathBuf, std::fs::Metadata)> {
+pub(crate) fn local_file(
+    folders: &[SyncFolder],
+    path: &str,
+) -> Option<(PathBuf, std::fs::Metadata)> {
     let local = core::local_path(folders, path)?;
     let folder = folders
         .iter()
@@ -209,7 +212,7 @@ fn local_file(folders: &[SyncFolder], path: &str) -> Option<(PathBuf, std::fs::M
     Some((real, meta))
 }
 
-fn mtime(meta: &std::fs::Metadata) -> i64 {
+pub(crate) fn mtime(meta: &std::fs::Metadata) -> i64 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
@@ -219,7 +222,7 @@ fn mtime(meta: &std::fs::Metadata) -> i64 {
 /// Tipos que o Papeo abre direto do arquivo local do cliente oficial. O
 /// resto nunca vai ao app do sistema por um clique (um `.exe` ou `.lnk`
 /// sincronizado rodaria): segue pela visualização, como do servidor.
-fn opens_locally(path: &Path) -> bool {
+pub(crate) fn opens_locally(path: &Path) -> bool {
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
@@ -228,7 +231,7 @@ fn opens_locally(path: &Path) -> bool {
 }
 
 /// Abre um arquivo local no leitor ou editor do Papeo pelo tipo.
-async fn open_local(app: &AppHandle, local: &Path) -> CmdResult<()> {
+pub(crate) async fn open_local(app: &AppHandle, local: &Path) -> CmdResult<()> {
     let ext = local
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
@@ -468,26 +471,7 @@ pub async fn cloud_open(app: AppHandle, id: String, path: String) -> CmdResult<O
     }
     // O cliente oficial já tem a mesma versão: abre o local (ele baixa os
     // arquivos sob demanda e envia as alterações).
-    let found = {
-        let path = path.clone();
-        let entry = entry.clone();
-        let folders = tauri::async_runtime::spawn_blocking(move || synced_folders(&c))
-            .await
-            .unwrap_or_default();
-        tauri::async_runtime::spawn_blocking(move || {
-            local_file(&folders, &path)
-                .filter(|(local, meta)| {
-                    opens_locally(local)
-                        && meta.is_file()
-                        && core::same_version(meta.len(), mtime(meta), &entry)
-                })
-                .map(|(p, _)| p)
-        })
-        .await
-        .ok()
-        .flatten()
-    };
-    if let Some(local) = found {
+    if let Some(local) = synced_copy(c, &path, &entry).await {
         if open_local(&app, &local).await.is_ok() {
             return Ok(Opened::Local);
         }
@@ -592,7 +576,11 @@ pub async fn cloud_download(app: AppHandle, id: String, path: String) -> CmdResu
 
 /// Grava a resposta aos pedaços; para se o disco ficaria com menos que a
 /// margem (`free` = livre no começo, quando o sistema informa).
-async fn stream_to(mut res: reqwest::Response, path: &Path, free: Option<u64>) -> CmdResult<()> {
+pub(crate) async fn stream_to(
+    mut res: reqwest::Response,
+    path: &Path,
+    free: Option<u64>,
+) -> CmdResult<()> {
     use tokio::io::AsyncWriteExt;
     let file = tokio::fs::File::create(path)
         .await
@@ -636,6 +624,28 @@ pub async fn cloud_reveal(app: AppHandle, id: String, path: String) -> CmdResult
     app.opener()
         .reveal_item_in_dir(&local)
         .map_err(|e| e.to_string())
+}
+
+/// Arquivo do cliente oficial com a mesma versão de `entry`, se for de um
+/// tipo que o Papeo abre (R10, R22).
+pub(crate) async fn synced_copy(c: Creds, path: &str, entry: &Entry) -> Option<PathBuf> {
+    let path = path.to_owned();
+    let entry = entry.clone();
+    let folders = tauri::async_runtime::spawn_blocking(move || synced_folders(&c))
+        .await
+        .unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        local_file(&folders, &path)
+            .filter(|(local, meta)| {
+                opens_locally(local)
+                    && meta.is_file()
+                    && core::same_version(meta.len(), mtime(meta), &entry)
+            })
+            .map(|(p, _)| p)
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 // ---------------------------------------------------------------------------
@@ -714,7 +724,7 @@ struct Progress {
 }
 
 /// Bytes enviados até agora (para o progresso).
-type Report = Arc<dyn Fn(u64) + Send + Sync>;
+pub(crate) type Report = Arc<dyn Fn(u64) + Send + Sync>;
 
 /// Avisa o progresso no máximo a cada 200 ms (e sempre no fim).
 fn reporter(app: &AppHandle, transfer: &str, total: u64) -> Report {
@@ -725,12 +735,18 @@ fn reporter(app: &AppHandle, transfer: &str, total: u64) -> Report {
         let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
         if sent >= total || last.is_none_or(|t| t.elapsed() >= Duration::from_millis(200)) {
             *last = Some(Instant::now());
-            let _ = app.emit(
+            // Nunca para os sites dos serviços (`svc-*`).
+            let _ = app.emit_filter(
                 TRANSFER_EVENT,
                 Progress {
                     transfer: transfer.clone(),
                     sent,
                     total,
+                },
+                |target| match target {
+                    tauri::EventTarget::WebviewWindow { label }
+                    | tauri::EventTarget::Webview { label } => !label.starts_with("svc-"),
+                    _ => false,
                 },
             );
         }
@@ -746,15 +762,15 @@ fn changed_error() -> String {
 }
 
 /// O que o envio precisa, além do arquivo e do destino.
-struct Sending<'a> {
-    client: &'a reqwest::Client,
-    c: &'a Creds,
-    local: &'a Path,
-    size: u64,
-    cancel: &'a Arc<AtomicBool>,
-    report: &'a Report,
+pub(crate) struct Sending<'a> {
+    pub(crate) client: &'a reqwest::Client,
+    pub(crate) c: &'a Creds,
+    pub(crate) local: &'a Path,
+    pub(crate) size: u64,
+    pub(crate) cancel: &'a Arc<AtomicBool>,
+    pub(crate) report: &'a Report,
     /// Até este tamanho, um pedido só (`SINGLE_PUT_MAX`; menor nos testes).
-    single_max: u64,
+    pub(crate) single_max: u64,
 }
 
 impl Sending<'_> {
@@ -764,7 +780,12 @@ impl Sending<'_> {
 
     /// Um pedido só (até 100 MB): o arquivo vai do disco aos pedaços, com
     /// `Content-Length` medido (envio interrompido não vira arquivo).
-    async fn put_single(&self, target: &str, condition: (&'static str, String)) -> CmdResult<u16> {
+    /// Devolve o status e o ETag novo (quando o servidor o manda).
+    pub(crate) async fn put_single(
+        &self,
+        target: &str,
+        condition: (&'static str, String),
+    ) -> CmdResult<(u16, Option<String>)> {
         use futures_util::StreamExt;
         let file = tokio::fs::File::open(self.local)
             .await
@@ -799,14 +820,24 @@ impl Sending<'_> {
         if changed.load(Ordering::Relaxed) {
             return Err(changed_error());
         }
-        Ok(res.map_err(fail)?.status().as_u16())
+        let res = res.map_err(fail)?;
+        let etag = ["oc-etag", "etag"].iter().find_map(|h| {
+            res.headers()
+                .get(*h)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        });
+        Ok((res.status().as_u16(), etag))
     }
 
     /// Envio em partes do Nextcloud (acima de 100 MB, R14): `MKCOL` da pasta
     /// de envio, uma parte de 10 MB por `PUT` e o `MOVE` de `.file` ao
     /// destino. Qualquer falha ou cancelamento apaga a pasta de envio (nada
     /// pela metade no destino). `overwrite` só com "substituir".
-    async fn put_parts(&self, target: &str, overwrite: bool) -> CmdResult<u16> {
+    /// Com `expected`, substitui só a versão com essa ETag: o `MOVE` final
+    /// não aceita condição, então ela é conferida logo antes dele.
+    async fn put_parts(&self, target: &str, expected: Option<&str>) -> CmdResult<u16> {
+        let overwrite = expected.is_some();
         let (c, client, size) = (self.c, self.client, self.size);
         let upload = format!("papeo-{}", papeo_core::new_item_id());
         let dir = talk::url(
@@ -882,6 +913,22 @@ impl Sending<'_> {
                 cancelled_error()
             });
         }
+        // O destino pode ter mudado durante o envio das partes.
+        let current = match self.etag_of(target).await {
+            Ok(e) => e,
+            Err(e) => {
+                cleanup().await;
+                return Err(e);
+            }
+        };
+        let moved_on = match expected {
+            Some(etag) => current.as_deref() != Some(etag),
+            None => current.is_some(),
+        };
+        if moved_on {
+            cleanup().await;
+            return Ok(412);
+        }
         let res = talk::send(
             c,
             client
@@ -950,7 +997,7 @@ impl Sending<'_> {
                     Some(etag) if replace => ("If-Match", etag.to_owned()),
                     _ => ("If-None-Match", "*".to_owned()),
                 };
-                self.put_single(&target, condition).await?
+                self.put_single(&target, condition).await?.0
             } else {
                 // O MOVE final não tem condição: confere antes de enviar.
                 let current = self.etag_of(&target).await?;
@@ -962,7 +1009,7 @@ impl Sending<'_> {
                 if blocked {
                     412
                 } else {
-                    self.put_parts(&target, replace).await?
+                    self.put_parts(&target, etag.filter(|_| replace)).await?
                 }
             };
             match code {
@@ -1004,6 +1051,24 @@ async fn read_part(local: &Path, offset: u64, len: u64) -> CmdResult<Vec<u8>> {
     Ok(buf)
 }
 
+/// Arquivos internos do Papeo (dados, configuração e cópias de trabalho)
+/// não saem por envio: o caminho vem da página.
+fn private_path(app: &AppHandle, local: &Path) -> bool {
+    let Ok(local) = std::fs::canonicalize(local) else {
+        return false;
+    };
+    let paths = app.path();
+    [
+        paths.app_local_data_dir(),
+        paths.app_data_dir(),
+        paths.app_config_dir(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|d| std::fs::canonicalize(d).ok())
+    .any(|d| local.starts_with(d))
+}
+
 /// Envia um arquivo do computador para `folder` (R12–R14).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -1020,6 +1085,9 @@ pub async fn cloud_upload(
     check_transfer(&transfer)?;
     let folder = core::clean_path(&folder).ok_or(tr("Caminho inválido."))?;
     let local = PathBuf::from(&path);
+    if private_path(&app, &local) {
+        return Err(tr("Este arquivo é do próprio Papeo e não pode ser enviado.").into());
+    }
     let meta = tokio::fs::metadata(&local)
         .await
         .map_err(|e| e.to_string())?;
@@ -1425,7 +1493,14 @@ mod tests {
         // R14: acima do limite, partes de 10 MB e `MOVE` com `Overwrite: F`.
         let size = core::PART_SIZE + 7;
         let (r, got, seen) = send(
-            vec![(404, ""), (201, ""), (201, ""), (201, ""), (201, "")],
+            vec![
+                (404, ""),
+                (201, ""),
+                (201, ""),
+                (201, ""),
+                (404, ""),
+                (201, ""),
+            ],
             size,
             0,
             Conflict::Ask,
@@ -1437,18 +1512,21 @@ mod tests {
             .iter()
             .map(|g| g.line.split(' ').next().unwrap())
             .collect();
-        assert_eq!(lines, ["PROPFIND", "MKCOL", "PUT", "PUT", "MOVE"]);
+        assert_eq!(
+            lines,
+            ["PROPFIND", "MKCOL", "PUT", "PUT", "PROPFIND", "MOVE"]
+        );
         assert!(got[2].line.contains("/00001 "));
         assert_eq!(got[2].body_len as u64, core::PART_SIZE);
         assert!(got[3].line.contains("/00002 "));
         assert_eq!(got[3].body_len, 7);
-        assert!(got[4].line.contains("/.file "));
-        assert_eq!(got[4].header("overwrite"), Some("F"));
+        assert!(got[5].line.contains("/.file "));
+        assert_eq!(got[5].header("overwrite"), Some("F"));
         assert_eq!(
-            got[4].header("oc-total-length"),
+            got[5].header("oc-total-length"),
             Some(size.to_string().as_str())
         );
-        assert!(got[4]
+        assert!(got[5]
             .header("destination")
             .is_some_and(|d| d.ends_with("/remote.php/dav/files/ana/Docs/a.txt")));
         assert_eq!(seen.last(), Some(&size));
@@ -1464,6 +1542,29 @@ mod tests {
         );
         assert!(matches!(r, Ok(Uploaded::Exists { .. })));
         assert_eq!(got.len(), 2);
+
+        // Apareceu durante o envio das partes: nada de MOVE, pergunta.
+        let (r, got, _) = send(
+            vec![
+                (404, ""),
+                (201, ""),
+                (201, ""),
+                (201, ""),
+                (207, FOUND),
+                (204, ""),
+                (207, FOUND),
+            ],
+            size,
+            0,
+            Conflict::Ask,
+            None,
+            false,
+        );
+        assert!(matches!(r, Ok(Uploaded::Exists { .. })));
+        assert!(got.iter().all(|g| !g.line.starts_with("MOVE")));
+        assert!(got[5]
+            .line
+            .starts_with("DELETE /remote.php/dav/uploads/ana/papeo-"));
 
         // Falha numa parte: a pasta de envio é apagada.
         let (r, got, _) = send(

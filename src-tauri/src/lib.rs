@@ -4,6 +4,8 @@
 mod address_book;
 mod attachment;
 mod cloud;
+mod cloud_share;
+mod cloud_work;
 mod commands;
 mod compose_window;
 mod detach;
@@ -607,6 +609,7 @@ pub fn run() {
                 usage::init(handle, app.path().app_local_data_dir()?.join("usage.json"));
                 talk::init(handle);
                 cloud::init(handle);
+                cloud_work::init(handle);
                 notifications::init(handle);
                 tray::install(handle)?;
                 #[cfg(target_os = "macos")]
@@ -677,6 +680,18 @@ pub fn run() {
             cloud::cloud_mkdir,
             cloud::cloud_move,
             cloud::cloud_delete,
+            cloud_work::cloud_edit,
+            cloud_share::cloud_share_policy,
+            cloud_share::cloud_share_list,
+            cloud_share::cloud_share_create,
+            cloud_share::cloud_share_delete,
+            cloud_share::cloud_share_room,
+            cloud_share::cloud_attach,
+            cloud_work::cloud_work_info,
+            cloud_work::cloud_work_retry,
+            cloud_work::cloud_work_copy,
+            cloud_work::cloud_work_discard,
+            cloud_work::cloud_work_stay,
             commands::mail_save_attachment,
             commands::mail_save_attachments,
             commands::mail_forward_attachments,

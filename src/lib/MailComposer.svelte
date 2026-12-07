@@ -59,9 +59,12 @@
 <script lang="ts">
   import AddressInput from "./AddressInput.svelte";
   import MailEditor from "./MailEditor.svelte";
-  import { CalendarClock, CircleAlert, ExternalLink, LoaderCircle, Paperclip, Send, Trash2, X } from "@lucide/svelte";
+  import { CalendarClock, CircleAlert, Cloud, ExternalLink, LoaderCircle, Paperclip, Send, Trash2, X } from "@lucide/svelte";
   import { locale, t, tk } from "./i18n.svelte";
-  import { api, errorMessage, type MailDraft, type ServiceView } from "./api";
+  import { api, errorMessage, type CloudEntry, type MailDraft, type ServiceView } from "./api";
+  import ConfirmDialog from "./ConfirmDialog.svelte";
+  import CloudPicker from "./files/CloudPicker.svelte";
+  import CloudShareDialog from "./files/CloudShareDialog.svelte";
   import { queueSend } from "./outbox.svelte";
   import { badTime, scheduleTimes } from "./mail/schedule";
   import { dateKey, fromInputs, toTimeInput } from "./tasks";
@@ -454,6 +457,52 @@
   let reading = $state(new Set<Promise<string | null>>());
   let pendingBytes = $state(0);
 
+  // "Do Nextcloud" (spec 51, R23): anexar uma cópia ou inserir um link.
+  let hasCloud = $state(false);
+  let cloudPicking = $state(false);
+  let cloudChoice = $state<{ id: string; entry: CloudEntry } | null>(null);
+  let cloudLink = $state<{ id: string; entry: CloudEntry } | null>(null);
+  void api
+    .cloudAccounts()
+    .then((list) => (hasCloud = list.some((a) => a.connected)))
+    .catch(() => {});
+
+  function cloudPicked(id: string, entry: CloudEntry) {
+    cloudPicking = false;
+    // Pasta: só por link.
+    if (entry.dir) cloudLink = { id, entry };
+    else cloudChoice = { id, entry };
+  }
+
+  function attachCloud(id: string, entry: CloudEntry) {
+    error = "";
+    const job = (async (): Promise<string | null> => {
+      const room = MAX_TOTAL - total - pendingBytes;
+      if (entry.size > room) {
+        error = t("Os anexos passam de 25 MB.");
+        return error;
+      }
+      pendingBytes += entry.size;
+      try {
+        const a = await api.cloudAttach(id, entry.path, room);
+        files = [...files, { ...a, size: base64Size(a.data) }];
+        return null;
+      } catch (err) {
+        const message = errorMessage(err);
+        error = message;
+        return message;
+      } finally {
+        pendingBytes -= entry.size;
+      }
+    })();
+    reading = new Set(reading).add(job);
+    void job.finally(() => {
+      const next = new Set(reading);
+      next.delete(job);
+      reading = next;
+    });
+  }
+
   function addFiles(list: FileList | null) {
     if (!list) return;
     error = "";
@@ -735,6 +784,11 @@
       <Paperclip size={15} /> {t("Anexar")}
     </button>
     <input bind:this={picker} type="file" multiple hidden onchange={(e) => addFiles(e.currentTarget.files)} />
+    {#if hasCloud}
+      <button type="button" class="btn" onclick={() => (cloudPicking = true)} disabled={sending}>
+        <Cloud size={15} /> {t("Do Nextcloud")}
+      </button>
+    {/if}
     <button type="button" class="btn ghost-danger" onclick={discard} disabled={sending || closing}>
       <Trash2 size={15} /> {t("Descartar")}
     </button>
@@ -744,6 +798,49 @@
     </span>
   </footer>
 </form>
+
+{#if cloudPicking}
+  <CloudPicker
+    title={t("Anexar do Nextcloud")}
+    onpick={cloudPicked}
+    onclose={() => (cloudPicking = false)}
+    onnotice={(text) => (error = text)}
+  />
+{/if}
+
+{#if cloudChoice}
+  {@const c = cloudChoice}
+  <ConfirmDialog
+    title={c.entry.name}
+    message={t("Anexar uma cópia ao e-mail ou inserir um link para o arquivo no Nextcloud?")}
+    confirmLabel={t("Anexar uma cópia")}
+    cancelLabel={t("Inserir um link")}
+    danger={false}
+    onclose={() => (cloudChoice = null)}
+    oncancel={() => {
+      // `c` acompanha `cloudChoice`: lido antes de limpar.
+      const picked = c;
+      cloudChoice = null;
+      cloudLink = picked;
+    }}
+    onconfirm={() => {
+      const picked = c;
+      cloudChoice = null;
+      attachCloud(picked.id, picked.entry);
+    }}
+  />
+{/if}
+
+{#if cloudLink}
+  {@const c = cloudLink}
+  <CloudShareDialog
+    id={c.id}
+    entry={c.entry}
+    onclose={() => (cloudLink = null)}
+    onnotice={(text) => (error = text)}
+    oninsert={(url) => bodyField?.insertLink(url)}
+  />
+{/if}
 
 <style>
   .sig-preview {

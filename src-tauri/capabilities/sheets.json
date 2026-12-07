@@ -32,6 +32,11 @@
     "allow-sheet-save",
     "allow-sheet-save-as",
     "allow-sheet-close",
-    "allow-sheet-cancel-close"
+    "allow-sheet-cancel-close",
+    "allow-cloud-work-info",
+    "allow-cloud-work-retry",
+    "allow-cloud-work-copy",
+    "allow-cloud-work-discard",
+    "allow-cloud-work-stay"
   ]
 }

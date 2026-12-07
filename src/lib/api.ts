@@ -784,6 +784,28 @@ export const api = {
     invoke<string>("cloud_move", { id, path, folder, name, copy }),
   /** Exclui (vai para a lixeira do Nextcloud). */
   cloudDelete: (id: string, path: string) => invoke<void>("cloud_delete", { id, path }),
+  /** Baixa uma cópia de trabalho e abre no editor do Papeo (salvar envia de volta). */
+  cloudEdit: (id: string, path: string) => invoke<void>("cloud_edit", { id, path }),
+  /** Na janela do editor: é uma cópia do Nextcloud? Conta, pasta e estado do envio. */
+  cloudWorkInfo: () => invoke<CloudWorkInfo | null>("cloud_work_info"),
+  cloudWorkRetry: () => invoke<void>("cloud_work_retry"),
+  /** Mudou no servidor: envia como cópia com outro nome na mesma pasta. */
+  cloudWorkCopy: () => invoke<void>("cloud_work_copy"),
+  /** Fecha a janela sem enviar a última gravação. */
+  cloudWorkDiscard: () => invoke<void>("cloud_work_discard"),
+  cloudWorkStay: () => invoke<void>("cloud_work_stay"),
+  /** Regras do servidor para links públicos (senha e validade obrigatórias). */
+  cloudSharePolicy: (id: string) => invoke<CloudSharePolicy>("cloud_share_policy", { id }),
+  cloudShareList: (id: string, path: string) => invoke<CloudShare[]>("cloud_share_list", { id, path }),
+  /** `expire` em `AAAA-MM-DD`; `edit` também deixa enviar e editar. */
+  cloudShareCreate: (id: string, path: string, password: string | null, expire: string | null, edit: boolean) =>
+    invoke<CloudShare>("cloud_share_create", { id, path, password, expire, edit }),
+  cloudShareDelete: (id: string, share: string) => invoke<void>("cloud_share_delete", { id, share }),
+  /** Compartilha o arquivo da nuvem na conversa `token` do Talk. */
+  cloudShareRoom: (id: string, path: string, token: string) => invoke<void>("cloud_share_room", { id, path, token }),
+  /** Cópia para anexar ao e-mail, até `max` bytes. */
+  cloudAttach: (id: string, path: string, max: number) =>
+    invoke<{ name: string; mime: string; data: string }>("cloud_attach", { id, path, max }),
   setNotifications: (id: string, enabled: boolean) =>
     invoke<Snapshot>("set_notifications", { id, enabled }),
   muteService: (id: string, minutes: number) => invoke<Snapshot>("mute_service", { id, minutes }),
@@ -1353,6 +1375,41 @@ export interface CloudAccount {
   connected: boolean;
   /** Conectada só para os arquivos (o Talk segue pelo site). */
   site: boolean;
+}
+
+/** Link público de um arquivo ou pasta do Nextcloud (spec 51, R25). */
+export interface CloudShare {
+  id: string;
+  url: string;
+  expiration?: string | null;
+  password: boolean;
+  edit: boolean;
+}
+
+export interface CloudSharePolicy {
+  enabled: boolean;
+  passwordRequired: boolean;
+  expireRequired: boolean;
+  expireDays?: number | null;
+}
+
+/** Cópia de trabalho de um arquivo do Nextcloud aberta num editor (spec 51, etapa 3). */
+export interface CloudWorkInfo {
+  account: string;
+  folder: string;
+  name: string;
+  state: "saved" | "sending" | "failed" | "conflict";
+  error?: string | null;
+}
+
+/** O estado do envio de alguma cópia de trabalho mudou. */
+export function onCloudSaved(cb: () => void): Promise<UnlistenFn> {
+  return listen("papeo://cloud-saved", () => cb());
+}
+
+/** A janela pediu para fechar com uma gravação que não chegou ao Nextcloud. */
+export function onCloudUnsent(cb: () => void): Promise<UnlistenFn> {
+  return listen("papeo://cloud-unsent", () => cb());
 }
 
 /** Com nome repetido: perguntar, substituir a versão vista ou manter os dois. */

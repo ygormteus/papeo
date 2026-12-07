@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
   import { listen } from "@tauri-apps/api/event";
+  import CloudSaveBar from "./files/CloudSaveBar.svelte";
   import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
   import { Minus, Plus, RotateCw, MoveHorizontal, Maximize, PanelLeft, Search, Printer, Download, Pencil, KeyRound } from "@lucide/svelte";
   import {
@@ -962,6 +963,7 @@
 />
 
 <div class="pdf">
+  <CloudSaveBar />
   <div class="bar" role="toolbar" aria-label={t("Ferramentas do leitor de PDF")} inert={meta.locked}>
     <button
       aria-label={t("Painel lateral")}

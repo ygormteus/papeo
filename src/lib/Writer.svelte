@@ -10,6 +10,7 @@
   // só para leitura até "Editar" (R19).
   import { onMount, tick } from "svelte";
   import { listen } from "@tauri-apps/api/event";
+  import CloudSaveBar from "./files/CloudSaveBar.svelte";
   import { Download, ExternalLink, FileDown, Minus, Pencil, Plus, Printer, Save, Trash2, X } from "@lucide/svelte";
   import Modal from "./Modal.svelte";
   import { WRITER_ASK_CLOSE, isMac, writerApi } from "./api";
@@ -1209,6 +1210,7 @@
 <svelte:window onkeydown={onwindowkeydown} />
 
 <div class="writer">
+  <CloudSaveBar />
   <header class="bar">
     <span class="title" title={meta.path ?? meta.title}>{meta.title}</span>
     <span class="grow"></span>
