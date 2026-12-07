@@ -195,6 +195,12 @@ fn one() -> f64 {
 }
 
 impl Service {
+    /// O Talk abre pelo leitor do Papeo (conta conectada e não só para os
+    /// arquivos, spec 51 P2).
+    pub fn talk_reader(&self) -> bool {
+        self.talk.as_ref().is_some_and(|t| !t.site)
+    }
+
     pub fn new(
         kind: ServiceKind,
         name: Option<String>,
@@ -467,10 +473,20 @@ mod tests {
             server: "https://nuvem.x.com".into(),
             user: "ana".into(),
             uid: "ana".into(),
+            site: false,
         });
         let json = serde_json::to_value(&nc).unwrap();
+        // Sem `site` no arquivo (o de antes da spec 51): leitor do Talk.
+        assert!(json["talk"].get("site").is_none());
+        assert!(nc.talk_reader());
         let read: Service = serde_json::from_value(json.clone()).unwrap();
         assert_eq!(read.sanitized().unwrap().talk, nc.talk);
+        let mut files_only = nc.clone();
+        files_only.talk.as_mut().unwrap().site = true;
+        let json_site = serde_json::to_value(&files_only).unwrap();
+        assert_eq!(json_site["talk"]["site"], true);
+        let back: Service = serde_json::from_value(json_site).unwrap();
+        assert!(!back.sanitized().unwrap().talk_reader());
         // Em outro tipo, ou com servidor sem https, o Talk é descartado.
         let mut other = Service::new(ServiceKind::Slack, None, None).unwrap();
         other.talk = nc.talk.clone();

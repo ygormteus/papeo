@@ -2,6 +2,7 @@
 // por área. A mesma frase em duas áreas precisa da mesma tradução
 // (`tests/i18n.test.mjs`).
 
+import files from "./files";
 import home from "./home";
 import mail from "./mail";
 import pdf from "./pdf";
@@ -11,4 +12,4 @@ import shell from "./shell";
 import tasks from "./tasks";
 import writer from "./writer";
 
-export const en: Record<string, string> = Object.assign({}, home, mail, pdf, settings, sheet, shell, tasks, writer);
+export const en: Record<string, string> = Object.assign({}, files, home, mail, pdf, settings, sheet, shell, tasks, writer);

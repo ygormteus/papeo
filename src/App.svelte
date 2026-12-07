@@ -804,7 +804,7 @@
         icon: UserPlus,
         // Outra conta do mesmo jeito que esta: pelo site ou pelo leitor.
         run: () =>
-          run(api.addService(service.kind, undefined, keepsUrl(service.kind) ? service.url : undefined, !!service.mail || !!service.talk)),
+          run(api.addService(service.kind, undefined, keepsUrl(service.kind) ? service.url : undefined, !!service.mail || (!!service.talk && !service.talk.site))),
       },
       ...(snap.split?.panes.includes(service.id) || service.detached || (snap.split?.panes.length ?? 0) >= 3
         ? []

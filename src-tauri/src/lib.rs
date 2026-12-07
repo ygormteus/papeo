@@ -3,6 +3,7 @@
 
 mod address_book;
 mod attachment;
+mod cloud;
 mod commands;
 mod compose_window;
 mod detach;
@@ -657,6 +658,18 @@ pub fn run() {
             commands::talk_preview,
             commands::talk_file,
             commands::talk_upload,
+            cloud::cloud_accounts,
+            cloud::cloud_login,
+            cloud::cloud_login_cancel,
+            cloud::cloud_logout,
+            cloud::cloud_list,
+            cloud::cloud_favorites,
+            cloud::cloud_shared,
+            cloud::cloud_search,
+            cloud::cloud_thumb,
+            cloud::cloud_open,
+            cloud::cloud_download,
+            cloud::cloud_reveal,
             commands::mail_save_attachment,
             commands::mail_save_attachments,
             commands::mail_forward_attachments,

@@ -571,7 +571,7 @@ impl Inner {
             && (self.mail_setup.contains(id)
                 || self
                     .service(id)
-                    .is_ok_and(|s| s.mail.is_some() || s.talk.is_some()))
+                    .is_ok_and(|s| s.mail.is_some() || s.talk_reader()))
     }
 
     pub fn new(config: Config) -> Self {
@@ -942,7 +942,7 @@ impl Inner {
             return false;
         };
         if service.kind.replies_by_api() {
-            return service.talk.is_some()
+            return service.talk_reader()
                 && self
                     .talk
                     .get(id)
@@ -1331,7 +1331,7 @@ pub fn snapshot(app: &AppHandle) -> Snapshot {
                             .get(&s.id)
                             .map_or(MailStatus::Connecting, |m| m.status.clone()),
                     )
-                } else if s.talk.is_some() {
+                } else if s.talk_reader() {
                     Some(
                         inner
                             .talk
@@ -1738,6 +1738,41 @@ mod tests {
     }
 
     #[test]
+    fn files_only_connection_keeps_the_talk_on_the_site() {
+        // Spec 51, P2: conectada só para os arquivos, a conta continua no
+        // site (sem leitor, sem "Responder" pela API).
+        use papeo_core::talk::TalkAccount;
+        let mut service =
+            Service::new(ServiceKind::Nextcloud, None, Some("cloud.x.com".into())).unwrap();
+        let id = service.id.clone();
+        service.talk = Some(TalkAccount {
+            server: "https://cloud.x.com".into(),
+            user: "ana".into(),
+            uid: "ana".into(),
+            site: true,
+        });
+        let mut inner = Inner::new(Config {
+            services: vec![service.clone()],
+            ..Config::default()
+        });
+        inner.locked = false;
+        inner.talk.insert(
+            id.clone(),
+            MailLive {
+                status: MailStatus::Ok,
+                unread: 0,
+                generation: 1,
+            },
+        );
+        assert!(!inner.reader(&id));
+        assert!(!inner.can_reply(&id));
+        service.talk.as_mut().unwrap().site = false;
+        inner.config.services = vec![service];
+        assert!(inner.reader(&id));
+        assert!(inner.can_reply(&id));
+    }
+
+    #[test]
     fn talk_rooms_reply_by_the_api_only_while_connected() {
         use papeo_core::talk::TalkAccount;
         let mut service =
@@ -1759,6 +1794,7 @@ mod tests {
             server: "https://cloud.x.com".into(),
             user: "ana".into(),
             uid: "ana".into(),
+            site: false,
         });
         inner.config.services = vec![service];
         // Conectando ainda: espera o vigia.

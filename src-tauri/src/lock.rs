@@ -672,6 +672,7 @@ mod tests {
             server: "https://talk.example.invalid".into(),
             user: "user".into(),
             uid: "user".into(),
+            site: false,
         });
         let mut config = Config {
             open: vec![mail.id.clone()],

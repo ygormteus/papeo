@@ -3,8 +3,9 @@
   // abrir planilhas e documentos de texto, abrir PDFs e a lista de recentes.
   import { onMount } from "svelte";
   import { listen } from "@tauri-apps/api/event";
-  import { FilePen, FilePlus2, FileStack, FileText, FolderOpen, Upload } from "@lucide/svelte";
-  import { api, SHEET_ERROR, sheetApi } from "./api";
+  import { Cloud, FilePen, FilePlus2, FileStack, FileText, FolderOpen, LoaderCircle, Upload, X } from "@lucide/svelte";
+  import { api, errorMessage, onTalkLogin, SHEET_ERROR, sheetApi, type CloudAccount } from "./api";
+  import CloudBrowser from "./files/CloudBrowser.svelte";
   import { t } from "./i18n.svelte";
   import RecentDocs from "./RecentDocs.svelte";
   import { sheetError } from "./sheet/errors";
@@ -32,6 +33,62 @@
     ];
     return () => offs.forEach((p) => void p.then((off) => off()));
   });
+
+  // ---- Arquivos do Nextcloud (spec 51, R2)
+
+  let accounts = $state<CloudAccount[]>([]);
+  let cloudOpen = $state(false);
+  let accountId = $state("");
+  let connecting = $state(false);
+  let info = $state<{ text: string; action?: { label: string; run: () => void } } | null>(null);
+  const account = $derived(accounts.find((a) => a.id === accountId));
+
+  async function loadAccounts() {
+    try {
+      accounts = await api.cloudAccounts();
+      if (!accounts.some((a) => a.id === accountId)) accountId = accounts.find((a) => a.connected)?.id ?? accounts[0]?.id ?? "";
+    } catch {
+      accounts = [];
+    }
+  }
+
+  onMount(() => {
+    void loadAccounts();
+    const off = onTalkLogin((r) => {
+      if (r.id !== accountId) return;
+      connecting = false;
+      if (r.ok) void loadAccounts();
+      else if (r.error) notice = r.error;
+    });
+    return () => void off.then((f) => f());
+  });
+
+  async function connectCloud() {
+    if (!account) return;
+    notice = "";
+    connecting = true;
+    try {
+      await api.cloudLogin(account.id);
+    } catch (err) {
+      connecting = false;
+      notice = errorMessage(err);
+    }
+  }
+
+  function cancelConnect() {
+    connecting = false;
+    if (account) void api.cloudLoginCancel(account.id);
+  }
+
+  async function disconnectCloud() {
+    if (!account) return;
+    try {
+      await api.cloudLogout(account.id);
+      await loadAccounts();
+    } catch (err) {
+      notice = errorMessage(err);
+    }
+  }
 
   /** Na camada, aparece só com a lista já lida: a troca com a tela de
    *  baixo (igual) não pisca. */
@@ -108,7 +165,69 @@
         <small>{t("Vários arquivos num PDF novo, para ordenar e salvar")}</small>
       </span>
     </button>
+    {#if accounts.length}
+      <button class="action card" onclick={() => (cloudOpen = !cloudOpen)} aria-expanded={cloudOpen}>
+        <Cloud size={22} />
+        <span>
+          <strong>{t("Abrir do Nextcloud")}</strong>
+          <small>{t("Planilhas, documentos e PDFs da sua nuvem")}</small>
+        </span>
+      </button>
+    {/if}
   </div>
+
+  {#if cloudOpen && accounts.length}
+    <section class="card block cloud" aria-labelledby="cloud-title">
+      <div class="block-head">
+        <h2 id="cloud-title">{t("Nextcloud")}</h2>
+        {#if accounts.length > 1}
+          <select bind:value={accountId} aria-label={t("Conta do Nextcloud")}>
+            {#each accounts as a (a.id)}<option value={a.id}>{a.name}</option>{/each}
+          </select>
+        {/if}
+        <button class="icon-btn ghost" onclick={() => (cloudOpen = false)} aria-label={t("Fechar")}><X size={16} /></button>
+      </div>
+      {#if account && !account.connected}
+        <div class="connect">
+          <p>{t("Conecte {nome} para ver os arquivos. O Talk continua abrindo pelo site.", { nome: account.name })}</p>
+          {#if connecting}
+            <p class="muted"><LoaderCircle size={14} class="spin" /> {t("Aprove o acesso do Papeo na página que abriu no navegador…")}</p>
+            <button class="btn" onclick={cancelConnect}>{t("Cancelar")}</button>
+          {:else}
+            <button class="btn btn-primary" onclick={connectCloud}>{t("Conectar ao Nextcloud")}</button>
+          {/if}
+          <p class="muted small-text">{t("O login acontece no navegador (com a verificação em duas etapas, se houver). O Papeo recebe uma senha de app que pode ser revogada nas configurações do Nextcloud.")}</p>
+        </div>
+      {:else if account}
+        {#if info}
+          <p class="info" role="status">
+            {info.text}
+            {#if info.action}<button class="link-btn" onclick={info.action.run}>{info.action.label}</button>{/if}
+          </p>
+        {/if}
+        <div class="cloud-frame">
+          {#key account.id}
+            <CloudBrowser
+              id={account.id}
+              onnotice={(text, action) => (info = { text, action })}
+            />
+          {/key}
+        </div>
+        <div class="cloud-links">
+          <!-- Senha de app recusada ou revogada no servidor (R3). -->
+          {#if connecting}
+            <span class="muted"><LoaderCircle size={14} class="spin" /> {t("Aprove o acesso do Papeo na página que abriu no navegador…")}</span>
+            <button class="link-btn" onclick={cancelConnect}>{t("Cancelar")}</button>
+          {:else}
+            <button class="link-btn" onclick={connectCloud}>{t("Conectar de novo")}</button>
+          {/if}
+          {#if account.site}
+            <button class="link-btn" onclick={disconnectCloud}>{t("Desconectar os arquivos")}</button>
+          {/if}
+        </div>
+      {/if}
+    </section>
+  {/if}
 
   <!-- Na camada, o pedido de senha do "Juntar PDFs…" (spec 46 R20); na
        interface, o do App. -->
@@ -263,6 +382,90 @@
   .empty {
     margin: 4px 0 8px;
     color: var(--text-muted);
+  }
+
+  .cloud .block-head {
+    justify-content: flex-start;
+  }
+
+  .cloud .block-head h2 {
+    margin-right: auto;
+  }
+
+  .cloud select {
+    height: 30px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+  }
+
+  .cloud-frame {
+    height: min(560px, 70vh);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+  }
+
+  .connect {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 4px 0 12px;
+  }
+
+  .connect p {
+    margin: 0;
+  }
+
+  .muted {
+    color: var(--text-muted);
+  }
+
+  .small-text {
+    font-size: 12.5px;
+  }
+
+  .info {
+    margin: 0 0 8px;
+    font-size: 13px;
+    color: var(--text-muted);
+  }
+
+  .link-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: 0;
+    padding: 2px 4px;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .link-btn:hover {
+    text-decoration: underline;
+  }
+  .cloud-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 14px;
+    margin-top: 8px;
+  }
+
+  .cloud :global(.spin) {
+    animation: spin 1s linear infinite;
+  }
+
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
   }
 
   .btn.small {

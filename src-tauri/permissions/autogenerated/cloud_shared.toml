@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cloud-shared"
+description = "Enables the cloud_shared command without any pre-configured scope."
+commands.allow = ["cloud_shared"]
+
+[[permission]]
+identifier = "deny-cloud-shared"
+description = "Denies the cloud_shared command without any pre-configured scope."
+commands.deny = ["cloud_shared"]

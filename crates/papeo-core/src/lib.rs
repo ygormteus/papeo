@@ -3,6 +3,7 @@
 //! para ser testado em qualquer máquina.
 
 pub mod address_book;
+pub mod cloud_files;
 pub mod diagnostic;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake_imap;

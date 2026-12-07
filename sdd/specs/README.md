@@ -55,6 +55,7 @@ Como escrever e o ciclo de cada uma: [`../README.md`](../README.md). Modelo:
 | 48 | [Copiar diagnóstico](48-copiar-diagnostico.md) | implementada (0.23.0; conferência no app nativo pendente) |
 | 49 | [Espaço do e-mail sem rede](49-cota-email-sem-rede.md) | implementada (0.24.0; conferência no app nativo pendente) |
 | 50 | [Documentos de texto (.docx)](50-documentos-de-texto.md) | implementada (0.25.0; conferência no app nativo pendente) |
+| 51 | [Arquivos do Nextcloud](51-arquivos-do-nextcloud.md) | em andamento (etapa 1 implementada; conferência no navegador e no app nativo pendente) |
 
 Nas tabelas de verificação, "não verificado" é dívida conhecida: o
 requisito existe no código, mas ninguém o viu funcionar naquela
