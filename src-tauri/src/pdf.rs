@@ -697,15 +697,25 @@ pub fn relabel(app: &AppHandle) {
 /// "Esqueci o PIN": fecha os leitores de anexos (dados das contas, que a
 /// recuperação apaga); os bytes saem da memória com a entrada do registro.
 pub fn close_attachments(app: &AppHandle) {
-    let labels: Vec<String> = docs()
+    // Anexos e cópias de trabalho do Nextcloud (spec 51, R29); o caminho é
+    // conferido fora do lock.
+    let open: Vec<(String, bool, Option<PathBuf>)> = docs()
         .as_ref()
         .map(|m| {
             m.iter()
-                .filter(|(_, e)| e.attachment.is_some())
-                .map(|(l, _)| l.clone())
+                .map(|(l, e)| (l.clone(), e.attachment.is_some(), e.path.clone()))
                 .collect()
         })
         .unwrap_or_default();
+    let labels = open
+        .into_iter()
+        .filter(|(_, attachment, path)| {
+            *attachment
+                || path
+                    .as_deref()
+                    .is_some_and(|p| crate::cloud_work::is_work(app, p))
+        })
+        .map(|(l, _, _)| l);
     for label in labels {
         if let Some(w) = app.get_webview_window(&label) {
             let _ = w.destroy();
@@ -1057,12 +1067,19 @@ fn on_event(app: &AppHandle, label: &str, event: &WindowEvent) {
             if is_modified(label) {
                 api.prevent_close();
                 let _ = app.emit_to(label, ASK_CLOSE, ());
+            } else if path_of(label).is_some_and(|p| crate::cloud_work::unsent(app, &p)) {
+                // Gravado aqui, mas não no Nextcloud (spec 51, R21).
+                api.prevent_close();
+                let _ = app.emit_to(label, crate::cloud_work::UNSENT_EVENT, ());
             }
         }
         WindowEvent::Destroyed => {
             // Fora do lock: encerrar o processo espera por ele.
             let entry = docs().as_mut().and_then(|m| m.remove(label));
             if let Some(entry) = entry {
+                if let Some(path) = &entry.path {
+                    crate::cloud_work::closed(app, path);
+                }
                 entry.worker.shutdown();
             }
             crate::sheets::continue_quit_if_quitting(app);
@@ -1714,6 +1731,11 @@ pub async fn pdf_close(webview: Webview, discard: Option<bool>) -> CmdResult<()>
         let _ = app.emit_to(webview.label(), ASK_CLOSE, ());
         return Ok(());
     }
+    // Gravação fora do Nextcloud: pergunta antes (spec 51, R21).
+    if crate::cloud_work::label_unsent(&app, webview.label()) {
+        let _ = app.emit_to(webview.label(), crate::cloud_work::UNSENT_EVENT, ());
+        return Ok(());
+    }
     if let Some(w) = app.get_webview_window(webview.label()) {
         w.destroy().map_err(|e| format!("io:{e}"))?;
     }
@@ -1933,6 +1955,11 @@ fn current_pages(label: &str) -> Pages {
 
 /// A janela tem alterações não salvas (pelo registro: não espera uma
 /// gravação em andamento).
+/// Arquivo aberto na janela (sem caminho: anexo).
+pub(crate) fn path_of(label: &str) -> Option<PathBuf> {
+    docs().as_ref()?.get(label)?.path.clone()
+}
+
 fn is_modified(label: &str) -> bool {
     docs()
         .as_ref()
@@ -2277,12 +2304,21 @@ fn save_to(
     if mark {
         crate::mailbox::mark_downloaded(dst);
     }
+    let before = docs()
+        .as_ref()
+        .and_then(|m| m.get(label))
+        .and_then(|e| e.path.clone());
+    let detached = crate::cloud_work::moved(app, before.as_deref(), dst);
+    crate::cloud_work::saved(app, dst);
     let canon = canonical(dst);
     let title = title_of(dst);
     if let Some(e) = docs().as_mut().and_then(|m| m.get_mut(label)) {
         e.path = Some(canon.clone());
         e.attachment = None;
         e.title = title.clone();
+    }
+    if detached {
+        crate::cloud_work::refresh_bars(app);
     }
     state.stamp = Stamp::of(dst);
     state.mark_saved();

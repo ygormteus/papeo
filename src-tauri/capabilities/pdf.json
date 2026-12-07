@@ -35,6 +35,11 @@
     "allow-pdf-signature-save",
     "allow-pdf-signature-delete",
     "allow-pdf-unlock",
-    "allow-pdf-unlock-owner"
+    "allow-pdf-unlock-owner",
+    "allow-cloud-work-info",
+    "allow-cloud-work-retry",
+    "allow-cloud-work-copy",
+    "allow-cloud-work-discard",
+    "allow-cloud-work-stay"
   ]
 }

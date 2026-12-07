@@ -448,6 +448,8 @@ impl Session {
         if self.internet {
             crate::mailbox::mark_downloaded(path);
         }
+        let detached = crate::cloud_work::moved(&self.app, self.path.as_deref(), path);
+        crate::cloud_work::saved(&self.app, path);
         crate::docs::touch(&self.app, &canonical(path));
         self.path = Some(path.to_path_buf());
         self.title = title_of(path);
@@ -456,6 +458,9 @@ impl Session {
             if let Some(e) = m.get_mut(&self.label) {
                 e.path = Some(path.to_path_buf());
             }
+        }
+        if detached {
+            crate::cloud_work::refresh_bars(&self.app);
         }
         Ok(())
     }
@@ -628,11 +633,16 @@ fn on_event(app: &AppHandle, label: &str, event: &WindowEvent) {
             if ask {
                 api.prevent_close();
                 let _ = app.emit_to(label, ASK_CLOSE, ());
+            } else if path_of(label).is_some_and(|p| crate::cloud_work::unsent(app, &p)) {
+                // Gravado aqui, mas não no Nextcloud (spec 51, R21).
+                api.prevent_close();
+                let _ = app.emit_to(label, crate::cloud_work::UNSENT_EVENT, ());
             }
         }
         WindowEvent::Destroyed => {
-            if let Some(m) = docs().as_mut() {
-                m.remove(label);
+            let gone = docs().as_mut().and_then(|m| m.remove(label));
+            if let Some(path) = gone.and_then(|e| e.path) {
+                crate::cloud_work::closed(app, &path);
             }
             if QUITTING.load(Ordering::SeqCst) {
                 continue_quit(app);
@@ -967,8 +977,19 @@ pub fn any_modified() -> bool {
 }
 
 /// Documentos abertos (planilhas, PDFs e editores de e-mail em janela,
-/// spec 38) e se têm mudanças não salvas.
-fn all_documents() -> Vec<(String, bool)> {
+/// spec 38) e se pedem a pergunta antes de fechar: mudanças não salvas ou
+/// gravação que não chegou ao Nextcloud (spec 51, R21).
+fn all_documents(app: &AppHandle) -> Vec<(String, bool)> {
+    unsaved_documents()
+        .into_iter()
+        .map(|(l, m)| {
+            let ask = m || crate::cloud_work::label_unsent(app, &l);
+            (l, ask)
+        })
+        .collect()
+}
+
+fn unsaved_documents() -> Vec<(String, bool)> {
     let pdfs = crate::pdf::modified_labels();
     let mut all = docs_snapshot();
     all.extend(crate::pdf::labels_snapshot().into_iter().map(|l| {
@@ -994,18 +1015,33 @@ pub(crate) fn continue_quit_if_quitting(app: &AppHandle) {
     }
 }
 
+/// Arquivo aberto na janela (sem caminho: planilha nova ou anexo).
+pub(crate) fn path_of(label: &str) -> Option<PathBuf> {
+    docs().as_ref()?.get(label)?.path.clone()
+}
+
 /// "Esqueci o PIN": fecha, sem perguntar, as planilhas abertas de anexos
 /// (dados das contas, que a recuperação apaga), como os PDFs de anexo.
 pub fn close_attachments(app: &AppHandle) {
-    let labels: Vec<String> = docs()
+    // Anexos e cópias de trabalho do Nextcloud (spec 51, R29); o caminho é
+    // conferido fora do lock.
+    let open: Vec<(String, bool, Option<PathBuf>)> = docs()
         .as_ref()
         .map(|m| {
             m.iter()
-                .filter(|(_, e)| e.attachment)
-                .map(|(l, _)| l.clone())
+                .map(|(l, e)| (l.clone(), e.attachment, e.path.clone()))
                 .collect()
         })
         .unwrap_or_default();
+    let labels = open
+        .into_iter()
+        .filter(|(_, attachment, path)| {
+            *attachment
+                || path
+                    .as_deref()
+                    .is_some_and(|p| crate::cloud_work::is_work(app, p))
+        })
+        .map(|(l, _, _)| l);
     for label in labels {
         if let Some(w) = app.get_webview_window(&label) {
             let _ = w.destroy();
@@ -1024,7 +1060,7 @@ pub fn close_all(app: &AppHandle) {
 /// Sair do app (bandeja, fechar a principal, ⌘Q): `true` se pode sair já;
 /// senão fecha as planilhas sem mudanças e pergunta nas outras (R15).
 pub fn request_quit(app: &AppHandle) -> bool {
-    let all = all_documents();
+    let all = all_documents(app);
     if all.iter().all(|(_, m)| !m) {
         return true;
     }
@@ -1045,7 +1081,7 @@ pub fn request_quit(app: &AppHandle) -> bool {
 }
 
 fn continue_quit(app: &AppHandle) {
-    let next = all_documents().into_iter().find(|(_, m)| *m);
+    let next = all_documents(app).into_iter().find(|(_, m)| *m);
     match next {
         None => app.exit(0),
         Some((label, _)) => {
@@ -1054,7 +1090,13 @@ fn continue_quit(app: &AppHandle) {
                 let _ = w.show();
                 let _ = w.set_focus();
             }
-            let event = if label.starts_with(crate::pdf::PREFIX) {
+            let unsaved = unsaved_documents()
+                .into_iter()
+                .any(|(l, m)| m && l == label);
+            let event = if !unsaved {
+                // Salvo no computador, mas não no Nextcloud.
+                crate::cloud_work::UNSENT_EVENT
+            } else if label.starts_with(crate::pdf::PREFIX) {
                 crate::pdf::ASK_CLOSE
             } else if label.starts_with(crate::compose_window::PREFIX) {
                 crate::compose_window::ASK_CLOSE
@@ -2245,6 +2287,12 @@ pub async fn sheet_close(webview: Webview, discard: bool) -> CmdResult<()> {
         .is_some_and(|e| e.modified);
     if modified && !discard {
         let _ = app.emit_to(&label, ASK_CLOSE, ());
+        return Ok(());
+    }
+    // Gravação fora do Nextcloud: pergunta antes, mesmo descartando o resto
+    // (spec 51, R21).
+    if crate::cloud_work::label_unsent(&app, &label) {
+        let _ = app.emit_to(&label, crate::cloud_work::UNSENT_EVENT, ());
         return Ok(());
     }
     if let Some(w) = app.get_webview_window(&label) {

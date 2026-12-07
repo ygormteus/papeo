@@ -192,19 +192,24 @@ fn publish(app: &AppHandle, label: &str, (modified, path, title): (bool, Option<
     } else {
         title
     };
-    let changed = {
+    let (changed, moved) = {
         let mut docs = docs();
         match docs.as_mut().and_then(|m| m.get_mut(label)) {
             Some(e) => {
                 e.modified = modified;
+                let moved = e.path != path;
                 e.path = path;
                 let changed = e.shown_title != title;
                 e.shown_title = title.clone();
-                changed
+                (changed, moved)
             }
-            None => false,
+            None => (false, false),
         }
     };
+    if moved {
+        // Outro arquivo na janela: a faixa do Nextcloud relê (spec 51).
+        crate::cloud_work::refresh_bars(app);
+    }
     if changed {
         if let Some(w) = app.get_webview_window(label) {
             let _ = w.set_title(&title);
@@ -318,10 +323,17 @@ fn on_event(app: &AppHandle, label: &str, event: &WindowEvent) {
             if ask {
                 api.prevent_close();
                 let _ = app.emit_to(label, ASK_CLOSE, ());
+            } else if path_of(label).is_some_and(|p| crate::cloud_work::unsent(app, &p)) {
+                // Gravado aqui, mas não no Nextcloud (spec 51, R21).
+                api.prevent_close();
+                let _ = app.emit_to(label, crate::cloud_work::UNSENT_EVENT, ());
             }
         }
         WindowEvent::Destroyed => {
             let gone = docs().as_mut().and_then(|m| m.remove(label));
+            if let Some(path) = gone.as_ref().and_then(|e| e.path.clone()) {
+                crate::cloud_work::closed(app, &path);
+            }
             // O temporário do anexo visto (R19) some com a janela.
             if let Some(t) = gone.and_then(|e| e.temp) {
                 crate::attachment::remove_temp(app, &t);
@@ -471,17 +483,32 @@ pub fn sync_lock(app: &AppHandle) {
     }
 }
 
+/// Arquivo aberto na janela (sem caminho: documento novo ou anexo).
+pub(crate) fn path_of(label: &str) -> Option<PathBuf> {
+    docs().as_ref()?.get(label)?.path.clone()
+}
+
 /// "Esqueci o PIN": fecha, sem perguntar, os documentos vindos de anexos.
 pub fn close_attachments(app: &AppHandle) {
-    let labels: Vec<String> = docs()
+    // Anexos e cópias de trabalho do Nextcloud (spec 51, R29); o caminho é
+    // conferido fora do lock.
+    let open: Vec<(String, bool, Option<PathBuf>)> = docs()
         .as_ref()
         .map(|m| {
             m.iter()
-                .filter(|(_, e)| e.attachment)
-                .map(|(l, _)| l.clone())
+                .map(|(l, e)| (l.clone(), e.attachment, e.path.clone()))
                 .collect()
         })
         .unwrap_or_default();
+    let labels = open
+        .into_iter()
+        .filter(|(_, attachment, path)| {
+            *attachment
+                || path
+                    .as_deref()
+                    .is_some_and(|p| crate::cloud_work::is_work(app, p))
+        })
+        .map(|(l, _, _)| l);
     for label in labels {
         if let Some(w) = app.get_webview_window(&label) {
             let _ = w.destroy();
@@ -1825,6 +1852,9 @@ fn save_to(app: &AppHandle, s: &mut Session, path: &Path) -> CmdResult<()> {
     if marked {
         crate::mailbox::mark_downloaded(path);
     }
+    // A faixa do Nextcloud relê em `publish`, quando o caminho muda.
+    let _ = crate::cloud_work::moved(app, s.path.as_deref(), path);
+    crate::cloud_work::saved(app, path);
     let canon = canonical(path);
     crate::docs::touch(app, &canon);
     s.mtime = mtime_of(path);
@@ -2076,6 +2106,11 @@ pub async fn writer_close(webview: Webview, discard: Option<bool>) -> CmdResult<
     let modified = with(&webview, |_, _, s| Ok(s.modified)).await?;
     if modified && !discard.unwrap_or(false) {
         let _ = app.emit_to(webview.label(), ASK_CLOSE, ());
+        return Ok(());
+    }
+    // Gravação fora do Nextcloud: pergunta antes (spec 51, R21).
+    if crate::cloud_work::label_unsent(&app, webview.label()) {
+        let _ = app.emit_to(webview.label(), crate::cloud_work::UNSENT_EVENT, ());
         return Ok(());
     }
     if let Some(w) = app.get_webview_window(webview.label()) {

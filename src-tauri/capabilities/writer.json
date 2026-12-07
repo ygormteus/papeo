@@ -24,6 +24,11 @@
     "allow-writer-save",
     "allow-writer-save-as",
     "allow-writer-close",
-    "allow-writer-cancel-close"
+    "allow-writer-cancel-close",
+    "allow-cloud-work-info",
+    "allow-cloud-work-retry",
+    "allow-cloud-work-copy",
+    "allow-cloud-work-discard",
+    "allow-cloud-work-stay"
   ]
 }

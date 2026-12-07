@@ -365,6 +365,7 @@ pub async fn forget_pin(app: &AppHandle) -> Result<(), String> {
     }
     // Antes de qualquer limpeza: logins em curso param de valer.
     WIPES.fetch_add(1, Ordering::SeqCst);
+    crate::cloud::cancel_transfers(app, None);
     let result = forget_pin_locked(app).await;
     state.lock().authenticating = false;
     let (old, revoke) = result?;
@@ -418,6 +419,7 @@ fn wipe_integrations(app: &AppHandle, ids: &[String]) -> Result<(), String> {
     note(crate::address_book::forget_all(app));
     note(crate::usage::forget_all(app));
     note(crate::docs::forget_all(app));
+    note(crate::cloud_work::forget_all(app));
     note(crate::pdf_positions::forget_all(app));
     note(crate::pdf_signatures::forget_all(app));
     note(crate::mail_cache::forget_all(app));

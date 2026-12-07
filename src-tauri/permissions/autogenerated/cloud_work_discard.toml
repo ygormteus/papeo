@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cloud-work-discard"
+description = "Enables the cloud_work_discard command without any pre-configured scope."
+commands.allow = ["cloud_work_discard"]
+
+[[permission]]
+identifier = "deny-cloud-work-discard"
+description = "Denies the cloud_work_discard command without any pre-configured scope."
+commands.deny = ["cloud_work_discard"]

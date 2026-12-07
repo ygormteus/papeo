@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cloud-work-info"
+description = "Enables the cloud_work_info command without any pre-configured scope."
+commands.allow = ["cloud_work_info"]
+
+[[permission]]
+identifier = "deny-cloud-work-info"
+description = "Denies the cloud_work_info command without any pre-configured scope."
+commands.deny = ["cloud_work_info"]

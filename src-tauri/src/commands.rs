@@ -75,6 +75,8 @@ pub async fn remove_service(app: AppHandle, state: State<'_, AppState>, id: Stri
     hibernate(&app, &id);
     // Talk: revoga a senha de app no servidor (antes de esquecer a conta).
     crate::talk::forget_remote(&app, &id);
+    crate::cloud::cancel_transfers(&app, Some(&id));
+    crate::cloud_work::cancel_account(&app, Some(&id));
     let removed = state.update(|inner| {
         let pos = inner
             .config
@@ -1330,6 +1332,8 @@ pub async fn clear_service_data(
     crate::detach::attach_quiet(&app, &id);
     hibernate(&app, &id);
     crate::talk::forget_remote(&app, &id);
+    crate::cloud::cancel_transfers(&app, Some(&id));
+    crate::cloud_work::cancel_account(&app, Some(&id));
     let (old, was_active) = state.update(|inner| {
         let was_active = inner.active.as_deref() == Some(id.as_str());
         // Tela dividida com esta conta: fecha. Em foco, ela continua à vista

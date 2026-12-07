@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { listen } from "@tauri-apps/api/event";
+  import CloudSaveBar from "./files/CloudSaveBar.svelte";
   import {
     ArrowDownFromLine,
     ArrowLeft,
@@ -857,6 +858,7 @@
 <svelte:window onkeydown={onwindowkeydown} oncontextmenu={(e) => e.preventDefault()} />
 
 <div class="sheet">
+  <CloudSaveBar />
   <Toolbar
     {style}
     lang={meta.lang}

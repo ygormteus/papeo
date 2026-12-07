@@ -95,6 +95,7 @@ pub(crate) fn http() -> Result<reqwest::Client, String> {
 }
 
 /// Conta e senha de app de `id`.
+#[derive(Clone)]
 pub(crate) struct Creds {
     pub(crate) account: TalkAccount,
     pub(crate) password: String,
@@ -460,6 +461,9 @@ async fn wait_login(
 
 /// Desconecta: revoga a senha de app (melhor esforço) e esquece a conta.
 pub async fn logout(app: AppHandle, id: String) -> Result<(), String> {
+    // Envios de arquivos desta conta param (spec 51, R12).
+    crate::cloud::cancel_transfers(&app, Some(&id));
+    crate::cloud_work::cancel_account(&app, Some(&id));
     // Leitor numa janela separada: volta à principal (spec 32). Conectada
     // só para os arquivos: o site continua onde está.
     let reader = app
@@ -1159,7 +1163,7 @@ const UPLOAD_CHUNK: usize = 256 * 1024;
 /// O último pedaço só sai depois de conferir que o arquivo acaba nele: com
 /// `Content-Length`, o servidor nunca recebe o corpo completo de um arquivo
 /// que cresceu (não chega a gravar um arquivo de bytes misturados).
-fn file_chunks(
+pub(crate) fn file_chunks(
     file: tokio::fs::File,
     size: u64,
     changed: Arc<AtomicBool>,

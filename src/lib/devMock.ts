@@ -506,11 +506,48 @@ export function installDevMock() {
     encrypted: false,
     ...((extra as object) ?? {}),
   }));
+  let nextFileId = 500;
+  const cloudShares: { path: string; id: string; url: string; expiration: string | null; password: boolean; edit: boolean }[] = [];
+  const cloudCancel = new Set<string>();
+  const cloudItem = (path: string, dir: boolean, size: number): CloudEntry => ({
+    path,
+    name: path.split("/").pop()!,
+    dir,
+    size,
+    modified: Math.floor(Date.now() / 1000),
+    etag: `"n${nextFileId}"`,
+    fileId: String(nextFileId++),
+    mime: dir ? "httpd/unix-directory" : "",
+    favorite: false,
+    shared: false,
+    hasPreview: false,
+    encrypted: false,
+  });
   const parentOf = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
+  let workState: string | null = null;
   const cloudMock = (cmd: string, args: Record<string, unknown>) => {
     const id = String(args.id ?? "");
     const svc = services.find((s) => s.id === id);
-    if (cmd !== "cloud_accounts" && cmd !== "cloud_login" && cmd !== "cloud_login_cancel" && !svc?.talk)
+    const free = ["cloud_accounts", "cloud_login", "cloud_login_cancel", "cloud_pick", "cloud_transfer_cancel"];
+    // Janelas do editor (`?nuvem=saved|failed|conflict`): cópia de trabalho de exemplo.
+    // "Tentar de novo" envia por 2,5 s e termina salvo.
+    if (cmd.startsWith("cloud_work_")) {
+      workState ??= new URLSearchParams(location.search).get("nuvem");
+      if (cmd === "cloud_work_retry" && workState) {
+        workState = "sending";
+        void emit("papeo://cloud-saved", {});
+        setTimeout(() => {
+          workState = "saved";
+          void emit("papeo://cloud-saved", {});
+        }, 2500);
+      }
+      if (cmd === "cloud_work_discard") console.info("devMock: cloud_work_discard");
+      if (cmd !== "cloud_work_info") return undefined;
+      return workState
+        ? { account: "Nuvem pessoal", folder: "Documentos", name: "Orçamento.xlsx", state: workState, error: workState === "failed" ? "Sem conexão com o Nextcloud." : null }
+        : null;
+    }
+    if (!free.includes(cmd) && !svc?.talk)
       throw "Conecte o Nextcloud para ver os arquivos.";
     const byPath = (p: unknown) => cloudTree.find((e) => e.path === p);
     switch (cmd) {
@@ -562,6 +599,108 @@ export function installDevMock() {
         return "C:/Users/Ana/Downloads/" + String(args.path).split("/").pop();
       case "cloud_reveal":
         return undefined;
+      case "cloud_pick":
+        return ["C:/Users/Ana/Documents/Proposta.pdf", "C:/Users/Ana/Documents/Plano 2027.xlsx"];
+      case "cloud_transfer_cancel":
+        cloudCancel.add(String(args.transfer));
+        return undefined;
+      case "cloud_upload": {
+        const name = String(args.path).split("/").pop()!;
+        const folder = String(args.folder ?? "");
+        const transfer = String(args.transfer);
+        const target = (n: string) => (folder ? `${folder}/${n}` : n);
+        let finalName = name;
+        if (byPath(target(name))) {
+          if (args.conflict === "ask") return { status: "exists", name, etag: byPath(target(name))!.etag };
+          if (args.conflict === "keep") {
+            const dot = name.lastIndexOf(".");
+            for (let n = 2; byPath(target(finalName)); n++)
+              finalName = dot > 0 ? `${name.slice(0, dot)} (${n})${name.slice(dot)}` : `${name} (${n})`;
+          }
+        }
+        const total = 3_000_000;
+        return new Promise((resolve, reject) => {
+          let sent = 0;
+          const tick = setInterval(() => {
+            if (cloudCancel.delete(transfer)) {
+              clearInterval(tick);
+              reject("Envio cancelado.");
+              return;
+            }
+            sent = Math.min(total, sent + 600_000);
+            void emit("papeo://cloud-transfer", { transfer, sent, total });
+            if (sent < total) return;
+            clearInterval(tick);
+            const path = target(finalName);
+            const old = cloudTree.findIndex((e) => e.path === path);
+            if (old >= 0) cloudTree.splice(old, 1);
+            cloudTree.push(cloudItem(path, false, total));
+            resolve({ status: "done", path });
+          }, 250);
+        });
+      }
+      case "cloud_mkdir": {
+        const folder = String(args.folder ?? "");
+        const path = folder ? `${folder}/${args.name}` : String(args.name);
+        if (byPath(path)) throw "Já existe um item com esse nome nesta pasta.";
+        cloudTree.push(cloudItem(path, true, 0));
+        return path;
+      }
+      case "cloud_move": {
+        const from = String(args.path);
+        const folder = String(args.folder ?? "");
+        const to = folder ? `${folder}/${args.name}` : String(args.name);
+        if (folder === from || folder.startsWith(from + "/")) throw "Uma pasta não pode ir para dentro dela mesma.";
+        if (to === from) return to;
+        if (byPath(to)) throw "Já existe um item com esse nome nesta pasta.";
+        const moved = cloudTree.filter((e) => e.path === from || e.path.startsWith(from + "/"));
+        if (!moved.length) throw "Este item não existe mais no Nextcloud.";
+        for (const e of moved) {
+          const path = to + e.path.slice(from.length);
+          const item = { ...e, path, name: path.split("/").pop()! };
+          if (args.copy) cloudTree.push({ ...item, fileId: String(nextFileId++), shared: false });
+          else Object.assign(e, item);
+        }
+        return to;
+      }
+      case "cloud_edit":
+        return undefined;
+      case "cloud_share_policy":
+        return { enabled: true, passwordRequired: id === "svc-g", expireRequired: false, expireDays: null };
+      case "cloud_share_list":
+        return cloudShares.filter((x) => x.path === args.path).map(({ path: _p, ...x }) => x);
+      case "cloud_share_create": {
+        const share = {
+          path: String(args.path),
+          id: String(nextFileId++),
+          url: `https://nuvem.exemplo.com.br/s/${Math.random().toString(36).slice(2, 10)}`,
+          expiration: (args.expire as string | null) ?? null,
+          password: !!args.password,
+          edit: !!args.edit,
+        };
+        cloudShares.push(share);
+        const { path: _p, ...out } = share;
+        return out;
+      }
+      case "cloud_share_delete": {
+        const i = cloudShares.findIndex((x) => x.id === args.share);
+        if (i >= 0) cloudShares.splice(i, 1);
+        return undefined;
+      }
+      case "cloud_share_room":
+        return undefined;
+      case "cloud_attach": {
+        const e = byPath(args.path);
+        if (!e || e.dir) throw "Escolha um arquivo.";
+        if (e.size > Number(args.max)) throw `${e.name} não cabe no e-mail (os anexos passam de 25 MB). Use um link.`;
+        return { name: e.name, mime: "application/octet-stream", data: btoa("x".repeat(Math.min(e.size, 3000))) };
+      }
+      case "cloud_delete": {
+        const from = String(args.path);
+        for (let i = cloudTree.length - 1; i >= 0; i--)
+          if (cloudTree[i].path === from || cloudTree[i].path.startsWith(from + "/")) cloudTree.splice(i, 1);
+        return undefined;
+      }
     }
     throw `comando desconhecido: ${cmd}`;
   };

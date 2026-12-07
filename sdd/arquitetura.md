@@ -147,6 +147,8 @@ voz do WhatsApp).
 | `lang.rs` | Idioma (spec 20): escolha + idioma do sistema (`sys-locale`), script `__PAPEO_LANG` das janelas auxiliares |
 | `address_book.rs` | Endereços conhecidos do leitor de e-mail (spec 25): lock próprio, `mail-contacts.json` gravado a cada 15 s se mudou |
 | `outbox.rs` | Envios de e-mail em espera para desfazer (spec 16): fila na memória e em `outbox/` |
+| `cloud_work.rs` | Editar no Papeo um arquivo do Nextcloud (spec 51, etapa 3): `cloud_edit` baixa a cópia de trabalho em `cloud-work/` e abre no editor; cada gravação do editor nela (`saved`, chamado por `sheets`, `writer` e `pdf`) vai ao servidor com `If-Match`; 412 vira "Salvar como cópia"; registro `Works` com lock próprio; fechar ou sair do app com envio pendente, falho ou em conflito pergunta (`papeo://cloud-unsent`; "Voltar" chama `cloud_work_stay`); "Salvar como" no computador desliga a cópia (`moved`) |
+| `cloud_share.rs` | Anexar e compartilhar arquivos do Nextcloud (spec 51, etapa 4): links públicos pela OCS `files_sharing` (tipo 3; regras do servidor em `cloud/capabilities`), compartilhar na conversa do Talk (tipo 10) e cópia em base64 para anexar ao e-mail |
 | `cloud.rs` | Arquivos do Nextcloud (spec 51): comandos `cloud_*` pela WebDAV e OCS com a senha de app do Talk (`talk::creds`), download para Downloads sem teto de tamanho (para se sobraria menos de 1 GB livre), arquivo local do cliente oficial do Nextcloud quando é a mesma versão (lê só o `nextcloud.cfg`). Respostas lidas em `papeo_core::cloud_files`. Nada de nome ou caminho de arquivo no log |
 | `microsoft.rs`, `drive.rs` | OAuth de app de computador (PKCE, loopback): Microsoft (IMAP/SMTP) e Google (Drive) |
 | `secrets.rs` | Senhas IMAP: arquivo 0600 (macOS) ou Gerenciador de Credenciais (Windows); `read_checked` separa "não existe" de "não deu para ler" |
@@ -406,6 +408,7 @@ Todos ficam na pasta de dados do app (`app_config_dir`/`app_data_dir`).
 | `usage.json` | `usage.rs` | Em `app_local_data_dir`, modo 0600 (spec 33). `version` 1 e segundos por dia local (`num_days_from_ce`) e `id` do serviço, só dos últimos 7 dias. Grava a cada 5 min se mudou e ao sair. Ilegível, maior que 256 KB ou de versão mais nova: começa vazio. Lock próprio, nunca junto do `AppState`. Poda os dias vencidos ao gravar, mesmo com a opção desligada. Sai a conta removida, com dados apagados ou que não volta no backup restaurado; "Apagar histórico" e "Esqueci o PIN" apagam o arquivo e a sobra `usage.tmp-papeo`. Fora do backup e da sincronização |
 | `mail-cache/<id>.json` | `mail_cache.rs` | Em `app_local_data_dir`, modo 0600 (spec 27). `version` 1 e `account` (`usuário@servidor:porta`): de outra versão, de outra conta ou ilegível é ignorado e regravado. Pastas (com o número de não lidas da última rodada, `unseen`, opcional; spec 40) e as 50 mais novas (sem busca) de até 8 pastas usadas há pouco, para o leitor abrir na hora; com "Agrupar em conversas", cada mensagem leva também `messageId`, `inReplyTo`, `references` (até 40) e `thread` (`X-GM-THRID`), todos opcionais e omitidos quando vazios (arquivo antigo lê sem eles e fica plano até a lista nova); cada lista guarda a UIDVALIDITY (`validity`, opcional): a tela manda a geração da lista em cada ação por UID e, se a pasta mudou (ou a lista é de antes do campo), a lista daquela pasta sai do arquivo (`drop_list`) e a tela recarrega (spec 09, R15). Sai com `mail::forget`. Fora do backup e da sincronização |
 | `recent-docs.json` | `docs.rs` | Documentos recentes do editor e do leitor de PDF (spec 35 R30, R31; spec 36 R11; o tipo vem da extensão): lista `{path, at}` (caminho absoluto, segundos Unix), até 20, o mais novo primeiro, gravada inteira com `write_atomic` sob o lock próprio da lista (nunca junto do `AppState`). Ilegível: começa vazia. Entra ao abrir ou salvar arquivo do disco no editor; anexos não entram. "Esqueci o PIN" apaga. Fora do backup e da sincronização |
+| `cloud-work/<id>/<nome>` | `cloud_work.rs` | Em `app_local_data_dir` (pasta 0700 no macOS). Cópias de trabalho de arquivos do Nextcloud abertos para editar (spec 51 R18, R29): só enquanto a janela existe; apagadas ao fechar (depois do envio em curso), em "Esqueci o PIN" (as janelas fecham) e, as sobras, ao abrir o app. Nunca no backup nem na sincronização |
 | `pdf-positions.json` | `pdf_positions.rs` | Posição de leitura do leitor de PDF (spec 36 R9): mapa caminho → `{page, zoom, at}` (página base 0, zoom de 0,25 a 8, segundos Unix), até 200 arquivos (os de uso mais antigo saem), gravado inteiro com `write_atomic` sob o lock próprio. Ilegível: vazio; entrada com zoom fora da faixa é descartada. Só neste computador: fora do backup e da sincronização; apagado por "Esqueci o PIN" |
 | `signatures.bin` | `pdf_signatures.rs` | Assinaturas visuais guardadas do editor de PDF (spec 37 R18), na pasta local do app: JSON `{nonce, data}` (base64) do XChaCha20-Poly1305 (`papeo_core::sync::seal`, dados associados `papeo/pdf-signatures/v1`) sobre `{version, items: [{id, mark}]}`, até 5, a mais nova primeiro; imagem até 2 MB em base64. Chave aleatória de 32 bytes no cofre de senhas (`secrets`, id `pdf-signatures`), criada na primeira gravação. Sem arquivo: lista vazia; arquivo que não abre (chave ausente ou ilegível no cofre, conteúdo estragado): `signaturesUnreadable` e nada é gravado por cima, até a pessoa apagar as guardadas (`pdf_signature_delete` com `id` nulo); item inválido é descartado na leitura (a imagem é decodificada só ao guardar). No macOS a chave fica num arquivo 0600 da mesma pasta: a cifra protege a cópia isolada do `signatures.bin`, não quem lê a pasta inteira. Gravado com `write_private` (0600) sob lock próprio; lista vazia apaga o arquivo. Só neste computador: fora do backup e da sincronização; "Esqueci o PIN" apaga o arquivo e a chave |
 | `outbox/<id>.json` | `outbox.rs` | Em `app_local_data_dir`. E-mail em espera para desfazer (texto e anexos), modo 0600, cifrado (spec 16, R14): `{v: 1, account, created, sealed}`, com o e-mail em XChaCha20-Poly1305 pela chave `mail-outbox` do cofre (`vault_key.rs`) e dados associados `papeo/mail-outbox/v1/<id>/<conta>/<created>`; só a conta (`svc-…`) e a hora ficam fora da cifra, para a limpeza e o `forget` não dependerem do cofre. Cofre sem resposta: o envio segue só na memória, sem arquivo (R15). Ao abrir, arquivo em texto da versão anterior é regravado cifrado (sem a chave, fica para a próxima abertura) e cifrado que não abre com a chave atual sai (R16). Apagado quando o envio dá certo ou quando o e-mail volta ao editor (`mail_unsent_taken`); desfeito ou com falha fica até lá. Ao abrir, só sobra com mais de 30 dias ou de conteúdo inválido é apagada (nunca por conta nem por falha de leitura: a configuração pode ter vindo dos padrões). A de uma conta sai em `mail::forget` (conta removida, sem o IMAP, dados apagados); "Esqueci o PIN" apaga a pasta inteira e a chave (`outbox::forget_all`, inclusive órfãos e ilegíveis). Gravações da fila conferem, sob o lock da fila, que a entrada ainda está nela (`write_live`): nada volta depois de um `forget` (spec 16, R13). Nunca é enviado sozinho depois de reabrir. A espera (agendados) fica na memória do backend: `mail_send_waiting` e o evento `papeo://mail-outbox`. Fora do backup |
@@ -437,7 +440,7 @@ janela só chama o que sua capability libera:
 | `preview` | `preview-bar` | `preview_state`, `preview_open_browser`, `preview_close` |
 | `attachment` | `attachment-bar` | `attachment_state`, `attachment_save`, `attachment_open_app`, `attachment_reveal`, `attachment_close`, `attachment_edit` (planilha no editor, spec 35), `attachment_writer` (documento do Word no editor, spec 50 R19), `attachment_pdf` (PDF no leitor, spec 36 R12: bytes só na memória, cópia com a marca de internet; "Esqueci o PIN" fecha) |
 | `docs` | `docs-*` (camada da tela Documentos, spec 35 R29) | `cloud_*` (spec 51, "Abrir do Nextcloud"), `docs_recent`, `docs_forget`, `docs_clear`, `docs_reveal`, `docs_ready`, `sheet_new`, `sheet_open`, `writer_new`, `writer_open` (spec 50 R1, R2), `pdf_open` (spec 36 R11), `pdf_merge` (spec 37 R26: diálogo do sistema; `mergeFew`, `mergeMany`; spec 46 R20: arquivo com senha devolve `mergePassword:<nome>`/`mergeWrongPassword:<nome>` e a chamada com `password` continua com os mesmos arquivos, `cancel` desiste; senha sem pedido à espera, depois de cancelar, bloquear o app ou começar outro "Juntar": `mergeExpired`; resultado sem proteção) |
-| `sheets` | `sheet-*` (editor de planilhas, spec 35) | os `sheet_*` do próprio documento (o rótulo da webview identifica o documento; nenhum recebe caminho), menos `sheet_new` e `sheet_open`, que ficam na `default` |
+| `sheets` | `sheet-*` (editor de planilhas, spec 35) | os `sheet_*` do próprio documento (o rótulo da webview identifica o documento; nenhum recebe caminho), menos `sheet_new` e `sheet_open`, que ficam na `default`; `cloud_work_info`, `cloud_work_retry`, `cloud_work_copy`, `cloud_work_discard`, `cloud_work_stay` (spec 51; também na `pdf` e na `writer`; o rótulo identifica a janela) |
 | `pdf` | `pdf-*` (leitor de PDF, spec 36) | `pdf_meta` (com `locked` e `protection`: algoritmo, revisão, permissões do `/P`, se foi liberado como dono e `upgradeBlocked` quando "Atualizar para AES-256" não dá; nunca a senha; `protectedSources` no resultado de "Juntar" com arquivo que pedia senha), `pdf_unlock(password)` (senha de abertura da janela bloqueada; `wrongPassword`, `encryptedUnsupported`), `pdf_unlock_owner(password)` ("Desbloquear permissões…"; `notOwner`), `pdf_text`, `pdf_find` (lotes de 25 páginas; `next` continua), `pdf_outline`, `pdf_links`, `pdf_open_link` (relê o link pelo trabalhador; só `http`/`https`/`mailto`, pelo `webviews::open_link` das contas), `pdf_position`, `pdf_print` (impressão da webview), `pdf_save_copy` (diálogo do sistema; cópia por temporário e troca do arquivo do disco), `pdf_edit`, `pdf_undo`, `pdf_redo` (spec 37: uma operação validada no trabalhador; erro não muda a lista), `pdf_save` (`force` depois de `changedOnDisk`; `needsSaveAs` no anexo), `pdf_save_as` (diálogo do sistema; `exists`, `openElsewhere`; `flatten` grava cópia com o formulário achatado e a janela continua no documento dela; `protect` escolhe a proteção da cópia, spec 46: `keep`, `none`, `upgrade` ou `new` com senhas e permissões, sempre AES-256 R6; trocar exige o documento liberado como dono, `ownerRequired`; `upgradePassword`/`upgradeSamePassword` quando a atualização não dá; só a troca de fato refaz o trabalhador e o histórico), `pdf_cancel_close`, `pdf_annots` (anotações da página, com a posição bruta e o tipo refeito quando possível), `pdf_fields` (campos de formulário da página: nome completo, tipo, valor, opções, widgets na tela), `pdf_text_runs` (trechos de texto da página do original com as trocas da lista, com motivo de recusa e cor de fundo, spec 37 R21–R22), `pdf_insert_from` (diálogo do sistema; as páginas do PDF escolhido entram como operação `insertPages`, spec 37 R25; `sourceTooLarge`; arquivo com senha: `sourceEncrypted`/`sourceWrongPassword` e a chamada com `password` usa o mesmo arquivo), `pdf_extract` (páginas do documento mostrado num PDF novo pelo diálogo do sistema; a janela continua no documento dela; `protect` como no `pdf_save_as`), `pdf_author`/`pdf_set_author` (autor padrão das anotações), `pdf_signatures`/`pdf_signature_save`/`pdf_signature_delete` (assinaturas guardadas, spec 37 R18: `full`, `badSignature`, `signatureTooLarge`, `signaturesUnreadable`; excluir com `id` nulo apaga todas), `pdf_close` (`discard`; com alteração não salva emite `pdf-ask-close` em vez de fechar; o rótulo da webview identifica o documento; nenhum recebe caminho nem endereço) |
 | `writer` | `writer-*` (documentos de texto, spec 50) | `writer_meta`, `writer_doc` (o documento como foi aberto: blocos, formatações sem repetição em `fmts`, cabeçalho e rodapé da primeira seção, notas, comentários, estilos, links só como texto, nome dos inícios de marcador para os links internos, seções), `writer_image` (bytes de uma imagem ligada por relação de imagem ou inserida na sessão), `writer_open_link` (só `http`/`https`/`mailto`, R21), `writer_edit` (sai do modo leitura do anexo), `writer_save_download`, `writer_open_app` (anexo visto, R19), `writer_apply` (corpo inteiro como edição; inválida: `badEdit:<motivo>`, nada muda), `writer_pick_image` (diálogo do sistema; `notImage`, `imageTooLarge`), `writer_fonts` (famílias das fontes instaladas, lidas uma vez por execução), `writer_export_pdf` (diálogo do sistema; o documento como está na tela, paginado no crate fora da thread principal e do lock da sessão, gravado por temporário e troca; nome sem a extensão ganha `.pdf` e, se esse já existe, `exists`; `pdfFont`), `writer_open_export` (abre no leitor só o último PDF exportado pela janela), `writer_print` (o mesmo PDF aberto no leitor só na memória, de onde vai à impressão), `writer_save` (`force` depois de `changedOnDisk`, R17), `writer_save_as` (nome sem a extensão ganha `.docx`; se esse já existe, `exists`), `writer_close` (`discard`; com mudança emite `writer-ask-close`), `writer_cancel_close`; `writer_new` e `writer_open` ficam na `default` e na `docs`. O rótulo da webview identifica o documento; nenhum comando recebe caminho |
 
@@ -462,6 +465,9 @@ certa, em `api.ts` e em `devMock.ts`.
 | `papeo://mail-outbox` | a espera de envios da conta mudou (`{id}`): as janelas da conta releem `mail_send_waiting` |
 | `papeo://mail-scheduled` | a fila de envios agendados da conta mudou (`{id}`, spec 41): a `ui` e o leitor separado da conta releem `mail_scheduled` |
 | `papeo://talk-login` | fim do Login Flow v2 do Talk (`{id, ok, error}`) |
+| `papeo://cloud-transfer` | progresso de um envio ao Nextcloud (`{transfer, sent, total}`, spec 51) |
+| `papeo://cloud-saved` | estado do envio de uma cópia de trabalho mudou (`{info}`, spec 51 etapa 3), só para as janelas `sheet-*`, `writer-*` e `pdf-*`; cada uma relê `cloud_work_info` |
+| `papeo://cloud-unsent` | só para a janela do editor: fechar com a última gravação fora do Nextcloud (R21) |
 | `papeo://talk-reveal` | abrir uma conversa do Talk no leitor a partir de um aviso (`{id, token}`) |
 | `papeo://talk-rooms` | lista de conversas de cada consulta do vigia do Talk (`{id, rooms}`), só para a `ui` e o leitor separado da conta e só desbloqueado; a tela não consulta por conta própria |
 | `papeo://preview`, `papeo://attachment` | estado das janelas de prévia e anexo |
@@ -514,7 +520,7 @@ mostra um aviso na barra do topo.
 | `login.microsoftonline.com` | `microsoft.rs` | OAuth com PKCE S256 + `state`, volta em `localhost` |
 | `accounts.google.com`, `googleapis.com` | `drive.rs` | OAuth com PKCE + `state`, escopo `drive.appdata` |
 | GitHub Releases (`latest.json`) | `updater.rs` | pacote assinado (minisign, chave pública no `tauri.conf.json`) |
-| Nextcloud da pessoa (`https:` só) | `talk.rs` | Login Flow v2 no navegador → senha de app (Basic, `OCS-APIRequest`); revogada ao desconectar ou remover. Arquivos (spec 51, `cloud.rs`): WebDAV `PROPFIND`/`REPORT`/`SEARCH`/`GET` em `/remote.php/dav/`, compartilhados comigo pela OCS `files_sharing`, miniaturas em `/index.php/core/preview` |
+| Nextcloud da pessoa (`https:` só) | `talk.rs` | Login Flow v2 no navegador → senha de app (Basic, `OCS-APIRequest`); revogada ao desconectar ou remover. Links e compartilhar na conversa (spec 51, `cloud_share.rs`): OCS `files_sharing` e `cloud/capabilities`. Arquivos (spec 51, `cloud.rs`): WebDAV `PROPFIND`/`REPORT`/`SEARCH`/`GET`/`PUT`/`MKCOL`/`MOVE`/`COPY`/`DELETE` em `/remote.php/dav/` (envio em partes em `uploads/`), compartilhados comigo pela OCS `files_sharing`, miniaturas em `/index.php/core/preview` |
 | Cliente oficial do Nextcloud (só leitura) | `cloud.rs` | `nextcloud.cfg` (`%APPDATA%\Nextcloud\` no Windows, `~/Library/Preferences/Nextcloud/` no macOS), até 1 MB: contas (`url`, `dav_user`) e pastas (`localPath`, `targetPath`); nada é gravado |
 
 ## 8. Fluxos principais
@@ -766,6 +772,43 @@ desligado até medir os seletores em conta real
   Downloads com nome exclusivo e marca de internet; sem teto de tamanho,
   mas recusa ou interrompe se sobraria menos de 1 GB livre no menor dos
   dois discos (temporário e Downloads).
+- **Enviar e organizar (etapa 2):** `cloud_pick` abre o diálogo do
+  sistema no backend; `cloud_upload` envia um arquivo por vez: até 100 MB
+  num `PUT` aos pedaços com `If-None-Match: *` (ou `If-Match` com o ETag
+  visto, ao substituir); acima, envio em partes (`MKCOL` em
+  `/remote.php/dav/uploads/<uid>/papeo-<id>`, partes de 10 MB, `MOVE
+  .file` com `Overwrite: F`, conferindo antes o destino); falha ou
+  cancelamento apaga a pasta de envio. Nome existente devolve `exists`
+  (a tela pergunta) ou ganha " (2)"…. Progresso em
+  `papeo://cloud-transfer` (200 ms). `cloud::Transfers` (lock próprio)
+  guarda conta e sinal de cancelar; desconectar, remover a conta e
+  "Esqueci o PIN" cancelam, o bloqueio não. `cloud_mkdir` (`MKCOL`),
+  `cloud_move` (`MOVE`/`COPY` com `Overwrite: F`; pasta para dentro de si
+  recusada) e `cloud_delete` (lixeira do servidor).
+- **Editar e salvar de volta (etapa 3, `cloud_work.rs`):** `cloud_edit`
+  abre direto o arquivo do cliente oficial na mesma versão (R22); senão
+  baixa para `cloud-work/<id>/` (até 500 MB, 1 GB livre) guardando o ETag
+  do `GET` e abre no editor pelo caminho. `sheets::save_to`,
+  `writer::save_to` e `pdf::save_to` chamam `cloud_work::saved` depois de
+  gravar: um `PUT` por vez com `If-Match` (gravação durante o envio é
+  enviada no fim); 2xx guarda o ETag novo (`OC-ETag`/`ETag`, ou um
+  `PROPFIND`), 412 = conflito, outro erro = falha. `cloud_work_copy` envia
+  como "<nome> (cópia do Papeo AAAA-MM-DD HH-MM)" com `If-None-Match` e a
+  janela passa a salvar nele. Fechar (pela janela, pelos `*_close` dos
+  editores ou na saída do app, que conta "não enviado" como alteração)
+  com envio pendente, falho ou em conflito emite `papeo://cloud-unsent`;
+  `cloud_work_discard` cancela o envio e fecha, `cloud_work_stay` para a
+  saída. "Salvar como" fora da cópia a desliga (`cloud_work::moved`).
+  Desconectar ou remover a conta cancela os envios (`cancel_account`).
+  No envio em partes com "Substituir" (`cloud.rs`), a ETag é conferida de
+  novo antes do `MOVE` final.
+- **Anexar e compartilhar (etapa 4, `cloud_share.rs`):** OCS
+  `files_sharing/api/v1/shares` com JSON: criar link (`shareType` 3,
+  `permissions` 1/3/15, `password`, `expireDate`, `publicUpload` só em
+  pasta editável) depois de ler as regras em `cloud/capabilities`; listar
+  com `path`, `reshares=false`; apagar pelo id numérico; compartilhar na
+  conversa (`shareType` 10, `shareWith` = token conferido). `cloud_attach`
+  lê até o limite que ainda cabe no e-mail e devolve base64.
 - **Reconectar:** `cloud_login` numa conta já conectada refaz o Login Flow
   v2 com o mesmo `site` e revoga a senha de app anterior depois de gravar
   a nova; `cloud_accounts` só dá `connected` com a senha no cofre.
@@ -905,6 +948,10 @@ qualquer domínio: a tela de visitante (`#body-login`) marca
   (`Service::talk_reader`, `Inner::reader`, `can_reply`, `talk::sync`,
   `diag.rs`, `webviews::show_site`, `Topbar.svelte`, `App.svelte`,
   `devMock.ts`); mudar o sentido exige mudar todos.
+- Cópias de trabalho do Nextcloud: `cloud_work::saved`, `closed`,
+  `unsent` e `is_work` são chamados pelos `save_to`, `on_event`
+  (`CloseRequested`/`Destroyed`) e `close_attachments` de `sheets.rs`,
+  `writer.rs` e `pdf.rs`; um editor novo precisa das mesmas chamadas.
 - Formato persistido: `crates/papeo-core/src/store.rs`, `service.rs`,
   `settings.rs`, `organizer.rs`, `sync.rs`, `pdf_positions.rs`.
 - Idioma: frases marcadas com `t`/`tr` são chaves dos catálogos

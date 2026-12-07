@@ -53,9 +53,9 @@ const own = {
   popover: ["src/lib/Popover.svelte"],
   preview: ["src/lib/PreviewBar.svelte"],
   attachment: ["src/lib/AttachmentBar.svelte"],
-  sheets: ["src/lib/Sheet.svelte", ...files("src/lib/sheet")],
-  pdf: ["src/lib/Pdf.svelte", ...files("src/lib/pdf")],
-  writer: ["src/lib/Writer.svelte", ...files("src/lib/writer")],
+  sheets: ["src/lib/Sheet.svelte", ...files("src/lib/sheet"), "src/lib/files/CloudSaveBar.svelte"],
+  pdf: ["src/lib/Pdf.svelte", ...files("src/lib/pdf"), "src/lib/files/CloudSaveBar.svelte"],
+  writer: ["src/lib/Writer.svelte", ...files("src/lib/writer"), "src/lib/files/CloudSaveBar.svelte"],
 };
 const skip = new Set(["src/lib/api.ts", "src/lib/devMock.ts", ...Object.values(own).flat()]);
 const views = {
