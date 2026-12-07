@@ -45,7 +45,7 @@
     Star,
     X,
   } from "@lucide/svelte";
-  import { onDestroy } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import {
     api,
     errorMessage,
@@ -402,8 +402,20 @@
     transfers = transfers.filter((x) => x.state === "waiting" || x.state === "sending");
   }
 
+  /** Botão que abriu o menu ou o diálogo: recebe o foco de volta. */
+  let returnTo: HTMLElement | null = null;
+  function restoreFocus() {
+    void tick().then(() => {
+      if (naming || sharing || removing) return;
+      const el = returnTo;
+      returnTo = null;
+      if (el?.isConnected) el.focus();
+    });
+  }
+
   function openMenu(ev: MouseEvent, entry: CloudEntry) {
-    const r = (ev.currentTarget as HTMLElement).getBoundingClientRect();
+    returnTo = ev.currentTarget as HTMLElement;
+    const r = returnTo.getBoundingClientRect();
     const items: MenuItem[] = [
       ...(editable(entry) ? [{ label: tk("Editar no Papeo"), icon: FilePen, run: () => void edit(entry) }] : []),
       { label: tk("Renomear"), icon: Pencil, run: () => (naming = { entry, value: entry.name, error: "" }) },
@@ -453,6 +465,11 @@
     }
   }
 
+  function closeNaming() {
+    naming = null;
+    restoreFocus();
+  }
+
   async function submitName(ev: SubmitEvent) {
     ev.preventDefault();
     const current = naming;
@@ -463,6 +480,7 @@
       if (current.entry) await api.cloudMove(id, current.entry.path, parentPath(current.entry.path), value, false);
       else await api.cloudMkdir(id, path, value);
       naming = null;
+      restoreFocus();
       void load();
     } catch (err) {
       current.error = errorMessage(err);
@@ -472,6 +490,7 @@
   async function remove() {
     const entry = removing;
     removing = null;
+    restoreFocus();
     if (!entry) return;
     try {
       await api.cloudDelete(id, entry.path);
@@ -525,7 +544,10 @@
       {/each}
       <span class="tools" hidden={!!onpick}>
         <button class="btn small" onclick={pickAndUpload} disabled={!!moving}><Upload size={14} /> {t("Enviar arquivos")}</button>
-        <button class="btn small" onclick={() => (naming = { value: "", error: "" })} disabled={!!moving}><FolderPlus size={14} /> {t("Nova pasta")}</button>
+        <button class="btn small" onclick={(ev) => {
+            returnTo = ev.currentTarget;
+            naming = { value: "", error: "" };
+          }} disabled={!!moving}><FolderPlus size={14} /> {t("Nova pasta")}</button>
       </span>
       {#if synced}<span class="synced" title={t("Esta pasta também está no computador, pelo app do Nextcloud.")}>{t("No computador")}</span>{/if}
       {#if server && openUrl}<button class="link-btn site" onclick={() => showSite()}><Globe size={13} /> {t("Abrir no site")}</button>{/if}
@@ -632,18 +654,21 @@
 </div>
 
 {#if menu}
-  <ContextMenu x={menu.x} y={menu.y} items={menu.items} maxX={window.innerWidth} onclose={() => (menu = null)} />
+  <ContextMenu x={menu.x} y={menu.y} items={menu.items} maxX={window.innerWidth} onclose={() => {
+      menu = null;
+      restoreFocus();
+    }} />
 {/if}
 
 {#if naming}
-  <Modal onclose={() => (naming = null)} label={naming.entry ? t("Renomear") : t("Nova pasta")} width={400}>
+  <Modal onclose={closeNaming} label={naming.entry ? t("Renomear") : t("Nova pasta")} width={400}>
     <form onsubmit={submitName}>
       <h2>{naming.entry ? t("Renomear") : t("Nova pasta")}</h2>
       <!-- svelte-ignore a11y_autofocus -->
       <input class="name-input" bind:value={naming.value} autofocus aria-label={t("Nome")} maxlength="250" />
       {#if naming.error}<p class="bad" role="alert">{naming.error}</p>{/if}
       <div class="actions">
-        <button type="button" class="btn" onclick={() => (naming = null)}>{t("Cancelar")}</button>
+        <button type="button" class="btn" onclick={closeNaming}>{t("Cancelar")}</button>
         <button type="submit" class="btn btn-primary" disabled={!naming.value.trim()}>{naming.entry ? t("Renomear") : t("Criar")}</button>
       </div>
     </form>
@@ -651,7 +676,10 @@
 {/if}
 
 {#if sharing}
-  <CloudShareDialog {id} entry={sharing} onclose={() => (sharing = null)} onnotice={(text) => onnotice(text)} />
+  <CloudShareDialog {id} entry={sharing} onclose={() => {
+    sharing = null;
+    restoreFocus();
+  }} onnotice={(text) => onnotice(text)} />
 {/if}
 
 {#if removing}
@@ -659,7 +687,10 @@
     title={t("Excluir {nome}?", { nome: removing.name })}
     message={t("O item vai para a lixeira do Nextcloud, de onde pode ser restaurado pelo site.")}
     confirmLabel={t("Excluir")}
-    onclose={() => (removing = null)}
+    onclose={() => {
+      removing = null;
+      restoreFocus();
+    }}
     onconfirm={remove}
   />
 {/if}

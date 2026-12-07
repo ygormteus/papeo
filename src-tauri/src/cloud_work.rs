@@ -240,27 +240,34 @@ pub fn closed(app: &AppHandle, path: &Path) {
 
 /// A janela passou a ser de outro arquivo ("Salvar como" no computador):
 /// a cópia de trabalho deixa de valer.
-pub fn moved(app: &AppHandle, old: Option<&Path>, new: &Path) {
-    let Some(old) = old else { return };
+/// Devolve se desligou uma cópia: o editor chama `refresh_bars` depois de
+/// passar a janela para o arquivo novo.
+#[must_use]
+pub fn moved(app: &AppHandle, old: Option<&Path>, new: &Path) -> bool {
+    let Some(old) = old else { return false };
     let (ko, kn) = (key(old), key(new));
     if ko == kn {
-        return;
+        return false;
     }
-    if let Some(mut m) = works(app) {
-        if let Some(w) = m.get_mut(&ko) {
+    let found = works(app).is_some_and(|mut m| match m.get_mut(&ko) {
+        Some(w) => {
             // O arquivo novo tem tudo: nada a guardar da cópia.
             w.discarded = true;
             w.cancel.store(true, Ordering::SeqCst);
+            true
         }
-    }
-    closed(app, &ko);
-    // A janela troca de arquivo logo depois desta chamada: as faixas releem
-    // o estado em seguida e a do Nextcloud some.
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-        let _ = app.emit_filter(SAVED_EVENT, (), editors);
+        None => false,
     });
+    if found {
+        closed(app, &ko);
+    }
+    found
+}
+
+/// As faixas das janelas dos editores releem o próprio estado (a de uma
+/// janela que deixou a cópia some).
+pub fn refresh_bars(app: &AppHandle) {
+    let _ = app.emit_filter(SAVED_EVENT, (), editors);
 }
 
 /// Só as janelas dos editores (nunca os sites das contas).

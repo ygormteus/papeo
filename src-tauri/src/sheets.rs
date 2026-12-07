@@ -448,7 +448,7 @@ impl Session {
         if self.internet {
             crate::mailbox::mark_downloaded(path);
         }
-        crate::cloud_work::moved(&self.app, self.path.as_deref(), path);
+        let detached = crate::cloud_work::moved(&self.app, self.path.as_deref(), path);
         crate::cloud_work::saved(&self.app, path);
         crate::docs::touch(&self.app, &canonical(path));
         self.path = Some(path.to_path_buf());
@@ -458,6 +458,9 @@ impl Session {
             if let Some(e) = m.get_mut(&self.label) {
                 e.path = Some(path.to_path_buf());
             }
+        }
+        if detached {
+            crate::cloud_work::refresh_bars(&self.app);
         }
         Ok(())
     }

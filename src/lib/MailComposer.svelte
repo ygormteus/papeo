@@ -63,6 +63,7 @@
   import { locale, t, tk } from "./i18n.svelte";
   import { api, errorMessage, type CloudEntry, type MailDraft, type ServiceView } from "./api";
   import ConfirmDialog from "./ConfirmDialog.svelte";
+  import { tick } from "svelte";
   import CloudPicker from "./files/CloudPicker.svelte";
   import CloudShareDialog from "./files/CloudShareDialog.svelte";
   import { queueSend } from "./outbox.svelte";
@@ -467,6 +468,12 @@
     .then((list) => (hasCloud = list.some((a) => a.connected)))
     .catch(() => {});
 
+  let cloudButton = $state<HTMLButtonElement>();
+  /** Diálogo fechado: o foco volta ao "Do Nextcloud" (o `Modal` não devolve). */
+  function cloudRefocus() {
+    void tick().then(() => cloudButton?.focus());
+  }
+
   function cloudPicked(id: string, entry: CloudEntry) {
     cloudPicking = false;
     // Pasta: só por link.
@@ -785,7 +792,7 @@
     </button>
     <input bind:this={picker} type="file" multiple hidden onchange={(e) => addFiles(e.currentTarget.files)} />
     {#if hasCloud}
-      <button type="button" class="btn" onclick={() => (cloudPicking = true)} disabled={sending}>
+      <button type="button" class="btn" bind:this={cloudButton} onclick={() => (cloudPicking = true)} disabled={sending}>
         <Cloud size={15} /> {t("Do Nextcloud")}
       </button>
     {/if}
@@ -803,7 +810,10 @@
   <CloudPicker
     title={t("Anexar do Nextcloud")}
     onpick={cloudPicked}
-    onclose={() => (cloudPicking = false)}
+    onclose={() => {
+      cloudPicking = false;
+      cloudRefocus();
+    }}
     onnotice={(text) => (error = text)}
   />
 {/if}
@@ -816,7 +826,10 @@
     confirmLabel={t("Anexar uma cópia")}
     cancelLabel={t("Inserir um link")}
     danger={false}
-    onclose={() => (cloudChoice = null)}
+    onclose={() => {
+      cloudChoice = null;
+      cloudRefocus();
+    }}
     oncancel={() => {
       // `c` acompanha `cloudChoice`: lido antes de limpar.
       const picked = c;
@@ -826,6 +839,7 @@
     onconfirm={() => {
       const picked = c;
       cloudChoice = null;
+      cloudRefocus();
       attachCloud(picked.id, picked.entry);
     }}
   />
@@ -836,7 +850,11 @@
   <CloudShareDialog
     id={c.id}
     entry={c.entry}
-    onclose={() => (cloudLink = null)}
+    onclose={() => {
+      cloudLink = null;
+      // Ao inserir, o editor pega o foco logo depois.
+      cloudRefocus();
+    }}
     onnotice={(text) => (error = text)}
     oninsert={(url) => bodyField?.insertLink(url)}
   />

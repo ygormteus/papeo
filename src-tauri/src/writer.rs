@@ -192,19 +192,24 @@ fn publish(app: &AppHandle, label: &str, (modified, path, title): (bool, Option<
     } else {
         title
     };
-    let changed = {
+    let (changed, moved) = {
         let mut docs = docs();
         match docs.as_mut().and_then(|m| m.get_mut(label)) {
             Some(e) => {
                 e.modified = modified;
+                let moved = e.path != path;
                 e.path = path;
                 let changed = e.shown_title != title;
                 e.shown_title = title.clone();
-                changed
+                (changed, moved)
             }
-            None => false,
+            None => (false, false),
         }
     };
+    if moved {
+        // Outro arquivo na janela: a faixa do Nextcloud relê (spec 51).
+        crate::cloud_work::refresh_bars(app);
+    }
     if changed {
         if let Some(w) = app.get_webview_window(label) {
             let _ = w.set_title(&title);
@@ -1847,7 +1852,8 @@ fn save_to(app: &AppHandle, s: &mut Session, path: &Path) -> CmdResult<()> {
     if marked {
         crate::mailbox::mark_downloaded(path);
     }
-    crate::cloud_work::moved(app, s.path.as_deref(), path);
+    // A faixa do Nextcloud relê em `publish`, quando o caminho muda.
+    let _ = crate::cloud_work::moved(app, s.path.as_deref(), path);
     crate::cloud_work::saved(app, path);
     let canon = canonical(path);
     crate::docs::touch(app, &canon);

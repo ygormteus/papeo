@@ -2308,7 +2308,7 @@ fn save_to(
         .as_ref()
         .and_then(|m| m.get(label))
         .and_then(|e| e.path.clone());
-    crate::cloud_work::moved(app, before.as_deref(), dst);
+    let detached = crate::cloud_work::moved(app, before.as_deref(), dst);
     crate::cloud_work::saved(app, dst);
     let canon = canonical(dst);
     let title = title_of(dst);
@@ -2316,6 +2316,9 @@ fn save_to(
         e.path = Some(canon.clone());
         e.attachment = None;
         e.title = title.clone();
+    }
+    if detached {
+        crate::cloud_work::refresh_bars(app);
     }
     state.stamp = Stamp::of(dst);
     state.mark_saved();

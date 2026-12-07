@@ -429,9 +429,15 @@
   // nuvem, na conversa de quando a pessoa pediu.
   let sharingRoom = $state<string | null>(null);
 
+  /** Fecha o seletor e devolve o foco ao campo da mensagem. */
+  function closeSharing() {
+    sharingRoom = null;
+    void tick().then(() => field?.focus());
+  }
+
   async function shareFromCloud(id: string, entry: CloudEntry) {
     const room = sharingRoom;
-    sharingRoom = null;
+    closeSharing();
     if (!room) return;
     try {
       await api.cloudShareRoom(id, entry.path, room);
@@ -892,7 +898,7 @@
     title={t("Compartilhar do Nextcloud")}
     only={service.id}
     onpick={(id, entry) => void shareFromCloud(id, entry)}
-    onclose={() => (sharingRoom = null)}
+    onclose={closeSharing}
     onnotice={(text) => ontoast(text)}
   />
 {/if}
