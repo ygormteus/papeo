@@ -78,6 +78,68 @@ pub fn parent_of(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(p, _)| p)
 }
 
+/// Nome de arquivo ou pasta novo (enviar, criar, renomear): sem barra,
+/// barra invertida, controle, `.`/`..` e até 255 bytes. `None` = recusado.
+pub fn clean_name(name: &str) -> Option<String> {
+    let name = name.trim();
+    let ok = !name.is_empty()
+        && name.len() <= 255
+        && name != "."
+        && name != ".."
+        && !name
+            .chars()
+            .any(|c| c == '/' || c == '\\' || c.is_control());
+    ok.then(|| name.to_owned())
+}
+
+/// `pasta` + `nome` (`""` é a raiz).
+pub fn join(folder: &str, name: &str) -> String {
+    if folder.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{folder}/{name}")
+    }
+}
+
+/// Nome com sufixo antes da extensão: `relatório.pdf` → `relatório (2).pdf`
+/// (spec 51, R13 "manter os dois").
+pub fn numbered(name: &str, n: u32) -> String {
+    with_suffix(name, &format!(" ({n})"))
+}
+
+/// Nome da cópia salva quando o arquivo mudou no servidor (spec 51, R20):
+/// `plano.xlsx` → `plano (cópia do Papeo 2026-12-07 10-30).xlsx`.
+pub fn conflict_name(name: &str, stamp: &str) -> String {
+    with_suffix(name, &format!(" (cópia do Papeo {stamp})"))
+}
+
+fn with_suffix(name: &str, suffix: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() && !ext.contains(' ') => {
+            format!("{stem}{suffix}.{ext}")
+        }
+        _ => format!("{name}{suffix}"),
+    }
+}
+
+/// Mover ou copiar `from` para dentro de `folder` faria a pasta entrar
+/// nela mesma (ou num item dela).
+pub fn into_itself(from: &str, folder: &str) -> bool {
+    folder == from || folder.starts_with(&format!("{from}/"))
+}
+
+/// Envio em um pedido só até aqui; acima, em partes (spec 51, R14).
+pub const SINGLE_PUT_MAX: u64 = 100 * 1024 * 1024;
+/// Tamanho de cada parte no envio em partes.
+pub const PART_SIZE: u64 = 10 * 1024 * 1024;
+/// Maior arquivo enviado (spec 51, P3).
+pub const UPLOAD_MAX: u64 = 10 * 1024 * 1024 * 1024;
+
+/// Número de partes de um envio de `size` bytes (ao menos uma).
+pub fn parts(size: u64) -> u64 {
+    size.div_ceil(PART_SIZE).max(1)
+}
+
 fn percent_decode(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -658,6 +720,35 @@ mod tests {
         assert_eq!(name_of("a/b/c.txt"), "c.txt");
         assert_eq!(parent_of("a/b/c.txt"), "a/b");
         assert_eq!(parent_of("c.txt"), "");
+    }
+
+    #[test]
+    fn cloud_names_and_suffixes() {
+        assert_eq!(
+            clean_name("  Relatório.pdf ").as_deref(),
+            Some("Relatório.pdf")
+        );
+        for bad in ["", "  ", ".", "..", "a/b", "a\\b", "a\nb"] {
+            assert_eq!(clean_name(bad), None, "{bad:?}");
+        }
+        assert_eq!(clean_name(&"é".repeat(128)), None, "mais de 255 bytes");
+        assert_eq!(join("", "a.txt"), "a.txt");
+        assert_eq!(join("Docs", "a.txt"), "Docs/a.txt");
+        assert_eq!(numbered("plano.xlsx", 2), "plano (2).xlsx");
+        assert_eq!(numbered("LEIA-ME", 3), "LEIA-ME (3)");
+        assert_eq!(numbered(".bashrc", 2), ".bashrc (2)");
+        assert_eq!(numbered("versão 1.0 final", 2), "versão 1.0 final (2)");
+        assert_eq!(
+            conflict_name("plano.xlsx", "2026-12-07 10-30"),
+            "plano (cópia do Papeo 2026-12-07 10-30).xlsx"
+        );
+        assert!(into_itself("Docs", "Docs"));
+        assert!(into_itself("Docs", "Docs/Sub"));
+        assert!(!into_itself("Docs", "Docs2"));
+        assert!(!into_itself("Docs", ""));
+        assert_eq!(parts(0), 1);
+        assert_eq!(parts(PART_SIZE), 1);
+        assert_eq!(parts(PART_SIZE + 1), 2);
     }
 
     #[test]

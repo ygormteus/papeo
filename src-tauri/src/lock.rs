@@ -365,6 +365,7 @@ pub async fn forget_pin(app: &AppHandle) -> Result<(), String> {
     }
     // Antes de qualquer limpeza: logins em curso param de valer.
     WIPES.fetch_add(1, Ordering::SeqCst);
+    crate::cloud::cancel_transfers(app, None);
     let result = forget_pin_locked(app).await;
     state.lock().authenticating = false;
     let (old, revoke) = result?;

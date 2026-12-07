@@ -105,9 +105,12 @@ quando não estiver.
 ### Enviar e organizar (etapa 2)
 
 - **R12.** A pessoa deve poder enviar arquivos para a pasta aberta pelo
-  botão "Enviar" ou arrastando-os para o navegador. Cada envio mostra o
-  progresso e pode ser cancelado; um envio cancelado não deixa arquivo
-  pela metade no servidor.
+  botão "Enviar arquivos" (um ou vários, um de cada vez, na ordem). Cada
+  envio mostra o progresso e pode ser cancelado; um envio cancelado não
+  deixa arquivo pela metade no servidor. Arrastar arquivos do computador
+  para o navegador fica de fora: a janela da interface trata o soltar de
+  arquivos pelo sistema, que não chega ao HTML sem desligar o arrastar
+  interno (listas, abas) de todo o app.
 - **R13.** Se já existir um arquivo com o mesmo nome, então o Papeo deve
   perguntar se substitui, mantém os dois (o novo ganha " (2)", " (3)"…)
   ou cancela. Nada é sobrescrito sem essa escolha: o envio novo usa
@@ -119,7 +122,7 @@ quando não estiver.
 - **R15.** A pessoa deve poder criar pasta, renomear, mover e copiar
   (escolhendo o destino no próprio navegador) e excluir. Mover, copiar e
   renomear nunca sobrescrevem o destino (`Overwrite: F`); se o nome
-  existir, o Papeo pergunta outro.
+  existir, o Papeo avisa e deixa escolher outro nome ou outra pasta.
 - **R16.** Excluir deve pedir confirmação e dizer que o item vai para a
   lixeira do Nextcloud, que pode ser restaurada pelo site.
 - **R17.** Transferências que falham devem continuar na lista com o erro
@@ -173,7 +176,8 @@ quando não estiver.
 - **R28.** Enquanto o app estiver bloqueado (spec 05), os comandos de
   arquivos devem ser recusados e o navegador e as janelas não devem
   mostrar nada. Transferências já começadas terminam, sem mostrar o nome
-  dos arquivos.
+  dos arquivos; desconectar ou remover a conta e "Esqueci o PIN" as
+  cancelam.
 - **R29.** As cópias de trabalho e os temporários devem ficar na pasta
   local do app, só para o usuário (0600 no Mac). Devem ser apagados ao
   fechar a janela (com o salvamento concluído ou descartado), ao
@@ -219,8 +223,8 @@ Todas as propostas aprovadas por Ygor em 2026-12-07.
 
 ## Design
 
-Etapa 1 implementada como abaixo (consulta de impacto com RepoWise e
-Graphify em 2026-12-07). Os itens das etapas 2–4 continuam rascunho.
+Etapas 1 e 2 implementadas como abaixo (consulta de impacto com RepoWise
+e Graphify em 2026-12-07). Os itens das etapas 3 e 4 continuam rascunho.
 
 **Etapa 1, como ficou:**
 
@@ -264,6 +268,33 @@ Graphify em 2026-12-07). Os itens das etapas 2–4 continuam rascunho.
   em Documentos, cartão "Abrir do Nextcloud" com o seletor de conta e
   "Conectar ao Nextcloud". "Abrir no site" e "Mostrar na pasta" só onde a
   capability permite (leitor do Talk).
+
+**Etapa 2, como ficou:**
+
+- Comandos `cloud_pick` (diálogo do sistema aberto pelo backend, como
+  em Documentos: a camada `docs` não ganha `dialog:allow-open`),
+  `cloud_upload`, `cloud_transfer_cancel`, `cloud_mkdir`, `cloud_move`
+  (renomear, mover e, com `copy`, copiar: `cloud_copy` do rascunho virou
+  esse parâmetro) e `cloud_delete`, nas capabilities `default` e `docs`.
+- `cloud_upload(id, transfer, folder, path, conflict, etag)`: `conflict`
+  é `ask` (devolve `exists` com o nome e o ETag atual), `replace` (exige
+  o ETag visto; `If-Match`) ou `keep` (" (2)"… até 99). Até 100 MB, um
+  `PUT` com `If-None-Match: *` e o arquivo lido aos pedaços
+  (`talk::file_chunks`); acima, `MKCOL` em `/remote.php/dav/uploads/`,
+  partes de 10 MB (`00001`…) e `MOVE .file` com `Overwrite: F` (ou `T`
+  ao substituir), conferindo antes se o destino existe ou mudou, já que
+  o `MOVE` não aceita condição. Falha ou cancelamento apaga a pasta de
+  envio. Progresso no evento `papeo://cloud-transfer` a cada 200 ms.
+- Registro `cloud::Transfers` (`Mutex` próprio, nunca junto do estado):
+  id do envio → conta e sinal de cancelar. O bloqueio não cancela (R28);
+  `talk::logout`, `remove_service` e `lock::forget_pin` cancelam.
+- Interface no `CloudBrowser`: "Enviar arquivos" e "Nova pasta" na pasta
+  aberta; menu "Mais ações" na linha (Renomear, Mover para…, Copiar
+  para…, Excluir; fora de "Compartilhados comigo" e de pasta cifrada);
+  mover/copiar escolhendo a pasta no próprio navegador ("Mover para cá");
+  pergunta de conflito (Substituir / Manter os dois; Esc pula o
+  arquivo); lista de envios com progresso, "Cancelar", erro e "Tentar de
+  novo".
 
 **Rascunho original:**
 
@@ -334,7 +365,7 @@ Graphify em 2026-12-07). Os itens das etapas 2–4 continuam rascunho.
 3. [x] Etapa 1: conexão, navegador, busca, abrir, baixar, cliente oficial
    (R1–R11, R28–R33) — testes do backend com servidor local falso;
    `devMock` e conferência no navegador.
-4. [ ] Etapa 2: enviar, partes, organizar, transferências (R12–R17) —
+4. [x] Etapa 2: enviar, partes, organizar, transferências (R12–R17) —
    testes de envio (`If-None-Match`, `If-Match`, `Overwrite: F`,
    cancelar).
 5. [ ] Etapa 3: cópia de trabalho e salvar de volta (R18–R22) — teste do
@@ -354,4 +385,6 @@ Graphify em 2026-12-07). Os itens das etapas 2–4 continuam rascunho.
 | R1, R2 (P2) | testes `files_only_connection_keeps_the_talk_on_the_site`, `talk_account_only_on_nextcloud` | não verificado (servidor real) | não verificado (servidor real) |
 | R2, R4–R8, R11, R30–R32 (interface) | navegador com `devMock` (2026-12-07): aba Arquivos no leitor e Documentos > Abrir do Nextcloud com conectar; pastas, caminho, ordenação, busca (resultado com a pasta), Favoritos, Compartilhados comigo, miniaturas, pasta cifrada (aviso + Abrir no site), baixar e `.txt` (aviso de Downloads), troca de aba durante a busca, Tab com foco visível e Enter abrindo pasta; claro e escuro, 1280 e 700 px, sem estouro nem erro de console; capturas em `work/visual/51/` | não verificado (app nativo) | não verificado (app nativo) |
 | R28, R29, R33 | código e revisão independente | não verificado | não verificado |
-| R12–R26 | etapas 2–4 | — | — |
+| R12–R15 (servidor) | testes `cloud_upload_never_overwrites_without_asking`, `cloud_upload_keeps_both_or_replaces_the_seen_version`, `cloud_upload_cancelled_sends_no_whole_file`, `cloud_upload_in_parts_moves_without_overwriting`, `cloud_move_and_mkdir_never_overwrite` (servidor local falso; `cargo test -p papeo --lib cloud_`) | não verificado (servidor real) | ok (teste) |
+| R12, R13, R15–R17 (interface) | navegador com `devMock` (2026-12-07): enviar dois arquivos (fila, progresso), conflito com "Manter os dois" → "Plano 2027 (2).xlsx", nova pasta, renomear para nome existente (erro e outro nome), mover escolhendo a pasta, excluir com confirmação | não verificado (app nativo) | não verificado (app nativo) |
+| R18–R26 | etapas 3 e 4 | — | — |

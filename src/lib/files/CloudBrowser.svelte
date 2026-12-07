@@ -13,11 +13,19 @@
 </script>
 
 <script lang="ts">
-  // Navegador dos arquivos do Nextcloud (spec 51, etapa 1): pastas,
-  // favoritos, compartilhados comigo, busca, abrir e baixar. Usado na aba
+  // Navegador dos arquivos do Nextcloud (spec 51): pastas, favoritos,
+  // compartilhados comigo, busca, abrir e baixar (etapa 1); enviar, criar
+  // pasta, renomear, mover, copiar e excluir (etapa 2). Usado na aba
   // "Arquivos" do leitor do Nextcloud e em Documentos > Abrir do Nextcloud.
   import {
     ArrowLeft,
+    Copy,
+    FolderInput,
+    FolderPlus,
+    MoreHorizontal,
+    Pencil,
+    Trash2,
+    Upload,
     ChevronRight,
     Download,
     File,
@@ -35,8 +43,21 @@
     Star,
     X,
   } from "@lucide/svelte";
-  import { api, errorMessage, isMac, type CloudEntry, type CloudOpened } from "../api";
-  import { t } from "../i18n.svelte";
+  import { onDestroy } from "svelte";
+  import {
+    api,
+    errorMessage,
+    isMac,
+    onCloudTransfer,
+    type CloudConflict,
+    type CloudEntry,
+    type CloudOpened,
+    type MenuItem,
+  } from "../api";
+  import ConfirmDialog from "../ConfirmDialog.svelte";
+  import ContextMenu from "../ContextMenu.svelte";
+  import Modal from "../Modal.svelte";
+  import { t, tk } from "../i18n.svelte";
   import { size, when } from "../mail/format";
 
   let {
@@ -255,6 +276,185 @@
     return File;
   }
 
+  // ---- Etapa 2: enviar e organizar (R12–R17)
+
+  type Transfer = {
+    transfer: string;
+    name: string;
+    /** Arquivo no computador. */
+    local: string;
+    folder: string;
+    sent: number;
+    total: number;
+    state: "waiting" | "sending" | "done" | "error" | "cancelled";
+    error?: string;
+  };
+  let transfers = $state<Transfer[]>([]);
+  let menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  /** Nome a digitar: nova pasta ou renomear. */
+  let naming = $state<{ entry?: CloudEntry; value: string; error: string } | null>(null);
+  let removing = $state<CloudEntry | null>(null);
+  /** Escolhendo a pasta de destino de mover/copiar (R15). */
+  let moving = $state<{ entry: CloudEntry; copy: boolean } | null>(null);
+  let conflict = $state<{ name: string; resolve: (c: CloudConflict | null) => void } | null>(null);
+  let queueRunning = false;
+
+  const stopProgress = onCloudTransfer((p) => {
+    const tr = transfers.find((x) => x.transfer === p.transfer);
+    if (tr && tr.state === "sending") {
+      tr.sent = p.sent;
+      tr.total = p.total;
+    }
+  });
+  onDestroy(() => {
+    void stopProgress.then((f) => f());
+    // Pergunta aberta numa tela que sai: o envio fica "pulado".
+    conflict?.resolve(null);
+  });
+
+  const nameOf = (local: string) => local.split(/[\\/]/).pop() ?? local;
+  const pending = $derived(transfers.filter((x) => x.state === "waiting" || x.state === "sending").length);
+
+  async function pickAndUpload() {
+    let files: string[];
+    try {
+      files = await api.cloudPick();
+    } catch (err) {
+      onnotice(errorMessage(err));
+      return;
+    }
+    const folder = path;
+    for (const local of files)
+      transfers.push({ transfer: crypto.randomUUID(), name: nameOf(local), local, folder, sent: 0, total: 0, state: "waiting" });
+    void runQueue();
+  }
+
+  /** Um envio por vez, na ordem da escolha. */
+  async function runQueue() {
+    if (queueRunning) return;
+    queueRunning = true;
+    try {
+      for (let next = transfers.find((x) => x.state === "waiting"); next; next = transfers.find((x) => x.state === "waiting"))
+        await send(next);
+    } finally {
+      queueRunning = false;
+    }
+  }
+
+  function askConflict(name: string) {
+    return new Promise<CloudConflict | null>((resolve) => (conflict = { name, resolve }));
+  }
+
+  async function send(item: Transfer) {
+    item.state = "sending";
+    item.sent = 0;
+    item.error = undefined;
+    let mode: CloudConflict = "ask";
+    let etag: string | null = null;
+    try {
+      for (;;) {
+        const r = await api.cloudUpload(id, item.transfer, item.folder, item.local, mode, etag);
+        if (r.status === "done") {
+          item.state = "done";
+          item.name = nameOf(r.path);
+          if (view === "folder" && path === item.folder) void load("folder", path);
+          return;
+        }
+        const choice = await askConflict(r.name);
+        conflict = null;
+        if (!choice) {
+          item.state = "cancelled";
+          return;
+        }
+        mode = choice;
+        etag = r.etag;
+      }
+    } catch (err) {
+      const t0 = transfers.find((x) => x.transfer === item.transfer);
+      if (t0?.state === "cancelled") return;
+      item.state = "error";
+      item.error = errorMessage(err);
+    }
+  }
+
+  function cancelTransfer(item: Transfer) {
+    if (item.state === "sending") void api.cloudTransferCancel(item.transfer);
+    item.state = "cancelled";
+  }
+
+  function retry(item: Transfer) {
+    item.transfer = crypto.randomUUID();
+    item.state = "waiting";
+    void runQueue();
+  }
+
+  function clearDone() {
+    transfers = transfers.filter((x) => x.state === "waiting" || x.state === "sending");
+  }
+
+  function openMenu(ev: MouseEvent, entry: CloudEntry) {
+    const r = (ev.currentTarget as HTMLElement).getBoundingClientRect();
+    const items: MenuItem[] = [
+      { label: tk("Renomear"), icon: Pencil, run: () => (naming = { entry, value: entry.name, error: "" }) },
+      { label: tk("Mover para…"), icon: FolderInput, run: () => startMove(entry, false) },
+      { label: tk("Copiar para…"), icon: Copy, run: () => startMove(entry, true) },
+      { label: tk("Excluir"), icon: Trash2, danger: true, run: () => (removing = entry) },
+    ];
+    menu = { x: r.left, y: r.bottom + 4, items };
+  }
+
+  function startMove(entry: CloudEntry, copy: boolean) {
+    moving = { entry, copy };
+    if (view !== "folder") {
+      query = "";
+      void load("folder", path);
+    }
+  }
+
+  const parentPath = (p: string) => p.split("/").slice(0, -1).join("/");
+
+  async function finishMove() {
+    if (!moving) return;
+    const { entry, copy } = moving;
+    try {
+      await api.cloudMove(id, entry.path, path, entry.name, copy);
+      moving = null;
+      onnotice(copy ? t("{nome} foi copiado.", { nome: entry.name }) : t("{nome} foi movido.", { nome: entry.name }));
+      void load("folder", path);
+    } catch (err) {
+      onnotice(errorMessage(err));
+    }
+  }
+
+  async function submitName(ev: SubmitEvent) {
+    ev.preventDefault();
+    const current = naming;
+    if (!current) return;
+    const value = current.value.trim();
+    if (!value) return;
+    try {
+      if (current.entry) await api.cloudMove(id, current.entry.path, parentPath(current.entry.path), value, false);
+      else await api.cloudMkdir(id, path, value);
+      naming = null;
+      void load();
+    } catch (err) {
+      current.error = errorMessage(err);
+    }
+  }
+
+  async function remove() {
+    const entry = removing;
+    removing = null;
+    if (!entry) return;
+    try {
+      await api.cloudDelete(id, entry.path);
+      onnotice(t("{nome} foi para a lixeira do Nextcloud.", { nome: entry.name }));
+      void load();
+    } catch (err) {
+      onnotice(errorMessage(err));
+    }
+  }
+
   const folderOf = (e: CloudEntry) => {
     const dir = e.path.split("/").slice(0, -1).join("/");
     return dir ? dir : t("Início");
@@ -296,11 +496,23 @@
         <ChevronRight size={13} />
         <button onclick={() => load("folder", c.path)} aria-current={c.path === path ? "page" : undefined}>{c.name}</button>
       {/each}
+      <span class="tools">
+        <button class="btn small" onclick={pickAndUpload} disabled={!!moving}><Upload size={14} /> {t("Enviar arquivos")}</button>
+        <button class="btn small" onclick={() => (naming = { value: "", error: "" })} disabled={!!moving}><FolderPlus size={14} /> {t("Nova pasta")}</button>
+      </span>
       {#if synced}<span class="synced" title={t("Esta pasta também está no computador, pelo app do Nextcloud.")}>{t("No computador")}</span>{/if}
       {#if server && openUrl}<button class="link-btn site" onclick={() => showSite()}><Globe size={13} /> {t("Abrir no site")}</button>{/if}
     </nav>
   {:else if view === "search"}
     <p class="crumbs muted">{t("Resultados da busca no Nextcloud")}</p>
+  {/if}
+
+  {#if moving}
+    <div class="moving" role="status">
+      <span>{moving.copy ? t("Escolha a pasta para copiar {nome}.", { nome: moving.entry.name }) : t("Escolha a pasta para mover {nome}.", { nome: moving.entry.name })}</span>
+      <button class="btn btn-primary small" onclick={finishMove} disabled={view !== "folder" || (!moving.copy && parentPath(moving.entry.path) === path)}>{moving.copy ? t("Copiar para cá") : t("Mover para cá")}</button>
+      <button class="btn small" onclick={() => (moving = null)}>{t("Cancelar")}</button>
+    </div>
   {/if}
 
   {#if truncated && view === "folder"}
@@ -352,14 +564,93 @@
           {#if synced && view === "folder"}
             <button class="icon-btn ghost" onclick={() => reveal(e)} aria-label={`${revealLabel}: ${e.name}`} title={revealLabel}><FolderOpen size={15} /></button>
           {/if}
+          {#if view !== "shared" && !e.encrypted}
+            <button class="icon-btn ghost" onclick={(ev) => openMenu(ev, e)} disabled={!!moving} aria-haspopup="menu" aria-label={t("Mais ações: {nome}", { nome: e.name })} title={t("Mais ações")}><MoreHorizontal size={15} /></button>
+          {/if}
         </span>
       </div>
     {/each}
   </div>
+
+  {#if transfers.length}
+    <section class="transfers" aria-label={t("Envios")}>
+      <header>
+        <strong>{pending ? t("Enviando {n} arquivo(s)", { n: String(pending) }) : t("Envios")}</strong>
+        {#if transfers.length > pending}<button class="link-btn" onclick={clearDone}>{t("Limpar a lista")}</button>{/if}
+      </header>
+      <ul>
+        {#each transfers as x (x.transfer)}
+          <li>
+            <span class="t-name" title={x.name}>{x.name}</span>
+            {#if x.state === "sending"}
+              <progress max={x.total || 1} value={x.sent} aria-label={t("Progresso de {nome}", { nome: x.name })}></progress>
+              <button class="link-btn" onclick={() => cancelTransfer(x)}>{t("Cancelar")}</button>
+            {:else if x.state === "waiting"}
+              <span class="muted">{t("Na fila")}</span>
+              <button class="link-btn" onclick={() => cancelTransfer(x)}>{t("Cancelar")}</button>
+            {:else if x.state === "done"}
+              <span class="ok">{t("Enviado")}</span>
+            {:else if x.state === "cancelled"}
+              <span class="muted">{t("Cancelado")}</span>
+              <button class="link-btn" onclick={() => retry(x)}>{t("Tentar de novo")}</button>
+            {:else}
+              <span class="bad" title={x.error}>{x.error}</span>
+              <button class="link-btn" onclick={() => retry(x)}>{t("Tentar de novo")}</button>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
 </div>
+
+{#if menu}
+  <ContextMenu x={menu.x} y={menu.y} items={menu.items} maxX={window.innerWidth} onclose={() => (menu = null)} />
+{/if}
+
+{#if naming}
+  <Modal onclose={() => (naming = null)} label={naming.entry ? t("Renomear") : t("Nova pasta")} width={400}>
+    <form onsubmit={submitName}>
+      <h2>{naming.entry ? t("Renomear") : t("Nova pasta")}</h2>
+      <!-- svelte-ignore a11y_autofocus -->
+      <input class="name-input" bind:value={naming.value} autofocus aria-label={t("Nome")} maxlength="250" />
+      {#if naming.error}<p class="bad" role="alert">{naming.error}</p>{/if}
+      <div class="actions">
+        <button type="button" class="btn" onclick={() => (naming = null)}>{t("Cancelar")}</button>
+        <button type="submit" class="btn btn-primary" disabled={!naming.value.trim()}>{naming.entry ? t("Renomear") : t("Criar")}</button>
+      </div>
+    </form>
+  </Modal>
+{/if}
+
+{#if removing}
+  <ConfirmDialog
+    title={t("Excluir {nome}?", { nome: removing.name })}
+    message={t("O item vai para a lixeira do Nextcloud, de onde pode ser restaurado pelo site.")}
+    confirmLabel={t("Excluir")}
+    onclose={() => (removing = null)}
+    onconfirm={remove}
+  />
+{/if}
+
+{#if conflict}
+  {@const c = conflict}
+  <ConfirmDialog
+    title={t("{nome} já existe nesta pasta", { nome: c.name })}
+    message={t("Substituir a versão do Nextcloud (a anterior fica no histórico de versões) ou manter os dois arquivos?")}
+    confirmLabel={t("Substituir")}
+    cancelLabel={t("Manter os dois")}
+    danger={false}
+    onclose={() => c.resolve(null)}
+    oncancel={() => c.resolve("keep")}
+    onconfirm={() => c.resolve("replace")}
+  />
+{/if}
 
 <style>
   .browser {
+    /* Colunas pela largura do próprio navegador (painel ou tela cheia). */
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -482,6 +773,107 @@
   .crumbs .site {
     margin-left: auto;
   }
+  .tools {
+    display: inline-flex;
+    gap: 6px;
+    margin-right: 6px;
+    order: -1;
+    width: 100%;
+    padding-bottom: 4px;
+  }
+  .btn.small {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    font-size: 12.5px;
+  }
+  .moving {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 0 12px 8px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--accent-soft, rgba(37, 99, 235, 0.12));
+    font-size: 13px;
+  }
+  .moving span {
+    flex: 1 1 200px;
+  }
+  .transfers {
+    border-top: 1px solid var(--border);
+    padding: 8px 12px;
+    max-height: 30%;
+    overflow: auto;
+    font-size: 12.5px;
+  }
+  .transfers header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 4px;
+  }
+  .transfers ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .transfers li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 3px 0;
+  }
+  .t-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .transfers progress {
+    flex: 0 1 140px;
+    min-width: 60px;
+  }
+  .transfers .bad {
+    max-width: 50%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ok {
+    color: var(--success, #1a7f37);
+  }
+  .bad {
+    color: var(--danger);
+  }
+  h2 {
+    margin: 0 0 12px;
+    font-size: 18px;
+    font-weight: 600;
+  }
+  .name-input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 7px 9px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-input, var(--bg));
+    color: var(--text);
+    font: inherit;
+  }
+  form .bad {
+    margin: 8px 0 0;
+    font-size: 13px;
+  }
+  .actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 16px;
+  }
   .muted {
     color: var(--text-muted);
   }
@@ -507,7 +899,7 @@
   }
   .row {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 90px 110px 76px;
+    grid-template-columns: minmax(0, 1fr) 90px 110px 112px;
     align-items: center;
     gap: 8px;
     padding: 0 6px;
@@ -634,9 +1026,9 @@
       animation: none;
     }
   }
-  @media (max-width: 620px) {
+  @container (max-width: 620px) {
     .row {
-      grid-template-columns: minmax(0, 1fr) 70px 64px;
+      grid-template-columns: minmax(0, 1fr) 64px 112px;
     }
     .col-date {
       display: none;

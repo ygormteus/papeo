@@ -766,6 +766,24 @@ export const api = {
   /** Baixa para Downloads; devolve o caminho salvo. */
   cloudDownload: (id: string, path: string) => invoke<string>("cloud_download", { id, path }),
   cloudReveal: (id: string, path: string) => invoke<void>("cloud_reveal", { id, path }),
+  /** Arquivos do computador escolhidos para enviar (diálogo aberto pelo backend). */
+  cloudPick: () => invoke<string[]>("cloud_pick"),
+  /** Envia `path` (local) para `folder`; progresso em `onCloudTransfer`. */
+  cloudUpload: (
+    id: string,
+    transfer: string,
+    folder: string,
+    path: string,
+    conflict: CloudConflict,
+    etag?: string | null,
+  ) => invoke<CloudUploaded>("cloud_upload", { id, transfer, folder, path, conflict, etag: etag ?? null }),
+  cloudTransferCancel: (transfer: string) => invoke<void>("cloud_transfer_cancel", { transfer }),
+  cloudMkdir: (id: string, folder: string, name: string) => invoke<string>("cloud_mkdir", { id, folder, name }),
+  /** Renomeia, move ou copia (`copy`) sem sobrescrever; devolve o novo caminho. */
+  cloudMove: (id: string, path: string, folder: string, name: string, copy: boolean) =>
+    invoke<string>("cloud_move", { id, path, folder, name, copy }),
+  /** Exclui (vai para a lixeira do Nextcloud). */
+  cloudDelete: (id: string, path: string) => invoke<void>("cloud_delete", { id, path }),
   setNotifications: (id: string, enabled: boolean) =>
     invoke<Snapshot>("set_notifications", { id, enabled }),
   muteService: (id: string, minutes: number) => invoke<Snapshot>("mute_service", { id, minutes }),
@@ -1335,6 +1353,16 @@ export interface CloudAccount {
   connected: boolean;
   /** Conectada só para os arquivos (o Talk segue pelo site). */
   site: boolean;
+}
+
+/** Com nome repetido: perguntar, substituir a versão vista ou manter os dois. */
+export type CloudConflict = "ask" | "replace" | "keep";
+
+export type CloudUploaded = { status: "done"; path: string } | { status: "exists"; name: string; etag: string };
+
+/** Progresso de um envio ao Nextcloud. */
+export function onCloudTransfer(cb: (p: { transfer: string; sent: number; total: number }) => void): Promise<UnlistenFn> {
+  return listen<{ transfer: string; sent: number; total: number }>("papeo://cloud-transfer", (e) => cb(e.payload));
 }
 
 /** Como o arquivo abriu: local (app oficial), na visualização ou salvo em Downloads. */

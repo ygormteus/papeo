@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cloud-pick"
+description = "Enables the cloud_pick command without any pre-configured scope."
+commands.allow = ["cloud_pick"]
+
+[[permission]]
+identifier = "deny-cloud-pick"
+description = "Denies the cloud_pick command without any pre-configured scope."
+commands.deny = ["cloud_pick"]

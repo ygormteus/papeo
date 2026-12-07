@@ -29,6 +29,12 @@
     "allow-cloud-thumb",
     "allow-cloud-open",
     "allow-cloud-download",
-    "allow-cloud-reveal"
+    "allow-cloud-reveal",
+    "allow-cloud-pick",
+    "allow-cloud-upload",
+    "allow-cloud-transfer-cancel",
+    "allow-cloud-mkdir",
+    "allow-cloud-move",
+    "allow-cloud-delete"
   ]
 }

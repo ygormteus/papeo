@@ -462,6 +462,7 @@ certa, em `api.ts` e em `devMock.ts`.
 | `papeo://mail-outbox` | a espera de envios da conta mudou (`{id}`): as janelas da conta releem `mail_send_waiting` |
 | `papeo://mail-scheduled` | a fila de envios agendados da conta mudou (`{id}`, spec 41): a `ui` e o leitor separado da conta releem `mail_scheduled` |
 | `papeo://talk-login` | fim do Login Flow v2 do Talk (`{id, ok, error}`) |
+| `papeo://cloud-transfer` | progresso de um envio ao Nextcloud (`{transfer, sent, total}`, spec 51) |
 | `papeo://talk-reveal` | abrir uma conversa do Talk no leitor a partir de um aviso (`{id, token}`) |
 | `papeo://talk-rooms` | lista de conversas de cada consulta do vigia do Talk (`{id, rooms}`), só para a `ui` e o leitor separado da conta e só desbloqueado; a tela não consulta por conta própria |
 | `papeo://preview`, `papeo://attachment` | estado das janelas de prévia e anexo |
@@ -514,7 +515,7 @@ mostra um aviso na barra do topo.
 | `login.microsoftonline.com` | `microsoft.rs` | OAuth com PKCE S256 + `state`, volta em `localhost` |
 | `accounts.google.com`, `googleapis.com` | `drive.rs` | OAuth com PKCE + `state`, escopo `drive.appdata` |
 | GitHub Releases (`latest.json`) | `updater.rs` | pacote assinado (minisign, chave pública no `tauri.conf.json`) |
-| Nextcloud da pessoa (`https:` só) | `talk.rs` | Login Flow v2 no navegador → senha de app (Basic, `OCS-APIRequest`); revogada ao desconectar ou remover. Arquivos (spec 51, `cloud.rs`): WebDAV `PROPFIND`/`REPORT`/`SEARCH`/`GET` em `/remote.php/dav/`, compartilhados comigo pela OCS `files_sharing`, miniaturas em `/index.php/core/preview` |
+| Nextcloud da pessoa (`https:` só) | `talk.rs` | Login Flow v2 no navegador → senha de app (Basic, `OCS-APIRequest`); revogada ao desconectar ou remover. Arquivos (spec 51, `cloud.rs`): WebDAV `PROPFIND`/`REPORT`/`SEARCH`/`GET`/`PUT`/`MKCOL`/`MOVE`/`COPY`/`DELETE` em `/remote.php/dav/` (envio em partes em `uploads/`), compartilhados comigo pela OCS `files_sharing`, miniaturas em `/index.php/core/preview` |
 | Cliente oficial do Nextcloud (só leitura) | `cloud.rs` | `nextcloud.cfg` (`%APPDATA%\Nextcloud\` no Windows, `~/Library/Preferences/Nextcloud/` no macOS), até 1 MB: contas (`url`, `dav_user`) e pastas (`localPath`, `targetPath`); nada é gravado |
 
 ## 8. Fluxos principais
@@ -766,6 +767,19 @@ desligado até medir os seletores em conta real
   Downloads com nome exclusivo e marca de internet; sem teto de tamanho,
   mas recusa ou interrompe se sobraria menos de 1 GB livre no menor dos
   dois discos (temporário e Downloads).
+- **Enviar e organizar (etapa 2):** `cloud_pick` abre o diálogo do
+  sistema no backend; `cloud_upload` envia um arquivo por vez: até 100 MB
+  num `PUT` aos pedaços com `If-None-Match: *` (ou `If-Match` com o ETag
+  visto, ao substituir); acima, envio em partes (`MKCOL` em
+  `/remote.php/dav/uploads/<uid>/papeo-<id>`, partes de 10 MB, `MOVE
+  .file` com `Overwrite: F`, conferindo antes o destino); falha ou
+  cancelamento apaga a pasta de envio. Nome existente devolve `exists`
+  (a tela pergunta) ou ganha " (2)"…. Progresso em
+  `papeo://cloud-transfer` (200 ms). `cloud::Transfers` (lock próprio)
+  guarda conta e sinal de cancelar; desconectar, remover a conta e
+  "Esqueci o PIN" cancelam, o bloqueio não. `cloud_mkdir` (`MKCOL`),
+  `cloud_move` (`MOVE`/`COPY` com `Overwrite: F`; pasta para dentro de si
+  recusada) e `cloud_delete` (lixeira do servidor).
 - **Reconectar:** `cloud_login` numa conta já conectada refaz o Login Flow
   v2 com o mesmo `site` e revoga a senha de app anterior depois de gravar
   a nova; `cloud_accounts` só dá `connected` com a senha no cofre.

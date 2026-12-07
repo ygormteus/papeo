@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cloud-transfer-cancel"
+description = "Enables the cloud_transfer_cancel command without any pre-configured scope."
+commands.allow = ["cloud_transfer_cancel"]
+
+[[permission]]
+identifier = "deny-cloud-transfer-cancel"
+description = "Denies the cloud_transfer_cancel command without any pre-configured scope."
+commands.deny = ["cloud_transfer_cancel"]

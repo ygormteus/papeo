@@ -606,6 +606,7 @@ pub fn run() {
                 );
                 usage::init(handle, app.path().app_local_data_dir()?.join("usage.json"));
                 talk::init(handle);
+                cloud::init(handle);
                 notifications::init(handle);
                 tray::install(handle)?;
                 #[cfg(target_os = "macos")]
@@ -670,6 +671,12 @@ pub fn run() {
             cloud::cloud_open,
             cloud::cloud_download,
             cloud::cloud_reveal,
+            cloud::cloud_pick,
+            cloud::cloud_upload,
+            cloud::cloud_transfer_cancel,
+            cloud::cloud_mkdir,
+            cloud::cloud_move,
+            cloud::cloud_delete,
             commands::mail_save_attachment,
             commands::mail_save_attachments,
             commands::mail_forward_attachments,
