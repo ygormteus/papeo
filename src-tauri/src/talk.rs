@@ -76,8 +76,9 @@ pub(crate) fn http() -> Result<reqwest::Client, String> {
         .timeout(Duration::from_secs(60))
         .user_agent(concat!("Papeo/", env!("CARGO_PKG_VERSION")))
         // Redirecionamento para http: nunca (a senha de app iria aberta);
-        // para outro endereço também não (arquivos, spec 51 R27).
-        .https_only(true)
+        // para outro endereço também não (arquivos, spec 51 R27). Só os
+        // testes contra um Nextcloud local (`real_nextcloud_*`) usam http.
+        .https_only(!cfg!(test))
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             let same = attempt
                 .previous()

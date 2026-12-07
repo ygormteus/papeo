@@ -1610,4 +1610,165 @@ mod tests {
             .line
             .starts_with("MKCOL /remote.php/dav/files/ana/Fotos "));
     }
+
+    /// Contra um Nextcloud de verdade (`PAPEO_NC_URL`, `PAPEO_NC_USER`,
+    /// `PAPEO_NC_PASS`); fora do `cargo test` comum. Trabalha numa pasta
+    /// nova e a apaga no fim.
+    #[test]
+    #[ignore]
+    fn real_nextcloud_upload_and_organize() {
+        let (Ok(server), Ok(user), Ok(password)) = (
+            std::env::var("PAPEO_NC_URL"),
+            std::env::var("PAPEO_NC_USER"),
+            std::env::var("PAPEO_NC_PASS"),
+        ) else {
+            return;
+        };
+        let c = Creds {
+            account: TalkAccount {
+                server,
+                uid: user.clone(),
+                user,
+                site: true,
+            },
+            password,
+        };
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let dir = std::env::temp_dir().join(format!("papeo-real-{}", papeo_core::new_item_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = format!("papeo-teste-{}", papeo_core::new_item_id());
+        let flag = Arc::new(AtomicBool::new(false));
+        let report: Report = Arc::new(|_| {});
+        let up = |local: PathBuf,
+                  single_max: u64,
+                  name: &'static str,
+                  conflict: Conflict,
+                  etag: Option<String>| {
+            let (c, client, flag, report, base) = (&c, &client, &flag, &report, &base);
+            async move {
+                let size = std::fs::metadata(&local).unwrap().len();
+                Sending {
+                    client,
+                    c,
+                    local: &local,
+                    size,
+                    cancel: flag,
+                    report,
+                    single_max,
+                }
+                .upload(base, name, conflict, etag.as_deref())
+                .await
+            }
+        };
+        let small = dir.join("a.txt");
+        let big = dir.join("big.bin");
+        tauri::async_runtime::block_on(async {
+            mkcol(&client, &c, base.clone()).await.unwrap();
+            assert!(mkcol(&client, &c, base.clone()).await.is_err());
+
+            // Arquivo pequeno: novo, depois "já existe" sem sobrescrever.
+            std::fs::write(&small, b"12345").unwrap();
+            let a = format!("{base}/a.txt");
+            let r = up(small.clone(), u64::MAX, "a.txt", Conflict::Ask, None)
+                .await
+                .unwrap();
+            assert!(matches!(r, Uploaded::Done { ref path } if *path == a));
+            assert_eq!(stat(&c, &a).await.unwrap().size, 5);
+            let etag = match up(small.clone(), u64::MAX, "a.txt", Conflict::Ask, None)
+                .await
+                .unwrap()
+            {
+                Uploaded::Exists { etag, .. } => etag,
+                _ => panic!("esperava Exists"),
+            };
+            assert_eq!(etag, stat(&c, &a).await.unwrap().etag);
+
+            // Substituir só a versão vista (If-Match).
+            std::fs::write(&small, b"123456789").unwrap();
+            let stale = up(
+                small.clone(),
+                u64::MAX,
+                "a.txt",
+                Conflict::Replace,
+                Some("\"velha\"".into()),
+            )
+            .await;
+            assert!(stale.is_err());
+            assert_eq!(stat(&c, &a).await.unwrap().size, 5);
+            up(
+                small.clone(),
+                u64::MAX,
+                "a.txt",
+                Conflict::Replace,
+                Some(etag.clone()),
+            )
+            .await
+            .unwrap();
+            assert_eq!(stat(&c, &a).await.unwrap().size, 9);
+            let again = up(
+                small.clone(),
+                u64::MAX,
+                "a.txt",
+                Conflict::Replace,
+                Some(etag),
+            )
+            .await;
+            assert!(again.is_err(), "a ETag antiga não pode substituir de novo");
+
+            // Manter os dois: outro nome, o original intacto.
+            let r = up(small.clone(), u64::MAX, "a.txt", Conflict::Keep, None)
+                .await
+                .unwrap();
+            let Uploaded::Done { path: kept } = r else {
+                panic!()
+            };
+            assert_ne!(kept, a);
+            assert!(kept.starts_with(&base));
+
+            // Em partes (chunking v2): novo, "já existe", substituir.
+            let size = core::PART_SIZE + 7;
+            std::fs::write(&big, vec![b'y'; size as usize]).unwrap();
+            let b = format!("{base}/big.bin");
+            up(big.clone(), 0, "big.bin", Conflict::Ask, None)
+                .await
+                .unwrap();
+            assert_eq!(stat(&c, &b).await.unwrap().size, size);
+            let etag = match up(big.clone(), 0, "big.bin", Conflict::Ask, None)
+                .await
+                .unwrap()
+            {
+                Uploaded::Exists { etag, .. } => etag,
+                _ => panic!("esperava Exists"),
+            };
+            let stale = up(
+                big.clone(),
+                0,
+                "big.bin",
+                Conflict::Replace,
+                Some("\"velha\"".into()),
+            )
+            .await;
+            assert!(stale.is_err());
+            std::fs::write(&big, vec![b'z'; (size + 1) as usize]).unwrap();
+            up(big.clone(), 0, "big.bin", Conflict::Replace, Some(etag))
+                .await
+                .unwrap();
+            assert_eq!(stat(&c, &b).await.unwrap().size, size + 1);
+
+            // Mover e copiar nunca sobrescrevem.
+            assert!(relocate(&client, &c, &a, kept.clone(), false)
+                .await
+                .is_err());
+            assert!(relocate(&client, &c, &a, kept.clone(), true).await.is_err());
+            let moved = format!("{base}/b.txt");
+            relocate(&client, &c, &a, moved.clone(), false)
+                .await
+                .unwrap();
+            assert_eq!(stat(&c, &moved).await.unwrap().size, 9);
+            assert!(stat(&c, &a).await.is_err());
+
+            let _ = talk::send(&c, client.delete(files_url(&c, &base).unwrap())).await;
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -52,13 +52,17 @@ pub async fn cloud_share_list(app: AppHandle, id: String, path: String) -> CmdRe
     cloud::unlocked(&app)?;
     let path = item_path(&path)?;
     let c = cloud::creds(&app, &id)?;
+    list_links(&c, &path).await
+}
+
+async fn list_links(c: &Creds, path: &str) -> CmdResult<Vec<Share>> {
     let client = talk::http()?;
     let mut u = talk::url(&c.account.server, SHARES, &[])?;
     u.query_pairs_mut()
         .append_pair("path", &format!("/{path}"))
         .append_pair("reshares", "false")
         .append_pair("subfiles", "false");
-    let data = talk::ocs(&c, client.get(u).timeout(Duration::from_secs(30)))
+    let data = talk::ocs(c, client.get(u).timeout(Duration::from_secs(30)))
         .await
         .map_err(ocs_error)?;
     Ok(core::parse_shares(&data))
@@ -86,7 +90,18 @@ pub async fn cloud_share_create(
         None => None,
     };
     let c = cloud::creds(&app, &id)?;
-    let policy = policy_of(&c).await?;
+    create_link(&c, &path, password, expire, edit).await
+}
+
+/// Cria o link: confere a política do servidor e o item antes do `POST`.
+async fn create_link(
+    c: &Creds,
+    path: &str,
+    password: Option<String>,
+    expire: Option<String>,
+    edit: bool,
+) -> CmdResult<Share> {
+    let policy = policy_of(c).await?;
     if !policy.enabled {
         return Err(tr("O Nextcloud não permite links públicos.").into());
     }
@@ -96,7 +111,7 @@ pub async fn cloud_share_create(
     if policy.expire_required && expire.is_none() {
         return Err(tr("O Nextcloud exige uma data de validade para o link.").into());
     }
-    let entry = cloud::stat(&c, &path).await?;
+    let entry = cloud::stat(c, path).await?;
     let mut body = serde_json::json!({
         "path": format!("/{path}"),
         "shareType": 3,
@@ -114,7 +129,7 @@ pub async fn cloud_share_create(
     let client = talk::http()?;
     let u = talk::url(&c.account.server, SHARES, &[])?;
     let data = talk::ocs(
-        &c,
+        c,
         client.post(u).json(&body).timeout(Duration::from_secs(30)),
     )
     .await
@@ -133,9 +148,13 @@ pub async fn cloud_share_delete(app: AppHandle, id: String, share: String) -> Cm
         return Err(tr("Link inválido.").into());
     }
     let c = cloud::creds(&app, &id)?;
+    delete_link(&c, &share).await
+}
+
+async fn delete_link(c: &Creds, share: &str) -> CmdResult<()> {
     let client = talk::http()?;
-    let u = talk::url(&c.account.server, SHARES, &[&share])?;
-    talk::ocs(&c, client.delete(u).timeout(Duration::from_secs(30)))
+    let u = talk::url(&c.account.server, SHARES, &[share])?;
+    talk::ocs(c, client.delete(u).timeout(Duration::from_secs(30)))
         .await
         .map_err(ocs_error)?;
     Ok(())
@@ -154,10 +173,14 @@ pub async fn cloud_share_room(
     talk::check_token(&token)?;
     let path = item_path(&path)?;
     let c = cloud::creds(&app, &id)?;
+    share_to_room(&c, &path, &token).await
+}
+
+async fn share_to_room(c: &Creds, path: &str, token: &str) -> CmdResult<()> {
     let client = talk::http()?;
     let u = talk::url(&c.account.server, SHARES, &[])?;
     talk::ocs(
-        &c,
+        c,
         client
             .post(u)
             .json(&serde_json::json!({
@@ -238,4 +261,86 @@ pub async fn cloud_attach(
         mime,
         data: base64::engine::general_purpose::STANDARD.encode(bytes),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use papeo_core::talk::TalkAccount;
+
+    /// Contra um Nextcloud de verdade (`PAPEO_NC_URL`, `PAPEO_NC_USER`,
+    /// `PAPEO_NC_PASS`); fora do `cargo test` comum. O servidor precisa
+    /// gerar links `https:` (`overwriteprotocol`).
+    #[test]
+    #[ignore]
+    fn real_nextcloud_public_links() {
+        let (Ok(server), Ok(user), Ok(password)) = (
+            std::env::var("PAPEO_NC_URL"),
+            std::env::var("PAPEO_NC_USER"),
+            std::env::var("PAPEO_NC_PASS"),
+        ) else {
+            return;
+        };
+        let c = Creds {
+            account: TalkAccount {
+                server,
+                uid: user.clone(),
+                user,
+                site: true,
+            },
+            password,
+        };
+        let path = std::env::var("PAPEO_NC_SHARE_PATH").unwrap_or_else(|_| "Readme.md".into());
+        tauri::async_runtime::block_on(async {
+            let policy = policy_of(&c).await.unwrap();
+            assert!(policy.enabled);
+            if let Ok(v) = std::env::var("PAPEO_NC_EXPECT_PASSWORD") {
+                assert_eq!(policy.password_required, v == "1");
+            }
+            if policy.password_required {
+                // A senha que o servidor exige é conferida antes do POST.
+                let err = create_link(&c, &path, None, None, false).await.unwrap_err();
+                assert!(err.contains("senha") || err.contains("password"), "{err}");
+                return;
+            }
+            let link = create_link(&c, &path, Some("Papeo-teste-123!".into()), None, false)
+                .await
+                .unwrap();
+            assert!(link.url.starts_with("https://"), "{}", link.url);
+            assert!(link.password && !link.edit);
+            let listed = list_links(&c, &path).await.unwrap();
+            assert!(listed.iter().any(|s| s.id == link.id));
+            delete_link(&c, &link.id).await.unwrap();
+            let listed = list_links(&c, &path).await.unwrap();
+            assert!(listed.iter().all(|s| s.id != link.id));
+        });
+    }
+
+    /// Compartilhar na conversa (`PAPEO_NC_ROOM`, token de uma conversa do
+    /// Talk em que a conta está): o arquivo aparece como mensagem nela.
+    #[test]
+    #[ignore]
+    fn real_nextcloud_share_in_room() {
+        let (Ok(server), Ok(user), Ok(password), Ok(room)) = (
+            std::env::var("PAPEO_NC_URL"),
+            std::env::var("PAPEO_NC_USER"),
+            std::env::var("PAPEO_NC_PASS"),
+            std::env::var("PAPEO_NC_ROOM"),
+        ) else {
+            return;
+        };
+        let c = Creds {
+            account: TalkAccount {
+                server,
+                uid: user.clone(),
+                user,
+                site: true,
+            },
+            password,
+        };
+        talk::check_token(&room).unwrap();
+        tauri::async_runtime::block_on(async {
+            share_to_room(&c, "Readme.md", &room).await.unwrap();
+        });
+    }
 }
