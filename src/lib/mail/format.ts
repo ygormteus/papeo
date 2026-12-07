@@ -35,8 +35,10 @@ export function who(a: MailAddr | undefined) {
 }
 
 export function size(n: number) {
+  // Uma casa decimal no separador do idioma ("2,9 MB" em português).
+  const one = (x: number) => x.toLocaleString(locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
-  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
-  return `${(n / 1024 / 1024 / 1024).toFixed(1)} GB`;
+  if (n < 1024 * 1024 * 1024) return `${one(n / 1024 / 1024)} MB`;
+  return `${one(n / 1024 / 1024 / 1024)} GB`;
 }
