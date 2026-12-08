@@ -262,6 +262,7 @@ const COMMANDS: &[&str] = &[
     "docs_forget",
     "docs_clear",
     "docs_reveal",
+    "docs_open",
     "docs_view",
     "docs_ready",
 ];

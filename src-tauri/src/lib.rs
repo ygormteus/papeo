@@ -878,6 +878,7 @@ pub fn run() {
             docs::docs_forget,
             docs::docs_clear,
             docs::docs_reveal,
+            docs::docs_open,
             docs::docs_view,
             docs::docs_ready,
             usage::get_usage,

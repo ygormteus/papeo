@@ -1,7 +1,7 @@
 <script lang="ts">
   // Escolher um arquivo do Nextcloud (spec 51, etapa 4): para anexar ao
   // e-mail (R23) ou compartilhar na conversa do Talk (R24). Só contas com os
-  // arquivos conectados; conectar fica em Documentos ou no leitor do Talk.
+  // arquivos conectados; conectar fica na tela Arquivos ou no leitor do Talk.
   import { onMount } from "svelte";
   import { api, errorMessage, type CloudAccount, type CloudEntry } from "../api";
   import { t } from "../i18n.svelte";
@@ -54,7 +54,7 @@
     {#if error}
       <p class="msg bad" role="alert">{error}</p>
     {:else if loaded && !accountId}
-      <p class="msg">{t("Conecte os arquivos do Nextcloud em Documentos > Abrir do Nextcloud.")}</p>
+      <p class="msg">{t("Conecte os arquivos do Nextcloud em Arquivos, na barra lateral.")}</p>
     {:else if accountId}
       {#key accountId}
         <div class="body">

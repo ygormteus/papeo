@@ -258,7 +258,7 @@ pub struct CloudAccount {
     site: bool,
 }
 
-/// Contas Nextcloud (para o seletor da tela Documentos).
+/// Contas Nextcloud (tela Arquivos, seletores e o cartão de Documentos).
 #[tauri::command]
 pub async fn cloud_accounts(app: AppHandle) -> CmdResult<Vec<CloudAccount>> {
     unlocked(&app)?;

@@ -5,6 +5,7 @@
     BellOff,
     Briefcase,
     CirclePlus,
+    Cloud,
     Download,
     House,
     Layers,
@@ -47,12 +48,13 @@
     onnotes,
     ontasks,
     ondocuments,
+    onfiles,
     onmode,
     onautomode,
   }: {
     snap: Snapshot;
     collapsed: boolean;
-    page: "home" | "settings" | "tasks" | "documents";
+    page: "home" | "settings" | "tasks" | "documents" | "files";
     onselect: (id: string | null) => void;
     onadd: () => void;
     onsettings: () => void;
@@ -70,6 +72,8 @@
     ontasks: () => void;
     /** Tela Documentos (planilhas e recentes; spec 35 R29). */
     ondocuments: () => void;
+    /** Tela Arquivos do Nextcloud (spec 51, R2): só com conta Nextcloud. */
+    onfiles: () => void;
     /** Troca rápida de modo (trabalho, pessoal, todas). */
     onmode: (mode: Mode) => void;
     /** Desfaz a troca manual e volta ao expediente. */
@@ -286,6 +290,18 @@
       <FileText size={18} />
       {#if !collapsed}<span class="label">{t("Documentos")}</span>{/if}
     </button>
+    {#if snap.services.some((s) => s.kind === "nextcloud")}
+      <button
+        class="item"
+        class:active={snap.active === null && page === "files"}
+        aria-current={snap.active === null && page === "files" ? "page" : undefined}
+        onclick={onfiles}
+        title={t("Arquivos do Nextcloud")}
+      >
+        <Cloud size={18} />
+        {#if !collapsed}<span class="label">{t("Arquivos")}</span>{/if}
+      </button>
+    {/if}
 
     {#if modes && !collapsed}
       <div class="modes" role="group" aria-label={t("Modo")}>

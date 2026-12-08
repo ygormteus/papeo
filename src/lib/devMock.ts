@@ -724,6 +724,7 @@ export function installDevMock() {
       return undefined;
     }
     if (cmd === "docs_reveal") return undefined;
+    if (cmd === "docs_open") return undefined;
     const find = () => {
       const s = services.find((x) => x.id === args.id);
       if (!s) throw "Serviço não encontrado.";

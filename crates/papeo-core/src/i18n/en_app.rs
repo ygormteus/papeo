@@ -10,6 +10,7 @@ pub(super) fn get(pt: &str) -> Option<&'static str> {
             "Planilha1" => "Sheet1",
             "Planilha do Excel" => "Excel workbook",
             "Planilhas" => "Spreadsheets",
+            "Documentos" => "Documents",
             "O arquivo não é uma planilha .xlsx ou .csv." => "The file isn't an .xlsx or .csv spreadsheet.",
             "O arquivo não é um PDF." => "The file isn't a PDF.",
             "O PDF passa de 500 MB ou pede memória demais para abrir." => "The PDF is over 500 MB or needs too much memory to open.",

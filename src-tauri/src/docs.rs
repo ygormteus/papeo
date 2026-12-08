@@ -189,6 +189,34 @@ pub async fn docs_clear(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// "Abrir do computador…" da tela Documentos: um diálogo para os quatro
+/// tipos; o editor sai da extensão, como no soltar (`open_dropped`).
+#[tauri::command]
+pub async fn docs_open(app: AppHandle) -> Result<(), String> {
+    if app.state::<AppState>().lock().locked {
+        return Err("locked".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_dialog::DialogExt;
+        let mut dialog = app
+            .dialog()
+            .file()
+            .add_filter(tr("Documentos"), &["xlsx", "csv", "docx", "pdf"])
+            .add_filter(tr("Planilhas"), &["xlsx", "csv"])
+            .add_filter(tr("Documento do Word"), &["docx"])
+            .add_filter(tr("Documento PDF"), &["pdf"]);
+        if let Some(main) = app.get_webview_window(MAIN_WINDOW) {
+            dialog = dialog.set_parent(&main);
+        }
+        let Some(path) = dialog.blocking_pick_file().and_then(|p| p.into_path().ok()) else {
+            return Ok(());
+        };
+        crate::sheets::open_dropped(&app, path)
+    })
+    .await
+    .map_err(|e| format!("io:{e}"))?
+}
+
 /// Mostra na pasta; só caminhos que estão na lista.
 #[tauri::command]
 pub async fn docs_reveal(app: AppHandle, path: String) -> Result<(), String> {
