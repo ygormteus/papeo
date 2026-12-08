@@ -113,6 +113,10 @@ pub struct Msg {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumb: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quote: Option<Quote>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reactions: Vec<Reaction>,
@@ -474,6 +478,8 @@ impl Store {
                 .as_ref()
                 .filter(|t| t.len() <= THUMB_MAX)
                 .map(|t| base64::engine::general_purpose::STANDARD.encode(t)),
+            width: body.width,
+            height: body.height,
             quote: body.quote.clone(),
             media: inc
                 .media
@@ -794,6 +800,21 @@ impl Store {
     }
 
     /// Uma mensagem (com a mídia codificada), para baixar.
+    /// Troca a mensagem codificada da mídia (o celular enviou de novo, com
+    /// caminho novo no servidor).
+    pub fn set_media(&mut self, chat: &str, id: &str, raw: &[u8]) {
+        if !self.chats.contains_key(chat) {
+            return;
+        }
+        let encoded = base64::engine::general_purpose::STANDARD.encode(raw);
+        if let Some(m) = self.msgs_mut(chat).iter_mut().find(|m| m.id == id) {
+            if m.media.is_some() {
+                m.media = Some(encoded);
+                self.dirty.insert(chat.to_owned());
+            }
+        }
+    }
+
     pub fn find(&mut self, chat: &str, id: &str) -> Option<Msg> {
         if !self.chats.contains_key(chat) {
             return None;

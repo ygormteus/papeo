@@ -1556,6 +1556,9 @@ export interface WaMsg {
   seconds?: number;
   /** Miniatura JPEG em base64. */
   thumb?: string;
+  /** Largura e altura (foto, vídeo, figurinha), para reservar o espaço. */
+  width?: number;
+  height?: number;
   quote?: { id: string; sender?: string; text: string; kind: WaKind } | null;
   /** `sender` vazio: a própria reação. */
   reactions?: { sender: string; emoji: string }[];

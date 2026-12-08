@@ -67,6 +67,10 @@ pub struct Body {
     pub seconds: Option<u32>,
     /// Miniatura JPEG que vem na própria mensagem (foto, vídeo, documento).
     pub thumb: Option<Vec<u8>>,
+    /// Largura e altura (foto, vídeo, figurinha), para reservar o espaço
+    /// certo enquanto a imagem baixa.
+    pub width: Option<u32>,
+    pub height: Option<u32>,
     pub quote: Option<Quote>,
 }
 
@@ -111,6 +115,11 @@ fn cap(mut s: String) -> String {
 
 fn text_of(s: &Option<String>) -> String {
     cap(s.clone().unwrap_or_default())
+}
+
+/// Dimensão plausível (o protocolo às vezes manda 0).
+fn dim(v: Option<u32>) -> Option<u32> {
+    v.filter(|n| (1..=20_000).contains(n))
 }
 
 fn thumb(t: &Option<Vec<u8>>) -> Option<Vec<u8>> {
@@ -200,6 +209,8 @@ pub fn parse(message: &wa::Message) -> Parsed {
             mime: x.mimetype.clone(),
             size: x.file_length,
             thumb: thumb(&x.jpeg_thumbnail),
+            width: dim(x.width),
+            height: dim(x.height),
             quote: quote_of(x.context_info.as_option()),
             ..Body::default()
         });
@@ -212,6 +223,8 @@ pub fn parse(message: &wa::Message) -> Parsed {
             size: x.file_length,
             seconds: x.seconds,
             thumb: thumb(&x.jpeg_thumbnail),
+            width: dim(x.width),
+            height: dim(x.height),
             quote: quote_of(x.context_info.as_option()),
             ..Body::default()
         });
@@ -257,6 +270,8 @@ pub fn parse(message: &wa::Message) -> Parsed {
             kind: Kind::Sticker,
             mime: x.mimetype.clone(),
             size: x.file_length,
+            width: dim(x.width),
+            height: dim(x.height),
             quote: quote_of(x.context_info.as_option()),
             ..Body::default()
         });

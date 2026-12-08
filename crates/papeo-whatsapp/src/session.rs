@@ -9,7 +9,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use whatsapp_rust::download::{DownloadLimits, MediaType};
 use whatsapp_rust::features::{
-    ProfilePictureLookup, ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType,
+    MediaRetryResult, MediaReuploadRequest, ProfilePictureLookup, ProfilePictureRequest,
+    ProfilePictureTarget, ProfilePictureType,
 };
 use whatsapp_rust::pair_code::PairCodeOptions;
 use whatsapp_rust::prelude::*;
@@ -21,6 +22,76 @@ use whatsapp_rust::wacore::store::DevicePropsOverride;
 use whatsapp_rust::waproto::protobuf::MessageField;
 use whatsapp_rust::waproto::whatsapp as wa;
 use whatsapp_rust::{MessageId, MessageRef, PresencePolicy, UploadOptions};
+
+/// Mensagem guardada cuja mídia baixar (R19, R39).
+pub struct MediaTarget<'a> {
+    pub chat: &'a str,
+    pub id: &'a str,
+    /// Quem enviou, em grupo (vazio na própria ou fora de grupo).
+    pub sender: &'a str,
+    pub from_me: bool,
+    /// A mensagem codificada guardada.
+    pub raw: &'a [u8],
+}
+
+/// Mídia baixada. `updated`: a mensagem com o caminho novo, quando o
+/// celular enviou de novo (guardar no lugar da antiga).
+pub struct Downloaded {
+    pub bytes: Vec<u8>,
+    pub updated: Option<Vec<u8>>,
+}
+
+/// Chave da mídia (32 bytes) da parte da mensagem que tem arquivo.
+fn media_key(m: &wa::Message) -> Option<[u8; 32]> {
+    let key = m
+        .image_message
+        .as_option()
+        .and_then(|x| x.media_key.as_deref())
+        .or_else(|| {
+            m.video_message
+                .as_option()
+                .and_then(|x| x.media_key.as_deref())
+        })
+        .or_else(|| {
+            m.ptv_message
+                .as_option()
+                .and_then(|x| x.media_key.as_deref())
+        })
+        .or_else(|| {
+            m.audio_message
+                .as_option()
+                .and_then(|x| x.media_key.as_deref())
+        })
+        .or_else(|| {
+            m.document_message
+                .as_option()
+                .and_then(|x| x.media_key.as_deref())
+        })
+        .or_else(|| {
+            m.sticker_message
+                .as_option()
+                .and_then(|x| x.media_key.as_deref())
+        })?;
+    key.try_into().ok()
+}
+
+/// Troca o caminho da mídia no servidor (depois de o celular enviar de novo).
+fn set_direct_path(m: &mut wa::Message, path: String) {
+    let path = Some(path);
+    if let Some(x) = m.image_message.as_option_mut() {
+        x.direct_path = path;
+    } else if let Some(x) = m.video_message.as_option_mut() {
+        x.direct_path = path;
+    } else if let Some(x) = m.ptv_message.as_option_mut() {
+        x.direct_path = path;
+    } else if let Some(x) = m.audio_message.as_option_mut() {
+        x.direct_path = path;
+    } else if let Some(x) = m.document_message.as_option_mut() {
+        x.direct_path = path;
+    } else if let Some(x) = m.sticker_message.as_option_mut() {
+        x.direct_path = path;
+    }
+}
 
 /// Recebe os eventos. Chamado dentro das tarefas da sessão: deve ser rápido
 /// (passar adiante por um canal, por exemplo).
@@ -350,10 +421,52 @@ impl Session {
     }
 
     /// Baixa e decifra a mídia de uma mensagem guardada (até `max` bytes).
-    pub async fn download(&self, raw: &[u8], max: u64) -> Result<Vec<u8>, String> {
-        let message =
-            wa::Message::decode_from_slice(raw).map_err(|_| "mensagem ilegível".to_owned())?;
-        let m = message.get_base_message();
+    pub async fn download(&self, target: &MediaTarget<'_>, max: u64) -> Result<Downloaded, String> {
+        let message = wa::Message::decode_from_slice(target.raw)
+            .map_err(|_| "mensagem ilegível".to_owned())?
+            .into_base_message();
+        let first = match self.fetch(&message, max).await {
+            Ok(bytes) => {
+                return Ok(Downloaded {
+                    bytes,
+                    updated: None,
+                })
+            }
+            Err(e) => e,
+        };
+        // Expirou no servidor (ou o caminho não vale mais): pede ao celular
+        // de quem mandou para enviar de novo, como o WhatsApp Web.
+        let Some(key) = media_key(&message) else {
+            return Err(first);
+        };
+        let jid = chat_jid(target.chat)?;
+        let author: Option<Jid> = if target.from_me || target.sender.is_empty() {
+            None
+        } else {
+            target.sender.parse().ok()
+        };
+        let msg_id = MessageId::new(target.id).map_err(|e| e.to_string())?;
+        let msg_ref = MessageRef::new(&jid, msg_id, author.as_ref(), target.from_me)
+            .map_err(|e| e.to_string())?;
+        let request = MediaReuploadRequest {
+            target: msg_ref,
+            media_key: &key,
+        };
+        let Ok(MediaRetryResult::Success { direct_path, .. }) =
+            self.client.media_reupload().request(&request).await
+        else {
+            return Err(first);
+        };
+        let mut message = message;
+        set_direct_path(&mut message, direct_path);
+        let bytes = self.fetch(&message, max).await?;
+        Ok(Downloaded {
+            bytes,
+            updated: Some(message.encode_to_vec()),
+        })
+    }
+
+    async fn fetch(&self, m: &wa::Message, max: u64) -> Result<Vec<u8>, String> {
         let document = m.document_message.as_option().or_else(|| {
             m.document_with_caption_message
                 .as_option()

@@ -13,7 +13,7 @@
 use crate::state::{publish, AppState, MailLive, MailStatus, MAIN_WINDOW, UI_WEBVIEW};
 use base64::Engine as _;
 use papeo_core::i18n::{tr, trf};
-use papeo_whatsapp::session::{Outgoing, QuoteRef};
+use papeo_whatsapp::session::{MediaTarget, Outgoing, QuoteRef};
 use papeo_whatsapp::store::Msg;
 use papeo_whatsapp::{
     qr, Change, ChatView, Incoming, Kind, Options, Quote, Session, Store, WaEvent,
@@ -56,6 +56,10 @@ const MEDIA_MAX: u64 = 100 * 1024 * 1024;
 const DATA_MAX: u64 = 16 * 1024 * 1024;
 /// Prazo para baixar ou enviar um arquivo.
 const MEDIA_TIMEOUT: Duration = Duration::from_secs(600);
+/// Teto do cache de mídia baixada por conta (R39) e maior arquivo guardado
+/// nele (vídeo grande baixa de novo).
+const CACHE_MAX: u64 = 500 * 1024 * 1024;
+const CACHE_FILE_MAX: u64 = 64 * 1024 * 1024;
 /// Nomes dos grupos: no máximo uma consulta neste intervalo (R22).
 const GROUPS_EVERY: Duration = Duration::from_secs(5 * 60);
 /// Fotos de perfil na memória de cada conta (R24).
@@ -298,6 +302,16 @@ fn store_of(app: &AppHandle, id: &str) -> Result<Arc<Mutex<Store>>, String> {
     accounts
         .get(id)
         .map(|a| a.store.clone())
+        .ok_or_else(|| tr("Conta não encontrada.").into())
+}
+
+/// Pasta do leitor da conta.
+fn dir_of(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
+    let w = registry(app).ok_or(tr("WhatsApp não iniciado."))?;
+    let accounts = lock_accounts(&w);
+    accounts
+        .get(id)
+        .map(|a| a.dir.clone())
         .ok_or_else(|| tr("Conta não encontrada.").into())
 }
 
@@ -1341,11 +1355,52 @@ pub async fn media(
     if m.size.is_some_and(|n| n > max) {
         return Err(tr("Arquivo grande demais para abrir pelo Papeo.").into());
     }
-    let session = session_of(app, id)?;
-    let bytes = tokio::time::timeout(MEDIA_TIMEOUT, session.download(&raw, max))
+    let dir = dir_of(app, id)?;
+    let before = epoch(app, id);
+    // Já baixada antes (R39): sem rede.
+    let cached = {
+        let (dir, chat, msg_id) = (dir.clone(), chat.to_owned(), msg_id.to_owned());
+        tauri::async_runtime::spawn_blocking(move || {
+            papeo_whatsapp::cache::get(&dir, &chat, &msg_id)
+        })
         .await
-        .map_err(|_| tr("O WhatsApp demorou demais para entregar o arquivo."))?
-        .map_err(|e| trf("Não deu para baixar o arquivo: {erro}", &[("erro", &e)]))?;
+        .ok()
+        .flatten()
+        .filter(|b| b.len() as u64 <= max)
+    };
+    let bytes = match cached {
+        Some(bytes) => bytes,
+        None => {
+            let session = session_of(app, id)?;
+            let target = MediaTarget {
+                chat,
+                id: msg_id,
+                sender: &m.sender,
+                from_me: m.from_me,
+                raw: &raw,
+            };
+            let got = tokio::time::timeout(MEDIA_TIMEOUT, session.download(&target, max))
+                .await
+                .map_err(|_| tr("O WhatsApp demorou demais para entregar o arquivo."))?
+                .map_err(|e| trf("Não deu para baixar o arquivo: {erro}", &[("erro", &e)]))?;
+            // Desvinculou, esqueceu o PIN ou a conta mudou durante o
+            // download: nada vai para o disco da conta.
+            if epoch(app, id) == before {
+                if let Some(updated) = &got.updated {
+                    lock_store(&store).set_media(chat, msg_id, updated);
+                }
+                if got.bytes.len() as u64 <= CACHE_FILE_MAX {
+                    let (chat, msg_id, bytes) =
+                        (chat.to_owned(), msg_id.to_owned(), got.bytes.clone());
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        papeo_whatsapp::cache::put(&dir, &chat, &msg_id, &bytes, CACHE_MAX)
+                    })
+                    .await;
+                }
+            }
+            got.bytes
+        }
+    };
     // Bloqueou, esqueceu o PIN ou a conta saiu do leitor durante o download.
     if crate::lock::wipes() != wipes || ensure_reader(app, id).is_err() {
         return Err(tr("A conta mudou durante o download. Tente de novo.").into());

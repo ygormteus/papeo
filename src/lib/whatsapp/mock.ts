@@ -40,6 +40,12 @@ function silentWav(): string {
 }
 
 /** Foto de perfil de exemplo (círculo colorido com a inicial). */
+/** "Foto" baixada no mock: um degradê com o id. */
+function photoSvg(id: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 90"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f59e0b"/><stop offset="1" stop-color="#0f766e"/></linearGradient></defs><rect width="120" height="90" fill="url(#g)"/><text x="60" y="52" font-size="14" text-anchor="middle" fill="#fff" font-family="sans-serif">${id}</text></svg>`;
+  return `data:image/svg+xml;base64,${btoa(svg)}`;
+}
+
 function avatarSvg(letter: string, color: string): string {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" fill="${color}"/><text x="20" y="26" font-size="18" text-anchor="middle" fill="#fff" font-family="sans-serif">${letter}</text></svg>`;
   return `data:image/svg+xml;base64,${btoa(svg)}`;
@@ -65,7 +71,7 @@ function sample(): { chats: WaChat[]; msgs: Map<string, WaMsg[]> } {
     ...filler(1, 60, t - 86400 * 2),
     { id: "A1", fromMe: false, ts: t - 3600, kind: "text", text: "Oi! Você viu o orçamento?" },
     { id: "A2", fromMe: true, ts: t - 3500, kind: "text", text: "Vi sim, mando as fotos já", reactions: [{ sender: ana, emoji: "👍" }] },
-    { id: "A3", fromMe: true, ts: t - 3400, kind: "image", text: "Sala pronta", thumb: THUMB, hasMedia: true, mime: "image/jpeg", size: 284000 },
+    { id: "A3", fromMe: true, ts: t - 3400, kind: "image", text: "Sala pronta", thumb: THUMB, hasMedia: true, mime: "image/jpeg", size: 284000, width: 1280, height: 960 },
     { id: "A4", fromMe: false, ts: t - 600, kind: "text", text: "Ficou ótimo! https://exemplo.com.br/orcamento", quote: { id: "A3", text: "Sala pronta", kind: "image" } },
     { id: "A5", fromMe: false, ts: t - 300, kind: "voice", seconds: 14, hasMedia: true, mime: "audio/ogg" },
     { id: "A6", fromMe: false, ts: t - 120, kind: "document", fileName: "orcamento-final.pdf", size: 120000, hasMedia: true, mime: "application/pdf" },
@@ -75,6 +81,8 @@ function sample(): { chats: WaChat[]; msgs: Map<string, WaMsg[]> } {
     { id: "G2", fromMe: false, sender: "5511900000002@s.whatsapp.net", senderName: "Pedro", ts: t - 7100, kind: "text", text: "Eu vou!", edited: true },
     { id: "G3", fromMe: false, sender: "5511900000002@s.whatsapp.net", senderName: "Pedro", ts: t - 7000, kind: "text", revoked: true },
     { id: "G4", fromMe: true, ts: t - 6900, kind: "text", text: "Levo a sobremesa 🍰" },
+    // Foto sem miniatura embutida (R39): aparece pela imagem baixada.
+    { id: "G5", fromMe: false, sender: "5511900000002@s.whatsapp.net", senderName: "Pedro", ts: t - 6800, kind: "image", hasMedia: true, mime: "image/jpeg", size: 1200000, width: 900, height: 1200 },
   ]);
   msgs.set(leo, [{ id: "L1", fromMe: false, ts: t - 86400 * 3, kind: "sticker", hasMedia: true }]);
   const last = (chat: string): WaChat["last"] => {
@@ -186,7 +194,7 @@ export function createWaMock(setStatus: (id: string, state: string) => void) {
       case "wa_media": {
         const m = a.msgs.get(chat)?.find((x) => x.id === args.msg);
         if (!m?.hasMedia) throw "Esta mensagem não tem arquivo para baixar.";
-        if (args.mode === "data") return m.kind === "voice" || m.kind === "audio" ? silentWav() : `data:image/jpeg;base64,${THUMB}`;
+        if (args.mode === "data") return m.kind === "voice" || m.kind === "audio" ? silentWav() : photoSvg(m.id);
         // "Abriu" na visualização (só imagem e PDF); o resto vai a Downloads.
         if (args.mode === "view" && (m.kind === "image" || m.mime === "application/pdf")) return "";
         return "C:\\Users\\Ana\\Downloads\\" + (m.fileName ?? "WhatsApp 2026-12-08 10.00.00.ogg");

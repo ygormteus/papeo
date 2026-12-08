@@ -295,8 +295,8 @@
     replyTo = null;
     picking = null;
     audio = {};
-    stickers = {};
-    stickerAsked.clear();
+    visuals = {};
+    visualAsked.clear();
   }
 
   function atBottom() {
@@ -619,24 +619,36 @@
     ontoast(t("Este áudio não toca aqui."), { label: t("Salvar em Downloads"), run: () => void openMedia(m, "save") });
   }
 
-  // Figurinhas aparecem sozinhas quando entram na tela.
-  let stickers = $state<Record<string, string>>({});
-  const stickerAsked = new Set<string>();
-  function stickerOf(node: HTMLElement, m: WaMsg) {
+  // Fotos e figurinhas aparecem na imagem de verdade quando entram na tela
+  // (R39): a miniatura embutida pode faltar ou ser pequena demais. O backend
+  // guarda o que baixou e pede de novo ao celular o que expirou.
+  let visuals = $state<Record<string, string>>({});
+  const visualAsked = new Set<string>();
+  function visualOf(node: HTMLElement, m: WaMsg) {
     const current = chatId;
-    const observer = new IntersectionObserver((entries) => {
-      if (!entries.some((e) => e.isIntersecting) || !current || stickerAsked.has(m.id)) return;
-      stickerAsked.add(m.id);
-      observer.disconnect();
-      api
-        .waMedia(service.id, current, m.id, "data")
-        .then((data) => {
-          if (current === chatId) stickers = { ...stickers, [m.id]: data };
-        })
-        .catch(() => {});
-    });
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((e) => e.isIntersecting) || !current || !m.hasMedia || visualAsked.has(m.id)) return;
+        visualAsked.add(m.id);
+        api
+          .waMedia(service.id, current, m.id, "data")
+          .then((data) => {
+            if (current === chatId) visuals = { ...visuals, [m.id]: data };
+          })
+          // Sem conexão agora: tenta de novo quando voltar à tela.
+          .catch(() => visualAsked.delete(m.id));
+      },
+      { rootMargin: "200px 0px" },
+    );
     observer.observe(node);
     return { destroy: () => observer.disconnect() };
+  }
+
+  /** Proporção da foto para reservar o espaço enquanto baixa. */
+  function ratio(m: WaMsg) {
+    if (!m.width || !m.height) return "4 / 3";
+    const r = Math.min(Math.max(m.width / m.height, 0.5), 2);
+    return `${r}`;
   }
 
   function autosize() {
@@ -902,23 +914,45 @@
                       </button>
                     {/if}
                     {#if m.kind === "sticker"}
-                      {#if stickers[m.id]}
-                        <img class="sticker-img" src={stickers[m.id]} alt={kindLabel(m.kind)} />
+                      {#if visuals[m.id]}
+                        <img class="sticker-img" src={visuals[m.id]} alt={kindLabel(m.kind)} />
                       {:else if m.hasMedia}
-                        <span class="media" use:stickerOf={m}>{kindLabel(m.kind)}</span>
+                        <span class="sticker-img wait" use:visualOf={m} aria-label={kindLabel(m.kind)}></span>
                       {:else}
                         <span class="media">{kindLabel(m.kind)}</span>
                       {/if}
-                    {:else if m.kind === "image" || m.kind === "video"}
+                    {:else if m.kind === "image"}
+                      {#if m.hasMedia || m.thumb}
+                        <button
+                          class="photo"
+                          style:aspect-ratio={ratio(m)}
+                          onclick={() => openMedia(m, "view")}
+                          disabled={!m.hasMedia || fileBusy === m.id}
+                          title={t("Abrir a foto")}
+                          use:visualOf={m}
+                        >
+                          {#if visuals[m.id]}
+                            <img src={visuals[m.id]} alt={m.text || kindLabel(m.kind)} />
+                          {:else if m.thumb}
+                            <img class="blur" src={`data:image/jpeg;base64,${m.thumb}`} alt={m.text || kindLabel(m.kind)} />
+                          {/if}
+                          {#if fileBusy === m.id || (m.hasMedia && !visuals[m.id])}
+                            <span class="photo-wait"><LoaderCircle size={18} class="spin" /></span>
+                          {/if}
+                        </button>
+                      {:else}
+                        <span class="media">{mediaLine(m)}</span>
+                      {/if}
+                    {:else if m.kind === "video"}
                       {#if m.thumb}
                         <button
                           class="thumb"
                           onclick={() => openMedia(m, "view")}
                           disabled={!m.hasMedia || fileBusy === m.id}
-                          title={m.kind === "image" ? t("Abrir a foto") : t("Abrir o vídeo")}
+                          title={t("Abrir o vídeo")}
                         >
                           <img src={`data:image/jpeg;base64,${m.thumb}`} alt={kindLabel(m.kind)} />
-                          {#if m.kind === "video"}<span class="play-badge"><Play size={18} /></span>{/if}
+                          <span class="play-badge"><Play size={18} /></span>
                         </button>
                       {/if}
                       {@render fileRow(m, mediaLine(m))}
@@ -1508,6 +1542,47 @@
     height: 120px;
     object-fit: contain;
   }
+  .sticker-img.wait {
+    border-radius: 12px;
+    background: var(--bg-hover);
+  }
+  /* Largura fixa (não pela imagem): o espaço fica reservado antes de a
+     foto baixar e a conversa não pula depois de rolar até o fim. */
+  .photo {
+    position: relative;
+    display: block;
+    width: 280px;
+    max-width: 100%;
+    max-height: 380px;
+    padding: 0;
+    border: 0;
+    border-radius: 10px;
+    overflow: hidden;
+    background: var(--bg-hover);
+    cursor: zoom-in;
+  }
+  .photo:disabled {
+    cursor: default;
+  }
+  .photo img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .photo img.blur {
+    filter: blur(8px);
+    transform: scale(1.08);
+  }
+  .photo-wait {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: #fff;
+    pointer-events: none;
+  }
+
   .player {
     width: min(280px, 60vw);
     height: 36px;

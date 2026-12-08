@@ -424,7 +424,7 @@ Todos ficam na pasta de dados do app (`app_config_dir`/`app_data_dir`).
 | `services.json` | `store.rs` | `version` 2, lido campo a campo (`store::lenient`). Versão mais nova, ou serviço/configurações que não desserializam (tipo de serviço desconhecido, valor fora da faixa): mostra o que entende e a sessão grava em `services.sessao.json` (o original fica). Serviço que desserializa mas não passa na validação: descartado sozinho, com cópia do original. Ilegível: vai para `.corrompido` e entram os padrões. Sem permissão de gravação: a sessão grava em `services.sessao.json`. Campos só locais: `pending_removal`, `open`, `lock_pin` |
 | `organizer.json` | `organizer.rs` | `version` 1. Versão mais nova bloqueia a gravação. Inválido: renomeado para `.corrompido-<s>` e começa vazio |
 | `sessions/<session>/` | `sessions.rs` | Dados do site (Windows). No macOS, `WKWebsiteDataStore` pelo identificador da sessão |
-| `sessions/<session>/papeo-whatsapp/` | `whatsapp.rs`, `papeo-whatsapp` | WhatsApp pelo leitor (spec 52), também no macOS: `wa.db` (SQLite da biblioteca: chaves e estado do protocolo, sem cifra, como o IndexedDB do WhatsApp Web), `linked` (marca de conta vinculada), `chats.json` (`chats`, `lidPn`, `names`) e `msgs/<sha256 do jid, 12 bytes em hex>.json` (até 500 mensagens). Grava no máximo a cada 2 s e ao sair. Sai junto com a pasta da sessão (remover a conta, apagar os dados, "Esqueci o PIN") e ao desvincular; desvinculado pelo celular, apaga chaves e conversas. Fora do backup e da sincronização |
+| `sessions/<session>/papeo-whatsapp/` | `whatsapp.rs`, `papeo-whatsapp` | WhatsApp pelo leitor (spec 52), também no macOS: `wa.db` (SQLite da biblioteca: chaves e estado do protocolo, sem cifra, como o IndexedDB do WhatsApp Web), `linked` (marca de conta vinculada), `chats.json` (`chats`, `lidPn`, `names`) e `msgs/<sha256 do jid, 12 bytes em hex>.json` (até 500 mensagens) e `media/<sha256 da conversa e do id, 16 bytes em hex>` (mídia já baixada, decifrada, até 500 MB; as menos usadas saem primeiro; arquivo acima de 64 MB não entra). Grava no máximo a cada 2 s e ao sair. Sai junto com a pasta da sessão (remover a conta, apagar os dados, "Esqueci o PIN") e ao desvincular; desvinculado pelo celular, apaga chaves e conversas. Fora do backup e da sincronização |
 | `mail-secrets.json` | `secrets.rs` | Só macOS. Senha presa a host, porta e usuário, modo 0600. No Windows, Gerenciador de Credenciais. Também guarda a senha de app do Talk (spec 29): `host` = servidor, `port` 0, `user` = login. Ilegível: vai para `.corrompido` antes de gravar; existindo sem abrir, nada é gravado por cima. "Esqueci o PIN" apaga o arquivo e as cópias |
 | `sync.json` | `sync.rs` | Token do Google, chave derivada e base da junção, modo 0600. Inválido: `.corrompido` e padrões; existindo sem abrir: nada é gravado nesta sessão |
 | `webcrypto-master.key` | `webcrypto.rs` | macOS 15+, 16 bytes, 0600 |
@@ -805,8 +805,15 @@ desligado até medir os seletores em conta real
   com teto e prazo de 10 min, confere `lock::wipes()` e a conta depois do
   download e só então abre (`attachment::show_bytes`), salva
   (`mailbox::write_new` em Downloads) ou devolve `data:` com tipo fixo pelo
-  tipo da mensagem. `wa_upload` lê o arquivo (até 100 MB), envia ao CDN
-  (`Session::send_file`) e guarda a mensagem enviada com a mídia.
+  tipo da mensagem. Antes da rede, procura no cache da conta
+  (`papeo_whatsapp::cache`); mídia que expirou no servidor é pedida de novo
+  ao celular de quem mandou (`media_reupload`) e a mensagem guardada passa
+  a ter o caminho novo (`Store::set_media`); o que baixou só vai ao cache
+  e ao guarda se a conta não mudou no meio (`epoch`). A tela baixa sozinha
+  fotos e figurinhas quando entram na tela (`data`), com o espaço
+  reservado pela proporção (`Msg.width`/`height`). `wa_upload` lê o
+  arquivo (até 100 MB), envia ao CDN (`Session::send_file`) e guarda a
+  mensagem enviada com a mídia.
 - **Citação, reação, grupos e fotos:** `wa_send`/`wa_upload` com `quote`
   montam o contexto da citada guardada; `wa_react` grava a própria reação
   com `sender` vazio e emite `papeo://wa-message`. Nomes de grupo vêm de

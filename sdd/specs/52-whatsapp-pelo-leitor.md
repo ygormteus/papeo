@@ -1,6 +1,6 @@
 # 52 — WhatsApp pelo leitor do Papeo
 
-- **Estado:** em andamento (etapa 1)
+- **Estado:** em andamento (etapas 4 e 5)
 - **Versão:** —
 - **Relacionadas:** 01 (contas e sessões), 02 (notificações), 03 (resposta
   rápida), 05 (bloqueio), 11 (backup), 23 e 29 (o mesmo padrão "site ou
@@ -17,8 +17,11 @@ custo do site o tempo todo.
 ## Fora do escopo
 
 - Chamadas de voz e vídeo: o botão abre o site (como o Talk, spec 29 R10).
-- Status (stories), comunidades, canais, enquetes (aparecem como texto),
-  criar e administrar grupos, editar e apagar mensagens para todos.
+- Status (stories), comunidades, canais, pagamentos, catálogo e criar ou
+  administrar grupos (adicionar, remover, promover): pelo celular ou pelo
+  site.
+- Abrir foto ou vídeo de visualização única: o WhatsApp só deixa no
+  celular (o leitor mostra o aviso, como o WhatsApp Web).
 - Levar a sessão do site para o leitor: são dispositivos vinculados
   diferentes; trocar pede vincular de novo.
 - Backup e sincronização das chaves e do histórico: em outro computador,
@@ -119,6 +122,85 @@ explícita, com aviso, e o site continua o padrão.
   demanda, cache só na memória, teto de 20 MB).
 - **R25.** O botão de chamada abre a conta pelo site (o leitor não faz
   chamadas).
+
+### Etapa 4 — organizar, minhas mensagens e do Papeo
+
+Organizar (o que já existe no WhatsApp, sincronizado com o celular nos
+dois sentidos):
+
+- **R26.** Arquivar e desarquivar uma conversa. Arquivadas saem da lista e
+  ficam em "Arquivadas", no topo da lista, com o número delas; mensagem
+  nova numa arquivada segue a escolha do WhatsApp ("manter conversas
+  arquivadas"): sem ela, a conversa volta para a lista.
+- **R27.** Fixar e desafixar (até 3, como no WhatsApp); fixadas ficam no
+  topo da lista, na ordem em que foram fixadas.
+- **R28.** Trancar e destrancar uma conversa. Trancada (no celular ou no
+  Papeo) sai da lista e vai para "Trancadas", que só abre depois do PIN do
+  Papeo ou da autenticação do sistema (spec 05) e fecha de novo quando o
+  app bloqueia ou depois de 10 min; o aviso de mensagem nova numa trancada
+  não mostra nome nem texto, e o contador a conta sem dizer qual. Sem
+  método de confirmação (sem PIN nem autenticação do sistema), trancar
+  pede para criar um PIN.
+- **R29.** Marcar como não lida e como lida.
+- **R30.** Silenciar pelo Papeo (8 horas, 1 semana, sempre) e reativar.
+- **R31.** Apagar a conversa (sai da lista daqui e do celular) e limpar a
+  conversa (as mensagens saem, a conversa fica), com confirmação.
+
+Minhas mensagens:
+
+- **R32.** Editar uma mensagem de texto própria até 15 min depois do envio;
+  ela fica com "editada" aqui e no celular de quem recebeu.
+- **R33.** Apagar para todos (mensagem própria, até 2 dias depois do envio)
+  e apagar só para mim (qualquer mensagem), com confirmação.
+- **R34.** Encaminhar uma mensagem (texto ou mídia, sem enviar o arquivo de
+  novo) para uma ou mais conversas; a mensagem chega com "Encaminhada".
+- **R35.** Favoritar e desfavoritar uma mensagem (sincronizado); a conversa
+  filtra as favoritas.
+
+Do Papeo (o que o WhatsApp não faz):
+
+- **R36.** O painel do contato do Papeo (notas e tarefas ligadas à
+  conversa, o mesmo dos sites) abre para a conversa aberta no leitor.
+- **R37.** Lembrar depois: adiar uma conversa (1 hora, hoje à noite,
+  amanhã de manhã, próxima semana); na hora, ela volta ao topo como não
+  lida e com aviso. Fica só neste computador.
+- **R38.** Começar uma conversa nova pelo número (com código do país), com
+  aviso quando o número não tem WhatsApp.
+
+### Etapa 5 — o resto do WhatsApp
+
+- **R39.** Fotos e figurinhas aparecem na conversa na imagem de verdade
+  (não só a miniatura embutida, que pode faltar): baixadas sozinhas quando
+  entram na tela, com a miniatura borrada (ou um quadro do tamanho certo)
+  enquanto baixam. Vídeo e documento mostram a miniatura que vier.
+  Mídia baixada fica num cache em disco da conta (teto de 500 MB; as
+  menos usadas saem primeiro), apagado ao desvincular. Mídia que expirou no
+  servidor é pedida de novo ao celular de quem mandou.
+- **R40.** Vídeo toca no leitor (com "Salvar"), sem abrir outra janela.
+- **R41.** Minhas mensagens mostram a situação: enviando, enviada (✓),
+  entregue (✓✓) e lida (✓✓ em destaque), pelos recibos do WhatsApp.
+- **R42.** O cabeçalho mostra "digitando…", "gravando áudio…" e "online" ou
+  "visto por último" (quando a pessoa permite); escrever no leitor avisa
+  "digitando" ao outro lado.
+- **R43.** Menções em grupo: "@" mostra o nome da pessoa citada; escrever
+  "@" sugere os participantes e a mensagem sai com a menção.
+- **R44.** Enquetes: opções e votos aparecem; votar e trocar o voto.
+- **R45.** Localização (nome, endereço e "Abrir no mapa", no navegador) e
+  contato (nome e números, com "Conversar").
+- **R46.** Buscar nas mensagens guardadas da conversa, com ir para o
+  resultado.
+- **R47.** Enviar arrastando e soltando, colando uma imagem e vários
+  arquivos de uma vez; seletor de emoji no editor.
+- **R48.** Gravar e enviar mensagem de voz pelo microfone (cancelar antes
+  de enviar), onde a janela grava Opus; sem isso, o botão não aparece.
+- **R49.** Dados da conversa: foto, nome, número e recado do contato;
+  participantes do grupo (administradores marcados); fotos, documentos e
+  links guardados da conversa; bloquear e desbloquear o contato; sair do
+  grupo.
+- **R50.** Prévia de link que vem na mensagem (título, descrição e imagem
+  pequena); mensagens temporárias mostram o prazo na conversa e as
+  enviadas daqui seguem o prazo; visualização única mostra "Abra no
+  celular".
 
 ## Perguntas
 
@@ -264,6 +346,11 @@ explícita, com aviso, e o site continua o padrão.
    contador, resposta rápida, desvincular e remoção (R7–R18).
 3. [x] Etapa 3: mídia, envio de arquivo, citação, reações, grupos,
    apagadas/editadas, fotos (R19–R25).
+4. [x] Correção da etapa 3 (antes da 4): fotos na imagem de verdade, com
+   cache em disco e mídia expirada pedida de novo (R39).
+5. [ ] Etapa 4: organizar (R26–R31), minhas mensagens (R32–R35), do Papeo
+   (R36–R38).
+6. [ ] Etapa 5: o resto (R40–R50).
 
 ## Verificação
 
@@ -284,4 +371,5 @@ explícita, com aviso, e o site continua o padrão.
 | R23 | testes `store::*` (apagada/editada; `only_the_author_edits_or_revokes`: contato e outro membro não editam nem apagam); mock (etapa 2) | clippy cruzado | ok (teste) |
 | R24 | mock: fotos na lista e no cabeçalho, ícone sem foto; `avatar` (cache de 20 MB, 1 h sem foto, `image_mime`) | clippy cruzado | não verificado (conta real) |
 | R25 | mock: botão de chamada abre o site ("Voltar ao leitor" na barra) | clippy cruzado | ok (mock) |
+| R39 | conta real: foto recebida sem prévia (relato do Ygor, 2026-12-08); mock: foto com miniatura troca pela baixada, foto sem miniatura aparece pela baixada, em retrato, sem pular a conversa; teste `cache::tests` (guarda e tira as menos usadas) | clippy cruzado | não verificado (conta real depois da correção) |
 | Janela | leitor separado a 420 px (mínimo da janela) sem rolagem lateral com ações e seletor; escuro | — | ok (mock) |
