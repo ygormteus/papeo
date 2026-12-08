@@ -4,7 +4,7 @@
   import { onMount } from "svelte";
   import { emit, listen } from "@tauri-apps/api/event";
   import { Cloud, FilePen, FilePlus2, FileStack, FolderOpen, Upload } from "@lucide/svelte";
-  import { api, SHEET_ERROR, SHOW_FILES, sheetApi } from "./api";
+  import { api, onCloudAccounts, SHEET_ERROR, SHOW_FILES, sheetApi } from "./api";
   import { t } from "./i18n.svelte";
   import RecentDocs from "./RecentDocs.svelte";
   import { sheetError } from "./sheet/errors";
@@ -37,11 +37,16 @@
   // Arquivos da interface (a camada só avisa; quem troca de tela é o App).
 
   let hasCloud = $state(false);
-  onMount(() => {
+  const readCloud = () =>
     api
       .cloudAccounts()
       .then((list) => (hasCloud = list.length > 0))
       .catch(() => {});
+  onMount(() => {
+    void readCloud();
+    // A camada fica viva escondida: relê quando uma conta entra ou sai.
+    const off = onCloudAccounts(() => void readCloud());
+    return () => void off.then((f) => f());
   });
 
   /** Na camada, aparece só com a lista já lida: a troca com a tela de

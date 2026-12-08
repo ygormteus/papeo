@@ -81,6 +81,7 @@
     onMailReveal,
     onTalkReveal,
     onShowFiles,
+    notifyCloudAccounts,
     onMailSend,
     onOrganizer,
     onState,
@@ -138,6 +139,14 @@
       .map((s) => s.id)
       .join(","),
   );
+  // Conta Nextcloud entrou ou saiu: a camada de Documentos (outra webview,
+  // sem o estado) relê o cartão "Abrir do Nextcloud".
+  let lastCloudKey: string | null = null;
+  $effect(() => {
+    const key = cloudKey;
+    if (lastCloudKey !== null && key !== lastCloudKey) void notifyCloudAccounts().catch(() => {});
+    lastCloudKey = key;
+  });
   let org = $state<Organizer>(EMPTY_ORGANIZER);
   let panelOpen = $state(store.get("papeo.panel") === "open");
   // Relógio das tarefas ("Hoje", "Atrasada"): avança a cada 30 s.
