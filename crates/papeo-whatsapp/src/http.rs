@@ -34,6 +34,34 @@ impl ReqwestHttp {
         Ok(Self { client })
     }
 
+    /// Baixa um arquivo pequeno (foto de perfil) de `https:`, até `max`
+    /// bytes.
+    pub async fn get_small(&self, url: &str, max: usize) -> Result<Vec<u8>, String> {
+        let res = self
+            .client
+            .get(url)
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !res.status().is_success() {
+            return Err(format!("HTTP {}", res.status().as_u16()));
+        }
+        if res.content_length().is_some_and(|n| n > max as u64) {
+            return Err("arquivo maior que o limite".into());
+        }
+        let mut body = Vec::new();
+        let mut stream = res.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| e.to_string())?;
+            if body.len() + chunk.len() > max {
+                return Err("arquivo maior que o limite".into());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
+    }
+
     fn build(&self, req: HttpRequest) -> Result<reqwest::RequestBuilder, HttpError> {
         let method = match req.method.as_str() {
             "GET" => reqwest::Method::GET,

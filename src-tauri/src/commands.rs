@@ -2326,6 +2326,56 @@ pub async fn wa_send(
     id: String,
     chat: String,
     text: String,
+    quote: Option<String>,
 ) -> CmdResult<papeo_whatsapp::Msg> {
-    crate::whatsapp::send(&app, &id, &chat, &text).await
+    crate::whatsapp::send(&app, &id, &chat, &text, quote.as_deref()).await
+}
+
+/// Mídia de uma mensagem (R19): `view`, `save` ou `data`.
+#[tauri::command]
+pub async fn wa_media(
+    app: AppHandle,
+    id: String,
+    chat: String,
+    msg: String,
+    mode: crate::whatsapp::MediaMode,
+) -> CmdResult<String> {
+    crate::whatsapp::media(&app, &id, &chat, &msg, mode).await
+}
+
+/// Envia um arquivo escolhido no diálogo do sistema (R20).
+#[tauri::command]
+pub async fn wa_upload(
+    app: AppHandle,
+    id: String,
+    chat: String,
+    path: String,
+    caption: Option<String>,
+    quote: Option<String>,
+) -> CmdResult<papeo_whatsapp::Msg> {
+    crate::whatsapp::upload(
+        &app,
+        &id,
+        &chat,
+        &path,
+        caption.as_deref(),
+        quote.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn wa_react(
+    app: AppHandle,
+    id: String,
+    chat: String,
+    msg: String,
+    emoji: String,
+) -> CmdResult<papeo_whatsapp::Msg> {
+    crate::whatsapp::react(&app, &id, &chat, &msg, &emoji).await
+}
+
+#[tauri::command]
+pub async fn wa_avatar(app: AppHandle, id: String, chat: String) -> CmdResult<Option<String>> {
+    crate::whatsapp::avatar(&app, &id, &chat).await
 }

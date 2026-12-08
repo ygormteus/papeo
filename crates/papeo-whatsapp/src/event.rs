@@ -38,7 +38,22 @@ pub struct HistoryChat {
     pub name: Option<String>,
     pub unread: u32,
     pub ts: i64,
+    /// Silenciada até (segundos; `i64::MAX` = para sempre).
+    pub muted_until: Option<i64>,
     pub messages: Vec<Incoming>,
+}
+
+/// Fim do silêncio vindo do WhatsApp (milissegundos ou segundos; 0 ou
+/// negativo = para sempre) em segundos.
+pub fn mute_until(muted: bool, end: Option<i64>) -> Option<i64> {
+    if !muted {
+        return None;
+    }
+    Some(match end {
+        Some(t) if t > 100_000_000_000 => t / 1000,
+        Some(t) if t > 0 => t,
+        _ => i64::MAX,
+    })
 }
 
 /// Lote do histórico.
@@ -78,6 +93,11 @@ pub enum WaEvent {
     PushName {
         jid: String,
         name: String,
+    },
+    /// Conversa silenciada (ou não) em outro aparelho.
+    Muted {
+        chat: String,
+        until: Option<i64>,
     },
 }
 
@@ -170,6 +190,10 @@ pub(crate) fn history(sync: &wa::HistorySync, per_chat: usize) -> History {
                 .filter(|n| !n.trim().is_empty()),
             unread: c.unread_count.unwrap_or(0),
             ts: ts.max(messages.last().map_or(0, |m| m.ts)),
+            muted_until: c
+                .mute_end_time
+                .filter(|t| *t > 0)
+                .and_then(|t| mute_until(true, Some(t.min(i64::MAX as u64) as i64))),
             messages,
         });
     }
@@ -245,6 +269,23 @@ mod tests {
         assert_eq!(
             h.push_names,
             [("5511999@s.whatsapp.net".into(), "Ana S.".into())]
+        );
+    }
+
+    #[test]
+    fn mute_end_in_seconds() {
+        assert_eq!(mute_until(false, Some(5)), None);
+        assert_eq!(mute_until(true, None), Some(i64::MAX), "sem fim");
+        assert_eq!(mute_until(true, Some(-1)), Some(i64::MAX));
+        assert_eq!(
+            mute_until(true, Some(1_789_834_000_000)),
+            Some(1_789_834_000),
+            "ms"
+        );
+        assert_eq!(
+            mute_until(true, Some(1_789_834_000)),
+            Some(1_789_834_000),
+            "s"
         );
     }
 

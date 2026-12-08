@@ -4,15 +4,46 @@
 import { emit } from "@tauri-apps/api/event";
 import type { WaChat, WaLink, WaMsg } from "../api";
 
-const QR =
+const QR_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/>' +
   '<path d="M4,4h7v7h-7zM5,5v5h5v-5zM6,6h3v3h-3zM18,4h7v7h-7zM19,5v5h5v-5zM20,6h3v3h-3zM4,18h7v7h-7zM5,19v5h5v-5zM6,20h3v3h-3zM13,4h1v1h-1zM14,6h2v1h-2zM12,9h1v2h-1zM13,13h3v1h-3zM16,15h2v2h-2zM19,13h1v3h-1zM21,17h3v1h-3zM13,19h2v2h-2zM17,20h1v4h-1zM20,21h4v1h-4zM14,23h2v1h-2z" fill="#000"/></svg>';
+const QR = `data:image/svg+xml;base64,${btoa(QR_SVG)}`;
 
 // Miniatura JPEG 1×1 cinza (base64).
 const THUMB =
   "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==";
 
 type Account = { link: WaLink; chats: WaChat[]; msgs: Map<string, WaMsg[]>; timer?: ReturnType<typeof setTimeout> };
+
+/** Áudio WAV de 1 s em silêncio (para o "tocar" do mock). */
+function silentWav(): string {
+  const rate = 8000;
+  const n = rate;
+  const buf = new DataView(new ArrayBuffer(44 + n));
+  const text = (at: number, s: string) => [...s].forEach((c, i) => buf.setUint8(at + i, c.charCodeAt(0)));
+  text(0, "RIFF");
+  buf.setUint32(4, 36 + n, true);
+  text(8, "WAVEfmt ");
+  buf.setUint32(16, 16, true);
+  buf.setUint16(20, 1, true);
+  buf.setUint16(22, 1, true);
+  buf.setUint32(24, rate, true);
+  buf.setUint32(28, rate, true);
+  buf.setUint16(32, 1, true);
+  buf.setUint16(34, 8, true);
+  text(36, "data");
+  buf.setUint32(40, n, true);
+  for (let i = 0; i < n; i++) buf.setUint8(44 + i, 128);
+  let bin = "";
+  new Uint8Array(buf.buffer).forEach((b) => (bin += String.fromCharCode(b)));
+  return `data:audio/wav;base64,${btoa(bin)}`;
+}
+
+/** Foto de perfil de exemplo (círculo colorido com a inicial). */
+function avatarSvg(letter: string, color: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" fill="${color}"/><text x="20" y="26" font-size="18" text-anchor="middle" fill="#fff" font-family="sans-serif">${letter}</text></svg>`;
+  return `data:image/svg+xml;base64,${btoa(svg)}`;
+}
 
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -129,7 +160,15 @@ export function createWaMock(setStatus: (id: string, state: string) => void) {
       }
       case "wa_send": {
         if (a.link.phase !== "connected") throw "Sem conexão com o WhatsApp. Tente de novo em instantes.";
-        const msg: WaMsg = { id: `S${Date.now()}`, fromMe: true, ts: now(), kind: "text", text: String(args.text).trim() };
+        const quoted = args.quote ? a.msgs.get(chat)?.find((m) => m.id === args.quote) : undefined;
+        const msg: WaMsg = {
+          id: `S${Date.now()}`,
+          fromMe: true,
+          ts: now(),
+          kind: "text",
+          text: String(args.text).trim(),
+          quote: quoted ? { id: quoted.id, sender: quoted.sender, text: quoted.text ?? "", kind: quoted.kind } : null,
+        };
         a.msgs.set(chat, [...(a.msgs.get(chat) ?? []), msg]);
         const c = a.chats.find((c) => c.id === chat);
         if (c) Object.assign(c, { ts: msg.ts, unread: 0, last: { kind: "text", text: msg.text, fromMe: true } });
@@ -144,6 +183,44 @@ export function createWaMock(setStatus: (id: string, state: string) => void) {
         }, 3000);
         return msg;
       }
+      case "wa_media": {
+        const m = a.msgs.get(chat)?.find((x) => x.id === args.msg);
+        if (!m?.hasMedia) throw "Esta mensagem não tem arquivo para baixar.";
+        if (args.mode === "data") return m.kind === "voice" || m.kind === "audio" ? silentWav() : `data:image/jpeg;base64,${THUMB}`;
+        // "Abriu" na visualização (só imagem e PDF); o resto vai a Downloads.
+        if (args.mode === "view" && (m.kind === "image" || m.mime === "application/pdf")) return "";
+        return "C:\\Users\\Ana\\Downloads\\" + (m.fileName ?? "WhatsApp 2026-12-08 10.00.00.ogg");
+      }
+      case "wa_upload": {
+        if (a.link.phase !== "connected") throw "Sem conexão com o WhatsApp. Tente de novo em instantes.";
+        const name = String(args.path).split(/[\\/]/).pop() ?? "arquivo";
+        const photo = /\.(jpe?g|png|webp)$/i.test(name);
+        const msg: WaMsg = {
+          id: `U${Date.now()}`,
+          fromMe: true,
+          ts: now(),
+          kind: photo ? "image" : "document",
+          text: String(args.caption ?? ""),
+          fileName: photo ? undefined : name,
+          size: 48000,
+          hasMedia: true,
+          mime: photo ? "image/jpeg" : "application/pdf",
+        };
+        a.msgs.set(chat, [...(a.msgs.get(chat) ?? []), msg]);
+        const c = a.chats.find((c) => c.id === chat);
+        if (c) Object.assign(c, { ts: msg.ts, unread: 0, last: { kind: msg.kind, text: msg.text, fromMe: true, fileName: msg.fileName } });
+        void emit("papeo://wa-chats", { id });
+        return msg;
+      }
+      case "wa_react": {
+        const m = a.msgs.get(chat)?.find((x) => x.id === args.msg);
+        if (!m) throw "Mensagem não encontrada.";
+        m.reactions = (m.reactions ?? []).filter((r) => r.sender !== "");
+        if (args.emoji) m.reactions.push({ sender: "", emoji: String(args.emoji) });
+        return structuredClone(m);
+      }
+      case "wa_avatar":
+        return chat.startsWith("5511987654321") ? avatarSvg("A", "#c2410c") : chat.endsWith("@g.us") ? avatarSvg("F", "#0f766e") : null;
       default:
         throw `wa mock: comando desconhecido ${cmd}`;
     }

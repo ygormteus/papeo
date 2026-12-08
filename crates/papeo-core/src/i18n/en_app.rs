@@ -358,6 +358,16 @@ pub(super) fn get(pt: &str) -> Option<&'static str> {
             "Escreva uma mensagem." => "Write a message.",
             "O WhatsApp não confirmou o envio a tempo; confira antes de mandar de novo." => "WhatsApp didn't confirm the message in time; check before sending it again.",
             "Não deu para enviar: {erro}" => "Could not send: {erro}",
+            "Mensagem não encontrada." => "Message not found.",
+            "Esta mensagem não tem arquivo para baixar." => "This message has no file to download.",
+            "O WhatsApp demorou demais para entregar o arquivo." => "WhatsApp took too long to deliver the file.",
+            "Não deu para baixar o arquivo: {erro}" => "Could not download the file: {erro}",
+            "Arquivo não encontrado." => "File not found.",
+            "Arquivo grande demais (o limite é 100 MB)." => "File too large (the limit is 100 MB).",
+            "Não deu para ler o arquivo: {erro}" => "Could not read the file: {erro}",
+            "O WhatsApp não confirmou a reação a tempo." => "WhatsApp didn't confirm the reaction in time.",
+            "Não deu para reagir: {erro}" => "Could not react: {erro}",
+            "A conta mudou durante o envio." => "The account changed while sending.",
         _ => return None,
     })
 }

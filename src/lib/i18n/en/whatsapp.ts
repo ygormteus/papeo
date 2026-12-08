@@ -56,7 +56,16 @@ const en: Record<string, string> = {
   "Só as mensagens guardadas neste computador aparecem aqui; as mais antigas ficam no celular.": "Only the messages saved on this computer show here; older ones stay on your phone.",
   "Você apagou esta mensagem": "You deleted this message",
   "Ir para a mensagem citada": "Go to the quoted message",
-  "Abra no celular ou no site para ver em tamanho cheio.": "Open it on your phone or the website to see it full size.",
+  "Este áudio não toca aqui.": "This audio can't play here.",
+  "Você": "You",
+  "Chamada (abre o site do WhatsApp)": "Call (opens the WhatsApp website)",
+  "Abrir a foto": "Open the photo",
+  "Salvar o vídeo em Downloads": "Save the video to Downloads",
+  "Tocar": "Play",
+  "Tirar a sua reação": "Remove your reaction",
+  "Reagir com {emoji}": "React with {emoji}",
+  "Enviar arquivo (numa foto, o texto escrito vira a legenda)": "Send a file (for a photo, the text you typed becomes the caption)",
+  "Arquivo indisponível": "File unavailable",
   "editada": "edited",
 };
 

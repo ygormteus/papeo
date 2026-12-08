@@ -171,7 +171,10 @@ explícita, com aviso, e o site continua o padrão.
 - **Concorrência:** a sessão roda em tarefas do runtime assíncrono; o
   estado do Papeo só é travado por um instante (gravar situação/contador),
   nunca durante rede ou disco; o guarda das mensagens tem `Mutex` próprio,
-  nunca pego junto com o do estado.
+  nunca pego junto com o do estado. Parar, apagar e começar a sessão de uma
+  conta passam por uma trava assíncrona da pasta; a limpeza é marcada
+  antes de a tela saber do "desvinculado", e vincular de novo espera por
+  ela.
 - **Segurança e privacidade:** as chaves ficam em SQLite sem cifra na
   pasta do app (o mesmo nível do IndexedDB do WhatsApp Web na webview).
   Nada de conteúdo em log nem no diagnóstico. A chave de conversa
@@ -179,6 +182,76 @@ explícita, com aviso, e o site continua o padrão.
   envio. Mídia só de `https://` dos servidores do WhatsApp, sem
   redirecionamento, com teto de bytes. Mensagens são texto (nunca HTML);
   links abrem no navegador.
+- **Etapa 3 (cliente completo):**
+  - `session.rs`: `download` (mensagem guardada → bytes, com teto),
+    `send_text` com citação opcional (`build_quote_context_with_info`; a
+    citada vem da mensagem guardada ou, em texto, do próprio texto),
+    `send_file` (envia ao CDN com `upload` e manda foto ou documento),
+    `react` (`MessageRef` + `send_reaction`; emoji vazio tira), `groups`
+    (`list_participating`: nome de cada grupo) e `picture` (prévia da foto,
+    `pictures().lookup`). `http.rs` ganha `get_small` (só `https:`, teto).
+  - Mídia: `wa_media(id, chat, msg, mode)`: `view` abre na visualização do
+    Papeo (`attachment::show_bytes`: imagem, figurinha, PDF) e, sem
+    visualização, salva em Downloads; `save` salva em Downloads; `data`
+    devolve `data:` para a tela (áudio que toca no leitor e figurinha que
+    aparece sozinha; só áudio, figurinha e foto, até 16 MB, com tipo de
+    conteúdo fixo pelo tipo da mensagem). Teto de 100 MB; depois de baixar,
+    a conta é conferida de novo (bloqueio, "Esqueci o PIN", conta fora do
+    leitor) antes de abrir, salvar ou devolver. Áudio que a janela não toca
+    (Ogg/Opus no WKWebView) oferece "Salvar em Downloads".
+  - Enviar arquivo: `wa_upload(id, chat, path, caption?, quote?)` (o caminho vem do
+    diálogo do sistema na tela, como no Talk): até 100 MB; `.jpg`, `.jpeg`,
+    `.png` e `.webp` como foto (legenda opcional), o resto como documento;
+    sem miniatura gerada (o WhatsApp mostra a foto ao baixar). A mensagem
+    enviada fica guardada com a mídia para abrir depois.
+  - Citação: `wa_send(id, chat, text, quote?)`; reação:
+    `wa_react(id, chat, msg, emoji)`; a própria reação fica com `sender`
+    vazio (a tela marca como "minha").
+  - Grupos: nomes de `list_participating` ao conectar e quando chega
+    mensagem de grupo sem nome (no máximo uma consulta a cada 5 min).
+  - Fotos: `wa_avatar(id, chat)` devolve `data:` da prévia (teto de 1 MB
+    cada), com cache só na memória por conta (até 20 MB; passou, esvazia)
+    e sem nova consulta à mesma conversa por 1 h quando não há foto.
+  - Silenciar: `MuteUpdate` e o histórico (`mute_end_time`) gravam
+    `muted_until` (milissegundos do WhatsApp viram segundos; sem fim =
+    para sempre).
+  - Chamada: o botão no cabeçalho da conversa abre o site da conta
+    (`onsite`).
+  - Tela: ações "Reagir" e "Responder" acima do balão ao passar o mouse ou
+    com o foco (o mesmo padrão do Talk, sem cobrir o "Salvar" dos
+    arquivos); reação própria destacada e clicável para tirar; barra
+    "respondendo" no editor (Esc cancela); clipe para enviar arquivo (numa
+    foto, o rascunho vira a legenda); fotos de perfil pedidas quando a
+    conversa aparece na tela.
+- **Revisão crítica independente (etapas 1–3, 2026-12-08):** 1
+  bloqueante, 1 importante e 11 menores; corrigidos:
+  - edição e "apagar para todos" só do autor da mensagem (a biblioteca não
+    confere; um contato ou membro reescrevia mensagens alheias). Apagada
+    por administrador de grupo continua à vista no Papeo (limite aceito);
+  - desvincular (ou o celular desvincular) e vincular logo depois não
+    apaga mais a vinculação nova (trava da pasta);
+  - a sessão que já não é da conta não grava conversas (não recria a pasta
+    apagada); envio, arquivo e resposta rápida que terminam depois de
+    desvincular ou "Esqueci o PIN" não voltam ao guarda; reação que termina
+    com o app bloqueado não devolve conteúdo;
+  - arquivo enviado lido no máximo até o teto; endereço inválido na
+    resposta rápida é recusa certa; "lido" automático só de mensagem nova
+    e nenhum "lido" sem não lidas; soma de não lidas sem estouro; reação de
+    membro pelo LID e pelo número conta uma vez;
+  - QR vai à tela como `data:image/svg+xml;base64` num `<img>` (nada de
+    `{@html}` com dado de evento);
+  - conversa aberta que some da lista (juntada à do número) volta à lista;
+    envio que falha depois de trocar de conversa oferece "Copiar o texto".
+  - Não mudou: histórico sem `mute_end_time` não tira o silêncio de
+    conversa existente (o dessilenciar chega por `MuteUpdate`).
+  - Reconferência das correções: 1 importante e 6 menores; corrigidos a
+    resposta rápida sem "lido" (agora lê antes de guardar a enviada), a
+    gravação de sessão velha no meio do laço, a ordem das limpezas (marcada
+    na hora do pedido, `Cleanup`), parar a sessão com prazo de 10 s,
+    desvincular durante a conexão (a sessão que conectava faz o logout) e
+    "Copiar o texto" sem área de transferência (o texto aparece no aviso).
+    Limite aceito: edição de mensagem do histórico guardada pelo número que
+    chega só pelo LID é recusada (falha segura).
 - **Plataformas:** iguais; a biblioteca não é testada oficialmente em
   Windows e macOS (só Linux), então a conferência no app nativo nas duas é
   obrigatória antes de sair da fase experimental.
@@ -189,7 +262,7 @@ explícita, com aviso, e o site continua o padrão.
    QR), testes do conteúdo e do QR, exemplo `medir` (R1–R6).
 2. [x] Etapa 2: conta no leitor, vincular, lista, conversa, texto, avisos,
    contador, resposta rápida, desvincular e remoção (R7–R18).
-3. [ ] Etapa 3: mídia, envio de arquivo, citação, reações, grupos,
+3. [x] Etapa 3: mídia, envio de arquivo, citação, reações, grupos,
    apagadas/editadas, fotos (R19–R25).
 
 ## Verificação
@@ -199,9 +272,16 @@ explícita, com aviso, e o site continua o padrão.
 | R1, R4, R5 | testes `content::*`, `event::*`, `qr::*`, `session::*` (13) | clippy cruzado ok | ok (teste) |
 | R2, R3 | `session.rs` (presença manual, `with_os("Papeo")`), `http.rs`; `cargo tree` sem `ureq`/`aws-lc` | não verificado (conta real) | não verificado (conta real) |
 | R6 | `medir` (debug) conectou ao WhatsApp e mostrou o QR; sem vincular: 39 MB | — | parcial (sem conta vinculada) |
-| R7, R8, R9, R11, R12 | mock no navegador (`pnpm dev`, Chromium sem janela, 48 conferências: lista, busca, conversa, anteriores, citação, envio com Enter/Shift+Enter, aviso, QR, código pelo número, "Usar o site", "Abrir como"), claro/escuro, 1280 e 390 px, teclado; capturas em `work/visual/wa/` | clippy cruzado | não verificado (conta real) |
+| R7, R8, R9, R11, R12 | mock no navegador (`pnpm dev`, Chromium sem janela, 48 conferências (49 depois da revisão, com o QR como `<img>` `data:`): lista, busca, conversa, anteriores, citação, envio com Enter/Shift+Enter, aviso, QR, código pelo número, "Usar o site", "Abrir como"), claro/escuro, 1280 e 390 px, teclado; capturas em `work/visual/wa/` | clippy cruzado | não verificado (conta real) |
 | R10, R13, R14, R15 | `whatsapp.rs` (`handle`, `on_message`, `read`, `quick_reply`), `reply.rs`, `state.rs` (`can_reply`, contador); teste `whatsapp::tests` | clippy cruzado | não verificado (conta real) |
 | R16 | testes `store::*` (teto, LID→número, não lidas, apagada/editada, gravação) | clippy cruzado | ok (teste) |
 | R17 | `unlink`, `forget_remote`, `LoggedOut` (`stop_quiet` com `wipe`); pasta na da sessão | clippy cruzado | não verificado (conta real) |
 | R18 | `ensure_reader` recusa bloqueado; `wa-message` só desbloqueado; aviso pelo `notify::deliver` (prévia escondida no bloqueio) | clippy cruzado | não verificado (app) |
-| R19–R25 | não verificado | — | — |
+| R19 | mock no navegador (Chromium sem janela, `work/visual/wa3/`): miniatura abre, PDF abre, "Salvar em Downloads" com aviso e "Mostrar na pasta", voz toca no leitor, figurinha aparece sozinha; `media` (teto, conferência depois do download, `safe_mime`); teste `whatsapp::tests::media_helpers` | clippy cruzado; Ogg no WKWebView não verificado | não verificado (conta real) |
+| R20 | mock: documento enviado pelo diálogo; foto leva o rascunho como legenda; `upload` (teto de 100 MB, `outgoing_kind`) | clippy cruzado | não verificado (conta real) |
+| R21 | mock: seletor de reação, trocar e tirar a própria, responder com citação, Esc cancela; testes `store::*` (reação própria) | clippy cruzado | não verificado (conta real) |
+| R22 | `refresh_groups` (ao conectar e grupo sem nome, no máximo a cada 5 min); figurinha no mock | clippy cruzado | não verificado (conta real) |
+| R23 | testes `store::*` (apagada/editada; `only_the_author_edits_or_revokes`: contato e outro membro não editam nem apagam); mock (etapa 2) | clippy cruzado | ok (teste) |
+| R24 | mock: fotos na lista e no cabeçalho, ícone sem foto; `avatar` (cache de 20 MB, 1 h sem foto, `image_mime`) | clippy cruzado | não verificado (conta real) |
+| R25 | mock: botão de chamada abre o site ("Voltar ao leitor" na barra) | clippy cruzado | ok (mock) |
+| Janela | leitor separado a 420 px (mínimo da janela) sem rolagem lateral com ações e seletor; escuro | — | ok (mock) |

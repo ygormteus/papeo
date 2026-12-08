@@ -363,7 +363,7 @@ impl Store {
             id: to.to_owned(),
             ..Chat::default()
         });
-        chat.unread += old.unread;
+        chat.unread = chat.unread.saturating_add(old.unread);
         if old.ts > chat.ts {
             chat.ts = old.ts;
             chat.last = old.last;
@@ -421,23 +421,34 @@ impl Store {
     }
 
     /// Nome do grupo (ou do contato) vindo do WhatsApp.
-    pub fn set_chat_name(&mut self, chat: &str, name: &str) {
-        let name = name.trim();
-        if let Some(c) = self.chats.get_mut(chat) {
-            if !name.is_empty() && c.name.as_deref() != Some(name) {
-                c.name = Some(name.chars().take(100).collect());
+    /// Nome da conversa (assunto do grupo); `true` se mudou.
+    pub fn set_chat_name(&mut self, chat: &str, name: &str) -> bool {
+        let name: String = name.trim().chars().take(100).collect();
+        match self.chats.get_mut(chat) {
+            Some(c) if !name.is_empty() && c.name.as_deref() != Some(name.as_str()) => {
+                c.name = Some(name);
                 self.index_dirty = true;
+                true
             }
+            _ => false,
         }
     }
 
-    pub fn set_muted(&mut self, chat: &str, until: Option<i64>) {
-        if let Some(c) = self.chats.get_mut(chat) {
-            if c.muted_until != until {
+    /// Silêncio da conversa; `true` se mudou.
+    pub fn set_muted(&mut self, chat: &str, until: Option<i64>) -> bool {
+        match self.chats.get_mut(chat) {
+            Some(c) if c.muted_until != until => {
                 c.muted_until = until;
                 self.index_dirty = true;
+                true
             }
+            _ => false,
         }
+    }
+
+    /// A conversa ainda não tem nome.
+    pub fn is_unnamed(&self, chat: &str) -> bool {
+        self.chats.get(chat).is_some_and(|c| c.name.is_none())
     }
 
     fn msg_of(inc: &Incoming, body: &crate::content::Body) -> Msg {
@@ -558,41 +569,65 @@ impl Store {
                 } else {
                     chat.clone()
                 };
+                // Em grupo, a mesma pessoa pode vir pelo LID ou pelo número.
+                let alt = inc
+                    .sender_alt
+                    .as_deref()
+                    .filter(|_| inc.is_group && !inc.from_me);
                 self.update(&chat, target, |m| {
-                    m.reactions.retain(|r| r.sender != sender);
+                    m.reactions
+                        .retain(|r| r.sender != sender && Some(r.sender.as_str()) != alt);
                     if !emoji.is_empty() {
                         m.reactions.push(Reaction {
                             sender: sender.clone(),
                             emoji: emoji.chars().take(16).collect(),
                         });
                     }
+                    true
                 })
             }
+            // Só o autor apaga ou edita (a biblioteca não confere): um
+            // contato não reescreve nem some com a mensagem de outra pessoa.
+            // Apagada por administrador de grupo fica à vista no Papeo.
             Parsed::Revoke { target } => self.update(&chat, target, |m| {
+                if !same_author(m, inc) {
+                    return false;
+                }
                 m.revoked = true;
                 m.text.clear();
                 m.thumb = None;
                 m.media = None;
                 m.quote = None;
                 m.file_name = None;
+                true
             }),
             Parsed::Edit { target, text } => self.update(&chat, target, |m| {
-                if !m.revoked {
-                    m.text = text.clone();
-                    m.edited = true;
+                if m.revoked || !same_author(m, inc) {
+                    return false;
                 }
+                m.text = text.clone();
+                m.edited = true;
+                true
             }),
             Parsed::Skip => None,
         }
     }
 
-    fn update(&mut self, chat: &str, target: &str, f: impl FnOnce(&mut Msg)) -> Option<Change> {
+    /// Altera uma mensagem guardada; `f` devolve `false` quando recusa.
+    fn update(
+        &mut self,
+        chat: &str,
+        target: &str,
+        f: impl FnOnce(&mut Msg) -> bool,
+    ) -> Option<Change> {
         if !self.chats.contains_key(chat) {
             return None;
         }
         let list = self.msgs_mut(chat);
         let msg = list.iter_mut().find(|m| m.id == target)?;
-        f(msg);
+        if !f(msg) {
+            return None;
+        }
         let msg = msg.clone();
         let is_last = list.last().is_some_and(|m| m.id == msg.id);
         self.dirty.insert(chat.to_owned());
@@ -606,6 +641,23 @@ impl Store {
             chat: chat.to_owned(),
             msg,
         })
+    }
+
+    /// A própria reação a uma mensagem (`emoji` vazio tira); devolve a
+    /// mensagem como ficou.
+    pub fn set_my_reaction(&mut self, chat: &str, target: &str, emoji: &str) -> Option<Msg> {
+        match self.update(chat, target, |m| {
+            m.reactions.retain(|r| !r.sender.is_empty());
+            if !emoji.is_empty() {
+                m.reactions.push(Reaction {
+                    sender: String::new(),
+                    emoji: emoji.chars().take(16).collect(),
+                });
+            }
+            true
+        })? {
+            Change::Updated { msg, .. } | Change::New { msg, .. } => Some(msg),
+        }
     }
 
     /// Mensagem enviada daqui (o WhatsApp não devolve as nossas).
@@ -655,6 +707,9 @@ impl Store {
                 }
                 if c.name.is_none() {
                     c.name = hc.name.clone();
+                }
+                if is_new || hc.muted_until.is_some() {
+                    c.muted_until = hc.muted_until;
                 }
                 c.ts = c.ts.max(hc.ts);
             }
@@ -749,14 +804,13 @@ impl Store {
     /// Zera as não lidas; devolve as mensagens de outras pessoas a marcar
     /// como lidas no WhatsApp (id e, em grupo, quem enviou), no máximo 50.
     pub fn mark_read(&mut self, chat: &str) -> Vec<(String, String)> {
-        let Some(c) = self.chats.get_mut(chat) else {
+        let Some(c) = self.chats.get_mut(chat).filter(|c| c.unread > 0) else {
+            // Nada por ler: nenhum "lido" a mandar.
             return Vec::new();
         };
-        let n = (c.unread as usize).clamp(1, 50);
-        if c.unread > 0 {
-            c.unread = 0;
-            self.index_dirty = true;
-        }
+        let n = (c.unread as usize).min(50);
+        c.unread = 0;
+        self.index_dirty = true;
         let list = self.msgs_mut(chat);
         list.iter()
             .rev()
@@ -787,6 +841,20 @@ impl Store {
             .filter(|c| !c.muted(now))
             .fold(0u32, |n, c| n.saturating_add(c.unread))
     }
+}
+
+/// A alteração veio de quem escreveu a mensagem: eu (qualquer aparelho)
+/// na minha, o contato na conversa individual, a mesma pessoa no grupo (pelo
+/// LID ou pelo número).
+fn same_author(m: &Msg, inc: &Incoming) -> bool {
+    if m.from_me != inc.from_me {
+        return false;
+    }
+    if inc.from_me || !inc.is_group {
+        return true;
+    }
+    !m.sender.is_empty()
+        && (m.sender == inc.sender || inc.sender_alt.as_deref() == Some(m.sender.as_str()))
 }
 
 #[cfg(test)]
@@ -917,6 +985,20 @@ mod tests {
             panic!()
         };
         assert!(msg.reactions.is_empty(), "tirou a reação");
+        let mine = s.set_my_reaction(ANA, "a", "👍").expect("minha reação");
+        assert_eq!(mine.reactions.len(), 1);
+        assert!(
+            mine.reactions[0].sender.is_empty(),
+            "a própria fica sem remetente"
+        );
+        let mine = s.set_my_reaction(ANA, "a", "😂").expect("troca");
+        assert_eq!(mine.reactions[0].emoji, "😂");
+        assert!(s
+            .set_my_reaction(ANA, "a", "")
+            .unwrap()
+            .reactions
+            .is_empty());
+        assert!(s.set_my_reaction(ANA, "nada", "👍").is_none());
         let mut e = inc(ANA, "e1", 12, "", false);
         e.parsed = Parsed::Edit {
             target: "a".into(),
@@ -937,6 +1019,60 @@ mod tests {
     }
 
     #[test]
+    fn only_the_author_edits_or_revokes() {
+        let dir = tmp();
+        let mut s = Store::open(&dir);
+        s.apply(&inc(ANA, "meu", 10, "minha", true), false);
+        let mut e = inc(ANA, "x1", 11, "", false);
+        e.parsed = Parsed::Edit {
+            target: "meu".into(),
+            text: "forjada".into(),
+        };
+        assert!(s.apply(&e, true).is_none(), "contato não edita a minha");
+        e.parsed = Parsed::Revoke {
+            target: "meu".into(),
+        };
+        assert!(s.apply(&e, true).is_none(), "contato não apaga a minha");
+
+        const GRUPO: &str = "1203@g.us";
+        let mut m = inc(GRUPO, "g1", 20, "do Pedro", false);
+        m.sender = "111@lid".into();
+        s.apply(&m, false);
+        let mut other = inc(GRUPO, "x2", 21, "", false);
+        other.sender = "222@lid".into();
+        other.parsed = Parsed::Edit {
+            target: "g1".into(),
+            text: "forjada".into(),
+        };
+        assert!(s.apply(&other, true).is_none(), "outro membro não edita");
+        other.parsed = Parsed::Revoke {
+            target: "g1".into(),
+        };
+        assert!(s.apply(&other, true).is_none(), "outro membro não apaga");
+        let mut mine = inc(GRUPO, "x3", 22, "", true);
+        mine.parsed = Parsed::Edit {
+            target: "g1".into(),
+            text: "forjada".into(),
+        };
+        assert!(s.apply(&mine, true).is_none(), "eu não edito a do Pedro");
+        let mut pedro = inc(GRUPO, "x4", 23, "", false);
+        pedro.sender = "5511777@s.whatsapp.net".into();
+        pedro.sender_alt = Some("111@lid".into());
+        pedro.parsed = Parsed::Edit {
+            target: "g1".into(),
+            text: "corrigida".into(),
+        };
+        let Some(Change::Updated { msg, .. }) = s.apply(&pedro, true) else {
+            panic!("o autor edita (pelo número, com o LID ao lado)")
+        };
+        assert_eq!(msg.text, "corrigida");
+        let msgs = s.messages(ANA, None, 50);
+        assert_eq!(msgs[0].text, "minha");
+        assert!(!msgs[0].revoked);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn history_sets_names_and_unread() {
         let dir = tmp();
         let mut s = Store::open(&dir);
@@ -948,6 +1084,7 @@ mod tests {
                 name: Some("Ana Souza".into()),
                 unread: 3,
                 ts: 50,
+                muted_until: Some(i64::MAX),
                 messages: vec![
                     inc("888@lid", "h1", 40, "antiga", false),
                     inc("888@lid", "h2", 50, "minha", true),
@@ -962,6 +1099,8 @@ mod tests {
         assert_eq!(v[0].id, ANA);
         assert_eq!(v[0].name.as_deref(), Some("Ana Souza"));
         assert_eq!(v[0].unread, 3, "a contagem do celular vale");
+        assert!(v[0].muted, "silenciada no celular");
+        assert_eq!(s.unread_total(0), 0, "silenciada não conta");
         assert_eq!(s.messages(ANA, None, 10).len(), 2);
         let _ = std::fs::remove_dir_all(dir);
     }

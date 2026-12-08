@@ -741,7 +741,17 @@ export const api = {
     invoke<WaMsg[]>("wa_messages", { id, chat, before: before ?? null }),
   waOpen: (id: string, chat: string | null) => invoke<void>("wa_open", { id, chat }),
   waRead: (id: string, chat: string) => invoke<void>("wa_read", { id, chat }),
-  waSend: (id: string, chat: string, text: string) => invoke<WaMsg>("wa_send", { id, chat, text }),
+  waSend: (id: string, chat: string, text: string, quote?: string | null) =>
+    invoke<WaMsg>("wa_send", { id, chat, text, quote: quote ?? null }),
+  /** Mídia de uma mensagem: `view` abre (ou salva, sem visualização; devolve
+   * o caminho salvo ou ""), `save` salva em Downloads, `data` devolve `data:`. */
+  waMedia: (id: string, chat: string, msg: string, mode: "view" | "save" | "data") =>
+    invoke<string>("wa_media", { id, chat, msg, mode }),
+  waUpload: (id: string, chat: string, path: string, caption?: string | null, quote?: string | null) =>
+    invoke<WaMsg>("wa_upload", { id, chat, path, caption: caption ?? null, quote: quote ?? null }),
+  /** Reage (`emoji` vazio tira a reação). */
+  waReact: (id: string, chat: string, msg: string, emoji: string) => invoke<WaMsg>("wa_react", { id, chat, msg, emoji }),
+  waAvatar: (id: string, chat: string) => invoke<string | null>("wa_avatar", { id, chat }),
   // ---- Leitor do Nextcloud Talk (spec 29)
   /** Abre a aprovação no navegador; o resultado chega por `onTalkLogin`. */
   talkLogin: (id: string) => invoke<void>("talk_login", { id }),
@@ -1490,7 +1500,7 @@ export function onWaReveal(cb: (r: { id: string; chat: string }) => void): Promi
 
 export interface WaLink {
   phase: "unlinked" | "linking" | "connecting" | "connected" | "offline";
-  /** QR em SVG enquanto vincula. */
+  /** QR enquanto vincula: `data:image/svg+xml;base64,…` (para um `<img>`). */
   qr?: string | null;
   /** Código de 8 letras (vincular pelo número). */
   code?: string | null;
@@ -1547,6 +1557,7 @@ export interface WaMsg {
   /** Miniatura JPEG em base64. */
   thumb?: string;
   quote?: { id: string; sender?: string; text: string; kind: WaKind } | null;
+  /** `sender` vazio: a própria reação. */
   reactions?: { sender: string; emoji: string }[];
   edited?: boolean;
   revoked?: boolean;

@@ -454,13 +454,13 @@ removido se a gravação falhar.
 
 ### 7.1 Comandos e ACL
 
-Os 270 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
+Os 274 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
 `generate_handler!` (`lib.rs`). As duas listas são mantidas à mão. Cada
 janela só chama o que sua capability libera:
 
 | Capability | Webviews | Comandos |
 |---|---|---|
-| `default` | `ui`, `rd-*` (leitor em janela separada, spec 32), `mc-*` (editor de e-mail em janela, spec 38: `mail_compose_start`, `mail_compose_dirty` e `mail_compose_close` agem só na janela que chama) | quase todos os da interface; `diagnostic_report` e `diagnostic_save` (spec 48) só aqui, recusados com o app bloqueado; `mail_search_global` (spec 47: `UID SEARCH` na Caixa de Entrada e nos Enviados, até 5 por pasta, no máximo 2 ao mesmo tempo, só com o vigia da conta conectado, sem gravar lista nem endereços) e `mail_reveal` (abre o leitor na mensagem achada: emite `papeo://mail-reveal` com a pasta); WhatsApp pelo leitor (spec 52): `wa_state`, `wa_link` (QR ou, com `phone`, código de 8 letras), `wa_link_cancel`, `wa_unlink`, `wa_use_site`, `wa_chats`, `wa_messages` (50 por pedido, `before` = id), `wa_open` (conversa à vista), `wa_read`, `wa_send`; todos recusados com o app bloqueado e em conta fora do leitor |
+| `default` | `ui`, `rd-*` (leitor em janela separada, spec 32), `mc-*` (editor de e-mail em janela, spec 38: `mail_compose_start`, `mail_compose_dirty` e `mail_compose_close` agem só na janela que chama) | quase todos os da interface; `diagnostic_report` e `diagnostic_save` (spec 48) só aqui, recusados com o app bloqueado; `mail_search_global` (spec 47: `UID SEARCH` na Caixa de Entrada e nos Enviados, até 5 por pasta, no máximo 2 ao mesmo tempo, só com o vigia da conta conectado, sem gravar lista nem endereços) e `mail_reveal` (abre o leitor na mensagem achada: emite `papeo://mail-reveal` com a pasta); WhatsApp pelo leitor (spec 52): `wa_state`, `wa_link` (QR ou, com `phone`, código de 8 letras), `wa_link_cancel`, `wa_unlink`, `wa_use_site`, `wa_chats`, `wa_messages` (50 por pedido, `before` = id), `wa_open` (conversa à vista), `wa_read`, `wa_send` (`quote` = id da citada), `wa_media` (`view`/`save`/`data`, até 100 MB; `data` só áudio, figurinha e foto até 16 MB), `wa_upload` (caminho do diálogo, até 100 MB; foto ou documento), `wa_react` (emoji vazio tira), `wa_avatar` (`data:` da prévia ou nada); todos recusados com o app bloqueado e em conta fora do leitor |
 | `popover` | `popover` | `get_state`, `send_reply`, `show_app`, `hide_popover`, `set_dnd`, `lock_now`, `get_organizer`, `set_task_done`, `show_task`, `reply_later` |
 | `services` | `svc-*` (remoto `http(s)://*`) | **só** `service_notify` e `service_status` |
 | `preview` | `preview-bar` | `preview_state`, `preview_open_browser`, `preview_close` |
@@ -496,7 +496,7 @@ certa, em `api.ts` e em `devMock.ts`.
 | `papeo://cloud-unsent` | só para a janela do editor: fechar com a última gravação fora do Nextcloud (R21) |
 | `papeo://talk-reveal` | abrir uma conversa do Talk no leitor a partir de um aviso (`{id, token}`) |
 | `papeo://talk-rooms` | lista de conversas de cada consulta do vigia do Talk (`{id, rooms}`), só para a `ui` e o leitor separado da conta e só desbloqueado; a tela não consulta por conta própria |
-| `papeo://wa-state` | situação da vinculação do WhatsApp no leitor (`{id, link}`: fase, QR em SVG, código, expirado, desvinculado pelo celular, erro) |
+| `papeo://wa-state` | situação da vinculação do WhatsApp no leitor (`{id, link}`: fase, QR como `data:image/svg+xml;base64` para um `<img>`, código, expirado, desvinculado pelo celular, erro) |
 | `papeo://wa-chats` | a lista de conversas do WhatsApp mudou (`{id}`): a tela relê `wa_chats` |
 | `papeo://wa-message` | mensagem nova ou alterada numa conversa (`{id, chat, msg}`), só desbloqueado |
 | `papeo://wa-reveal` | abrir uma conversa do WhatsApp no leitor a partir de um aviso ou das recentes (`{id, chat}`) |
@@ -800,6 +800,27 @@ desligado até medir os seletores em conta real
   remover a conta pede o logout em segundo plano (`forget_remote`) e a
   pasta sai com a da sessão. "Esqueci o PIN" só para as sessões: o
   aparelho fica na lista do celular até a pessoa tirar.
+- **Mídia e arquivos:** a mensagem guardada leva a mensagem do protocolo
+  (`Msg.media`, base64) que `Session::download` decifra; `wa_media` baixa
+  com teto e prazo de 10 min, confere `lock::wipes()` e a conta depois do
+  download e só então abre (`attachment::show_bytes`), salva
+  (`mailbox::write_new` em Downloads) ou devolve `data:` com tipo fixo pelo
+  tipo da mensagem. `wa_upload` lê o arquivo (até 100 MB), envia ao CDN
+  (`Session::send_file`) e guarda a mensagem enviada com a mídia.
+- **Citação, reação, grupos e fotos:** `wa_send`/`wa_upload` com `quote`
+  montam o contexto da citada guardada; `wa_react` grava a própria reação
+  com `sender` vazio e emite `papeo://wa-message`. Nomes de grupo vêm de
+  `list_participating` ao conectar e com grupo sem nome (no máximo a cada
+  5 min), sem travar o estado. Edição e "apagar para todos" só valem do
+  autor da mensagem (`store::same_author`).
+- **Pasta da conta:** parar, apagar e começar a sessão passam por
+  `Whatsapps.dirs` (trava assíncrona por pasta); paradas e limpezas são
+  marcadas (`Cleanup`) antes de avisar a tela e passam na frente de uma
+  sessão nova (`hold_for_start`); `stop` tem prazo de 10 s; a sessão de
+  outra geração não grava o guarda; envio que termina
+  depois de desvincular ou apagar (`epoch`) não volta ao guarda. Fotos de perfil (`wa_avatar`) ficam só na
+  memória da conta (até 20 MB; sem foto, 1 h sem perguntar de novo) e
+  saem ao desvincular e no bloqueio que apaga.
 
 ### 8.5.3 Arquivos do Nextcloud (spec 51)
 

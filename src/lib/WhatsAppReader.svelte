@@ -4,20 +4,28 @@
     Ban,
     BellOff,
     CircleAlert,
+    Download,
+    FileText,
     Globe,
     LoaderCircle,
     MessageCircle,
+    Paperclip,
+    Phone,
+    Play,
     QrCode,
+    Reply,
     Search,
     Send,
     Smartphone,
+    SmilePlus,
     TriangleAlert,
     Unlink,
     User,
     Users,
     X,
   } from "@lucide/svelte";
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
+  import { open as pickFile } from "@tauri-apps/plugin-dialog";
   import { locale, t } from "./i18n.svelte";
   import { pieces, size, when } from "./mail/format";
   import { chatTitle, duration, kindLabel, phoneOf, preview, summary } from "./whatsapp/format";
@@ -34,7 +42,8 @@
   } from "./api";
 
   // WhatsApp pelo leitor do Papeo (spec 52): vincular como aparelho
-  // conectado, conversas guardadas neste computador e envio de texto.
+  // conectado, conversas guardadas neste computador, texto, arquivos,
+  // citações, reações e fotos. Chamadas abrem o site.
   let {
     service,
     reveal,
@@ -50,6 +59,7 @@
 
   /** Mensagens por pedido (o mesmo `PAGE` do backend). */
   const PAGE = 50;
+  const QUICK = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 
   // ---- Vincular (R8, R9)
 
@@ -151,8 +161,13 @@
   async function loadChats() {
     try {
       const list = await api.waChats(service.id);
+      // A conversa aberta sumiu da lista (juntada à do número quando o
+      // WhatsApp revela o LID, ou apagada): volta à lista em vez de ficar
+      // numa conversa que não recebe mais nada.
+      const vanished = !!chatId && chats.some((c) => c.id === chatId) && !list.some((c) => c.id === chatId);
       chats = list;
       chatsError = "";
+      if (vanished) closeChat();
       // Chegou mensagem com a conversa aberta e a janela sem foco (ou
       // noutra janela): lida agora, se a pessoa está olhando.
       if (chatId && list.some((c) => c.id === chatId && c.unread > 0)) markRead();
@@ -212,6 +227,46 @@
     return ((parts[0]?.[0] ?? "") + (parts.length > 1 ? (parts.at(-1)?.[0] ?? "") : "")).toUpperCase() || "#";
   }
 
+  // Fotos dos contatos e grupos (R24), pedidas quando aparecem na tela.
+  let avatars = $state<Record<string, string>>({});
+  const avatarAsked = new Set<string>();
+  const avatarVisible = new Set<string>();
+  function askAvatar(chat: string) {
+    if (avatars[chat] || avatarAsked.has(chat) || link.phase !== "connected") return;
+    avatarAsked.add(chat);
+    api
+      .waAvatar(service.id, chat)
+      .then((data) => {
+        if (data) avatars = { ...avatars, [chat]: data };
+      })
+      .catch(() => {})
+      // Sem foto (ou sem conexão): pode pedir de novo quando voltar à tela;
+      // o backend guarda a resposta por uma hora.
+      .finally(() => avatarAsked.delete(chat));
+  }
+  function avatarOf(node: HTMLElement, chat: string) {
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) {
+        avatarVisible.add(chat);
+        askAvatar(chat);
+      } else {
+        avatarVisible.delete(chat);
+      }
+    });
+    observer.observe(node);
+    return {
+      destroy: () => {
+        observer.disconnect();
+        avatarVisible.delete(chat);
+      },
+    };
+  }
+  // Conectou com a lista já na tela: pede as fotos visíveis.
+  $effect(() => {
+    if (link.phase === "connected") untrack(() => avatarVisible.forEach(askAvatar));
+    else if (link.phase === "unlinked") untrack(() => (avatars = {}));
+  });
+
   // ---- Conversa aberta (R12, R14)
 
   let chatId = $state<string | null>(null);
@@ -232,6 +287,16 @@
     messages = [];
     chatError = "";
     draft = "";
+    resetChatExtras();
+  }
+
+  /** Citação, seletor de reação e mídia carregada da conversa anterior. */
+  function resetChatExtras() {
+    replyTo = null;
+    picking = null;
+    audio = {};
+    stickers = {};
+    stickerAsked.clear();
   }
 
   function atBottom() {
@@ -253,6 +318,7 @@
     messages = [];
     chatError = "";
     draft = "";
+    resetChatExtras();
     more = false;
     loadingChat = true;
     // O backend não conta como não lida o que chega nesta conversa à vista.
@@ -401,17 +467,21 @@
   let sending = $state(false);
   let field: HTMLTextAreaElement | undefined = $state();
 
+  let replyTo = $state<WaMsg | null>(null);
+
   async function sendDraft() {
     if (!chatId || sending || !draft.trim()) return;
     const text = draft;
     const current = chatId;
+    const reply = replyTo;
     sending = true;
     // O texto sai do campo já: o que for digitado durante o envio é o
     // próximo rascunho.
     draft = "";
+    replyTo = null;
     autosize();
     try {
-      const sent = await api.waSend(service.id, current, text);
+      const sent = await api.waSend(service.id, current, text, reply?.id ?? null);
       if (current !== chatId) return;
       receive(sent);
       toBottom();
@@ -419,9 +489,21 @@
       // Não enviou: o texto volta (antes do que já foi digitado depois).
       if (current === chatId) {
         draft = draft.trim() ? `${text}\n${draft}` : text;
+        replyTo ??= reply;
         void tick().then(autosize);
+        ontoast(errorMessage(err));
+      } else {
+        // Já noutra conversa: o texto não volta ao campo, mas não se perde.
+        ontoast(errorMessage(err), {
+          label: t("Copiar o texto"),
+          run: () =>
+            void navigator.clipboard.writeText(text).then(
+              () => ontoast(t("Copiado")),
+              // Sem a área de transferência: o texto aparece no aviso.
+              () => ontoast(text),
+            ),
+        });
       }
-      ontoast(errorMessage(err));
     } finally {
       sending = false;
       field?.focus();
@@ -432,7 +514,129 @@
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       void sendDraft();
+    } else if (e.key === "Escape" && replyTo) {
+      replyTo = null;
     }
+  }
+
+  function startReply(m: WaMsg) {
+    replyTo = m;
+    picking = null;
+    field?.focus();
+  }
+
+  // Enviar arquivo (R20): foto (o texto escrito vira a legenda) ou documento.
+  let uploading = $state(false);
+  async function attach() {
+    if (!chatId || uploading) return;
+    // A conversa de quando a pessoa pediu: trocar de conversa com o seletor
+    // aberto não manda o arquivo para a outra.
+    const current = chatId;
+    const picked = await pickFile({ multiple: false, directory: false }).catch(() => null);
+    if (typeof picked !== "string" || current !== chatId || uploading) return;
+    const photo = /\.(jpe?g|png|webp)$/i.test(picked);
+    const caption = photo ? draft.trim() : "";
+    const reply = replyTo;
+    uploading = true;
+    try {
+      const sent = await api.waUpload(service.id, current, picked, caption || null, reply?.id ?? null);
+      if (current !== chatId) return;
+      receive(sent);
+      toBottom();
+      if (caption) {
+        draft = "";
+        void tick().then(autosize);
+      }
+      if (replyTo === reply) replyTo = null;
+    } catch (err) {
+      ontoast(errorMessage(err));
+    } finally {
+      uploading = false;
+    }
+  }
+
+  // ---- Reações (R21)
+
+  let picking = $state<string | null>(null);
+
+  async function react(m: WaMsg, emoji: string) {
+    if (!chatId) return;
+    picking = null;
+    const current = chatId;
+    // A mesma reação de novo tira.
+    const mine = m.reactions?.find((r) => r.sender === "");
+    try {
+      const updated = await api.waReact(service.id, current, m.id, mine?.emoji === emoji ? "" : emoji);
+      if (current === chatId) receive(updated);
+    } catch (err) {
+      ontoast(errorMessage(err));
+    }
+  }
+
+  // ---- Mídia (R19)
+
+  let fileBusy = $state<string | null>(null);
+
+  /** Abre na visualização do Papeo (ou salva em Downloads) ou só salva. */
+  async function openMedia(m: WaMsg, mode: "view" | "save") {
+    if (!chatId || fileBusy || !m.hasMedia) return;
+    const current = chatId;
+    fileBusy = m.id;
+    try {
+      const path = await api.waMedia(service.id, current, m.id, mode);
+      if (path) {
+        const name = path.split(/[\\/]/).pop() ?? path;
+        ontoast(t("Anexo salvo: {nome}", { nome: name }), { label: t("Mostrar na pasta"), run: () => void api.mailRevealFile(path) });
+      }
+    } catch (err) {
+      ontoast(errorMessage(err));
+    } finally {
+      fileBusy = null;
+    }
+  }
+
+  // Áudio e mensagem de voz tocam no leitor (`data:` só desta conversa).
+  let audio = $state<Record<string, string>>({});
+  async function playAudio(m: WaMsg) {
+    if (!chatId || fileBusy || !m.hasMedia) return;
+    const current = chatId;
+    fileBusy = m.id;
+    try {
+      const data = await api.waMedia(service.id, current, m.id, "data");
+      if (current === chatId) audio = { ...audio, [m.id]: data };
+    } catch (err) {
+      ontoast(errorMessage(err));
+    } finally {
+      fileBusy = null;
+    }
+  }
+
+  /** A janela não toca este formato: oferece salvar. */
+  function audioFailed(m: WaMsg) {
+    const rest = { ...audio };
+    delete rest[m.id];
+    audio = rest;
+    ontoast(t("Este áudio não toca aqui."), { label: t("Salvar em Downloads"), run: () => void openMedia(m, "save") });
+  }
+
+  // Figurinhas aparecem sozinhas quando entram na tela.
+  let stickers = $state<Record<string, string>>({});
+  const stickerAsked = new Set<string>();
+  function stickerOf(node: HTMLElement, m: WaMsg) {
+    const current = chatId;
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((e) => e.isIntersecting) || !current || stickerAsked.has(m.id)) return;
+      stickerAsked.add(m.id);
+      observer.disconnect();
+      api
+        .waMedia(service.id, current, m.id, "data")
+        .then((data) => {
+          if (current === chatId) stickers = { ...stickers, [m.id]: data };
+        })
+        .catch(() => {});
+    });
+    observer.observe(node);
+    return { destroy: () => observer.disconnect() };
   }
 
   function autosize() {
@@ -479,11 +683,22 @@
     };
   }
 
-  /** Reações agrupadas por emoji. */
+  /** Reações agrupadas por emoji; `mine`: a própria está entre elas. */
   function reactions(m: WaMsg) {
-    const counts = new Map<string, number>();
-    for (const r of m.reactions ?? []) counts.set(r.emoji, (counts.get(r.emoji) ?? 0) + 1);
-    return [...counts];
+    const groups = new Map<string, { count: number; mine: boolean }>();
+    for (const r of m.reactions ?? []) {
+      const g = groups.get(r.emoji) ?? { count: 0, mine: false };
+      g.count++;
+      if (r.sender === "") g.mine = true;
+      groups.set(r.emoji, g);
+    }
+    return [...groups].map(([emoji, g]) => ({ emoji, ...g }));
+  }
+
+  /** Quem enviou a mensagem citada ou respondida. */
+  function quoteAuthor(m: WaMsg) {
+    if (m.fromMe) return t("Você");
+    return chat?.group ? author(m) : chat ? chatTitle(chat) : "";
   }
 
   function mediaLine(m: WaMsg) {
@@ -493,7 +708,6 @@
     return parts.filter(Boolean).join(" · ");
   }
 
-  const VISUAL = new Set(["image", "video", "sticker"]);
 </script>
 
 <div class="wa">
@@ -508,8 +722,10 @@
           <p class="pair-code" aria-label={t("Código para digitar no celular")}>{link.code}</p>
         {:else if link.qr}
           <p>{t("No celular, abra o WhatsApp → Configurações → Aparelhos conectados → Conectar um aparelho e aponte a câmera para o código:")}</p>
-          <!-- SVG gerado pelo Papeo (`qr::svg`): só quadrados, sem texto de fora. -->
-          <div class="qr" role="img" aria-label={t("Código QR para vincular")}>{@html link.qr}</div>
+          <!-- SVG do Papeo (`qr::svg`) como `data:` num `<img>`: nada de HTML vindo de evento. -->
+          {#if link.qr.startsWith("data:image/svg+xml;base64,")}
+            <img class="qr" src={link.qr} alt={t("Código QR para vincular")} />
+          {/if}
           <p class="muted small">{t("O código muda a cada poucos segundos; a tela acompanha.")}</p>
         {:else}
           <p class="muted"><LoaderCircle size={14} class="spin" /> {t("Pedindo o código ao WhatsApp…")}</p>
@@ -602,8 +818,8 @@
         {#each shown as c (c.id)}
           <li>
             <button class="room" class:on={c.id === chatId} class:unread={c.unread > 0} onclick={() => openChat(c.id)}>
-              <span class="avatar">
-                {#if c.group}<Users size={17} />{:else if c.name?.trim()}{initials(c.name)}{:else}<User size={17} />{/if}
+              <span class="avatar" use:avatarOf={c.id}>
+                {#if avatars[c.id]}<img src={avatars[c.id]} alt="" />{:else if c.group}<Users size={17} />{:else if c.name?.trim()}{initials(c.name)}{:else}<User size={17} />{/if}
               </span>
               <span class="room-text">
                 <span class="line">
@@ -651,13 +867,14 @@
         <header class="chat-head">
           <button class="icon-btn ghost back" onclick={closeChat} aria-label={t("Voltar às conversas")}><ArrowLeft size={17} /></button>
           <span class="avatar small">
-            {#if chat?.group}<Users size={14} />{:else if chat?.name?.trim()}{initials(chat.name)}{:else}<User size={14} />{/if}
+            {#if avatars[chatId]}<img src={avatars[chatId]} alt="" />{:else if chat?.group}<Users size={14} />{:else if chat?.name?.trim()}{initials(chat.name)}{:else}<User size={14} />{/if}
           </span>
           <div class="chat-title">
             <h2>{chat ? chatTitle(chat) : ""}</h2>
             {#if chat && !chat.group && chat.name && chat.phone}<span class="sub">{chat.phone}</span>{/if}
           </div>
           {#if chat?.muted}<span class="muted-icon" title={t("Silenciada no celular")}><BellOff size={14} /></span>{/if}
+          <button class="icon-btn" onclick={onsite} title={t("Chamada (abre o site do WhatsApp)")} aria-label={t("Chamada (abre o site do WhatsApp)")}><Phone size={16} /></button>
         </header>
         <div class="messages" bind:this={scroller}>
           {#if loadingChat && !messages.length}
@@ -684,15 +901,46 @@
                         {summary(m.quote.kind, m.quote.text) || t("Mensagem")}
                       </button>
                     {/if}
-                    {#if m.thumb && VISUAL.has(m.kind)}
-                      <span class="thumb" title={t("Abra no celular ou no site para ver em tamanho cheio.")}>
-                        <img src={`data:image/jpeg;base64,${m.thumb}`} alt={kindLabel(m.kind)} />
-                      </span>
-                    {/if}
-                    {#if m.kind !== "text" && m.kind !== "sticker"}
+                    {#if m.kind === "sticker"}
+                      {#if stickers[m.id]}
+                        <img class="sticker-img" src={stickers[m.id]} alt={kindLabel(m.kind)} />
+                      {:else if m.hasMedia}
+                        <span class="media" use:stickerOf={m}>{kindLabel(m.kind)}</span>
+                      {:else}
+                        <span class="media">{kindLabel(m.kind)}</span>
+                      {/if}
+                    {:else if m.kind === "image" || m.kind === "video"}
+                      {#if m.thumb}
+                        <button
+                          class="thumb"
+                          onclick={() => openMedia(m, "view")}
+                          disabled={!m.hasMedia || fileBusy === m.id}
+                          title={m.kind === "image" ? t("Abrir a foto") : t("Salvar o vídeo em Downloads")}
+                        >
+                          <img src={`data:image/jpeg;base64,${m.thumb}`} alt={kindLabel(m.kind)} />
+                          {#if m.kind === "video"}<span class="play-badge"><Play size={18} /></span>{/if}
+                        </button>
+                      {/if}
+                      {@render fileRow(m, mediaLine(m))}
+                    {:else if m.kind === "voice" || m.kind === "audio"}
+                      {#if audio[m.id]}
+                        <!-- svelte-ignore a11y_media_has_caption -->
+                        <audio class="player" controls autoplay src={audio[m.id]} onerror={() => audioFailed(m)}></audio>
+                      {:else}
+                        <span class="file" class:busy={fileBusy === m.id}>
+                          <button class="file-open" onclick={() => playAudio(m)} disabled={!m.hasMedia} title={t("Tocar")}>
+                            {#if fileBusy === m.id}<LoaderCircle size={14} class="spin" />{:else}<Play size={14} />{/if}
+                            <span class="file-name">{mediaLine(m)}</span>
+                          </button>
+                          {#if m.hasMedia}
+                            <button class="file-save" onclick={() => openMedia(m, "save")} aria-label={t("Salvar em Downloads")} title={t("Salvar em Downloads")}><Download size={14} /></button>
+                          {/if}
+                        </span>
+                      {/if}
+                    {:else if m.kind === "document"}
+                      {@render fileRow(m, m.fileName ?? kindLabel(m.kind))}
+                    {:else if m.kind !== "text"}
                       <span class="media">{mediaLine(m)}</span>
-                    {:else if m.kind === "sticker" && !m.thumb}
-                      <span class="media">{kindLabel(m.kind)}</span>
                     {/if}
                     {#if m.text && m.kind !== "document"}
                       <span class="text">{#each pieces(m.text) as p, k (k)}{#if p.url}<a href={p.url} onclick={(e) => { e.preventDefault(); void api.openUrl(p.url!); }}>{p.text}</a>{:else}{p.text}{/if}{/each}</span>
@@ -704,9 +952,26 @@
                 </div>
                 {#if reactions(m).length}
                   <div class="reactions">
-                    {#each reactions(m) as [emoji, count] (emoji)}
-                      <span class="reaction">{emoji}{count > 1 ? ` ${count}` : ""}</span>
+                    {#each reactions(m) as r (r.emoji)}
+                      <button
+                        class="reaction"
+                        class:mine={r.mine}
+                        onclick={() => react(m, r.emoji)}
+                        disabled={m.revoked}
+                        title={r.mine ? t("Tirar a sua reação") : t("Reagir com {emoji}", { emoji: r.emoji })}
+                      >{r.emoji}{r.count > 1 ? ` ${r.count}` : ""}</button>
                     {/each}
+                  </div>
+                {/if}
+                {#if !m.revoked && link.phase === "connected"}
+                  <div class="msg-actions" class:open={picking === m.id}>
+                    {#if picking === m.id}
+                      {#each QUICK as e (e)}<button class="emoji" onclick={() => react(m, e)}>{e}</button>{/each}
+                      <button class="icon-btn ghost" onclick={() => (picking = null)} aria-label={t("Fechar")}><X size={13} /></button>
+                    {:else}
+                      <button class="icon-btn ghost" onclick={() => (picking = m.id)} aria-label={t("Reagir")} title={t("Reagir")}><SmilePlus size={14} /></button>
+                      <button class="icon-btn ghost" onclick={() => startReply(m)} aria-label={t("Responder")} title={t("Responder")}><Reply size={14} /></button>
+                    {/if}
                   </div>
                 {/if}
               </div>
@@ -714,7 +979,23 @@
           {/if}
         </div>
         <div class="composer">
+          {#if replyTo}
+            <div class="replying">
+              <Reply size={13} />
+              <span><strong>{quoteAuthor(replyTo)}</strong> {summary(replyTo.kind, replyTo.text, replyTo.fileName) || t("Mensagem")}</span>
+              <button class="icon-btn ghost" onclick={() => (replyTo = null)} aria-label={t("Cancelar a resposta")}><X size={13} /></button>
+            </div>
+          {/if}
           <div class="write">
+            <button
+              class="icon-btn ghost"
+              onclick={attach}
+              disabled={uploading || link.phase !== "connected"}
+              aria-label={t("Enviar arquivo")}
+              title={t("Enviar arquivo (numa foto, o texto escrito vira a legenda)")}
+            >
+              {#if uploading}<LoaderCircle size={16} class="spin" />{:else}<Paperclip size={16} />{/if}
+            </button>
             <textarea
               bind:this={field}
               bind:value={draft}
@@ -733,6 +1014,24 @@
     </section>
   {/if}
 </div>
+
+{#snippet fileRow(m: WaMsg, label: string)}
+  <span class="file" class:busy={fileBusy === m.id}>
+    <button
+      class="file-open"
+      onclick={() => openMedia(m, "view")}
+      disabled={!m.hasMedia}
+      title={m.hasMedia ? t("Abrir {nome}", { nome: label }) : t("Arquivo indisponível")}
+    >
+      {#if fileBusy === m.id}<LoaderCircle size={14} class="spin" />{:else}<FileText size={15} />{/if}
+      <span class="file-name">{label}</span>
+      {#if m.kind === "document" && m.size}<span class="file-size">{size(m.size)}</span>{/if}
+    </button>
+    {#if m.hasMedia}
+      <button class="file-save" onclick={() => openMedia(m, "save")} aria-label={t("Salvar em Downloads")} title={t("Salvar em Downloads")}><Download size={14} /></button>
+    {/if}
+  </span>
+{/snippet}
 
 <style>
   .wa {
@@ -791,16 +1090,15 @@
     margin-top: 4px;
   }
   .qr {
+    display: block;
+    box-sizing: border-box;
     width: min(264px, 70vw);
+    height: auto;
     aspect-ratio: 1;
+    image-rendering: pixelated;
     padding: 8px;
     border-radius: 10px;
     background: #fff;
-  }
-  .qr :global(svg) {
-    display: block;
-    width: 100%;
-    height: 100%;
   }
   .pair-code {
     font-family: ui-monospace, "Cascadia Mono", Menlo, monospace;
@@ -928,6 +1226,11 @@
     width: 28px;
     height: 28px;
     font-size: 11px;
+  }
+  .avatar img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
   }
   .room-text {
     flex: 1;
@@ -1173,9 +1476,17 @@
     opacity: 0.9;
   }
   .thumb {
+    position: relative;
     display: block;
+    padding: 0;
+    border: 0;
     border-radius: 10px;
     overflow: hidden;
+    background: none;
+    cursor: zoom-in;
+  }
+  .thumb:disabled {
+    cursor: default;
   }
   .thumb img {
     display: block;
@@ -1183,10 +1494,120 @@
     max-height: 240px;
     object-fit: cover;
   }
-  .bubble.sticker .thumb img {
+  .play-badge {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: #fff;
+    background: rgb(0 0 0 / 25%);
+  }
+  .sticker-img {
+    display: block;
     width: 120px;
-    max-height: 120px;
+    height: 120px;
     object-fit: contain;
+  }
+  .player {
+    width: min(280px, 60vw);
+    height: 36px;
+  }
+  .file {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    border-radius: 10px;
+    background: var(--bg);
+    color: var(--text);
+    overflow: hidden;
+  }
+  .file.busy {
+    opacity: 0.6;
+  }
+  .file button {
+    flex: none;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    min-width: 0;
+  }
+  .file .file-open {
+    flex: 1 1 auto;
+  }
+  .file button:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
+  .file button:disabled {
+    cursor: default;
+  }
+  .file-name {
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .file-size {
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+  /* Acima do balão, do lado de dentro da conversa: não cobre o "Salvar"
+     dos arquivos nem passa da borda numa janela estreita. */
+  .msg-actions {
+    position: absolute;
+    bottom: calc(100% - 6px);
+    left: 0;
+    display: none;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--bg);
+    box-shadow: var(--shadow-pop);
+    z-index: 1;
+  }
+  .msg.own .msg-actions {
+    left: auto;
+    right: 0;
+  }
+  .msg:hover .msg-actions,
+  .msg:focus-within .msg-actions,
+  .msg-actions.open {
+    display: flex;
+  }
+  .emoji {
+    border: 0;
+    background: transparent;
+    font-size: 17px;
+    padding: 2px 4px;
+    cursor: pointer;
+    border-radius: 6px;
+  }
+  .emoji:hover {
+    background: var(--bg-hover);
+  }
+  .replying {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 6px;
+    padding: 4px 8px;
+    border-left: 3px solid var(--primary);
+    border-radius: 4px;
+    background: var(--bg-hover);
+    font-size: 12.5px;
+  }
+  .replying span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .time {
     align-self: flex-end;
@@ -1228,8 +1649,13 @@
     border: 1px solid var(--border);
     border-radius: 999px;
     background: var(--bg);
+    font: inherit;
     font-size: 12px;
     color: var(--text);
+    cursor: pointer;
+  }
+  .reaction.mine {
+    border-color: var(--primary);
   }
   .composer {
     position: relative;

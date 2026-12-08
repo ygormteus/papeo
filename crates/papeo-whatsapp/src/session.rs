@@ -7,12 +7,20 @@ use crate::event::{self, Incoming, WaEvent};
 use crate::http::ReqwestHttp;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use whatsapp_rust::download::{DownloadLimits, MediaType};
+use whatsapp_rust::features::{
+    ProfilePictureLookup, ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType,
+};
 use whatsapp_rust::pair_code::PairCodeOptions;
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::transport::TokioWebSocketTransportFactory;
+use whatsapp_rust::wacore::proto_helpers::{
+    build_quote_context_with_info, MessageBuilderExt, MessageExt,
+};
 use whatsapp_rust::wacore::store::DevicePropsOverride;
+use whatsapp_rust::waproto::protobuf::MessageField;
 use whatsapp_rust::waproto::whatsapp as wa;
-use whatsapp_rust::PresencePolicy;
+use whatsapp_rust::{MessageId, MessageRef, PresencePolicy, UploadOptions};
 
 /// Recebe os eventos. Chamado dentro das tarefas da sessão: deve ser rápido
 /// (passar adiante por um canal, por exemplo).
@@ -32,8 +40,38 @@ pub struct Options {
 
 pub struct Session {
     client: Arc<Client>,
+    http: ReqwestHttp,
     handle: Mutex<Option<BotHandle>>,
 }
+
+/// Mensagem citada numa resposta (R21).
+pub struct QuoteRef {
+    pub id: String,
+    /// Quem enviou a citada (vazio = a própria conta).
+    pub sender: String,
+    /// A citada codificada (mídia) ou nada (texto: `text` vira a citada).
+    pub message: Option<Vec<u8>>,
+    pub text: String,
+}
+
+/// Arquivo a enviar (R20).
+pub struct Outgoing {
+    pub bytes: Vec<u8>,
+    pub file_name: String,
+    pub mime: String,
+    pub caption: String,
+    /// Como foto (senão, documento).
+    pub photo: bool,
+}
+
+/// Mensagem enviada: id e a mensagem codificada (para guardar a mídia).
+pub struct Sent {
+    pub id: String,
+    pub message: Vec<u8>,
+}
+
+/// Teto da foto de perfil (prévia).
+const PICTURE_MAX: usize = 1024 * 1024;
 
 /// Só os dígitos de um número de telefone (`+55 (11) 9…` → `5511…`), com 8
 /// a 15 dígitos (E.164), ou `None`.
@@ -130,6 +168,10 @@ fn translate(event: &Event, per_chat: usize, sink: &Sink) {
                 chat: jid_text(&u.jid),
             });
         }
+        Event::MuteUpdate(u) => sink(WaEvent::Muted {
+            chat: jid_text(&u.jid),
+            until: event::mute_until(u.action.muted.unwrap_or(false), u.action.mute_end_timestamp),
+        }),
         _ => {}
     }
 }
@@ -144,10 +186,11 @@ impl Session {
         let store = SqliteStore::open(db).await.map_err(|e| e.to_string())?;
         let per_chat = opts.history_per_chat;
         let events = sink.clone();
+        let http = ReqwestHttp::new()?;
         let mut builder = Bot::builder()
             .with_backend(store)
             .with_transport_factory(TokioWebSocketTransportFactory::new())
-            .with_http_client(ReqwestHttp::new()?)
+            .with_http_client(http.clone())
             .with_runtime(TokioRuntime)
             // Aparece como "Papeo" nos aparelhos conectados.
             .with_device_props(
@@ -172,6 +215,7 @@ impl Session {
         let handle = bot.spawn();
         Ok(Arc::new(Session {
             client,
+            http,
             handle: Mutex::new(Some(handle)),
         }))
     }
@@ -188,13 +232,223 @@ impl Session {
 
     /// Envia texto; devolve o id da mensagem.
     pub async fn send_text(&self, chat: &str, text: &str) -> Result<String, String> {
+        self.send_text_quoted(chat, text, None).await
+    }
+
+    /// Envia texto citando uma mensagem (R21).
+    pub async fn send_text_quoted(
+        &self,
+        chat: &str,
+        text: &str,
+        quote: Option<&QuoteRef>,
+    ) -> Result<String, String> {
         let jid = chat_jid(chat)?;
+        let message = match quote {
+            Some(q) => wa::Message::text_with_context(text, self.quote_context(&jid, q)?),
+            None => wa::Message::text(text),
+        };
         let sent = self
             .client
-            .send_text(jid, text)
+            .send_message(jid, message)
             .await
             .map_err(|e| e.to_string())?;
         Ok(sent.message_id.to_string())
+    }
+
+    /// Contexto da citação: a citada guardada (mídia) ou o texto dela.
+    fn quote_context(&self, chat: &Jid, q: &QuoteRef) -> Result<wa::ContextInfo, String> {
+        let quoted = match &q.message {
+            Some(raw) => wa::Message::decode_from_slice(raw)
+                .map_err(|_| "mensagem citada ilegível".to_owned())?
+                .get_base_message()
+                .clone(),
+            None => wa::Message::text(q.text.clone()),
+        };
+        let sender: Jid = if q.sender.is_empty() {
+            self.me().ok_or("conta sem número")?
+        } else {
+            q.sender
+                .parse()
+                .map_err(|_| "remetente inválido".to_owned())?
+        };
+        Ok(build_quote_context_with_info(
+            q.id.clone(),
+            &sender,
+            chat,
+            chat,
+            &quoted,
+        ))
+    }
+
+    /// O número da própria conta, sem aparelho.
+    fn me(&self) -> Option<Jid> {
+        self.client
+            .pn()
+            .and_then(|j| j.to_non_ad_string().parse().ok())
+    }
+
+    /// Envia uma foto ou um documento (R20), citando ou não.
+    pub async fn send_file(
+        &self,
+        chat: &str,
+        file: Outgoing,
+        quote: Option<&QuoteRef>,
+    ) -> Result<Sent, String> {
+        let jid = chat_jid(chat)?;
+        let media_type = if file.photo {
+            MediaType::Image
+        } else {
+            MediaType::Document
+        };
+        let up = self
+            .client
+            .upload(file.bytes, media_type, UploadOptions::new())
+            .await
+            .map_err(|e| e.to_string())?;
+        let caption = (!file.caption.trim().is_empty()).then(|| file.caption.clone());
+        let mut message = wa::Message::default();
+        if file.photo {
+            let mut x = wa::message::ImageMessage::default();
+            x.url = Some(up.url);
+            x.direct_path = Some(up.direct_path);
+            x.media_key = Some(up.media_key.to_vec());
+            x.file_enc_sha256 = Some(up.file_enc_sha256.to_vec());
+            x.file_sha256 = Some(up.file_sha256.to_vec());
+            x.file_length = Some(up.file_length);
+            x.media_key_timestamp = Some(up.media_key_timestamp);
+            x.mimetype = Some(file.mime);
+            x.caption = caption;
+            message.image_message = MessageField::some(x);
+        } else {
+            let mut x = wa::message::DocumentMessage::default();
+            x.url = Some(up.url);
+            x.direct_path = Some(up.direct_path);
+            x.media_key = Some(up.media_key.to_vec());
+            x.file_enc_sha256 = Some(up.file_enc_sha256.to_vec());
+            x.file_sha256 = Some(up.file_sha256.to_vec());
+            x.file_length = Some(up.file_length);
+            x.media_key_timestamp = Some(up.media_key_timestamp);
+            x.mimetype = Some(file.mime);
+            x.title = Some(file.file_name.clone());
+            x.file_name = Some(file.file_name);
+            x.caption = caption;
+            message.document_message = MessageField::some(x);
+        }
+        if let Some(q) = quote {
+            message.set_context_info(self.quote_context(&jid, q)?);
+        }
+        let encoded = message.encode_to_vec();
+        let sent = self
+            .client
+            .send_message(jid, message)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(Sent {
+            id: sent.message_id.to_string(),
+            message: encoded,
+        })
+    }
+
+    /// Baixa e decifra a mídia de uma mensagem guardada (até `max` bytes).
+    pub async fn download(&self, raw: &[u8], max: u64) -> Result<Vec<u8>, String> {
+        let message =
+            wa::Message::decode_from_slice(raw).map_err(|_| "mensagem ilegível".to_owned())?;
+        let m = message.get_base_message();
+        let document = m.document_message.as_option().or_else(|| {
+            m.document_with_caption_message
+                .as_option()
+                .and_then(|f| f.message.as_option())
+                .and_then(|inner| inner.document_message.as_option())
+        });
+        // Cifrado: o tamanho no fio passa um pouco do conteúdo.
+        let limits = DownloadLimits::new(max + 64 * 1024, max);
+        let result = if let Some(x) = m.image_message.as_option() {
+            self.client.download(x, limits).await
+        } else if let Some(x) = m.video_message.as_option().or(m.ptv_message.as_option()) {
+            self.client.download(x, limits).await
+        } else if let Some(x) = m.audio_message.as_option() {
+            self.client.download(x, limits).await
+        } else if let Some(x) = document {
+            self.client.download(x, limits).await
+        } else if let Some(x) = m.sticker_message.as_option() {
+            self.client.download(x, limits).await
+        } else {
+            return Err("mensagem sem mídia".into());
+        };
+        result.map_err(|e| e.to_string())
+    }
+
+    /// Reage a uma mensagem (R21); `emoji` vazio tira a reação. `sender`:
+    /// quem enviou a mensagem em grupo (vazio na própria ou fora de grupo).
+    pub async fn react(
+        &self,
+        chat: &str,
+        id: &str,
+        sender: &str,
+        from_me: bool,
+        emoji: &str,
+    ) -> Result<(), String> {
+        let jid = chat_jid(chat)?;
+        let author: Option<Jid> = if from_me || sender.is_empty() {
+            None
+        } else {
+            Some(
+                sender
+                    .parse()
+                    .map_err(|_| "remetente inválido".to_owned())?,
+            )
+        };
+        let msg_id = MessageId::new(id).map_err(|e| e.to_string())?;
+        let target =
+            MessageRef::new(&jid, msg_id, author.as_ref(), from_me).map_err(|e| e.to_string())?;
+        self.client
+            .send_reaction(&target, emoji)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Nomes dos grupos de que a conta participa: `(jid, nome)` (R22).
+    pub async fn group_names(&self) -> Result<Vec<(String, String)>, String> {
+        let list = self
+            .client
+            .groups()
+            .list_participating()
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(list
+            .into_iter()
+            .filter_map(|g| {
+                let name = g.subject.filter(|s| !s.trim().is_empty())?;
+                Some((jid_text(&g.id), name))
+            })
+            .collect())
+    }
+
+    /// Prévia da foto de perfil de um contato ou grupo (R24): os bytes, ou
+    /// `None` sem foto (ou sem permissão de ver).
+    pub async fn picture(&self, chat: &str) -> Result<Option<Vec<u8>>, String> {
+        let jid = chat_jid(chat)?;
+        let target = if jid.server == Server::Group {
+            ProfilePictureTarget::Group(&jid)
+        } else {
+            ProfilePictureTarget::Contact(&jid)
+        };
+        let lookup = self
+            .client
+            .pictures()
+            .lookup(ProfilePictureRequest::new(
+                target,
+                ProfilePictureType::Preview,
+            ))
+            .await
+            .map_err(|e| e.to_string())?;
+        match lookup {
+            ProfilePictureLookup::Found(p) => {
+                self.http.get_small(&p.url, PICTURE_MAX).await.map(Some)
+            }
+            _ => Ok(None),
+        }
     }
 
     /// Confirma a leitura de mensagens de outras pessoas (`(id, quem
