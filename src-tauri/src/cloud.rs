@@ -67,6 +67,19 @@ pub(crate) fn refused(code: u16) -> String {
     }
 }
 
+/// Marca da recusa do servidor (401/403) nas listas do navegador: a tela
+/// Arquivos só oferece "Conectar de novo" com ela (R3). `errorMessage`
+/// (interface) tira a marca antes de mostrar.
+const AUTH_MARK: &str = "papeo-auth:";
+
+fn auth_mark(e: String) -> String {
+    if e == refused(401) || e == refused(403) {
+        format!("{AUTH_MARK}{e}")
+    } else {
+        e
+    }
+}
+
 pub(crate) fn fail(f: Fail) -> String {
     match f {
         Fail::Auth => refused(401),
@@ -365,7 +378,8 @@ pub async fn cloud_list(app: AppHandle, id: String, path: String) -> CmdResult<L
         Some("1"),
         core::propfind_body(),
     )
-    .await?;
+    .await
+    .map_err(auth_mark)?;
     if !talk::still_valid(&app, &id, &c, wipes) {
         return Err(tr("A conta mudou. Tente de novo.").into());
     }
@@ -391,7 +405,8 @@ pub async fn cloud_favorites(app: AppHandle, id: String) -> CmdResult<Vec<Entry>
         None,
         core::favorites_body(),
     )
-    .await?;
+    .await
+    .map_err(auth_mark)?;
     talk::still_valid(&app, &id, &c, wipes)
         .then_some(entries)
         .ok_or(tr("A conta mudou. Tente de novo.").into())
@@ -410,7 +425,9 @@ pub async fn cloud_shared(app: AppHandle, id: String) -> CmdResult<Vec<Entry>> {
         &[],
     )?;
     u.query_pairs_mut().append_pair("shared_with_me", "true");
-    let data = talk::ocs(&c, client.get(u)).await.map_err(fail)?;
+    let data = talk::ocs(&c, client.get(u))
+        .await
+        .map_err(|f| auth_mark(fail(f)))?;
     talk::still_valid(&app, &id, &c, wipes)
         .then(|| core::parse_shared(&data))
         .ok_or(tr("A conta mudou. Tente de novo.").into())
@@ -426,7 +443,7 @@ pub async fn cloud_search(app: AppHandle, id: String, query: String) -> CmdResul
         return Ok(Vec::new());
     };
     let u = talk::url(&c.account.server, "/remote.php/dav/", &[])?;
-    let entries = dav(&c, "SEARCH", u, None, body).await?;
+    let entries = dav(&c, "SEARCH", u, None, body).await.map_err(auth_mark)?;
     talk::still_valid(&app, &id, &c, wipes)
         .then_some(entries)
         .ok_or(tr("A conta mudou. Tente de novo.").into())
@@ -1277,6 +1294,20 @@ mod tests {
     use super::*;
     use papeo_core::talk::TalkAccount;
     use std::io::{BufRead, BufReader, Read, Write};
+
+    #[test]
+    fn cloud_auth_refusal_is_marked_only_for_401_and_403() {
+        assert_eq!(
+            auth_mark(refused(401)),
+            format!("{AUTH_MARK}{}", refused(401))
+        );
+        assert_eq!(
+            auth_mark(refused(403)),
+            format!("{AUTH_MARK}{}", refused(403))
+        );
+        assert_eq!(auth_mark(refused(404)), refused(404));
+        assert_eq!(auth_mark("sem rede".into()), "sem rede");
+    }
 
     /// Pedido recebido pelo servidor de teste.
     #[derive(Debug)]

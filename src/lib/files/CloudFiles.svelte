@@ -31,6 +31,11 @@
   /** Conta com o login aberto no navegador (só uma por vez). */
   let connectingId = $state("");
   const connecting = $derived(connectingId !== "" && connectingId === accountId);
+  /** O servidor recusou a senha de app desta conta: só então "Conectar de
+   *  novo" aparece (R3). */
+  let refused = $state(false);
+  /** Muda a cada conexão refeita: o navegador recomeça e lista de novo. */
+  let round = $state(0);
   let notice = $state("");
   let info = $state<{ text: string; action?: { label: string; run: () => void } } | null>(null);
   const account = $derived(accounts.find((a) => a.id === accountId));
@@ -73,7 +78,11 @@
     const off = onTalkLogin((r) => {
       if (r.id !== connectingId) return;
       connectingId = "";
-      if (r.ok) void loadAccounts();
+      if (r.ok) {
+        refused = false;
+        round++;
+        void loadAccounts();
+      }
       else if (r.error && r.id === accountId) notice = r.error;
     });
     return () => void off.then((f) => f());
@@ -85,6 +94,7 @@
     untrack(() => {
       info = null;
       notice = "";
+      refused = false;
     });
   });
 
@@ -170,23 +180,32 @@
         {#if info.action}<button class="link-btn" onclick={info.action.run}>{info.action.label}</button>{/if}
       </p>
     {/if}
+    <!-- Senha de app recusada ou revogada no servidor (R3): só então. -->
+    {#if connecting}
+      <div class="reconnect" role="status">
+        <span class="muted"><LoaderCircle size={14} class="spin" /> {t("Aprove o acesso do Papeo na página que abriu no navegador…")}</span>
+        <button class="btn" onclick={cancelConnect}>{t("Cancelar")}</button>
+      </div>
+    {:else if refused}
+      <div class="reconnect" role="alert">
+        <span>{t("O Nextcloud recusou o acesso desta conta. Conecte de novo para voltar a ver os arquivos.")}</span>
+        <button class="btn btn-primary" onclick={connectCloud}>{t("Conectar de novo")}</button>
+      </div>
+    {/if}
     <div class="frame">
-      {#key account.id}
-        <CloudBrowser id={account.id} onnotice={(text, action) => (info = { text, action })} />
+      {#key `${account.id}:${round}`}
+        <CloudBrowser
+          id={account.id}
+          onnotice={(text, action) => (info = { text, action })}
+          onauth={(r) => (refused = r)}
+        />
       {/key}
     </div>
-    <div class="links">
-      <!-- Senha de app recusada ou revogada no servidor (R3). -->
-      {#if connecting}
-        <span class="muted"><LoaderCircle size={14} class="spin" /> {t("Aprove o acesso do Papeo na página que abriu no navegador…")}</span>
-        <button class="link-btn" onclick={cancelConnect}>{t("Cancelar")}</button>
-      {:else}
-        <button class="link-btn" onclick={connectCloud}>{t("Conectar de novo")}</button>
-      {/if}
-      {#if account.site}
+    {#if account.site}
+      <div class="links">
         <button class="link-btn" onclick={disconnectCloud}>{t("Desconectar os arquivos")}</button>
-      {/if}
-    </div>
+      </div>
+    {/if}
   {/if}
 </div>
 
@@ -312,6 +331,19 @@
   .info {
     margin: 0;
     color: var(--text-muted);
+  }
+
+  .reconnect {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 10px 14px;
+    border: 1px solid var(--warn-border);
+    border-radius: var(--radius-sm);
+    background: var(--warn-bg);
+    color: var(--warn-text);
   }
 
   .links {

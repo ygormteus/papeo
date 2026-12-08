@@ -1810,7 +1810,15 @@ export const STATUS_LABEL: Record<ServiceStatus, string> = {
   unresponsive: tk("Não responde"),
 };
 
+/** Recusa do Nextcloud (401/403) nas listas de arquivos (spec 51, R3):
+ *  só com ela a tela Arquivos oferece "Conectar de novo". */
+const CLOUD_AUTH_MARK = "papeo-auth:";
+export function isCloudAuthError(err: unknown): boolean {
+  return typeof err === "string" && err.startsWith(CLOUD_AUTH_MARK);
+}
+
 export function errorMessage(err: unknown): string {
+  if (isCloudAuthError(err)) return (err as string).slice(CLOUD_AUTH_MARK.length);
   if (isStaleMail(err)) return (err as string).slice(STALE_MARK.length);
   if (isOfflineMail(err)) return (err as string).slice(OFFLINE_MARK.length);
   return typeof err === "string" ? err : err instanceof Error ? err.message : t("Algo deu errado.");
