@@ -191,8 +191,8 @@ explícita, com aviso, e o site continua o padrão.
     (`list_participating`: nome de cada grupo) e `picture` (prévia da foto,
     `pictures().lookup`). `http.rs` ganha `get_small` (só `https:`, teto).
   - Mídia: `wa_media(id, chat, msg, mode)`: `view` abre na visualização do
-    Papeo (`attachment::show_bytes`: imagem, figurinha, PDF) e, sem
-    visualização, salva em Downloads; `save` salva em Downloads; `data`
+    Papeo (`attachment::show_bytes`: imagem, figurinha, vídeo mp4, PDF,
+    Office) e, sem visualização, salva em Downloads; `save` salva em Downloads; `data`
     devolve `data:` para a tela (áudio que toca no leitor e figurinha que
     aparece sozinha; só áudio, figurinha e foto, até 16 MB, com tipo de
     conteúdo fixo pelo tipo da mensagem). Teto de 100 MB; depois de baixar,

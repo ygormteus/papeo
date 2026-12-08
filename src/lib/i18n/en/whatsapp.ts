@@ -60,7 +60,7 @@ const en: Record<string, string> = {
   "Você": "You",
   "Chamada (abre o site do WhatsApp)": "Call (opens the WhatsApp website)",
   "Abrir a foto": "Open the photo",
-  "Salvar o vídeo em Downloads": "Save the video to Downloads",
+  "Abrir o vídeo": "Open the video",
   "Tocar": "Play",
   "Tirar a sua reação": "Remove your reaction",
   "Reagir com {emoji}": "React with {emoji}",

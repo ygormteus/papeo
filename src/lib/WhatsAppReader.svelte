@@ -915,7 +915,7 @@
                           class="thumb"
                           onclick={() => openMedia(m, "view")}
                           disabled={!m.hasMedia || fileBusy === m.id}
-                          title={m.kind === "image" ? t("Abrir a foto") : t("Salvar o vídeo em Downloads")}
+                          title={m.kind === "image" ? t("Abrir a foto") : t("Abrir o vídeo")}
                         >
                           <img src={`data:image/jpeg;base64,${m.thumb}`} alt={kindLabel(m.kind)} />
                           {#if m.kind === "video"}<span class="play-badge"><Play size={18} /></span>{/if}
