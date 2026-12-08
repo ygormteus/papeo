@@ -2,7 +2,20 @@
 // conversas de exemplo, vinculação simulada (QR que "é escaneado" em
 // alguns segundos) e eventos como os do backend. Nunca entra no app.
 import { emit } from "@tauri-apps/api/event";
-import type { WaChat, WaChatAction, WaFound, WaLink, WaMsg, WaMsgAction, WaParticipant } from "../api";
+import type {
+  WaChat,
+  WaChatAction,
+  WaChatChange,
+  WaFound,
+  WaGroupSettings,
+  WaLink,
+  WaMemberAction,
+  WaMemberFailure,
+  WaMsg,
+  WaMsgAction,
+  WaParticipant,
+  WaProfileChange,
+} from "../api";
 
 const QR_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/>' +
@@ -23,7 +36,18 @@ type Account = {
   timer?: ReturnType<typeof setTimeout>;
   /** "Trancadas" aberta até (ms). */
   lockedOpen?: number;
+  /** Etapa 6: participantes e configurações dos grupos, meu perfil e
+   * pedidos para entrar (R53–R58). */
+  members?: Map<string, WaParticipant[]>;
+  settings?: Map<string, WaGroupSettings>;
+  profile?: { name: string; about: string; photo: string | null };
+  requests?: Map<string, { jid: string; name: string | null; phone: string | null; at: number }[]>;
+  invite?: Map<string, string>;
+  about?: Map<string, string>;
+  photos?: Map<string, string>;
 };
+
+const SEM_PERMISSAO = "O WhatsApp recusou: not-authorized";
 
 /** Como o app confirma a identidade e se está bloqueado (do `devMock`). */
 export type WaMockLock = () => { method: "pin" | "system" | "none"; pin: string | null; locked: boolean };
@@ -192,6 +216,39 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
     return m ? { kind: m.kind, text: m.text ?? "", fromMe: m.fromMe, senderName: m.senderName, fileName: m.fileName, revoked: m.revoked } : null;
   };
 
+  // Etapa 6: participantes e configurações dos grupos de exemplo.
+  const membersOf = (a: Account, chat: string): WaParticipant[] => {
+    a.members ??= new Map();
+    if (!a.members.has(chat)) {
+      const fam = chat === "120363000000000001@g.us";
+      a.members.set(chat, [
+        { jid: "5511999990000@s.whatsapp.net", phone: "+5511999990000", name: null, admin: fam, me: true },
+        { jid: "5511900000001@s.whatsapp.net", phone: "+5511900000001", name: "Mãe", admin: true, owner: true },
+        { jid: "5511900000002@s.whatsapp.net", phone: "+5511900000002", name: "Pedro", admin: false },
+        { jid: "5511900000005@s.whatsapp.net", phone: "+5511900000005", name: null, admin: false },
+      ]);
+    }
+    return a.members.get(chat)!;
+  };
+  const settingsOf = (a: Account, chat: string): WaGroupSettings => {
+    a.settings ??= new Map();
+    if (!a.settings.has(chat)) {
+      const fam = chat === "120363000000000001@g.us";
+      a.settings.set(chat, { announce: false, locked: !fam, approval: fam, admin: fam, size: 0, ephemeral: 0 });
+    }
+    return a.settings.get(chat)!;
+  };
+  const canEdit = (a: Account, chat: string) => {
+    const s = settingsOf(a, chat);
+    return s.admin || !s.locked;
+  };
+  const asJid = (raw: string): string | null => {
+    if (raw.includes("@")) return /^\d{5,20}@(s\.whatsapp\.net|lid)$/.test(raw) ? raw : null;
+    const d = raw.replace(/\D/g, "");
+    return d.length >= 8 && d.length <= 15 ? `${d}@s.whatsapp.net` : null;
+  };
+  const nameOf = (a: Account, jid: string) => a.chats.find((c) => c.id === jid)?.name ?? null;
+
   return (cmd: string, raw: unknown): unknown => {
     // `wa_upload_bytes`: cabeçalho em JSON e os bytes (como o backend).
     let args = raw as Record<string, unknown>;
@@ -305,16 +362,14 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
         guard(a, chat);
         const list = [...(a.msgs.get(chat) ?? [])].reverse().filter((m) => !m.revoked);
         const group = chat.endsWith("@g.us");
-        const participants: WaParticipant[] = group
-          ? [
-              { jid: "5511900000001@s.whatsapp.net", phone: "+5511900000001", name: "Mãe", admin: true },
-              { jid: "5511900000002@s.whatsapp.net", phone: "+5511900000002", name: "Pedro", admin: false },
-              { jid: "5511900000005@s.whatsapp.net", phone: "+5511900000005", name: null, admin: false },
-            ]
-          : [];
+        const participants: WaParticipant[] = group ? structuredClone(membersOf(a, chat)) : [];
+        const settings = group ? settingsOf(a, chat) : null;
+        const c = a.chats.find((x) => x.id === chat);
         return {
-          about: group ? "Grupo da família — almoços e avisos." : "Disponível",
+          about: group ? (a.about?.get(chat) ?? "Grupo da família — almoços e avisos.") : "Disponível",
           participants,
+          group: settings && { ...settings, size: participants.length, ephemeral: c?.ephemeral ?? 0 },
+          ephemeral: c?.ephemeral ?? null,
           blocked: group ? null : (a.blocked?.has(chat) ?? false),
           member: group ? !a.left?.has(chat) : null,
           media: list.filter((m) => m.kind === "image" || m.kind === "video"),
@@ -336,6 +391,183 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
         guard(a, chat);
         (a.left ??= new Set()).add(chat);
         return undefined;
+      }
+      case "wa_poll_create": {
+        if (a.link.phase !== "connected") throw "Sem conexão com o WhatsApp. Tente de novo em instantes.";
+        guard(a, chat);
+        const question = String(args.question).trim();
+        const options = (args.options as string[]).map((o) => o.trim()).filter(Boolean);
+        if (!question) throw "Escreva a pergunta (até 255 caracteres).";
+        if (new Set(options).size !== options.length) throw "As opções não podem se repetir.";
+        if (options.length < 2 || options.length > 12) throw "A enquete precisa de 2 a 12 opções.";
+        const msg: WaMsg = {
+          id: `P${Date.now()}`,
+          fromMe: true,
+          ts: now(),
+          kind: "poll",
+          text: question,
+          poll: { options, selectable: args.multi ? options.length : 1, votes: [] },
+          status: "sent",
+        };
+        a.msgs.set(chat, [...(a.msgs.get(chat) ?? []), msg]);
+        const c = a.chats.find((x) => x.id === chat);
+        if (c) Object.assign(c, { ts: msg.ts, last: { kind: "poll", text: question, fromMe: true } });
+        void emit("papeo://wa-chats", { id });
+        // Alguém vota depois de 1,5 s.
+        setTimeout(() => {
+          msg.poll!.votes = [...(msg.poll!.votes ?? []), { voter: "5511900000002@s.whatsapp.net", options: [options[0]] }];
+          void emit("papeo://wa-message", { id, chat, msg: structuredClone(msg) });
+        }, 1500);
+        return structuredClone(msg);
+      }
+      case "wa_profile": {
+        if (a.link.phase !== "connected") throw "Sem conexão com o WhatsApp. Tente de novo em instantes.";
+        a.profile ??= { name: "Ygor", about: "Disponível", photo: null };
+        return { name: a.profile.name, about: a.profile.about, phone: "+5511999990000", photo: a.profile.photo };
+      }
+      case "wa_profile_set": {
+        a.profile ??= { name: "Ygor", about: "Disponível", photo: null };
+        const change = args.change as WaProfileChange;
+        if (change.op === "name") {
+          const name = change.text.trim();
+          if (!name || [...name].length > 25) throw "O nome precisa ter de 1 a 25 caracteres.";
+          a.profile.name = name;
+        } else if (change.op === "about") {
+          if ([...change.text.trim()].length > 139) throw "O recado pode ter até 139 caracteres.";
+          a.profile.about = change.text.trim();
+        } else a.profile.photo = null;
+        return undefined;
+      }
+      case "wa_photo_bytes": {
+        if (!bytes?.length || bytes[0] !== 0xff || bytes[1] !== 0xd8) throw "Use uma foto JPEG de até 1 MB.";
+        if (bytes.length > 1024 * 1024) throw "Use uma foto JPEG de até 1 MB.";
+        let url = "data:image/jpeg;base64,";
+        let bin = "";
+        for (const b of bytes) bin += String.fromCharCode(b);
+        url += btoa(bin);
+        if (args.chat) {
+          guard(a, chat);
+          if (!canEdit(a, chat)) throw SEM_PERMISSAO;
+          (a.photos ??= new Map()).set(chat, url);
+        } else {
+          a.profile ??= { name: "Ygor", about: "Disponível", photo: null };
+          a.profile.photo = url;
+        }
+        return undefined;
+      }
+      case "wa_chat_set": {
+        guard(a, chat);
+        if (a.link.phase !== "connected") throw "Sem conexão com o WhatsApp. Tente de novo em instantes.";
+        const change = args.change as WaChatChange;
+        const c = a.chats.find((x) => x.id === chat);
+        const group = chat.endsWith("@g.us");
+        if (change.op === "ephemeral") {
+          if (![0, 86400, 604800, 7776000].includes(change.seconds)) throw "Prazo inválido.";
+          if (group && !canEdit(a, chat)) throw SEM_PERMISSAO;
+          if (c) c.ephemeral = change.seconds || null;
+          void emit("papeo://wa-chats", { id });
+          return undefined;
+        }
+        if (!group) throw "Conversa não encontrada.";
+        const s = settingsOf(a, chat);
+        if (change.op === "subject") {
+          const name = change.text.trim();
+          if (!name || [...name].length > 100) throw "O nome do grupo precisa ter de 1 a 100 caracteres.";
+          if (!canEdit(a, chat)) throw SEM_PERMISSAO;
+          if (c) c.name = name;
+          void emit("papeo://wa-chats", { id });
+        } else if (change.op === "description") {
+          if (!canEdit(a, chat)) throw SEM_PERMISSAO;
+          (a.about ??= new Map()).set(chat, change.text.trim());
+        } else if (change.op === "removePhoto") {
+          if (!canEdit(a, chat)) throw SEM_PERMISSAO;
+          a.photos?.delete(chat);
+        } else {
+          if (!s.admin) throw SEM_PERMISSAO;
+          s[change.op] = change.on;
+        }
+        return undefined;
+      }
+      case "wa_group_create": {
+        if (a.link.phase !== "connected") throw "Sem conexão com o WhatsApp. Tente de novo em instantes.";
+        const name = String(args.name).trim();
+        if (!name || [...name].length > 100) throw "O nome do grupo precisa ter de 1 a 100 caracteres.";
+        const members = (args.members as string[]).map(asJid);
+        if (!members.length || members.length > 256) throw "Escolha de 1 a 256 participantes.";
+        if (members.some((m) => !m)) throw "Participante inválido.";
+        const jid = `1203630000${Date.now()}@g.us`;
+        // Números terminados em 0000 não deixam ser adicionados (privacidade).
+        const failed: WaMemberFailure[] = members.filter((m) => m!.startsWith("55") && m!.split("@")[0].endsWith("0000")).map((m) => ({ jid: m!, name: null, phone: `+${m!.split("@")[0]}`, code: "403" }));
+        const inside = members.filter((m) => !failed.some((f) => f.jid === m));
+        a.chats.unshift({ id: jid, name, phone: null, group: true, ts: now(), unread: 0, muted: false, last: null, archived: false, locked: false, markedUnread: false });
+        a.msgs.set(jid, []);
+        (a.members ??= new Map()).set(jid, [
+          { jid: "5511999990000@s.whatsapp.net", phone: "+5511999990000", name: null, admin: true, owner: true, me: true },
+          ...inside.map((m) => ({ jid: m!, phone: `+${m!.split("@")[0]}`, name: nameOf(a, m!), admin: false })),
+        ]);
+        (a.settings ??= new Map()).set(jid, { announce: false, locked: false, approval: false, admin: true, size: 0, ephemeral: 0 });
+        void emit("papeo://wa-chats", { id });
+        return { chat: jid, failed };
+      }
+      case "wa_group_members": {
+        guard(a, chat);
+        if (!chat.endsWith("@g.us")) throw "Conversa não encontrada.";
+        const s = settingsOf(a, chat);
+        if (!s.admin) throw SEM_PERMISSAO;
+        const action = args.action as WaMemberAction;
+        const members = (args.members as string[]).map(asJid);
+        if (!members.length || members.some((m) => !m)) throw "Participante inválido.";
+        const list = membersOf(a, chat);
+        const failed: WaMemberFailure[] = [];
+        for (const m of members as string[]) {
+          const p = list.find((x) => x.jid === m);
+          if (action === "add" || action === "approve") {
+            if (p) failed.push({ jid: m, name: p.name, phone: p.phone, code: "409" });
+            else if (m.split("@")[0].endsWith("0000")) failed.push({ jid: m, name: null, phone: `+${m.split("@")[0]}`, code: "403" });
+            else list.push({ jid: m, phone: `+${m.split("@")[0]}`, name: nameOf(a, m), admin: false });
+            if (action === "approve") a.requests?.set(chat, (a.requests.get(chat) ?? []).filter((r) => r.jid !== m));
+          } else if (action === "reject") {
+            a.requests?.set(chat, (a.requests.get(chat) ?? []).filter((r) => r.jid !== m));
+          } else if (!p || p.owner) {
+            failed.push({ jid: m, name: p?.name ?? null, phone: p?.phone ?? null, code: "406" });
+          } else if (action === "remove") list.splice(list.indexOf(p), 1);
+          else p.admin = action === "promote";
+        }
+        setTimeout(() => void emit("papeo://wa-group", { id, chat }), 300);
+        return failed;
+      }
+      case "wa_group_invite": {
+        guard(a, chat);
+        if (!settingsOf(a, chat).admin) throw SEM_PERMISSAO;
+        a.invite ??= new Map();
+        if (args.reset || !a.invite.has(chat)) a.invite.set(chat, `https://chat.whatsapp.com/${Math.random().toString(36).slice(2, 12)}Ab3`);
+        return a.invite.get(chat);
+      }
+      case "wa_group_requests": {
+        guard(a, chat);
+        if (!settingsOf(a, chat).admin) throw SEM_PERMISSAO;
+        a.requests ??= new Map();
+        if (!a.requests.has(chat)) {
+          a.requests.set(chat, [{ jid: "5511977776666@s.whatsapp.net", name: null, phone: "+5511977776666", at: now() - 3600 }]);
+        }
+        return structuredClone(a.requests.get(chat));
+      }
+      case "wa_group_join": {
+        if (a.link.phase !== "connected") throw "Sem conexão com o WhatsApp. Tente de novo em instantes.";
+        const code = String(args.link).trim().replace(/^https?:\/\//, "").replace(/^chat\.whatsapp\.com\//, "").replace(/^invite\//, "").split(/[?#]/)[0].replace(/\/$/, "");
+        if (!/^[A-Za-z0-9]{6,64}$/.test(code)) throw "Link de convite inválido.";
+        const approval = code.toLowerCase().startsWith("aprov");
+        if (!args.confirm) {
+          return { preview: { name: approval ? "Clube do livro" : "Corrida de domingo", description: "Encontros às 7h no parque.", size: 18, approval }, chat: null, pending: false };
+        }
+        if (approval) return { preview: null, chat: null, pending: true };
+        const jid = `1203631111${code.length}@g.us`;
+        if (!a.chats.some((c) => c.id === jid)) {
+          a.chats.unshift({ id: jid, name: "Corrida de domingo", phone: null, group: true, ts: now(), unread: 0, muted: false, last: null, archived: false, locked: false, markedUnread: false });
+          a.msgs.set(jid, []);
+        }
+        void emit("papeo://wa-chats", { id });
+        return { preview: null, chat: jid, pending: false };
       }
       case "wa_read": {
         const c = a.chats.find((c) => c.id === chat);

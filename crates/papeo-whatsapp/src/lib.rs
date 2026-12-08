@@ -17,7 +17,8 @@ pub mod store;
 pub use content::{Body, Card, CardPhone, Geo, Kind, LinkPreview, Parsed, Poll, Quote, Vote};
 pub use event::{Activity, History, HistoryChat, Incoming, WaEvent};
 pub use session::{
-    chat_jid, phone_digits, ChatInfo, ChatOp, Downloaded, MediaTarget, MsgKey, Options,
-    Participant, Session, Sink,
+    chat_jid, invite_code, person_jid, phone_digits, ChatInfo, ChatOp, ChatSetting, CreatedPoll,
+    Downloaded, GroupBrief, GroupPreview, GroupSettings, JoinRequest, MediaTarget, MemberFailure,
+    MemberOp, MsgKey, NewGroup, Options, Participant, Profile, Session, Sink, EPHEMERAL_CHOICES,
 };
 pub use store::{Change, ChatView, Found, Msg, Status, Store};

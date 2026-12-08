@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wa-group-create"
+description = "Enables the wa_group_create command without any pre-configured scope."
+commands.allow = ["wa_group_create"]
+
+[[permission]]
+identifier = "deny-wa-group-create"
+description = "Denies the wa_group_create command without any pre-configured scope."
+commands.deny = ["wa_group_create"]

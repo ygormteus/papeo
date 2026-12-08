@@ -153,6 +153,8 @@ pub enum WaEvent {
     Receipt {
         chat: String,
         chat_alt: Option<String>,
+        /// Em grupo, o participante que recebeu ou leu (R52).
+        from: Option<String>,
         ids: Vec<String>,
         status: crate::store::Status,
     },
@@ -168,6 +170,14 @@ pub enum WaEvent {
         jid: String,
         online: bool,
         last_seen: Option<i64>,
+    },
+    /// Grupo mudou (R59): nome novo, prazo das temporárias, entrou ou saiu
+    /// gente; qualquer outra mudança vem só com `chat`.
+    Group {
+        chat: String,
+        name: Option<String>,
+        ephemeral: Option<u32>,
+        members: bool,
     },
 }
 

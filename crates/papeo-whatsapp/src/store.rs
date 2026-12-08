@@ -16,6 +16,11 @@ use std::path::{Path, PathBuf};
 
 pub const CHATS_MAX: usize = 500;
 pub const MSGS_MAX: usize = 500;
+/// Recibos por pessoa (R52) só em grupos de até tantos outros participantes
+/// e nas últimas mensagens minhas: o arquivo da conversa não cresce sem
+/// limite.
+const TRACK_OTHERS_MAX: u32 = 256;
+const TRACK_MSGS: usize = 20;
 /// Conversas com as mensagens na memória ao mesmo tempo.
 const LOADED_MAX: usize = 12;
 const NAMES_MAX: usize = 5000;
@@ -134,6 +139,9 @@ pub struct Chat {
     /// Prazo das mensagens temporárias (segundos), se ligadas (R50).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ephemeral: Option<u32>,
+    /// Participantes do grupo, com a própria conta (R52).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u32>,
 }
 
 impl Chat {
@@ -205,6 +213,12 @@ pub struct Msg {
     /// Situação (minhas mensagens, R41).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<Status>,
+    /// Em grupo, quem já recebeu e quem já leu (minhas mensagens, até
+    /// todos; R52). Nunca vão para a tela.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub got: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<Mention>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -238,7 +252,54 @@ impl Msg {
             has_media: self.media.is_some(),
             media: None,
             secret: None,
+            got: Vec::new(),
+            seen: Vec::new(),
             ..self.clone()
+        }
+    }
+
+    /// Guarda o recibo de um participante do grupo (R52): se a lista mudou e
+    /// a situação que os outros (`others`) já alcançaram.
+    fn group_receipt(&mut self, who: &str, status: Status, others: u32) -> (bool, Option<Status>) {
+        if self.status >= Some(Status::Read) {
+            return (false, None);
+        }
+        let add = |list: &mut Vec<String>| {
+            let new = list.len() < TRACK_OTHERS_MAX as usize && !list.iter().any(|x| x == who);
+            if new {
+                list.push(who.to_owned());
+            }
+            new
+        };
+        let mut added = add(&mut self.got);
+        if status >= Status::Read {
+            added |= add(&mut self.seen);
+        }
+        (added, self.group_status(others))
+    }
+
+    /// Esquece quem recebeu e quem leu; `true` se havia algo.
+    fn forget_receipts(&mut self) -> bool {
+        let had = !self.got.is_empty() || !self.seen.is_empty();
+        self.got.clear();
+        self.seen.clear();
+        had
+    }
+
+    fn group_status(&mut self, others: u32) -> Option<Status> {
+        if others == 0 {
+            return None;
+        }
+        let others = others as usize;
+        if self.seen.len() >= others {
+            // Lida por todos: não precisa mais da lista.
+            self.got.clear();
+            self.seen.clear();
+            Some(Status::Read)
+        } else if self.got.len() >= others {
+            Some(Status::Delivered)
+        } else {
+            None
         }
     }
 
@@ -378,6 +439,11 @@ pub struct Store {
     loaded: VecDeque<String>,
     dirty: HashSet<String>,
     index_dirty: bool,
+    /// Conta os tamanhos de grupo esquecidos, e `size_forgot` guarda a
+    /// contagem do último esquecimento de cada grupo: a resposta pedida
+    /// antes dele não vale mais (R52). Só na memória.
+    size_gen: u64,
+    size_forgot: HashMap<String, u64>,
 }
 
 /// Grava num temporário e troca (nunca deixa o arquivo pela metade).
@@ -424,6 +490,8 @@ impl Store {
             loaded: VecDeque::new(),
             dirty: HashSet::new(),
             index_dirty: false,
+            size_gen: 0,
+            size_forgot: HashMap::new(),
         }
     }
 
@@ -439,6 +507,8 @@ impl Store {
             loaded: VecDeque::new(),
             dirty: HashSet::new(),
             index_dirty: false,
+            size_gen: 0,
+            size_forgot: HashMap::new(),
         }
     }
 
@@ -864,21 +934,135 @@ impl Store {
 
     /// Recibo de mensagens minhas (R41): a situação só avança. Devolve as
     /// mensagens que mudaram.
-    pub fn set_status(&mut self, chat: &str, ids: &[String], status: Status) -> Vec<Msg> {
-        if !self.chats.contains_key(chat) {
+    pub fn set_status(
+        &mut self,
+        chat: &str,
+        from: Option<&str>,
+        ids: &[String],
+        status: Status,
+    ) -> Vec<Msg> {
+        let Some(c) = self.chats.get(chat) else {
             return Vec::new();
-        }
+        };
+        // Grupo: só quando todos os outros chegam lá (R52); sem o tamanho,
+        // fica "enviada". Grupo grande demais não guarda quem leu.
+        let group = c.group.then(|| c.size.unwrap_or(0).saturating_sub(1));
+        let tracked = group.is_some_and(|o| o <= TRACK_OTHERS_MAX);
+        // A mesma pessoa pelo LID ou pelo número conta uma vez.
+        let who = from.map(|w| self.resolve(w));
         let mut changed = Vec::new();
+        let mut touched = false;
+        let mut mine = 0;
         for m in self.msgs_mut(chat).iter_mut().rev().take(MSGS_MAX) {
-            if m.from_me && ids.contains(&m.id) && m.status.is_none_or(|s| s < status) {
-                m.status = Some(status);
+            if !m.from_me {
+                continue;
+            }
+            mine += 1;
+            let recent = tracked && mine <= TRACK_MSGS;
+            if !recent {
+                touched |= m.forget_receipts();
+            }
+            if !ids.contains(&m.id) {
+                continue;
+            }
+            let next = match (group, who.as_deref()) {
+                (Some(others), Some(who)) if recent => {
+                    let (added, next) = m.group_receipt(who, status, others);
+                    touched |= added;
+                    next
+                }
+                (Some(_), _) => None,
+                (None, _) => Some(status),
+            };
+            if let Some(next) = next.filter(|n| m.status.is_none_or(|s| s < *n)) {
+                m.status = Some(next);
                 changed.push(m.clone());
             }
         }
-        if !changed.is_empty() {
+        if touched || !changed.is_empty() {
             self.dirty.insert(chat.to_owned());
         }
         changed
+    }
+
+    /// Versão dos tamanhos de grupo (R52): quem pede o tamanho anota antes
+    /// e entrega com `set_group_size`.
+    pub fn size_gen(&self) -> u64 {
+        self.size_gen
+    }
+
+    /// Tamanho do grupo (R52), pedido quando a versão era `since`; devolve
+    /// as minhas mensagens cuja situação mudou com ele, ou `None` se o
+    /// tamanho deste grupo foi esquecido no meio do caminho (a resposta é
+    /// velha).
+    pub fn set_group_size(&mut self, chat: &str, size: u32, since: u64) -> Option<Vec<Msg>> {
+        if self.size_forgot.get(chat).is_some_and(|f| *f > since) {
+            return None;
+        }
+        match self.chats.get_mut(chat) {
+            Some(c) if c.group && size > 0 && c.size != Some(size) => {
+                c.size = Some(size);
+                self.index_dirty = true;
+            }
+            _ => return Some(Vec::new()),
+        }
+        let others = size.saturating_sub(1);
+        let mut changed = Vec::new();
+        let mut touched = false;
+        for m in self.msgs_mut(chat).iter_mut().rev().take(MSGS_MAX) {
+            if !m.from_me || (m.got.is_empty() && m.seen.is_empty()) {
+                continue;
+            }
+            if others > TRACK_OTHERS_MAX {
+                touched |= m.forget_receipts();
+                continue;
+            }
+            if let Some(next) = m
+                .group_status(others)
+                .filter(|n| m.status.is_none_or(|s| s < *n))
+            {
+                m.status = Some(next);
+                changed.push(m.clone());
+            }
+        }
+        if touched || !changed.is_empty() {
+            self.dirty.insert(chat.to_owned());
+        }
+        Some(changed)
+    }
+
+    /// O grupo precisa do tamanho (R52).
+    pub fn needs_size(&self, chat: &str) -> bool {
+        self.chats
+            .get(chat)
+            .is_some_and(|c| c.group && c.size.is_none())
+    }
+
+    /// Esquece o tamanho (entrou ou saiu gente): a próxima consulta traz o
+    /// novo, e a que estava a caminho não vale mais.
+    pub fn forget_size(&mut self, chat: &str) {
+        if !self.chats.get(chat).is_some_and(|c| c.group) {
+            return;
+        }
+        self.size_gen += 1;
+        self.size_forgot.insert(chat.to_owned(), self.size_gen);
+        if let Some(c) = self.chats.get_mut(chat).filter(|c| c.size.is_some()) {
+            c.size = None;
+            self.index_dirty = true;
+        }
+    }
+
+    /// Prazo das temporárias mudou (R55, R59); `true` se mudou.
+    pub fn set_ephemeral(&mut self, chat: &str, seconds: u32) -> bool {
+        let next = (seconds > 0).then_some(seconds);
+        match self.chats.get_mut(chat) {
+            Some(c) if c.ephemeral != next => {
+                c.ephemeral = next;
+                self.index_dirty = true;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Voto aberto numa enquete guardada (R44): troca o voto anterior da
@@ -1665,8 +1849,8 @@ mod tests {
         );
         // Recibos só avançam e só nas minhas.
         let ids = vec!["m".to_owned(), "a".to_owned()];
-        assert_eq!(s.set_status(ANA, &ids, Status::Read).len(), 1);
-        assert!(s.set_status(ANA, &ids, Status::Delivered).is_empty());
+        assert_eq!(s.set_status(ANA, None, &ids, Status::Read).len(), 1);
+        assert!(s.set_status(ANA, None, &ids, Status::Delivered).is_empty());
         assert_eq!(s.find(ANA, "m").unwrap().status, Some(Status::Read));
         assert_eq!(s.find(ANA, "a").unwrap().status, None);
 
@@ -2038,6 +2222,136 @@ mod tests {
         assert!(msg.revoked && msg.text.is_empty());
         assert!(s.chats(0)[0].last.as_ref().unwrap().revoked);
         assert_eq!(s.unread_total(0), 1, "reação e edição não contam");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn group_read_by_everyone() {
+        const GRUPO: &str = "1203@g.us";
+        let dir = tmp();
+        let mut s = Store::open(&dir);
+        s.apply(&inc(GRUPO, "g0", 10, "oi", false), false);
+        s.push_sent(
+            GRUPO,
+            Msg {
+                id: "m".into(),
+                from_me: true,
+                ts: 20,
+                text: "Combinado".into(),
+                status: Some(Status::Sent),
+                ..Msg::default()
+            },
+        );
+        let ids = vec!["m".to_owned()];
+        // Sem o tamanho: fica "enviada", mas guarda quem leu.
+        assert!(s
+            .set_status(GRUPO, Some("1@lid"), &ids, Status::Read)
+            .is_empty());
+        assert!(s.needs_size(GRUPO));
+        // Três participantes (eu e mais dois): um leu, falta o outro.
+        assert!(s.set_group_size(GRUPO, 3, s.size_gen()).unwrap().is_empty());
+        assert!(!s.needs_size(GRUPO));
+        let changed = s.set_status(GRUPO, Some("2@lid"), &ids, Status::Delivered);
+        assert_eq!(
+            changed[0].status,
+            Some(Status::Delivered),
+            "todos receberam"
+        );
+        assert!(s
+            .set_status(GRUPO, Some("2@lid"), &ids, Status::Delivered)
+            .is_empty());
+        assert!(changed[0].for_ui().got.is_empty(), "lista fora da tela");
+        let changed = s.set_status(GRUPO, Some("2@lid"), &ids, Status::Read);
+        assert_eq!(changed[0].status, Some(Status::Read), "todos leram");
+        let m = s.find(GRUPO, "m").unwrap();
+        assert!(m.got.is_empty() && m.seen.is_empty(), "esquece quem leu");
+        // Recibo sem participante não conta em grupo.
+        s.push_sent(
+            GRUPO,
+            Msg {
+                id: "n".into(),
+                from_me: true,
+                ts: 30,
+                ..Msg::default()
+            },
+        );
+        assert!(s
+            .set_status(GRUPO, None, &["n".to_owned()], Status::Read)
+            .is_empty());
+        // Entrou gente: esquece o tamanho; a resposta pedida antes não vale,
+        // a nova recalcula.
+        s.set_status(GRUPO, Some("1@lid"), &["n".to_owned()], Status::Read);
+        let before = s.size_gen();
+        s.forget_size(GRUPO);
+        assert!(s.needs_size(GRUPO));
+        assert!(
+            s.set_group_size(GRUPO, 2, before).is_none(),
+            "resposta velha"
+        );
+        assert!(s.needs_size(GRUPO));
+        let changed = s.set_group_size(GRUPO, 2, s.size_gen()).unwrap();
+        assert_eq!(changed[0].status, Some(Status::Read));
+        assert!(s.set_ephemeral(GRUPO, 86_400));
+        assert!(!s.set_ephemeral(GRUPO, 86_400));
+        assert_eq!(s.ephemeral(GRUPO), Some(86_400));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn group_receipts_stay_small() {
+        const GRUPO: &str = "1204@g.us";
+        let dir = tmp();
+        let mut s = Store::open(&dir);
+        s.apply(&inc(GRUPO, "g0", 10, "oi", false), false);
+        for i in 0..=TRACK_MSGS {
+            s.push_sent(
+                GRUPO,
+                Msg {
+                    id: format!("m{i}"),
+                    from_me: true,
+                    ts: 20 + i as i64,
+                    status: Some(Status::Sent),
+                    ..Msg::default()
+                },
+            );
+        }
+        // Entrar gente em outro grupo não descarta a resposta deste.
+        s.apply(&inc("1205@g.us", "h0", 10, "oi", false), false);
+        let before = s.size_gen();
+        s.forget_size("1205@g.us");
+        assert!(s.set_group_size(GRUPO, 3, before).unwrap().is_empty());
+        // A mesma pessoa pelo LID e pelo número conta uma vez.
+        s.learn("9@lid", "5511900000009@s.whatsapp.net");
+        let last = vec![format!("m{TRACK_MSGS}")];
+        assert!(s
+            .set_status(GRUPO, Some("9@lid"), &last, Status::Read)
+            .is_empty());
+        assert!(s
+            .set_status(
+                GRUPO,
+                Some("5511900000009@s.whatsapp.net"),
+                &last,
+                Status::Read
+            )
+            .is_empty());
+        let m = s.find(GRUPO, &last[0]).unwrap();
+        assert_eq!(m.seen, vec!["5511900000009@s.whatsapp.net".to_owned()]);
+        // Só as últimas mensagens minhas guardam quem leu.
+        let oldest = vec!["m0".to_owned()];
+        assert!(s
+            .set_status(GRUPO, Some("1@lid"), &oldest, Status::Read)
+            .is_empty());
+        assert!(s.find(GRUPO, "m0").unwrap().seen.is_empty());
+        // Grupo grande demais: esquece as listas.
+        assert!(s
+            .set_group_size(GRUPO, TRACK_OTHERS_MAX + 2, s.size_gen())
+            .unwrap()
+            .is_empty());
+        assert!(s.find(GRUPO, &last[0]).unwrap().seen.is_empty());
+        assert!(s
+            .set_status(GRUPO, Some("1@lid"), &last, Status::Read)
+            .is_empty());
+        assert!(s.find(GRUPO, &last[0]).unwrap().got.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 

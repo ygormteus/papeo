@@ -16,8 +16,8 @@ use papeo_core::i18n::{tr, trf};
 use papeo_whatsapp::session::{MediaTarget, Outgoing, QuoteRef};
 use papeo_whatsapp::store::{Found, Mention, Msg};
 use papeo_whatsapp::{
-    qr, Activity, Change, ChatOp, ChatView, Incoming, Kind, MsgKey, Options, Parsed, Quote,
-    Session, Store, WaEvent,
+    qr, Activity, Change, ChatOp, ChatSetting, ChatView, GroupPreview, GroupSettings, Incoming,
+    Kind, MemberOp, MsgKey, Options, Parsed, Poll, Quote, Session, Store, WaEvent,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -42,6 +42,8 @@ pub const REMOVED_EVENT: &str = "papeo://wa-removed";
 pub const CLEARED_EVENT: &str = "papeo://wa-cleared";
 /// Digitando, gravando, online e visto por último (R42).
 pub const PRESENCE_EVENT: &str = "papeo://wa-presence";
+/// Grupo mudou (R59): a tela recarrega os dados abertos.
+pub const GROUP_EVENT: &str = "papeo://wa-group";
 /// Prefixo do `open` dos avisos (vira o JID da conversa).
 pub const OPEN_PREFIX: &str = "wa:";
 /// Pasta do leitor dentro da pasta da sessão da conta.
@@ -88,6 +90,19 @@ const REMIND_MAX: i64 = 366 * 24 * 60 * 60;
 const MENTIONS_MAX: usize = 64;
 /// Resultados da busca (R46).
 const SEARCH_MAX: usize = 50;
+/// Enquete criada daqui (R51).
+const POLL_QUESTION_MAX: usize = 255;
+const POLL_OPTION_MAX: usize = 100;
+const POLL_OPTIONS_MAX: usize = 12;
+/// Perfil (R53) e grupo (R54, R55), como no WhatsApp.
+const PUSH_NAME_MAX: usize = 25;
+const ABOUT_MAX: usize = 139;
+const SUBJECT_MAX: usize = 100;
+const DESCRIPTION_MAX: usize = 2048;
+/// Participantes por pedido (R54, R56).
+const MEMBERS_MAX: usize = 256;
+/// Foto de perfil ou de grupo (JPEG já recortado na tela).
+const PHOTO_MAX: usize = 1024 * 1024;
 /// Espera de digitando, presença e dados da conversa.
 const LIGHT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Tipo da mensagem de voz enviada (R48).
@@ -149,6 +164,9 @@ struct Account {
     /// Sobe a cada mudança de `active`: a falha de um anúncio antigo não
     /// desfaz um pedido mais novo.
     active_seq: u64,
+    /// Grupos cujo tamanho já foi pedido nesta sessão (R52); `true` com a
+    /// consulta em voo.
+    sized: HashMap<String, bool>,
 }
 
 #[derive(Default)]
@@ -428,6 +446,7 @@ pub fn sync(app: &AppHandle) {
                     fresh: Default::default(),
                     active: false,
                     active_seq: 0,
+                    sized: Default::default(),
                 },
             );
             statuses.push((
@@ -914,13 +933,52 @@ fn handle(
         WaEvent::Receipt {
             chat,
             chat_alt,
+            from,
             ids,
             status,
         } => {
             let key = lock_store(store).canonical(&chat, chat_alt.as_deref());
-            let changed = lock_store(store).set_status(&key, &ids, status);
+            let (changed, needs) = {
+                let mut s = lock_store(store);
+                let changed = s.set_status(&key, from.as_deref(), &ids, status);
+                (changed, from.is_some() && s.needs_size(&key))
+            };
             for m in changed {
                 emit_message(app, id, store, &key, &m.for_ui());
+            }
+            if needs {
+                fetch_size(app, id, &key);
+            }
+        }
+        WaEvent::Group {
+            chat,
+            name,
+            ephemeral,
+            members,
+        } => {
+            let (known, listed) = {
+                let mut s = lock_store(store);
+                if s.has_chat(&chat) {
+                    let named = name.as_deref().is_some_and(|n| s.set_chat_name(&chat, n));
+                    let timed = ephemeral.is_some_and(|e| s.set_ephemeral(&chat, e));
+                    if members {
+                        s.forget_size(&chat);
+                    }
+                    (true, named || timed)
+                } else {
+                    (false, false)
+                }
+            };
+            if known {
+                // O próximo recibo pede o tamanho novo, uma vez (uma rajada
+                // de entradas e saídas não vira uma rajada de consultas).
+                if members {
+                    release_size(app, id, &chat);
+                }
+                if listed {
+                    emit_chats(app, id);
+                }
+                emit_group(app, id, store, &chat);
             }
         }
         WaEvent::Typing {
@@ -984,6 +1042,7 @@ fn stop_quiet(app: &AppHandle, id: &str, generation: u64, wipe: bool) {
         };
         acc.open_chat = None;
         acc.fresh.clear();
+        acc.sized.clear();
         if wipe {
             acc.avatars.clear();
             acc.avatar_bytes = 0;
@@ -1272,6 +1331,101 @@ fn emit_presence(
     payload["id"] = id.into();
     payload["chat"] = chat.into();
     emit_ui(app, id, PRESENCE_EVENT, &payload);
+}
+
+/// Avisa a tela que o grupo mudou (R59); de conversa trancada, só com
+/// "Trancadas" aberta.
+fn emit_group(app: &AppHandle, id: &str, store: &Mutex<Store>, chat: &str) {
+    let locked = lock_store(store).is_locked(chat);
+    if locked && !locked_open(app, id) {
+        return;
+    }
+    emit_ui(
+        app,
+        id,
+        GROUP_EVENT,
+        &serde_json::json!({ "id": id, "chat": chat }),
+    );
+}
+
+/// Pede o tamanho do grupo (R52), uma vez por sessão ou até entrar ou sair
+/// gente; as minhas mensagens que alcançaram todos mudam na tela.
+fn fetch_size(app: &AppHandle, id: &str, chat: &str) {
+    if !claim_size(app, id, chat, false) {
+        return;
+    }
+    let (Ok(session), Ok(store)) = (session_of(app, id), store_of(app, id)) else {
+        settle_size(app, id, chat, false);
+        return;
+    };
+    let before = epoch(app, id);
+    // Entrou ou saiu gente enquanto pedia: a resposta é velha.
+    let sized = lock_store(&store).size_gen();
+    let (app, id, chat) = (app.clone(), id.to_owned(), chat.to_owned());
+    tauri::async_runtime::spawn(async move {
+        let got = tokio::time::timeout(LIGHT_TIMEOUT, session.group_size(&chat)).await;
+        let Ok(Ok(size)) = got else {
+            settle_size(&app, &id, &chat, false);
+            return;
+        };
+        if epoch(&app, &id) != before {
+            settle_size(&app, &id, &chat, false);
+            return;
+        }
+        let changed = lock_store(&store).set_group_size(&chat, size, sized);
+        settle_size(&app, &id, &chat, changed.is_some());
+        for m in changed.unwrap_or_default() {
+            emit_message(&app, &id, &store, &chat, &m.for_ui());
+        }
+    });
+}
+
+/// Marca uma consulta do tamanho do grupo (R52) em voo; `false` se já há
+/// uma (a biblioteca juntaria as duas, e a segunda levaria a resposta da
+/// primeira, que pode ser de antes de entrar gente). Sem `again`, só pede o
+/// que ainda não pediu nesta sessão.
+fn claim_size(app: &AppHandle, id: &str, chat: &str, again: bool) -> bool {
+    let Some(w) = registry(app) else {
+        return false;
+    };
+    let mut accounts = lock_accounts(&w);
+    let Some(acc) = accounts.get_mut(id) else {
+        return false;
+    };
+    let free = match acc.sized.get(chat) {
+        Some(flying) => again && !flying,
+        None => acc.sized.len() < 4096,
+    };
+    if free {
+        acc.sized.insert(chat.to_owned(), true);
+    }
+    free
+}
+
+/// A consulta do tamanho terminou: guardado (`kept`) ou não, e então pode
+/// pedir de novo.
+fn settle_size(app: &AppHandle, id: &str, chat: &str, kept: bool) {
+    if let Some(w) = registry(app) {
+        if let Some(acc) = lock_accounts(&w).get_mut(id) {
+            if kept {
+                acc.sized.insert(chat.to_owned(), false);
+            } else {
+                acc.sized.remove(chat);
+            }
+        };
+    }
+}
+
+/// Entrou ou saiu gente: o próximo recibo pede o tamanho de novo. A
+/// consulta em voo fica marcada; a resposta dela, velha, libera ao chegar.
+fn release_size(app: &AppHandle, id: &str, chat: &str) {
+    if let Some(w) = registry(app) {
+        if let Some(acc) = lock_accounts(&w).get_mut(id) {
+            if acc.sized.get(chat) == Some(&false) {
+                acc.sized.remove(chat);
+            }
+        };
+    }
 }
 
 /// Manda à tela uma mensagem nova ou alterada; de conversa trancada, só
@@ -2094,20 +2248,20 @@ const UPLOAD_HEAD_MAX: usize = 6 * TEXT_MAX + 4096;
 
 /// Separa o corpo de `wa_upload_bytes`: tamanho do cabeçalho (4 bytes, LE),
 /// o cabeçalho em JSON e os bytes do arquivo.
-fn split_upload(body: &[u8]) -> Option<(UploadHead, &[u8])> {
+fn split_upload<T: serde::de::DeserializeOwned>(body: &[u8]) -> Option<(T, &[u8])> {
     let len = u32::from_le_bytes(body.get(..4)?.try_into().ok()?) as usize;
     if len > UPLOAD_HEAD_MAX {
         return None;
     }
     let head = body.get(4..4 + len)?;
-    let head: UploadHead = serde_json::from_slice(head).ok()?;
+    let head: T = serde_json::from_slice(head).ok()?;
     Some((head, &body[4 + len..]))
 }
 
 /// Envia bytes arrastados, colados ou gravados (R47, R48): o `id` e a
 /// conversa vêm no cabeçalho.
 pub async fn upload_bytes(app: &AppHandle, body: &[u8]) -> Result<Msg, String> {
-    let (head, data) = split_upload(body).ok_or(tr("Arquivo não encontrado."))?;
+    let (head, data): (UploadHead, _) = split_upload(body).ok_or(tr("Arquivo não encontrado."))?;
     let id = head.id.as_str();
     let chat = head.chat.as_str();
     ensure_reader(app, id)?;
@@ -2252,6 +2406,7 @@ fn refresh_groups(app: &AppHandle, id: &str, force: bool) {
         let Some(session) = session else {
             return;
         };
+        let sized = lock_store(&store).size_gen();
         let Ok(Ok(names)) =
             tokio::time::timeout(Duration::from_secs(30), session.group_names()).await
         else {
@@ -2260,14 +2415,27 @@ fn refresh_groups(app: &AppHandle, id: &str, force: bool) {
         if !current(&app, &id, generation) {
             return;
         }
-        let changed = {
+        let (changed, resized) = {
             let mut s = lock_store(&store);
-            names.iter().fold(false, |changed, (jid, name)| {
-                s.set_chat_name(jid, name) || changed
-            })
+            let mut changed = false;
+            let mut resized = Vec::new();
+            for g in &names {
+                if let Some(name) = g.name.as_deref() {
+                    changed |= s.set_chat_name(&g.chat, name);
+                }
+                if let Some(size) = g.size {
+                    for m in s.set_group_size(&g.chat, size, sized).unwrap_or_default() {
+                        resized.push((g.chat.clone(), m));
+                    }
+                }
+            }
+            (changed, resized)
         };
         if changed {
             emit_chats(&app, &id);
+        }
+        for (chat, m) in resized {
+            emit_message(&app, &id, &store, &chat, &m.for_ui());
         }
     });
 }
@@ -2592,6 +2760,8 @@ pub struct ParticipantView {
     pub phone: Option<String>,
     pub name: Option<String>,
     pub admin: bool,
+    pub owner: bool,
+    pub me: bool,
 }
 
 /// Dados da conversa (R49).
@@ -2605,6 +2775,10 @@ pub struct ChatInfoView {
     pub media: Vec<Msg>,
     pub docs: Vec<Msg>,
     pub links: Vec<Found>,
+    /// Configurações do grupo (R55).
+    pub group: Option<GroupSettings>,
+    /// Prazo das temporárias (R55).
+    pub ephemeral: Option<u32>,
     /// Sem conexão: só o que está guardado.
     pub partial: bool,
 }
@@ -2613,7 +2787,12 @@ pub struct ChatInfoView {
 /// conversa (R49).
 pub async fn chat_info(app: &AppHandle, id: &str, chat: &str) -> Result<ChatInfoView, String> {
     let store = open_store(app, id, chat)?;
-    let gallery = lock_store(&store).gallery(chat);
+    let (gallery, sized) = {
+        let mut s = lock_store(&store);
+        (s.gallery(chat), s.size_gen())
+    };
+    // Grupo: esta consulta traz o tamanho se nenhuma outra está em voo.
+    let claimed = ensure_group(chat).is_ok() && claim_size(app, id, chat, true);
     let info = match session_of(app, id) {
         Ok(session) => tokio::time::timeout(LIGHT_TIMEOUT, session.chat_info(chat))
             .await
@@ -2622,7 +2801,12 @@ pub async fn chat_info(app: &AppHandle, id: &str, chat: &str) -> Result<ChatInfo
         Err(_) => None,
     };
     // Bloqueou ou trancou enquanto esperava.
-    open_store(app, id, chat)?;
+    if let Err(e) = open_store(app, id, chat) {
+        if claimed {
+            settle_size(app, id, chat, false);
+        }
+        return Err(e);
+    }
     let partial = info.is_none();
     let info = info.unwrap_or_default();
     let mut participants: Vec<ParticipantView> = {
@@ -2638,13 +2822,15 @@ pub async fn chat_info(app: &AppHandle, id: &str, chat: &str) -> Result<ChatInfo
                     jid: p.jid,
                     phone: p.phone,
                     admin: p.admin,
+                    owner: p.owner,
+                    me: p.me,
                 }
             })
             .collect()
     };
-    // Administradores primeiro, depois pelo nome.
+    // A própria conta, administradores, depois pelo nome.
     participants.sort_by(|a, b| {
-        b.admin.cmp(&a.admin).then_with(|| {
+        b.me.cmp(&a.me).then(b.admin.cmp(&a.admin)).then_with(|| {
             let key = |p: &ParticipantView| {
                 p.name
                     .clone()
@@ -2655,6 +2841,28 @@ pub async fn chat_info(app: &AppHandle, id: &str, chat: &str) -> Result<ChatInfo
             key(a).cmp(&key(b))
         })
     });
+    // O que veio do WhatsApp atualiza o guardado (tamanho e prazo).
+    let (ephemeral, listed, resized) = {
+        let mut s = lock_store(&store);
+        let mut listed = false;
+        let mut resized = None;
+        if let Some(g) = &info.group {
+            listed = s.set_ephemeral(chat, g.ephemeral);
+            if claimed {
+                resized = s.set_group_size(chat, g.size, sized);
+            }
+        }
+        (s.ephemeral(chat), listed, resized)
+    };
+    if claimed {
+        settle_size(app, id, chat, resized.is_some());
+    }
+    if listed {
+        emit_chats(app, id);
+    }
+    for m in resized.unwrap_or_default() {
+        emit_message(app, id, &store, chat, &m.for_ui());
+    }
     Ok(ChatInfoView {
         about: info.about,
         participants,
@@ -2663,6 +2871,8 @@ pub async fn chat_info(app: &AppHandle, id: &str, chat: &str) -> Result<ChatInfo
         media: gallery.media,
         docs: gallery.docs,
         links: gallery.links,
+        group: info.group,
+        ephemeral,
         partial,
     })
 }
@@ -2691,6 +2901,562 @@ pub async fn leave_group(app: &AppHandle, id: &str, chat: &str) -> Result<(), St
         .await
         .map_err(|_| tr("O WhatsApp não confirmou a tempo."))?
         .map_err(|e| trf("O WhatsApp recusou: {erro}", &[("erro", &e)]))
+}
+
+/// Recusa conversa que não é grupo.
+fn ensure_group(chat: &str) -> Result<(), String> {
+    if chat.ends_with("@g.us") {
+        Ok(())
+    } else {
+        Err(tr("Conversa não encontrada.").into())
+    }
+}
+
+/// Erro da rede numa ação de grupo, perfil ou enquete.
+fn refused(done: Result<Result<(), String>, tokio::time::error::Elapsed>) -> Result<(), String> {
+    done.map_err(|_| tr("O WhatsApp não confirmou a tempo."))?
+        .map_err(|e| trf("O WhatsApp recusou: {erro}", &[("erro", &e)]))
+}
+
+/// Cria uma enquete (R51); devolve a mensagem guardada.
+pub async fn poll_create(
+    app: &AppHandle,
+    id: &str,
+    chat: &str,
+    question: &str,
+    options: &[String],
+    multi: bool,
+) -> Result<Msg, String> {
+    let store = open_store(app, id, chat)?;
+    let question = question.trim();
+    if question.is_empty() || question.chars().count() > POLL_QUESTION_MAX {
+        return Err(tr("Escreva a pergunta (até 255 caracteres).").into());
+    }
+    let mut list: Vec<String> = Vec::new();
+    for o in options.iter().take(POLL_OPTIONS_MAX + 1) {
+        let o = o.trim();
+        if o.is_empty() {
+            continue;
+        }
+        if o.chars().count() > POLL_OPTION_MAX {
+            return Err(tr("Cada opção pode ter até 100 caracteres.").into());
+        }
+        if list.iter().any(|x| x == o) {
+            return Err(tr("As opções não podem se repetir.").into());
+        }
+        list.push(o.to_owned());
+    }
+    if !(2..=POLL_OPTIONS_MAX).contains(&list.len()) {
+        return Err(tr("A enquete precisa de 2 a 12 opções.").into());
+    }
+    let session = session_of(app, id)?;
+    let before = epoch(app, id);
+    let created = tokio::time::timeout(
+        SEND_TIMEOUT,
+        session.create_poll(chat, question, &list, multi),
+    )
+    .await
+    .map_err(|_| tr("O WhatsApp não confirmou o envio a tempo; confira antes de mandar de novo."))?
+    .map_err(|e| trf("Não deu para enviar: {erro}", &[("erro", &e)]))?;
+    let selectable = if multi { list.len() as u32 } else { 1 };
+    let msg = Msg {
+        id: created.id,
+        from_me: true,
+        ts: now(),
+        kind: Kind::Poll,
+        text: question.to_owned(),
+        poll: Some(Poll {
+            options: list,
+            selectable,
+            votes: Vec::new(),
+            creator: created.creator,
+        }),
+        secret: Some(B64.encode(&created.secret)),
+        ..Msg::default()
+    };
+    keep_sent(app, id, &store, chat, &msg, before);
+    Ok(msg.for_ui())
+}
+
+/// Meu perfil para a tela (R53).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileView {
+    pub name: String,
+    pub about: Option<String>,
+    pub phone: Option<String>,
+    /// `data:` da foto, ou nada.
+    pub photo: Option<String>,
+}
+
+/// Nome, recado, número e foto da conta (R53).
+pub async fn profile(app: &AppHandle, id: &str) -> Result<ProfileView, String> {
+    ensure_reader(app, id)?;
+    let session = session_of(app, id)?;
+    let p = tokio::time::timeout(LIGHT_TIMEOUT, session.profile())
+        .await
+        .map_err(|_| tr("O WhatsApp não respondeu a tempo."))?;
+    let photo = match p.jid.as_deref() {
+        Some(jid) => tokio::time::timeout(LIGHT_TIMEOUT, session.picture(jid))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
+            .and_then(|bytes| {
+                image_mime(&bytes).map(|mime| format!("data:{mime};base64,{}", B64.encode(&bytes)))
+            }),
+        None => None,
+    };
+    // Bloqueou enquanto esperava.
+    ensure_reader(app, id)?;
+    Ok(ProfileView {
+        name: p.name,
+        about: p.about,
+        phone: p.phone,
+        photo,
+    })
+}
+
+/// Mudança no perfil pedida pela tela (R53).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ProfileChange {
+    Name { text: String },
+    About { text: String },
+    RemovePhoto,
+}
+
+/// Muda o nome, o recado ou tira a foto (R53). O nome sai numa presença:
+/// sem a conversa à vista, o Papeo volta logo a "indisponível" (R2).
+pub async fn profile_set(app: &AppHandle, id: &str, change: ProfileChange) -> Result<(), String> {
+    ensure_reader(app, id)?;
+    let session = session_of(app, id)?;
+    match change {
+        ProfileChange::Name { text } => {
+            let name = text.trim();
+            if name.is_empty() || name.chars().count() > PUSH_NAME_MAX {
+                return Err(tr("O nome precisa ter de 1 a 25 caracteres.").into());
+            }
+            let done = tokio::time::timeout(SEND_TIMEOUT, session.set_push_name(name)).await;
+            let wanted = || {
+                registry(app)
+                    .and_then(|w| lock_accounts(&w).get(id).map(|a| (a.active, a.active_seq)))
+            };
+            let (active, seq) = wanted().unwrap_or((false, 0));
+            if !active {
+                let _ = tokio::time::timeout(LIGHT_TIMEOUT, session.set_active(false)).await;
+                // A tela pediu "disponível" no meio: o "indisponível" acima
+                // pode ter chegado depois do dela.
+                if matches!(wanted(), Some((true, now)) if now != seq) {
+                    let _ = tokio::time::timeout(LIGHT_TIMEOUT, session.set_active(true)).await;
+                }
+            }
+            refused(done)
+        }
+        ProfileChange::About { text } => {
+            let about = text.trim();
+            if about.chars().count() > ABOUT_MAX {
+                return Err(tr("O recado pode ter até 139 caracteres.").into());
+            }
+            refused(tokio::time::timeout(SEND_TIMEOUT, session.set_about(about)).await)
+        }
+        ProfileChange::RemovePhoto => {
+            refused(tokio::time::timeout(SEND_TIMEOUT, session.set_photo(None, None)).await)
+        }
+    }
+}
+
+/// Cabeçalho de `wa_photo_bytes`: a conta e o grupo (nada = meu perfil).
+#[derive(Debug, Deserialize)]
+struct PhotoHead {
+    id: String,
+    #[serde(default)]
+    chat: Option<String>,
+}
+
+/// Troca a foto do perfil ou do grupo (R53, R55): JPEG já recortado.
+pub async fn photo_bytes(app: &AppHandle, body: &[u8]) -> Result<(), String> {
+    let (head, data): (PhotoHead, _) = split_upload(body).ok_or(tr("Arquivo não encontrado."))?;
+    let id = head.id.as_str();
+    let chat = head.chat.as_deref().filter(|c| !c.is_empty());
+    match chat {
+        Some(chat) => {
+            open_store(app, id, chat)?;
+            ensure_group(chat)?;
+        }
+        None => ensure_reader(app, id)?,
+    }
+    if data.is_empty() || data.len() > PHOTO_MAX || !data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Err(tr("Use uma foto JPEG de até 1 MB.").into());
+    }
+    let session = session_of(app, id)?;
+    refused(
+        tokio::time::timeout(SEND_TIMEOUT, session.set_photo(chat, Some(data.to_vec()))).await,
+    )?;
+    if let Some(chat) = chat {
+        forget_avatar(app, id, chat);
+    }
+    Ok(())
+}
+
+/// A foto da conversa mudou: a próxima consulta busca de novo.
+fn forget_avatar(app: &AppHandle, id: &str, chat: &str) {
+    if let Some(w) = registry(app) {
+        if let Some(acc) = lock_accounts(&w).get_mut(id) {
+            acc.avatars.remove(chat);
+        };
+    }
+}
+
+/// Mudança nos dados da conversa pedida pela tela (R55).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ChatChange {
+    Subject {
+        text: String,
+    },
+    Description {
+        text: String,
+    },
+    Announce {
+        on: bool,
+    },
+    Locked {
+        on: bool,
+    },
+    Approval {
+        on: bool,
+    },
+    /// Segundos: 0, 24 h, 7 dias ou 90 dias.
+    Ephemeral {
+        seconds: u32,
+    },
+    RemovePhoto,
+}
+
+/// Muda nome, descrição, configurações, foto ou temporárias (R55).
+pub async fn chat_set(
+    app: &AppHandle,
+    id: &str,
+    chat: &str,
+    change: ChatChange,
+) -> Result<(), String> {
+    let store = open_store(app, id, chat)?;
+    let setting = match change {
+        ChatChange::Ephemeral { seconds } => {
+            if !papeo_whatsapp::EPHEMERAL_CHOICES.contains(&seconds) {
+                return Err(tr("Prazo inválido.").into());
+            }
+            ChatSetting::Ephemeral(seconds)
+        }
+        other => {
+            ensure_group(chat)?;
+            match other {
+                ChatChange::Subject { text } => {
+                    let name = text.trim();
+                    if name.is_empty() || name.chars().count() > SUBJECT_MAX {
+                        return Err(tr("O nome do grupo precisa ter de 1 a 100 caracteres.").into());
+                    }
+                    ChatSetting::Subject(name.to_owned())
+                }
+                ChatChange::Description { text } => {
+                    let text = text.trim();
+                    if text.chars().count() > DESCRIPTION_MAX {
+                        return Err(tr("A descrição pode ter até 2048 caracteres.").into());
+                    }
+                    ChatSetting::Description(text.to_owned())
+                }
+                ChatChange::Announce { on } => ChatSetting::Announce(on),
+                ChatChange::Locked { on } => ChatSetting::Locked(on),
+                ChatChange::Approval { on } => ChatSetting::Approval(on),
+                ChatChange::RemovePhoto => ChatSetting::RemovePhoto,
+                ChatChange::Ephemeral { .. } => unreachable!("tratado acima"),
+            }
+        }
+    };
+    let session = session_of(app, id)?;
+    let before = epoch(app, id);
+    refused(tokio::time::timeout(SEND_TIMEOUT, session.chat_set(chat, setting.clone())).await)?;
+    if epoch(app, id) != before {
+        return Err(tr("A conta mudou durante o envio.").into());
+    }
+    let listed = {
+        let mut s = lock_store(&store);
+        match &setting {
+            ChatSetting::Subject(name) => s.set_chat_name(chat, name),
+            ChatSetting::Ephemeral(secs) => s.set_ephemeral(chat, *secs),
+            _ => false,
+        }
+    };
+    if setting == ChatSetting::RemovePhoto {
+        forget_avatar(app, id, chat);
+    }
+    if listed {
+        emit_chats(app, id);
+    }
+    Ok(())
+}
+
+/// Participantes conferidos (número ou LID; `+55...` vira o número), sem
+/// repetir.
+fn people(raw: &[String]) -> Result<Vec<String>, String> {
+    if raw.is_empty() || raw.len() > MEMBERS_MAX {
+        return Err(tr("Escolha de 1 a 256 participantes.").into());
+    }
+    let mut out: Vec<String> = Vec::new();
+    for r in raw {
+        let jid = if r.contains('@') {
+            papeo_whatsapp::person_jid(r)
+        } else {
+            papeo_whatsapp::phone_digits(r)
+                .and_then(|d| papeo_whatsapp::person_jid(&format!("{d}@s.whatsapp.net")))
+        }
+        .ok_or(tr("Participante inválido."))?
+        .to_string();
+        if !out.contains(&jid) {
+            out.push(jid);
+        }
+    }
+    Ok(out)
+}
+
+/// Quem não pôde entrar, sair ou mudar, com o nome conhecido.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberFailureView {
+    pub jid: String,
+    pub name: Option<String>,
+    pub phone: Option<String>,
+    pub code: String,
+}
+
+fn failure_views(
+    store: &Mutex<Store>,
+    list: Vec<papeo_whatsapp::MemberFailure>,
+) -> Vec<MemberFailureView> {
+    let s = lock_store(store);
+    list.into_iter()
+        .map(|f| MemberFailureView {
+            name: s.name_of(&f.jid),
+            phone: papeo_whatsapp::store::phone_of(&f.jid),
+            jid: f.jid,
+            code: f.code,
+        })
+        .collect()
+}
+
+/// Grupo criado (R54).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupCreatedView {
+    pub chat: String,
+    pub failed: Vec<MemberFailureView>,
+}
+
+/// Cria um grupo (R54) e já o põe na lista.
+pub async fn group_create(
+    app: &AppHandle,
+    id: &str,
+    name: &str,
+    members: &[String],
+) -> Result<GroupCreatedView, String> {
+    ensure_reader(app, id)?;
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > SUBJECT_MAX {
+        return Err(tr("O nome do grupo precisa ter de 1 a 100 caracteres.").into());
+    }
+    let members = people(members)?;
+    let store = store_of(app, id)?;
+    let session = session_of(app, id)?;
+    let before = epoch(app, id);
+    let sized = lock_store(&store).size_gen();
+    let made = tokio::time::timeout(SEND_TIMEOUT, session.create_group(name, &members))
+        .await
+        .map_err(|_| tr("O WhatsApp não confirmou a tempo."))?
+        .map_err(|e| trf("O WhatsApp recusou: {erro}", &[("erro", &e)]))?;
+    if epoch(app, id) != before {
+        return Err(tr("A conta mudou durante o envio.").into());
+    }
+    ensure_reader(app, id)?;
+    papeo_whatsapp::chat_jid(&made.chat).map_err(|_| tr("Conversa não encontrada."))?;
+    {
+        let mut s = lock_store(&store);
+        s.open_chat(&made.chat, now());
+        s.set_chat_name(&made.chat, name);
+        if let Some(size) = made.size {
+            s.set_group_size(&made.chat, size, sized);
+        };
+    }
+    emit_chats(app, id);
+    Ok(GroupCreatedView {
+        chat: made.chat,
+        failed: failure_views(&store, made.failed),
+    })
+}
+
+/// Ação sobre participantes pedida pela tela (R56, R58).
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MemberAction {
+    Add,
+    Remove,
+    Promote,
+    Demote,
+    Approve,
+    Reject,
+}
+
+/// Adiciona, remove, promove, rebaixa, aprova ou recusa (R56, R58);
+/// devolve quem falhou.
+pub async fn group_members(
+    app: &AppHandle,
+    id: &str,
+    chat: &str,
+    action: MemberAction,
+    members: &[String],
+) -> Result<Vec<MemberFailureView>, String> {
+    let store = open_store(app, id, chat)?;
+    ensure_group(chat)?;
+    let members = people(members)?;
+    let op = match action {
+        MemberAction::Add => MemberOp::Add,
+        MemberAction::Remove => MemberOp::Remove,
+        MemberAction::Promote => MemberOp::Promote,
+        MemberAction::Demote => MemberOp::Demote,
+        MemberAction::Approve => MemberOp::Approve,
+        MemberAction::Reject => MemberOp::Reject,
+    };
+    let session = session_of(app, id)?;
+    let before = epoch(app, id);
+    let failed = tokio::time::timeout(SEND_TIMEOUT, session.group_members(chat, op, &members))
+        .await
+        .map_err(|_| tr("O WhatsApp não confirmou a tempo."))?
+        .map_err(|e| trf("O WhatsApp recusou: {erro}", &[("erro", &e)]))?;
+    if epoch(app, id) != before {
+        return Err(tr("A conta mudou durante o envio.").into());
+    }
+    if matches!(op, MemberOp::Add | MemberOp::Remove | MemberOp::Approve) {
+        lock_store(&store).forget_size(chat);
+        release_size(app, id, chat);
+    }
+    // Bloqueou ou trancou enquanto esperava: nada de nomes para a tela.
+    open_store(app, id, chat)?;
+    Ok(failure_views(&store, failed))
+}
+
+/// Link de convite do grupo (R57); `reset` troca o código.
+pub async fn group_invite(
+    app: &AppHandle,
+    id: &str,
+    chat: &str,
+    reset: bool,
+) -> Result<String, String> {
+    open_store(app, id, chat)?;
+    ensure_group(chat)?;
+    let session = session_of(app, id)?;
+    let link = tokio::time::timeout(SEND_TIMEOUT, session.invite_link(chat, reset))
+        .await
+        .map_err(|_| tr("O WhatsApp não confirmou a tempo."))?
+        .map_err(|e| trf("O WhatsApp recusou: {erro}", &[("erro", &e)]))?;
+    open_store(app, id, chat)?;
+    Ok(link)
+}
+
+/// Pedido para entrar, com o nome conhecido (R58).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestView {
+    pub jid: String,
+    pub name: Option<String>,
+    pub phone: Option<String>,
+    pub at: Option<u64>,
+}
+
+/// Pedidos para entrar no grupo (R58).
+pub async fn group_requests(
+    app: &AppHandle,
+    id: &str,
+    chat: &str,
+) -> Result<Vec<RequestView>, String> {
+    let store = open_store(app, id, chat)?;
+    ensure_group(chat)?;
+    let session = session_of(app, id)?;
+    let list = tokio::time::timeout(LIGHT_TIMEOUT, session.join_requests(chat))
+        .await
+        .map_err(|_| tr("O WhatsApp não respondeu a tempo."))?
+        .map_err(|e| trf("O WhatsApp recusou: {erro}", &[("erro", &e)]))?;
+    open_store(app, id, chat)?;
+    let s = lock_store(&store);
+    Ok(list
+        .into_iter()
+        .map(|r| RequestView {
+            name: s.name_of(&r.jid),
+            phone: papeo_whatsapp::store::phone_of(&r.jid),
+            jid: r.jid,
+            at: r.at,
+        })
+        .collect())
+}
+
+/// Resposta de `wa_group_join` (R57): a prévia, ou o grupo em que entrou.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinView {
+    pub preview: Option<GroupPreview>,
+    pub chat: Option<String>,
+    /// Entrou na fila de aprovação.
+    pub pending: bool,
+}
+
+/// Mostra o grupo do link (`confirm = false`) ou entra nele (R57).
+pub async fn group_join(
+    app: &AppHandle,
+    id: &str,
+    link: &str,
+    confirm: bool,
+) -> Result<JoinView, String> {
+    ensure_reader(app, id)?;
+    let code = papeo_whatsapp::invite_code(link).ok_or(tr("Link de convite inválido."))?;
+    let session = session_of(app, id)?;
+    if !confirm {
+        let preview = tokio::time::timeout(LIGHT_TIMEOUT, session.group_preview(&code))
+            .await
+            .map_err(|_| tr("O WhatsApp não respondeu a tempo."))?
+            .map_err(|e| trf("O WhatsApp recusou: {erro}", &[("erro", &e)]))?;
+        ensure_reader(app, id)?;
+        return Ok(JoinView {
+            preview: Some(preview),
+            chat: None,
+            pending: false,
+        });
+    }
+    let store = store_of(app, id)?;
+    let before = epoch(app, id);
+    let (chat, pending) = tokio::time::timeout(SEND_TIMEOUT, session.join_group(&code))
+        .await
+        .map_err(|_| tr("O WhatsApp não confirmou a tempo."))?
+        .map_err(|e| trf("O WhatsApp recusou: {erro}", &[("erro", &e)]))?;
+    if epoch(app, id) != before {
+        return Err(tr("A conta mudou durante o envio.").into());
+    }
+    ensure_reader(app, id)?;
+    if pending || papeo_whatsapp::chat_jid(&chat).is_err() {
+        return Ok(JoinView {
+            preview: None,
+            chat: None,
+            pending,
+        });
+    }
+    lock_store(&store).open_chat(&chat, now());
+    emit_chats(app, id);
+    refresh_groups(app, id, true);
+    // Grupo que já estava trancado: não diz qual é.
+    let shown = ensure_unlocked(app, id, &store, &chat).is_ok();
+    Ok(JoinView {
+        preview: None,
+        chat: shown.then_some(chat),
+        pending: false,
+    })
 }
 
 /// Situação de "Trancadas" (R28): quantas, quantas não lidas (sem dizer

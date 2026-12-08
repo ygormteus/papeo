@@ -771,6 +771,30 @@ export const api = {
   waChatInfo: (id: string, chat: string) => invoke<WaChatInfo>("wa_chat_info", { id, chat }),
   waBlock: (id: string, chat: string, on: boolean) => invoke<void>("wa_block", { id, chat, on }),
   waLeaveGroup: (id: string, chat: string) => invoke<void>("wa_leave_group", { id, chat }),
+  /** Cria uma enquete (R51): pergunta, 2 a 12 opções, várias respostas ou uma. */
+  waPollCreate: (id: string, chat: string, question: string, options: string[], multi: boolean) =>
+    invoke<WaMsg>("wa_poll_create", { id, chat, question, options, multi }),
+  /** Meu perfil (R53): nome, recado, número e foto (`data:`). */
+  waProfile: (id: string) => invoke<WaProfile>("wa_profile", { id }),
+  waProfileSet: (id: string, change: WaProfileChange) => invoke<void>("wa_profile_set", { id, change }),
+  /** Troca a foto do perfil (`chat` nulo) ou do grupo (R53, R55): JPEG já recortado. */
+  waPhotoBytes: (id: string, chat: string | null, jpeg: Uint8Array) =>
+    invoke<void>("wa_photo_bytes", packUpload({ id, chat }, jpeg)),
+  /** Muda os dados ou as temporárias da conversa (R55). */
+  waChatSet: (id: string, chat: string, change: WaChatChange) => invoke<void>("wa_chat_set", { id, chat, change }),
+  /** Cria um grupo (R54): participantes como JID ou `+número`. */
+  waGroupCreate: (id: string, name: string, members: string[]) =>
+    invoke<WaGroupCreated>("wa_group_create", { id, name, members }),
+  /** Adiciona, remove, promove, rebaixa, aprova ou recusa (R56, R58); devolve quem falhou. */
+  waGroupMembers: (id: string, chat: string, action: WaMemberAction, members: string[]) =>
+    invoke<WaMemberFailure[]>("wa_group_members", { id, chat, action, members }),
+  /** Link de convite (R57); `reset` troca o código. */
+  waGroupInvite: (id: string, chat: string, reset: boolean) => invoke<string>("wa_group_invite", { id, chat, reset }),
+  /** Pedidos para entrar (R58). */
+  waGroupRequests: (id: string, chat: string) => invoke<WaJoinRequest[]>("wa_group_requests", { id, chat }),
+  /** Prévia do grupo pelo link (`confirm` falso) ou entrar nele (R57). */
+  waGroupJoin: (id: string, link: string, confirm: boolean) =>
+    invoke<WaJoinResult>("wa_group_join", { id, link, confirm }),
   /** Mídia de uma mensagem: `view` abre (ou salva, sem visualização; devolve
    * o caminho salvo ou ""), `save` salva em Downloads, `data` devolve `data:`. */
   waMedia: (id: string, chat: string, msg: string, mode: "view" | "save" | "data") =>
@@ -1549,6 +1573,11 @@ export function onWaPresence(cb: (r: WaPresence) => void): Promise<UnlistenFn> {
   return listen<WaPresence>("papeo://wa-presence", (e) => cb(e.payload));
 }
 
+/** Grupo mudou por outra pessoa (R59): recarregar os dados abertos. */
+export function onWaGroup(cb: (r: { id: string; chat: string }) => void): Promise<UnlistenFn> {
+  return listen<{ id: string; chat: string }>("papeo://wa-group", (e) => cb(e.payload));
+}
+
 /** Corpo de `wa_upload_bytes`: tamanho do cabeçalho (4 bytes), o cabeçalho
  * em JSON e os bytes do arquivo. */
 function packUpload(meta: Record<string, unknown>, data: Uint8Array): Uint8Array {
@@ -1732,6 +1761,76 @@ export interface WaParticipant {
   phone?: string | null;
   name?: string | null;
   admin: boolean;
+  /** Criou o grupo. */
+  owner?: boolean;
+  /** A própria conta. */
+  me?: boolean;
+}
+
+/** Configurações do grupo (R55). */
+export interface WaGroupSettings {
+  announce: boolean;
+  locked: boolean;
+  approval: boolean;
+  /** A própria conta é administradora. */
+  admin: boolean;
+  /** Participantes, com a própria conta. */
+  size: number;
+  ephemeral: number;
+}
+
+export interface WaProfile {
+  name: string;
+  about?: string | null;
+  phone?: string | null;
+  photo?: string | null;
+}
+
+export type WaProfileChange = { op: "name"; text: string } | { op: "about"; text: string } | { op: "removePhoto" };
+
+export type WaChatChange =
+  | { op: "subject"; text: string }
+  | { op: "description"; text: string }
+  | { op: "announce"; on: boolean }
+  | { op: "locked"; on: boolean }
+  | { op: "approval"; on: boolean }
+  | { op: "ephemeral"; seconds: number }
+  | { op: "removePhoto" };
+
+export type WaMemberAction = "add" | "remove" | "promote" | "demote" | "approve" | "reject";
+
+/** Quem não pôde entrar, sair ou mudar: `code` do WhatsApp (`403` privacidade, `409` já participa…). */
+export interface WaMemberFailure {
+  jid: string;
+  name?: string | null;
+  phone?: string | null;
+  code: string;
+}
+
+export interface WaGroupCreated {
+  chat: string;
+  failed: WaMemberFailure[];
+}
+
+export interface WaJoinRequest {
+  jid: string;
+  name?: string | null;
+  phone?: string | null;
+  at?: number | null;
+}
+
+export interface WaGroupPreview {
+  name: string;
+  description?: string | null;
+  size?: number | null;
+  approval: boolean;
+}
+
+/** Prévia (`preview`) ou o grupo em que entrou (`chat`; `pending`: espera aprovação). */
+export interface WaJoinResult {
+  preview?: WaGroupPreview | null;
+  chat?: string | null;
+  pending: boolean;
 }
 
 /** Dados da conversa (R49). `partial`: sem conexão, só o que está guardado. */
@@ -1745,6 +1844,10 @@ export interface WaChatInfo {
   media: WaMsg[];
   docs: WaMsg[];
   links: WaFound[];
+  /** Configurações do grupo (R55). */
+  group?: WaGroupSettings | null;
+  /** Prazo das temporárias em segundos (R55). */
+  ephemeral?: number | null;
   partial: boolean;
 }
 

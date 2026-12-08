@@ -21,6 +21,8 @@
     Forward,
     Globe,
     Info,
+    Link as LinkIcon,
+    ListChecks,
     LoaderCircle,
     Lock,
     LockOpen,
@@ -51,12 +53,18 @@
     Unlink,
     Upload,
     User,
+    UserRound,
     Users,
+    UsersRound,
     X,
   } from "@lucide/svelte";
   import ChatInfo from "./whatsapp/ChatInfo.svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import EmojiPicker from "./whatsapp/EmojiPicker.svelte";
+  import JoinGroup from "./whatsapp/JoinGroup.svelte";
+  import NewGroup from "./whatsapp/NewGroup.svelte";
+  import PollCreate from "./whatsapp/PollCreate.svelte";
+  import Profile from "./whatsapp/Profile.svelte";
   import ContextMenu from "./ContextMenu.svelte";
   import Modal from "./Modal.svelte";
   import { quickTimes } from "./tasks";
@@ -70,6 +78,7 @@
     errorMessage,
     onWaChats,
     onWaCleared,
+    onWaGroup,
     onWaMessage,
     onWaPresence,
     onWaRemoved,
@@ -78,15 +87,21 @@
     type ServiceView,
     type WaChat,
     type WaChatAction,
+    type WaChatChange,
     type WaChatInfo,
     type WaFound,
     type WaGeo,
+    type WaGroupPreview,
     type WaLink,
     type WaLocked,
+    type WaMemberAction,
+    type WaMemberFailure,
     type WaMsg,
     type WaMsgAction,
     type WaParticipant,
     type WaPresence,
+    type WaProfile,
+    type WaProfileChange,
   } from "./api";
 
   // WhatsApp pelo leitor do Papeo (spec 52): vincular como aparelho
@@ -288,6 +303,12 @@
     keep(
       onWaPresence((r) => {
         if (r.id === id) onPresence(r);
+      }),
+    );
+    // Outra pessoa mudou o grupo aberto (R59): os dados abertos recarregam.
+    keep(
+      onWaGroup((r) => {
+        if (r.id === id && r.chat === chatId && infoOpen && !infoBusy) void loadInfo();
       }),
     );
     return () => {
@@ -1237,6 +1258,79 @@
       run: () => void runInfo(() => api.waLeaveGroup(service.id, current)),
     };
   }
+  /** Quem ficou de fora num pedido de grupo (R54, R56), com o motivo. */
+  function failedText(list: WaMemberFailure[]) {
+    return list
+      .slice(0, 5)
+      .map((f) => {
+        const who = f.name?.trim() || f.phone || f.jid.split("@")[0];
+        const why =
+          f.code === "403"
+            ? t("privacidade")
+            : f.code === "409"
+              ? t("já participa")
+              : f.code === "408"
+                ? t("saiu há pouco")
+                : t("recusado");
+        return `${who} (${why})`;
+      })
+      .join(", ")
+      .concat(list.length > 5 ? "…" : "");
+  }
+  function infoChange(change: WaChatChange) {
+    const current = chatId;
+    if (!current) return;
+    void runInfo(() => api.waChatSet(service.id, current, change));
+  }
+  function infoPhoto(target: string, jpeg: Uint8Array) {
+    const current = chatId;
+    // Trocou de conversa enquanto a foto era preparada: não vale para esta.
+    if (!current || current !== target) return;
+    void runInfo(async () => {
+      await api.waPhotoBytes(service.id, current, jpeg);
+      refreshAvatar(current);
+    });
+  }
+  function infoMembers(action: WaMemberAction, members: string[]) {
+    const current = chatId;
+    if (!current || !members.length) return;
+    void runInfo(async () => {
+      const failed = await api.waGroupMembers(service.id, current, action, members);
+      if (failed.length) {
+        const lista = failedText(failed);
+        ontoast(
+          action === "add" || action === "approve"
+            ? t("Ficaram de fora: {lista}", { lista })
+            : t("Não deu para mudar: {lista}", { lista }),
+        );
+      }
+    });
+  }
+  function infoInvite(reset: boolean) {
+    const current = chatId;
+    if (!current) return Promise.resolve("");
+    return api.waGroupInvite(service.id, current, reset);
+  }
+  function infoRequests() {
+    const current = chatId;
+    if (!current) return Promise.resolve([]);
+    return api.waGroupRequests(service.id, current);
+  }
+  /** Foto trocada ou tirada: pede de novo. */
+  function refreshAvatar(chat: string) {
+    const next = { ...avatars };
+    delete next[chat];
+    avatars = next;
+    avatarAsked.delete(chat);
+    askAvatar(chat);
+  }
+  /** Conversas individuais para escolher participantes (R54, R56). */
+  const contacts = $derived(
+    chats
+      .filter((c) => !c.group && !c.locked)
+      .map((c) => ({ jid: c.id, name: chatTitle(c), phone: c.phone ?? null })),
+  );
+
   function infoJump(id: string) {
     if (window.innerWidth < 760) closeInfo();
     starredOnly = false;
@@ -1808,6 +1902,161 @@
   let newPhone = $state("");
   let newBusy = $state(false);
   let newError = $state("");
+  // Enquete nova (R51).
+  let pollOpen = $state(false);
+  let pollBusy = $state(false);
+  let pollError = $state("");
+  async function createPoll(question: string, options: string[], multi: boolean) {
+    const current = chatId;
+    if (!current || pollBusy) return;
+    pollBusy = true;
+    pollError = "";
+    try {
+      const sent = await api.waPollCreate(service.id, current, question, options, multi);
+      pollOpen = false;
+      if (current !== chatId) return;
+      receive(sent);
+      toBottom();
+    } catch (err) {
+      pollError = errorMessage(err);
+    } finally {
+      pollBusy = false;
+    }
+  }
+
+  // Meu perfil (R53).
+  let profileOpen = $state(false);
+  let profile = $state<WaProfile | null>(null);
+  let profileLoading = $state(false);
+  let profileError = $state("");
+  let profileBusy = $state(false);
+  async function loadProfile() {
+    profileLoading = true;
+    profileError = "";
+    try {
+      profile = await api.waProfile(service.id);
+    } catch (err) {
+      profileError = errorMessage(err);
+    } finally {
+      profileLoading = false;
+    }
+  }
+  function openProfile() {
+    profileOpen = true;
+    profile = null;
+    void loadProfile();
+  }
+  async function runProfile(op: () => Promise<void>) {
+    profileBusy = true;
+    profileError = "";
+    try {
+      await op();
+      await loadProfile();
+    } catch (err) {
+      profileError = errorMessage(err);
+    } finally {
+      profileBusy = false;
+    }
+  }
+  function saveProfile(change: WaProfileChange) {
+    void runProfile(() => api.waProfileSet(service.id, change));
+  }
+  function profilePhoto(jpeg: Uint8Array) {
+    void runProfile(() => api.waPhotoBytes(service.id, null, jpeg));
+  }
+
+  // Grupo novo (R54) e entrar por link (R57).
+  let groupOpen = $state(false);
+  let groupBusy = $state(false);
+  let groupError = $state("");
+  async function createGroup(name: string, members: string[]) {
+    if (groupBusy) return;
+    groupBusy = true;
+    groupError = "";
+    try {
+      const made = await api.waGroupCreate(service.id, name, members);
+      groupOpen = false;
+      if (made.failed.length) ontoast(t("Ficaram de fora: {lista}", { lista: failedText(made.failed) }));
+      view = "chats";
+      filter = "";
+      await loadChats();
+      void openChat(made.chat);
+    } catch (err) {
+      groupError = errorMessage(err);
+    } finally {
+      groupBusy = false;
+    }
+  }
+  let joinOpen = $state(false);
+  let joinBusy = $state(false);
+  let joinError = $state("");
+  let joinPreview = $state<WaGroupPreview | null>(null);
+  async function previewJoin(link: string) {
+    if (joinBusy) return;
+    joinBusy = true;
+    joinError = "";
+    joinPreview = null;
+    try {
+      joinPreview = (await api.waGroupJoin(service.id, link, false)).preview ?? null;
+    } catch (err) {
+      joinError = errorMessage(err);
+    } finally {
+      joinBusy = false;
+    }
+  }
+  async function joinGroup(link: string) {
+    if (joinBusy) return;
+    joinBusy = true;
+    joinError = "";
+    try {
+      const r = await api.waGroupJoin(service.id, link, true);
+      joinOpen = false;
+      joinPreview = null;
+      if (r.pending) {
+        ontoast(t("Pedido enviado: um administrador precisa aprovar."));
+        return;
+      }
+      view = "chats";
+      filter = "";
+      await loadChats();
+      if (r.chat) void openChat(r.chat);
+    } catch (err) {
+      joinError = errorMessage(err);
+    } finally {
+      joinBusy = false;
+    }
+  }
+  function newMenu(e: MouseEvent) {
+    openMenu(e, [
+      {
+        label: t("Conversa pelo número"),
+        icon: MessageSquarePlus,
+        run: () => {
+          newChatOpen = true;
+          newPhone = "";
+          newError = "";
+        },
+      },
+      {
+        label: t("Grupo novo"),
+        icon: UsersRound,
+        run: () => {
+          groupOpen = true;
+          groupError = "";
+        },
+      },
+      {
+        label: t("Entrar num grupo por link"),
+        icon: LinkIcon,
+        run: () => {
+          joinOpen = true;
+          joinError = "";
+          joinPreview = null;
+        },
+      },
+    ]);
+  }
+
   async function startNewChat(e: SubmitEvent) {
     e.preventDefault();
     if (newBusy || !newPhone.trim()) return;
@@ -1929,15 +2178,19 @@
         </div>
         <button
           class="icon-btn ghost"
-          onclick={() => {
-            newChatOpen = true;
-            newPhone = "";
-            newError = "";
-          }}
+          onclick={newMenu}
           disabled={link.phase !== "connected"}
           aria-label={t("Conversa nova")}
-          title={t("Conversa nova pelo número")}
+          aria-haspopup="menu"
+          title={t("Conversa nova, grupo novo ou entrar por link")}
         ><MessageSquarePlus size={16} /></button>
+        <button
+          class="icon-btn ghost"
+          onclick={openProfile}
+          disabled={link.phase !== "connected"}
+          aria-label={t("Meu perfil")}
+          title={t("Meu perfil")}
+        ><UserRound size={16} /></button>
       </div>
       {#if view !== "chats"}
         <div class="view-head">
@@ -2394,6 +2647,18 @@
             >
               {#if uploading}<LoaderCircle size={16} class="spin" />{:else}<Paperclip size={16} />{/if}
             </button>
+            {#if !editing}
+              <button
+                class="icon-btn ghost"
+                onclick={() => {
+                  pollOpen = true;
+                  pollError = "";
+                }}
+                disabled={link.phase !== "connected"}
+                aria-label={t("Nova enquete")}
+                title={t("Nova enquete")}
+              ><ListChecks size={16} /></button>
+            {/if}
             <textarea
               bind:this={field}
               bind:value={draft}
@@ -2449,6 +2714,12 @@
               onjump={infoJump}
               onopenlink={(url) => void api.openUrl(url)}
               onmessage={(p) => p.phone && void chatWith(p.phone)}
+              {contacts}
+              onchange={infoChange}
+              onphoto={infoPhoto}
+              onmembers={infoMembers}
+              oninvite={infoInvite}
+              onrequests={infoRequests}
             />
           </div>
         {/if}
@@ -2539,6 +2810,37 @@
       </div>
     </form>
   </Modal>
+{/if}
+
+{#if pollOpen}
+  <PollCreate busy={pollBusy} error={pollError} onsubmit={createPoll} onclose={() => !pollBusy && (pollOpen = false)} />
+{/if}
+
+{#if profileOpen}
+  <Profile
+    {profile}
+    loading={profileLoading}
+    error={profileError}
+    busy={profileBusy}
+    onsave={saveProfile}
+    onphoto={profilePhoto}
+    onclose={() => !profileBusy && (profileOpen = false)}
+  />
+{/if}
+
+{#if groupOpen}
+  <NewGroup {contacts} busy={groupBusy} error={groupError} onsubmit={createGroup} onclose={() => !groupBusy && (groupOpen = false)} />
+{/if}
+
+{#if joinOpen}
+  <JoinGroup
+    busy={joinBusy}
+    error={joinError}
+    preview={joinPreview}
+    onpreview={previewJoin}
+    onjoin={joinGroup}
+    onclose={() => !joinBusy && (joinOpen = false)}
+  />
 {/if}
 
 {#if unlockAsk}

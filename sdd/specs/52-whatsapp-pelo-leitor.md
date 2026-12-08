@@ -1,6 +1,6 @@
 # 52 — WhatsApp pelo leitor do Papeo
 
-- **Estado:** em andamento (etapas 4 e 5)
+- **Estado:** implementada (conferência com conta real no app nativo pendente para as etapas 4 a 6; macOS pendente)
 - **Versão:** —
 - **Relacionadas:** 01 (contas e sessões), 02 (notificações), 03 (resposta
   rápida), 05 (bloqueio), 11 (backup), 23 e 29 (o mesmo padrão "site ou
@@ -17,9 +17,9 @@ custo do site o tempo todo.
 ## Fora do escopo
 
 - Chamadas de voz e vídeo: o botão abre o site (como o Talk, spec 29 R10).
-- Status (stories), comunidades, canais, pagamentos, catálogo e criar ou
-  administrar grupos (adicionar, remover, promover): pelo celular ou pelo
-  site.
+- Status (stories), comunidades, canais, pagamentos e catálogo: pelo
+  celular ou pelo site.
+- Quiz (enquete com resposta certa): o WhatsApp só oferece nos canais.
 - Abrir foto ou vídeo de visualização única: o WhatsApp só deixa no
   celular (o leitor mostra o aviso, como o WhatsApp Web).
 - Levar a sessão do site para o leitor: são dispositivos vinculados
@@ -191,8 +191,7 @@ Do Papeo (o que o WhatsApp não faz):
   até 16 MB; maior abre fora, como antes.
 - **R41.** Minhas mensagens mostram a situação: enviando, enviada (✓),
   entregue (✓✓) e lida (✓✓ em destaque), pelos recibos do WhatsApp. A
-  situação só avança; em grupo, vale o primeiro participante que recebe ou
-  lê (limite aceito: não mostra "lida por todos").
+  situação só avança; em grupo, como no R52.
 - **R42.** O cabeçalho mostra "digitando…", "gravando áudio…" e "online" ou
   "visto por último" (quando a pessoa permite); escrever no leitor avisa
   "digitando" ao outro lado.
@@ -222,6 +221,47 @@ Do Papeo (o que o WhatsApp não faz):
   enviadas daqui (texto, arquivo, voz, encaminhada e resposta rápida)
   seguem o prazo; visualização única mostra "abra no celular" e nada do
   conteúdo (texto, miniatura ou mídia) fica guardado.
+
+### Etapa 6 — grupos, enquete e perfil
+
+- **R51.** Criar enquete na conversa: pergunta (até 255 caracteres), de 2 a
+  12 opções sem repetir (até 100 caracteres cada) e "permitir várias
+  respostas". A enquete criada aparece na conversa e recebe votos como as
+  outras (R44). Limite: em conversa com temporárias, a enquete criada daqui
+  não leva o prazo (a biblioteca não passa o prazo na criação).
+- **R52.** Em grupo, minha mensagem fica "entregue" quando todos os outros
+  participantes receberam e "lida" quando todos leram, como no WhatsApp. O
+  tamanho do grupo vem do WhatsApp (ao conectar, ao abrir os dados e, na
+  falta dele, numa consulta ao chegar um recibo); quando entra ou sai
+  gente, o tamanho é esquecido e o próximo recibo pede o novo. Sem o
+  tamanho, fica "enviada". Vale para as 20 últimas mensagens minhas de
+  grupos com até 256 outros participantes; nas mais antigas e nos grupos
+  maiores, fica como estava.
+- **R53.** Meu perfil: ver e mudar o nome (até 25 caracteres), o recado
+  (até 139) e a foto (recortada quadrada no leitor, em JPEG até 640 × 640
+  px), ou tirar a foto. Mudar o nome não deixa o Papeo "disponível" (R2).
+- **R54.** Grupo novo: nome (até 100 caracteres) e participantes
+  escolhidos das conversas ou pelo número (até 256). A conversa do grupo
+  abre; quem não pôde entrar (por privacidade, por exemplo) aparece no
+  aviso.
+- **R55.** Dados do grupo: quem pode editar (administrador, ou todos quando
+  o grupo deixa) muda nome, descrição e foto. O administrador liga ou
+  desliga "só administradores enviam mensagens", "só administradores editam
+  os dados" e "aprovar quem entra". Mensagens temporárias (desligadas, 24
+  horas, 7 dias ou 90 dias) mudam pelos dados de qualquer conversa (no
+  grupo, quem pode editar).
+- **R56.** Participantes (administrador): adicionar (das conversas ou pelo
+  número), remover (com confirmação), tornar administrador e tirar de
+  administrador; quem não pôde ser adicionado aparece no aviso.
+- **R57.** Link de convite (administrador): ver, copiar e redefinir (o
+  antigo para de funcionar; com confirmação). Entrar num grupo por link:
+  o leitor mostra nome, descrição e tamanho antes de entrar; com aprovação,
+  avisa que o pedido foi enviado.
+- **R58.** Pedidos para entrar (administrador de grupo com aprovação):
+  lista com aprovar e recusar.
+- **R59.** Mudanças feitas por outros (nome, descrição, temporárias,
+  configurações, participantes) aparecem na lista e nos dados abertos sem
+  recarregar.
 
 ## Perguntas
 
@@ -326,6 +366,43 @@ Do Papeo (o que o WhatsApp não faz):
     "respondendo" no editor (Esc cancela); clipe para enviar arquivo (numa
     foto, o rascunho vira a legenda); fotos de perfil pedidas quando a
     conversa aparece na tela.
+- **Etapa 6 (grupos, enquete e perfil):**
+  - Comandos: `wa_poll_create` (enquete pela biblioteca, que devolve o
+    segredo e quem criou; guardada como as recebidas), `wa_profile` e
+    `wa_profile_set` (nome, recado, tirar a foto), `wa_photo_bytes` (corpo
+    cru como `wa_upload_bytes`: JPEG até 1 MB, do próprio perfil ou do
+    grupo), `wa_chat_set` (nome, descrição, só administradores enviam ou
+    editam, aprovar quem entra, tirar a foto do grupo; temporárias em
+    qualquer conversa), `wa_group_create`, `wa_group_members` (adicionar,
+    remover, promover, rebaixar, aprovar e recusar pedidos; até 256 por
+    vez; devolve quem falhou e o código), `wa_group_invite` (link; redefinir),
+    `wa_group_requests` e `wa_group_join` (prévia do grupo pelo link e
+    entrar). Todos recusados com o app bloqueado, fora do leitor e em
+    conversa trancada com "Trancadas" fechada; os de grupo só em `@g.us`;
+    participantes só como pessoa (número ou LID, 5 a 20 dígitos).
+  - "Lida por todos" (R52): o recibo de grupo traz quem recebeu ou leu
+    (pelo número quando vem junto; o LID conhecido vira número, para a
+    mesma pessoa contar uma vez); a mensagem guarda esses participantes
+    (só as 20 últimas minhas, só até todos, no máximo 256; nunca vão à
+    tela) e o grupo guarda `size` (participantes, com a própria conta).
+    Entregue/lida quando os outros (`size - 1`) chegam lá. Cada grupo
+    guarda na memória quando o tamanho dele foi esquecido; resposta pedida
+    antes disso é descartada (uma consulta lenta não grava tamanho velho).
+    Uma consulta do tamanho por grupo de cada vez, marcada em voo: a
+    biblioteca junta consultas iguais, e a segunda levaria a resposta da
+    primeira; os dados da conversa abertos durante uma consulta em voo não
+    gravam o tamanho.
+  - Grupo novo (R54): a resposta de criar não diz quem a privacidade
+    barrou (a biblioteca não lê o `error` do participante), então o Papeo
+    consulta o grupo logo depois e compara com os pedidos; sem a consulta,
+    não avisa ninguém e o tamanho vem depois.
+  - `Event::GroupUpdate`: nome, descrição, temporárias, configurações e
+    participantes atualizam a conversa (nome, prazo, tamanho) e avisam a
+    tela (`papeo://wa-group`, só de conversa à vista: nunca de trancada
+    fechada).
+  - Nome do perfil: a biblioteca manda uma presença com o nome; sem a
+    conversa à vista no leitor, o Papeo manda "indisponível" logo depois
+    (R2).
 - **Revisão crítica independente (etapas 1–3, 2026-12-08):** 1
   bloqueante, 1 importante e 11 menores; corrigidos:
   - edição e "apagar para todos" só do autor da mensagem (a biblioteca não
@@ -355,6 +432,29 @@ Do Papeo (o que o WhatsApp não faz):
     "Copiar o texto" sem área de transferência (o texto aparece no aviso).
     Limite aceito: edição de mensagem do histórico guardada pelo número que
     chega só pelo LID é recusada (falha segura).
+- **Revisão crítica independente (etapa 6, 2026-12-08):** 1 provável
+  bloqueante e 6 menores; corrigidos:
+  - grupo novo avisa quem ficou de fora pela consulta depois de criar, com
+    o tamanho real (antes, quem a privacidade barrou contava como dentro);
+  - "lida por todos": a mesma pessoa pelo LID e pelo número conta uma vez;
+    tamanho pedido antes de entrar ou sair gente é descartado; rajada de
+    entradas e saídas não vira rajada de consultas; listas limitadas às 20
+    últimas mensagens minhas e a grupos de até 256 outros, e recibo
+    repetido não regrava o arquivo;
+  - mudar o nome com a conversa aparecendo no meio volta a anunciar
+    "disponível";
+  - foto do grupo escolhida antes de trocar de conversa não vai para a
+    outra; mudar participantes com o app travado no meio não devolve
+    nomes;
+  - link de convite com o endereço em maiúsculas ou com `www.`.
+  - Não mudou: contato só pelo LID sem número conhecido não entra no
+    grupo novo (a biblioteca exige o número; a recusa é a mensagem dela).
+  - Reconferência das correções: nenhum bloqueante, 4 menores. Corrigidos
+    a consulta juntada pela biblioteca (uma por grupo, marcada em voo) e o
+    descarte por grupo (antes, entrar gente num grupo descartava as
+    respostas de todos). Limite aceito: se a consulta logo depois de criar
+    o grupo falhar, o aviso não lista ninguém de fora (sem como saber) e o
+    tamanho vem no próximo recibo.
 - **Plataformas:** iguais; a biblioteca não é testada oficialmente em
   Windows e macOS (só Linux), então a conferência no app nativo nas duas é
   obrigatória antes de sair da fase experimental.
@@ -372,6 +472,7 @@ Do Papeo (o que o WhatsApp não faz):
 5. [x] Etapa 4: organizar (R26–R31), minhas mensagens (R32–R35), do Papeo
    (R36–R38).
 6. [x] Etapa 5: o resto (R40–R50).
+7. [x] Etapa 6: grupos, enquete e perfil (R51–R59).
 
 ## Verificação
 
@@ -418,5 +519,15 @@ Do Papeo (o que o WhatsApp não faz):
 | R49 | mock: recado, mídia e links guardados, bloquear com confirmação, participantes com administrador, sair do grupo; sem conexão, `partial` | clippy cruzado | não verificado (conta real) |
 | R50 | testes (prévia de link, temporárias pela mensagem de protocolo e pelo prazo, visualização única sem conteúdo e sem mídia guardada); mock: prévia, aviso das temporárias, "abra no celular" | clippy cruzado | não verificado (conta real) |
 | Etapa 5 na tela | mock (`wa-visual5`): 42 conferências sem erro no console, claro e escuro, 1280 e 420 px (cabeçalho, emoji e dados cabem); etapa 4 de novo: 44/44 | — | — |
+| R51 | `wa_poll_create` (pergunta, 2 a 12 opções sem repetir); mock: repetidas avisadas, terceira opção aparece, enquete na conversa e voto que chega | clippy cruzado | não verificado (conta real) |
+| R52 | testes `store::tests::group_read_by_everyone` (sem tamanho fica "enviada"; entregue e lida só com todos; recibo sem participante não conta; tamanho novo recalcula; resposta velha descartada; listas fora da tela) e `group_receipts_stay_small` (outro grupo não descarta a resposta; LID e número contam uma vez; só as 20 últimas; grupo grande esquece as listas) | clippy cruzado | não verificado (conta real) |
+| R53 | mock: perfil abre, nome salvo, foto trocada (JPEG quadrado) e tirada; nome seguido de "indisponível" sem conversa à vista | clippy cruzado | não verificado (conta real) |
+| R54 | teste `session::tests::invite_codes_and_people` (só pessoas, sem aparelho nem grupo); mock: grupo novo com contato e número, abre a conversa, avisa quem ficou de fora | clippy cruzado | não verificado (conta real) |
+| R55 | mock: configurações só para administrador, nome e temporárias do grupo, temporárias na individual; sem administrador, nada editável | clippy cruzado | não verificado (conta real) |
+| R56 | mock: tornar administrador, remover com confirmação, adicionar das conversas | clippy cruzado | não verificado (conta real) |
+| R57 | teste do código do convite; mock: link, redefinir com confirmação, prévia e entrar, aviso de aprovação | clippy cruzado | não verificado (conta real) |
+| R58 | mock: pedido listado e aprovado | clippy cruzado | não verificado (conta real) |
+| R59 | `Event::GroupUpdate` → nome, prazo e tamanho guardados e `papeo://wa-group` (nunca de trancada fechada); mock: dados recarregam depois de promover e remover | clippy cruzado | não verificado (conta real) |
+| Etapa 6 na tela | mock (`wa-visual6`): 33 conferências sem erro no console, claro a 1280 px e escuro no leitor separado a 420 px (dados do grupo e enquete cabem); etapas 4 (44/44) e 5 (42/42) de novo | — | — |
 | Etapa 4, janela | leitor separado a 420 px com seções e menu sem rolagem lateral; menu e seções no escuro | — | ok (mock) |
 | Janela | leitor separado a 420 px (mínimo da janela) sem rolagem lateral com ações e seletor; escuro | — | ok (mock) |

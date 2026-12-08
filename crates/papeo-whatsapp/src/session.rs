@@ -10,9 +10,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use whatsapp_rust::download::{DownloadLimits, MediaType};
 use whatsapp_rust::features::{
-    message_range, ChatActivity, ClearChatOptions, MediaRetryResult, MediaReuploadRequest,
-    ParticipantType, PollVoteCiphertext, PresenceStatus, ProfilePictureLookup,
-    ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType,
+    message_range, ChatActivity, ClearChatOptions, GroupCreateOptions, GroupDescription,
+    GroupParticipantOptions, GroupSubject, JoinGroupResult, MediaRetryResult, MediaReuploadRequest,
+    MembershipApprovalMode, ParticipantChangeResponse, ParticipantType, PollVoteCiphertext,
+    PresenceStatus, PreviousDescription, ProfilePictureLookup, ProfilePictureRequest,
+    ProfilePictureTarget, ProfilePictureType,
 };
 use whatsapp_rust::pair_code::PairCodeOptions;
 use whatsapp_rust::prelude::*;
@@ -20,6 +22,7 @@ use whatsapp_rust::transport::TokioWebSocketTransportFactory;
 use whatsapp_rust::wacore::proto_helpers::{
     build_quote_context_with_info, MessageBuilderExt, MessageExt,
 };
+use whatsapp_rust::wacore::stanza::groups::GroupNotificationAction;
 use whatsapp_rust::wacore::store::DevicePropsOverride;
 use whatsapp_rust::wacore::types::presence::ReceiptType;
 use whatsapp_rust::waproto::protobuf::MessageField;
@@ -151,6 +154,28 @@ pub struct Participant {
     /// Número com `+`, quando o WhatsApp informa.
     pub phone: Option<String>,
     pub admin: bool,
+    /// Quem criou o grupo (não perde o administrador).
+    pub owner: bool,
+    /// A própria conta.
+    pub me: bool,
+}
+
+/// Configurações do grupo (R55).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupSettings {
+    /// Só administradores enviam mensagens.
+    pub announce: bool,
+    /// Só administradores editam os dados.
+    pub locked: bool,
+    /// Aprovar quem entra.
+    pub approval: bool,
+    /// A própria conta é administradora.
+    pub admin: bool,
+    /// Participantes, com a própria conta.
+    pub size: u32,
+    /// Prazo das temporárias (segundos; 0 = desligadas).
+    pub ephemeral: u32,
 }
 
 /// Dados da conversa vindos do WhatsApp (R49).
@@ -163,6 +188,151 @@ pub struct ChatInfo {
     pub blocked: Option<bool>,
     /// Ainda participa (só grupo).
     pub member: Option<bool>,
+    /// Só grupo (R55).
+    pub group: Option<GroupSettings>,
+}
+
+/// Enquete criada (R51): o id, quem criou (como os outros veem) e o
+/// segredo, para votar e abrir os votos.
+pub struct CreatedPoll {
+    pub id: String,
+    pub creator: String,
+    pub secret: Vec<u8>,
+}
+
+/// Grupo resumido: nome e tamanho (R52).
+pub struct GroupBrief {
+    pub chat: String,
+    pub name: Option<String>,
+    pub size: Option<u32>,
+}
+
+/// Quem não pôde entrar, sair ou mudar (R54, R56): o código do WhatsApp
+/// (`403` privacidade, `409` já participa, `408` saiu há pouco...).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct MemberFailure {
+    pub jid: String,
+    pub code: String,
+}
+
+/// Grupo criado (R54).
+pub struct NewGroup {
+    pub chat: String,
+    pub failed: Vec<MemberFailure>,
+    /// Quantos ficaram no grupo, com a própria conta; sem a consulta, nada.
+    pub size: Option<u32>,
+}
+
+/// Prévia do grupo pelo link (R57).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupPreview {
+    pub name: String,
+    pub description: Option<String>,
+    pub size: Option<u32>,
+    pub approval: bool,
+}
+
+/// Pedido para entrar (R58).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinRequest {
+    pub jid: String,
+    pub at: Option<u64>,
+}
+
+/// Meu perfil (R53).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Profile {
+    pub name: String,
+    pub about: Option<String>,
+    /// Número com `+`.
+    pub phone: Option<String>,
+    /// Endereço da própria conta (para a foto).
+    pub jid: Option<String>,
+}
+
+/// Mudança nos dados de uma conversa (R55).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatSetting {
+    Subject(String),
+    Description(String),
+    Announce(bool),
+    Locked(bool),
+    Approval(bool),
+    /// Prazo das temporárias em segundos (0 desliga); também individual.
+    Ephemeral(u32),
+    RemovePhoto,
+}
+
+/// Ação sobre participantes (R56, R58).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberOp {
+    Add,
+    Remove,
+    Promote,
+    Demote,
+    Approve,
+    Reject,
+}
+
+/// Prazos de temporárias que o WhatsApp oferece.
+pub const EPHEMERAL_CHOICES: [u32; 4] = [0, 86_400, 604_800, 7_776_000];
+
+/// Código do link de convite (`https://chat.whatsapp.com/<código>` ou só o
+/// código), conferido: só letras e números.
+pub fn invite_code(input: &str) -> Option<String> {
+    // O endereço em qualquer caixa; o código, como veio.
+    fn strip<'a>(s: &'a str, prefix: &str) -> &'a str {
+        match s.get(..prefix.len()) {
+            Some(head) if head.eq_ignore_ascii_case(prefix) => &s[prefix.len()..],
+            _ => s,
+        }
+    }
+    let s = input.trim();
+    let s = match strip(s, "https://") {
+        rest if rest.len() < s.len() => rest,
+        _ => strip(s, "http://"),
+    };
+    let s = strip(s, "www.");
+    let s = strip(s, "chat.whatsapp.com/");
+    let s = strip(s, "invite/");
+    let s = s.split(['?', '#']).next().unwrap_or_default();
+    let s = s.trim_end_matches('/');
+    let ok = (6..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric());
+    ok.then(|| s.to_owned())
+}
+
+/// Pessoa (número ou LID) como participante; grupo e outros servidores não.
+pub fn person_jid(raw: &str) -> Option<Jid> {
+    let jid: Jid = raw.trim().parse().ok()?;
+    let digits = (5..=20).contains(&jid.user.len()) && jid.user.bytes().all(|b| b.is_ascii_digit());
+    (digits && matches!(jid.server, Server::Pn | Server::Lid) && jid.device == 0)
+        .then(|| jid.to_non_ad())
+}
+
+/// Participantes conferidos (só pessoas).
+fn people(raw: &[String]) -> Result<Vec<Jid>, String> {
+    raw.iter()
+        .map(|r| person_jid(r).ok_or_else(|| "participante inválido".to_owned()))
+        .collect()
+}
+
+fn failures(list: Vec<ParticipantChangeResponse>) -> Vec<MemberFailure> {
+    list.into_iter()
+        .filter(|r| !r.is_ok())
+        .take(1024)
+        .map(|r| MemberFailure {
+            jid: jid_text(&r.jid),
+            code: r
+                .error
+                .unwrap_or_default()
+                .chars()
+                .filter(char::is_ascii_alphanumeric)
+                .take(16)
+                .collect(),
+        })
+        .collect()
 }
 
 /// Uma mensagem guardada, para as ações sobre ela (R32–R35).
@@ -248,6 +418,15 @@ pub fn chat_jid(raw: &str) -> Result<Jid, String> {
     } else {
         Err("endereço de conversa inválido".to_owned())
     }
+}
+
+/// Endereço de grupo (`@g.us`) conferido.
+fn group_jid(chat: &str) -> Result<Jid, String> {
+    let jid = chat_jid(chat)?;
+    if jid.server != Server::Group {
+        return Err("não é grupo".to_owned());
+    }
+    Ok(jid)
 }
 
 fn jid_text(jid: &Jid) -> String {
@@ -373,6 +552,12 @@ fn translate(event: &Event, per_chat: usize, sink: &Sink) {
                 chat_alt: (!src.is_group)
                     .then(|| src.sender_alt.as_ref().map(jid_text))
                     .flatten(),
+                // Pelo número quando vem junto: a mesma pessoa conta uma vez
+                // (R52).
+                from: src.is_group.then(|| {
+                    let pn = src.sender_alt.as_ref().filter(|a| a.server == Server::Pn);
+                    jid_text(pn.unwrap_or(&src.sender))
+                }),
                 ids: r
                     .message_ids
                     .iter()
@@ -402,6 +587,29 @@ fn translate(event: &Event, per_chat: usize, sink: &Sink) {
             online: matches!(p.status, PresenceStatus::Available),
             last_seen: p.last_seen.map(|t| t.as_secs()).filter(|t| *t > 0),
         }),
+        Event::GroupUpdate(u) => {
+            let mut name = None;
+            let mut ephemeral = None;
+            let mut members = false;
+            match u.action.as_ref() {
+                GroupNotificationAction::Subject { subject, .. } => {
+                    name = Some(subject.chars().take(100).collect());
+                }
+                GroupNotificationAction::Ephemeral { expiration, .. } => {
+                    ephemeral = Some(*expiration);
+                }
+                GroupNotificationAction::Add { .. } | GroupNotificationAction::Remove { .. } => {
+                    members = true;
+                }
+                _ => {}
+            }
+            sink(WaEvent::Group {
+                chat: jid_text(&u.group_jid),
+                name,
+                ephemeral,
+                members,
+            });
+        }
         _ => {}
     }
 }
@@ -635,6 +843,12 @@ impl Session {
                         .phone_number
                         .clone()
                         .or_else(|| (p.jid.server == Server::Pn).then(|| p.jid.clone()));
+                    let mine = {
+                        let jid = p.jid.to_non_ad();
+                        Some(&jid) == me.as_ref()
+                            || Some(&jid) == my_lid.as_ref()
+                            || p.phone_number.as_ref().map(|j| j.to_non_ad()) == me
+                    };
                     Participant {
                         jid: jid_text(&p.jid),
                         phone: pn.map(|j| format!("+{}", j.user)),
@@ -642,20 +856,31 @@ impl Session {
                             p.participant_type,
                             ParticipantType::Admin | ParticipantType::SuperAdmin
                         ),
+                        owner: p.participant_type == ParticipantType::SuperAdmin,
+                        me: mine,
                     }
                 })
                 .collect();
-            let member = meta.participants.iter().any(|p| {
-                let jid = p.jid.to_non_ad();
-                Some(&jid) == me.as_ref()
-                    || Some(&jid) == my_lid.as_ref()
-                    || p.phone_number.as_ref().map(|j| j.to_non_ad()) == me
-            });
+            let mine = participants.iter().find(|p| p.me);
+            let member = mine.is_some();
+            let admin = mine.is_some_and(|p| p.admin);
+            let size = meta
+                .participant_count
+                .unwrap_or(meta.participants.len() as u32)
+                .max(meta.participants.len() as u32);
             return Ok(ChatInfo {
                 about: meta.description.filter(|d| !d.trim().is_empty()),
                 participants,
                 blocked: None,
                 member: Some(member),
+                group: Some(GroupSettings {
+                    announce: meta.is_announcement,
+                    locked: meta.is_locked,
+                    approval: meta.membership_approval,
+                    admin,
+                    size,
+                    ephemeral: meta.ephemeral.and_then(|e| e.expiration).unwrap_or(0),
+                }),
             });
         }
         let about = self
@@ -673,6 +898,7 @@ impl Session {
             participants: Vec::new(),
             blocked,
             member: None,
+            group: None,
         })
     }
 
@@ -702,6 +928,317 @@ impl Session {
             .leave(jid)
             .await
             .map_err(|e| e.to_string())
+    }
+
+    /// Cria uma enquete na conversa (R51).
+    pub async fn create_poll(
+        &self,
+        chat: &str,
+        question: &str,
+        options: &[String],
+        multi: bool,
+    ) -> Result<CreatedPoll, String> {
+        let jid = chat_jid(chat)?;
+        let selectable = if multi { options.len() as u32 } else { 1 };
+        let created = self
+            .client
+            .polls()
+            .create(jid, question, options, selectable)
+            .await
+            .map_err(|e| e.to_string())?;
+        let (sent, creator, secret) = created.into_parts();
+        Ok(CreatedPoll {
+            id: sent.message_id.to_string(),
+            creator: creator.to_non_ad_string(),
+            secret: secret.as_bytes().to_vec(),
+        })
+    }
+
+    /// Meu perfil (R53): nome, recado e número.
+    pub async fn profile(&self) -> Profile {
+        let me = self.me();
+        let about = match &me {
+            Some(jid) => self
+                .client
+                .contacts()
+                .get_user_info(std::slice::from_ref(jid))
+                .await
+                .ok()
+                .and_then(|mut m| m.remove(jid))
+                .and_then(|u| u.status)
+                .filter(|s| !s.trim().is_empty()),
+            None => None,
+        };
+        Profile {
+            name: self.client.push_name(),
+            about,
+            phone: me.as_ref().map(|j| format!("+{}", j.user)),
+            jid: me.as_ref().map(jid_text),
+        }
+    }
+
+    /// Muda o nome do perfil (R53). A biblioteca manda uma presença com o
+    /// nome; quem chama decide se volta a "indisponível" (R2).
+    pub async fn set_push_name(&self, name: &str) -> Result<(), String> {
+        self.client
+            .profile()
+            .set_push_name(name)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Muda o recado (R53).
+    pub async fn set_about(&self, text: &str) -> Result<(), String> {
+        self.client
+            .profile()
+            .set_status_text(text)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// Foto do perfil (`chat` vazio) ou do grupo (R53, R55); sem bytes, tira.
+    pub async fn set_photo(&self, chat: Option<&str>, jpeg: Option<Vec<u8>>) -> Result<(), String> {
+        match (chat, jpeg) {
+            (None, Some(bytes)) => self
+                .client
+                .profile()
+                .set_profile_picture(bytes)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            (None, None) => self
+                .client
+                .profile()
+                .remove_profile_picture()
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            (Some(chat), jpeg) => {
+                let jid = group_jid(chat)?;
+                let groups = self.client.groups();
+                let done = match jpeg {
+                    Some(bytes) => groups.set_profile_picture(jid, bytes).await.map(|_| ()),
+                    None => groups.remove_profile_picture(jid).await.map(|_| ()),
+                };
+                done.map_err(|e| e.to_string())
+            }
+        }
+    }
+
+    /// Muda os dados de uma conversa (R55).
+    pub async fn chat_set(&self, chat: &str, setting: ChatSetting) -> Result<(), String> {
+        let jid = chat_jid(chat)?;
+        if let ChatSetting::Ephemeral(secs) = setting {
+            if jid.server != Server::Group {
+                return self
+                    .client
+                    .set_chat_disappearing_timer(jid, secs)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string());
+            }
+        }
+        let jid = group_jid(chat)?;
+        let groups = self.client.groups();
+        let done = match setting {
+            ChatSetting::Subject(name) => {
+                let name = GroupSubject::new(name).map_err(|e| e.to_string())?;
+                groups.set_subject(jid, name).await
+            }
+            ChatSetting::Description(text) => {
+                let text = if text.trim().is_empty() {
+                    None
+                } else {
+                    Some(GroupDescription::new(text).map_err(|e| e.to_string())?)
+                };
+                groups
+                    .set_description(jid, text, PreviousDescription::Resolve)
+                    .await
+            }
+            ChatSetting::Announce(on) => groups.set_announce(jid, on).await,
+            ChatSetting::Locked(on) => groups.set_locked(jid, on).await,
+            ChatSetting::Approval(on) => {
+                let mode = if on {
+                    MembershipApprovalMode::On
+                } else {
+                    MembershipApprovalMode::Off
+                };
+                groups.set_membership_approval(jid, mode).await
+            }
+            ChatSetting::Ephemeral(secs) => groups.set_ephemeral(jid, secs).await,
+            ChatSetting::RemovePhoto => groups.remove_profile_picture(jid).await.map(|_| ()),
+        };
+        done.map_err(|e| e.to_string())
+    }
+
+    /// Cria um grupo (R54).
+    pub async fn create_group(&self, name: &str, members: &[String]) -> Result<NewGroup, String> {
+        GroupSubject::new(name).map_err(|e| e.to_string())?;
+        let members = people(members)?;
+        let options = GroupCreateOptions::builder()
+            .subject(name)
+            .participants(
+                members
+                    .iter()
+                    .cloned()
+                    .map(GroupParticipantOptions::new)
+                    .collect(),
+            )
+            .build();
+        let created: whatsapp_rust::features::CreateGroupResult = self
+            .client
+            .groups()
+            .create_group(options)
+            .await
+            .map_err(|e| e.to_string())?;
+        let chat = created.metadata.id.clone();
+        // A resposta de criar lista também quem a privacidade barrou (com
+        // `error`, que a biblioteca não lê); quem entrou vem da consulta.
+        let Ok(meta) = self.client.groups().fetch_metadata(&chat).await else {
+            return Ok(NewGroup {
+                chat: jid_text(&chat),
+                failed: Vec::new(),
+                size: None,
+            });
+        };
+        let size = meta
+            .participant_count
+            .unwrap_or(meta.participants.len() as u32)
+            .max(meta.participants.len() as u32);
+        // Quem pediu e não entrou.
+        let inside: Vec<Jid> = meta
+            .participants
+            .iter()
+            .flat_map(|p| {
+                [
+                    Some(p.jid.to_non_ad()),
+                    p.phone_number.as_ref().map(Jid::to_non_ad),
+                    p.lid.as_ref().map(Jid::to_non_ad),
+                ]
+            })
+            .flatten()
+            .collect();
+        let failed = members
+            .iter()
+            .filter(|m| !inside.contains(m))
+            .map(|m| MemberFailure {
+                jid: jid_text(m),
+                code: String::new(),
+            })
+            .collect();
+        Ok(NewGroup {
+            chat: jid_text(&chat),
+            failed,
+            size: Some(size),
+        })
+    }
+
+    /// Adiciona, remove, promove, rebaixa, aprova ou recusa participantes
+    /// (R56, R58); devolve quem falhou.
+    pub async fn group_members(
+        &self,
+        chat: &str,
+        op: MemberOp,
+        members: &[String],
+    ) -> Result<Vec<MemberFailure>, String> {
+        let jid = group_jid(chat)?;
+        let members = people(members)?;
+        let members = members.as_slice();
+        let groups = self.client.groups();
+        let done = match op {
+            MemberOp::Add => groups.add_participants(jid, members).await,
+            MemberOp::Remove => groups.remove_participants(jid, members).await,
+            MemberOp::Promote => groups.promote_participants(jid, members).await,
+            MemberOp::Demote => groups.demote_participants(jid, members).await,
+            MemberOp::Approve => groups.approve_membership_requests(jid, members).await,
+            MemberOp::Reject => groups.reject_membership_requests(jid, members).await,
+        };
+        done.map(failures).map_err(|e| e.to_string())
+    }
+
+    /// Link de convite (R57); `reset` troca o código.
+    pub async fn invite_link(&self, chat: &str, reset: bool) -> Result<String, String> {
+        let jid = group_jid(chat)?;
+        let got = self
+            .client
+            .groups()
+            .get_invite_link(jid, reset)
+            .await
+            .map_err(|e| e.to_string())?;
+        let code = invite_code(&got).ok_or("link de convite inválido")?;
+        Ok(format!("https://chat.whatsapp.com/{code}"))
+    }
+
+    /// Pedidos para entrar (R58).
+    pub async fn join_requests(&self, chat: &str) -> Result<Vec<JoinRequest>, String> {
+        let jid = group_jid(chat)?;
+        let list = self
+            .client
+            .groups()
+            .get_membership_requests(jid)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(list
+            .into_iter()
+            .take(1024)
+            .map(|r| JoinRequest {
+                jid: jid_text(&r.jid),
+                at: r.request_time,
+            })
+            .collect())
+    }
+
+    /// Prévia do grupo pelo link (R57).
+    pub async fn group_preview(&self, code: &str) -> Result<GroupPreview, String> {
+        let meta = self
+            .client
+            .groups()
+            .get_invite_info(code)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(GroupPreview {
+            name: meta
+                .subject
+                .map(|s| s.chars().take(100).collect())
+                .unwrap_or_default(),
+            description: meta
+                .description
+                .filter(|d| !d.trim().is_empty())
+                .map(|d| d.chars().take(2048).collect()),
+            size: meta.participant_count.or_else(|| {
+                (!meta.participants.is_empty()).then_some(meta.participants.len() as u32)
+            }),
+            approval: meta.membership_approval,
+        })
+    }
+
+    /// Entra no grupo pelo link (R57): o grupo e se ficou esperando
+    /// aprovação.
+    pub async fn join_group(&self, code: &str) -> Result<(String, bool), String> {
+        let joined = self
+            .client
+            .groups()
+            .join_with_invite_code(code)
+            .await
+            .map_err(|e| e.to_string())?;
+        let pending = matches!(joined, JoinGroupResult::PendingApproval(_));
+        Ok((jid_text(joined.group_jid()), pending))
+    }
+
+    /// Tamanho do grupo (R52), com a própria conta.
+    pub async fn group_size(&self, chat: &str) -> Result<u32, String> {
+        let jid = group_jid(chat)?;
+        let meta = self
+            .client
+            .groups()
+            .fetch_metadata(&jid)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(meta
+            .participant_count
+            .unwrap_or(meta.participants.len() as u32)
+            .max(meta.participants.len() as u32))
     }
 
     /// Contexto da citação: a citada guardada (mídia) ou o texto dela.
@@ -1022,7 +1559,7 @@ impl Session {
     }
 
     /// Nomes dos grupos de que a conta participa: `(jid, nome)` (R22).
-    pub async fn group_names(&self) -> Result<Vec<(String, String)>, String> {
+    pub async fn group_names(&self) -> Result<Vec<GroupBrief>, String> {
         let list = self
             .client
             .groups()
@@ -1031,9 +1568,10 @@ impl Session {
             .map_err(|e| e.to_string())?;
         Ok(list
             .into_iter()
-            .filter_map(|g| {
-                let name = g.subject.filter(|s| !s.trim().is_empty())?;
-                Some((jid_text(&g.id), name))
+            .map(|g| GroupBrief {
+                chat: jid_text(&g.id),
+                name: g.subject.filter(|s| !s.trim().is_empty()),
+                size: g.participant_count.filter(|n| *n > 0),
             })
             .collect())
     }
@@ -1113,6 +1651,42 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invite_codes_and_people() {
+        let code = Some("AbCd3fGh12".to_owned());
+        assert_eq!(invite_code("https://chat.whatsapp.com/AbCd3fGh12"), code);
+        assert_eq!(
+            invite_code(" chat.whatsapp.com/invite/AbCd3fGh12/?x=1 "),
+            code
+        );
+        assert_eq!(invite_code("AbCd3fGh12#frag"), code);
+        assert_eq!(
+            invite_code("HTTPS://www.Chat.WhatsApp.com/AbCd3fGh12"),
+            code,
+            "endereço em qualquer caixa"
+        );
+        assert_eq!(
+            invite_code("https://chat.whatsapp.com/abcd3fgh12").as_deref(),
+            Some("abcd3fgh12"),
+            "o código fica como veio"
+        );
+        assert_eq!(invite_code("https://chat.whatsapp.com/../etc"), None);
+        assert_eq!(invite_code("abc"), None);
+        assert_eq!(invite_code("https://evil.example/AbCd3fGh12"), None);
+
+        let pn = person_jid("5511987654321@s.whatsapp.net").unwrap();
+        assert_eq!(pn.to_string(), "5511987654321@s.whatsapp.net");
+        assert!(person_jid("123456789012345@lid").is_some());
+        assert!(person_jid("120363000000000001@g.us").is_none(), "grupo não");
+        assert!(person_jid("status@broadcast").is_none());
+        assert!(
+            person_jid("5511987654321:3@s.whatsapp.net").is_none(),
+            "aparelho não"
+        );
+        assert!(person_jid("12@s.whatsapp.net").is_none(), "curto demais");
+        assert!(person_jid("abc").is_none());
+    }
 
     #[test]
     fn phone_numbers() {
