@@ -271,6 +271,24 @@ Relações externas (`TargetMode="External"`) só entram como texto de link
 (`parse_rels_with_external`); imagem ligada (`r:link`) vira
 `KeptKind::LinkedImage` e nunca é buscada (R21).
 
+### 4.1.3 WhatsApp nativo (`crates/papeo-whatsapp`, spec 52)
+
+Cliente do protocolo multi-dispositivo do WhatsApp Web pela biblioteca
+`whatsapp-rust` (MIT, não oficial), sem Tauri. O Papeo vira mais um
+aparelho conectado da conta ("Papeo", presença manual para o celular
+continuar notificando).
+
+| Arquivo | Papel |
+|---|---|
+| `session.rs` | `Session::start` (pasta da conta, SQLite `wa.db` com as chaves, WebSocket rustls/ring, HTTP próprio, QR ou código pelo número), `send_text`, `logout`, `stop`; `chat_jid` confere o destino |
+| `http.rs` | `HttpClient` da biblioteca sobre o `reqwest` do Papeo (TLS do sistema, só `https:`, sem redirecionar, teto de 32 MB lido inteiro, download em fluxo) |
+| `content.rs` | `parse`: texto de qualquer formato, tipo de mídia, citação, reação, apagada, editada |
+| `event.rs` | `WaEvent` (QR, vinculado, conectado, mensagem, histórico…) sem tipos da biblioteca; histórico com teto por conversa |
+| `qr.rs` | QR em SVG (tela) e em texto (exemplo `medir`) |
+
+Sem frases da interface no crate: o app monta os resumos no idioma da
+pessoa. `examples/medir.rs` vincula pelo terminal e mostra a memória.
+
 ### 4.2 Interface (`src/`)
 
 `main.ts` escolhe o componente raiz por `window.__PAPEO_VIEW` ou pelo hash

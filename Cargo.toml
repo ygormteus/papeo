@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["src-tauri", "crates/papeo-core", "crates/papeo-office", "crates/papeo-pdf"]
+members = ["src-tauri", "crates/papeo-core", "crates/papeo-office", "crates/papeo-pdf", "crates/papeo-whatsapp"]
 
 [profile.release]
 codegen-units = 1

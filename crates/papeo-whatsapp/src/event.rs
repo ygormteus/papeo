@@ -1,0 +1,262 @@
+//! Eventos que a sessão entrega ao Papeo (spec 52, R1): sem tipos da
+//! biblioteca, só o que o leitor usa.
+
+use crate::content::{self, Parsed};
+use whatsapp_rust::waproto::protobuf::Message as _;
+use whatsapp_rust::waproto::whatsapp as wa;
+
+/// Mensagem (recebida agora ou do histórico).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Incoming {
+    pub id: String,
+    /// JID da conversa como veio (`…@s.whatsapp.net`, `…@lid`, `…@g.us`).
+    pub chat: String,
+    /// O outro endereço da conversa individual (número quando `chat` é LID,
+    /// ou o contrário), quando o protocolo informa.
+    pub chat_alt: Option<String>,
+    /// Quem enviou (em grupo, o participante).
+    pub sender: String,
+    pub sender_alt: Option<String>,
+    /// Nome de exibição de quem enviou (o que a pessoa pôs no WhatsApp).
+    pub push_name: String,
+    pub from_me: bool,
+    pub is_group: bool,
+    /// Segundos Unix.
+    pub ts: i64,
+    pub parsed: Parsed,
+    /// A mensagem original codificada, só para mídia (baixar depois).
+    pub media: Option<Vec<u8>>,
+}
+
+/// Conversa do histórico enviado pelo celular.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct HistoryChat {
+    pub id: String,
+    /// Número e LID da conversa, quando o celular informa os dois.
+    pub pn: Option<String>,
+    pub lid: Option<String>,
+    pub name: Option<String>,
+    pub unread: u32,
+    pub ts: i64,
+    pub messages: Vec<Incoming>,
+}
+
+/// Lote do histórico.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct History {
+    pub chats: Vec<HistoryChat>,
+    /// Nomes de exibição: (JID, nome).
+    pub push_names: Vec<(String, String)>,
+    /// Pares (LID, número).
+    pub lid_pn: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum WaEvent {
+    /// Código para o QR (renovado de tempos em tempos até vincular).
+    Qr(String),
+    /// Código de 8 letras para vincular pelo número.
+    PairCode(String),
+    /// Os códigos acabaram sem vincular (a tentativa terminou).
+    PairTimeout,
+    /// Vinculou; `me` é o JID do número da conta.
+    Paired {
+        me: String,
+    },
+    Connected,
+    Disconnected,
+    /// O celular desvinculou o Papeo (ou a sessão foi recusada): as chaves
+    /// não valem mais.
+    LoggedOut,
+    Message(Box<Incoming>),
+    History(Box<History>),
+    /// Recibo de leitura de outro aparelho da própria conta: conversa lida.
+    ReadElsewhere {
+        chat: String,
+    },
+    /// Nome de exibição de um contato mudou.
+    PushName {
+        jid: String,
+        name: String,
+    },
+}
+
+fn some_jid(s: Option<String>) -> Option<String> {
+    s.filter(|s| s.contains('@'))
+}
+
+/// A mensagem codificada, só quando tem mídia para baixar depois.
+pub(crate) fn media_of(message: &wa::Message, parsed: &Parsed) -> Option<Vec<u8>> {
+    matches!(parsed, Parsed::Body(b) if b.kind.has_media()).then(|| message.encode_to_vec())
+}
+
+/// Mensagem do histórico (`WebMessageInfo`), já na conversa `chat`.
+pub(crate) fn from_web(
+    info: &wa::WebMessageInfo,
+    chat: &str,
+    chat_alt: Option<String>,
+) -> Option<Incoming> {
+    let key = info.key.as_option()?;
+    let id = key.id.clone().filter(|s| !s.is_empty())?;
+    let message = info.message.as_option()?;
+    let parsed = content::parse(message);
+    if parsed == Parsed::Skip {
+        return None;
+    }
+    let from_me = key.from_me.unwrap_or(false);
+    let is_group = chat.ends_with("@g.us");
+    let sender = if is_group {
+        some_jid(key.participant.clone())
+            .or_else(|| some_jid(info.participant.clone()))
+            .unwrap_or_default()
+    } else {
+        chat.to_owned()
+    };
+    let media = media_of(message, &parsed);
+    Some(Incoming {
+        id,
+        chat: chat.to_owned(),
+        chat_alt,
+        sender,
+        sender_alt: None,
+        push_name: info.push_name.clone().unwrap_or_default(),
+        from_me,
+        is_group,
+        ts: info.message_timestamp.unwrap_or(0).min(i64::MAX as u64) as i64,
+        parsed,
+        media,
+    })
+}
+
+/// Lote do histórico no formato do Papeo; `per_chat` limita as mensagens
+/// guardadas de cada conversa (as mais recentes).
+pub(crate) fn history(sync: &wa::HistorySync, per_chat: usize) -> History {
+    let mut out = History::default();
+    for c in &sync.conversations {
+        let id = c.id.clone();
+        if id.is_empty() || id.ends_with("@broadcast") || id.ends_with("@newsletter") {
+            continue;
+        }
+        let pn = some_jid(c.pn_jid.clone());
+        let lid = some_jid(c.lid_jid.clone());
+        let alt = if id.ends_with("@lid") {
+            pn.clone()
+        } else {
+            lid.clone()
+        };
+        let mut messages: Vec<Incoming> = c
+            .messages
+            .iter()
+            .filter_map(|m| m.message.as_option())
+            .filter_map(|w| from_web(w, &id, alt.clone()))
+            .collect();
+        messages.sort_by_key(|m| m.ts);
+        if messages.len() > per_chat {
+            messages.drain(..messages.len() - per_chat);
+        }
+        let ts = c
+            .conversation_timestamp
+            .or(c.last_msg_timestamp)
+            .unwrap_or(0)
+            .min(i64::MAX as u64) as i64;
+        out.chats.push(HistoryChat {
+            id,
+            pn,
+            lid,
+            name: c
+                .name
+                .clone()
+                .or_else(|| c.display_name.clone())
+                .filter(|n| !n.trim().is_empty()),
+            unread: c.unread_count.unwrap_or(0),
+            ts: ts.max(messages.last().map_or(0, |m| m.ts)),
+            messages,
+        });
+    }
+    for p in &sync.pushnames {
+        if let (Some(jid), Some(name)) = (some_jid(p.id.clone()), p.pushname.clone()) {
+            if !name.trim().is_empty() {
+                out.push_names.push((jid, name));
+            }
+        }
+    }
+    for m in &sync.phone_number_to_lid_mappings {
+        if let (Some(pn), Some(lid)) = (some_jid(m.pn_jid.clone()), some_jid(m.lid_jid.clone())) {
+            out.lid_pn.push((lid, pn));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use whatsapp_rust::waproto::protobuf::MessageField;
+
+    fn web(id: &str, ts: u64, text: &str, from_me: bool) -> wa::HistorySyncMsg {
+        let mut key = wa::MessageKey::default();
+        key.id = Some(id.into());
+        key.from_me = Some(from_me);
+        let mut info = wa::WebMessageInfo::default();
+        info.key = MessageField::some(key);
+        info.message_timestamp = Some(ts);
+        info.message = MessageField::some(crate::content::tests::msg(|m| {
+            m.conversation = Some(text.into())
+        }));
+        let mut m = wa::HistorySyncMsg::default();
+        m.message = MessageField::some(info);
+        m
+    }
+
+    #[test]
+    fn history_keeps_the_newest_and_the_addresses() {
+        let mut c = wa::Conversation::default();
+        c.id = "123@lid".into();
+        c.pn_jid = Some("5511999@s.whatsapp.net".into());
+        c.name = Some("Ana".into());
+        c.unread_count = Some(2);
+        c.messages = vec![
+            web("a", 10, "um", false),
+            web("c", 30, "três", true),
+            web("b", 20, "dois", false),
+        ];
+        let mut skip = wa::Conversation::default();
+        skip.id = "status@broadcast".into();
+        let mut sync = wa::HistorySync::default();
+        sync.conversations = vec![c, skip];
+        let mut p = wa::Pushname::default();
+        p.id = Some("5511999@s.whatsapp.net".into());
+        p.pushname = Some("Ana S.".into());
+        sync.pushnames = vec![p];
+        let h = history(&sync, 2);
+        assert_eq!(h.chats.len(), 1);
+        let chat = &h.chats[0];
+        assert_eq!(chat.name.as_deref(), Some("Ana"));
+        assert_eq!(chat.pn.as_deref(), Some("5511999@s.whatsapp.net"));
+        assert_eq!(chat.unread, 2);
+        assert_eq!(chat.ts, 30);
+        let ids: Vec<&str> = chat.messages.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["b", "c"], "as duas mais recentes, em ordem");
+        assert!(chat.messages[1].from_me);
+        assert_eq!(
+            chat.messages[0].chat_alt.as_deref(),
+            Some("5511999@s.whatsapp.net")
+        );
+        assert_eq!(
+            h.push_names,
+            [("5511999@s.whatsapp.net".into(), "Ana S.".into())]
+        );
+    }
+
+    #[test]
+    fn media_is_kept_only_for_media() {
+        let text = crate::content::tests::msg(|m| m.conversation = Some("oi".into()));
+        assert!(media_of(&text, &content::parse(&text)).is_none());
+        let img = crate::content::tests::msg(|m| {
+            m.image_message = MessageField::some(Default::default())
+        });
+        let raw = media_of(&img, &content::parse(&img)).unwrap();
+        let back = wa::Message::decode_from_slice(&raw).unwrap();
+        assert!(back.image_message.is_set());
+    }
+}
