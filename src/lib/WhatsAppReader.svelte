@@ -1,16 +1,32 @@
 <script lang="ts">
   import {
+    AlarmClock,
+    Archive,
     ArrowLeft,
     Ban,
+    Bell,
     BellOff,
+    CheckCheck,
     CircleAlert,
+    Copy,
     Download,
+    Ellipsis,
+    EllipsisVertical,
+    Eraser,
     FileText,
+    Forward,
     Globe,
     LoaderCircle,
+    Lock,
+    LockOpen,
+    Mail,
     MessageCircle,
+    MessageSquarePlus,
     Paperclip,
+    Pencil,
     Phone,
+    Pin,
+    PinOff,
     Play,
     QrCode,
     Reply,
@@ -18,27 +34,41 @@
     Send,
     Smartphone,
     SmilePlus,
+    Star,
+    StarOff,
+    Trash,
+    Trash2,
     TriangleAlert,
     Unlink,
     User,
     Users,
     X,
   } from "@lucide/svelte";
+  import ConfirmDialog from "./ConfirmDialog.svelte";
+  import ContextMenu from "./ContextMenu.svelte";
+  import Modal from "./Modal.svelte";
+  import { quickTimes } from "./tasks";
   import { tick, untrack } from "svelte";
   import { open as pickFile } from "@tauri-apps/plugin-dialog";
-  import { locale, t } from "./i18n.svelte";
+  import { locale, t, tk } from "./i18n.svelte";
   import { pieces, size, when } from "./mail/format";
   import { chatTitle, duration, kindLabel, phoneOf, preview, summary } from "./whatsapp/format";
   import {
     api,
     errorMessage,
     onWaChats,
+    onWaCleared,
     onWaMessage,
+    onWaRemoved,
     onWaState,
+    type MenuItem,
     type ServiceView,
     type WaChat,
+    type WaChatAction,
     type WaLink,
+    type WaLocked,
     type WaMsg,
+    type WaMsgAction,
   } from "./api";
 
   // WhatsApp pelo leitor do Papeo (spec 52): vincular como aparelho
@@ -149,14 +179,26 @@
   let chats = $state<WaChat[]>([]);
   let chatsError = $state("");
   let filter = $state("");
+  /** Lista à mostra: conversas, "Arquivadas" (R26) ou "Trancadas" (R28). */
+  let view = $state<"chats" | "archived" | "locked">("chats");
   const shown = $derived.by(() => {
     const q = filter.trim().toLowerCase();
-    if (!q) return chats;
-    const digits = q.replace(/\D/g, "");
-    return chats.filter(
-      (c) => chatTitle(c).toLowerCase().includes(q) || (digits.length >= 3 && (c.phone ?? "").includes(digits)),
+    // A busca vê também as arquivadas; trancadas só dentro de "Trancadas".
+    const base = chats.filter((c) =>
+      view === "locked" ? c.locked : !c.locked && (q ? true : c.archived === (view === "archived")),
     );
+    if (q) {
+      const digits = q.replace(/\D/g, "");
+      return base.filter(
+        (c) => chatTitle(c).toLowerCase().includes(q) || (digits.length >= 3 && (c.phone ?? "").includes(digits)),
+      );
+    }
+    if (view !== "chats") return base;
+    // Fixadas no topo, na ordem em que foram fixadas (R27).
+    return [...base].sort((a, b) => (a.pinned ?? Infinity) - (b.pinned ?? Infinity));
   });
+  const archivedCount = $derived(chats.filter((c) => c.archived && !c.locked).length);
+  const archivedUnread = $derived(chats.some((c) => c.archived && !c.locked && (c.unread > 0 || c.markedUnread)));
 
   async function loadChats() {
     try {
@@ -168,6 +210,7 @@
       chats = list;
       chatsError = "";
       if (vanished) closeChat();
+      void loadLocked();
       // Chegou mensagem com a conversa aberta e a janela sem foco (ou
       // noutra janela): lida agora, se a pessoa está olhando.
       if (chatId && list.some((c) => c.id === chatId && c.unread > 0)) markRead();
@@ -209,6 +252,19 @@
     keep(
       onWaMessage((r) => {
         if (r.id === id && r.chat === chatId) receive(r.msg);
+      }),
+    );
+    keep(
+      onWaRemoved((r) => {
+        if (r.id !== id || r.chat !== chatId) return;
+        messages = messages.filter((m) => m.id !== r.msg);
+        if (editing?.id === r.msg) cancelEdit();
+        if (replyTo?.id === r.msg) replyTo = null;
+      }),
+    );
+    keep(
+      onWaCleared((r) => {
+        if (r.id === id && r.chat === chatId) void refreshMessages();
       }),
     );
     return () => {
@@ -290,9 +346,12 @@
     resetChatExtras();
   }
 
-  /** Citação, seletor de reação e mídia carregada da conversa anterior. */
+  /** Citação, edição, seletor de reação e mídia carregada da conversa anterior. */
   function resetChatExtras() {
     replyTo = null;
+    editing = null;
+    savedDraft = "";
+    starredOnly = false;
     picking = null;
     audio = {};
     visuals = {};
@@ -352,19 +411,20 @@
   }
 
   /** Anteriores ao rolar até o topo (mantém a posição). */
-  let olderTask: Promise<void> | null = null;
-  function loadOlder(): Promise<void> {
-    if (!chatId || !more || !messages.length) return Promise.resolve();
+  let olderTask: Promise<boolean> | null = null;
+  /** Carrega a página anterior; `false` se falhou. */
+  function loadOlder(): Promise<boolean> {
+    if (!chatId || !more || !messages.length) return Promise.resolve(true);
     olderTask ??= fetchOlder(chatId, messages[0].id).finally(() => (olderTask = null));
     return olderTask;
   }
 
-  async function fetchOlder(current: string, before: string) {
+  async function fetchOlder(current: string, before: string): Promise<boolean> {
     const seq = chatSeq;
     olderBusy = true;
     try {
       const list = await api.waMessages(service.id, current, before);
-      if (seq !== chatSeq) return;
+      if (seq !== chatSeq) return false;
       const height = scroller?.scrollHeight ?? 0;
       const have = new Set(messages.map((m) => m.id));
       messages = [...list.filter((m) => !have.has(m.id)), ...messages];
@@ -372,8 +432,10 @@
       requestAnimationFrame(() => {
         if (scroller) scroller.scrollTop += scroller.scrollHeight - height;
       });
+      return true;
     } catch (err) {
       ontoast(errorMessage(err));
+      return false;
     } finally {
       olderBusy = false;
     }
@@ -458,7 +520,21 @@
   $effect(() => {
     if (!reveal || reveal.n === revealed || !paired) return;
     revealed = reveal.n;
-    void openChat(reveal.chat);
+    const target = reveal.chat;
+    void untrack(async () => {
+      // Fora da lista com trancadas fechadas: pede "Trancadas" primeiro
+      // (com a lista e a situação atuais).
+      if (!chats.some((c) => c.id === target)) {
+        await loadChats();
+        await loadLocked();
+      }
+      if (!chats.some((c) => c.id === target) && locked.count && !locked.open) {
+        pendingLocked = target;
+        await openLocked();
+        return;
+      }
+      await openChat(target);
+    });
   });
 
   // ---- Escrever
@@ -470,6 +546,7 @@
   let replyTo = $state<WaMsg | null>(null);
 
   async function sendDraft() {
+    if (editing) return void saveEdit();
     if (!chatId || sending || !draft.trim()) return;
     const text = draft;
     const current = chatId;
@@ -514,12 +591,15 @@
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       void sendDraft();
+    } else if (e.key === "Escape" && editing) {
+      cancelEdit();
     } else if (e.key === "Escape" && replyTo) {
       replyTo = null;
     }
   }
 
   function startReply(m: WaMsg) {
+    if (editing) cancelEdit();
     replyTo = m;
     picking = null;
     field?.focus();
@@ -683,8 +763,8 @@
 
   /** Mostra a data e, em grupo, quem enviou só quando mudam. */
   function head(i: number) {
-    const m = messages[i];
-    const prev = messages[i - 1];
+    const m = visible[i];
+    const prev = visible[i - 1];
     return {
       day: !prev || day(prev.ts) !== day(m.ts),
       author:
@@ -711,6 +791,410 @@
   function quoteAuthor(m: WaMsg) {
     if (m.fromMe) return t("Você");
     return chat?.group ? author(m) : chat ? chatTitle(chat) : "";
+  }
+
+  // ---- Etapa 4: organizar, minhas mensagens e do Papeo (R26–R38)
+
+  let locked = $state<WaLocked>({ count: 0, unread: 0, open: false, method: "none" });
+  async function loadLocked() {
+    try {
+      locked = await api.waLocked(service.id);
+      if (view === "locked" && !locked.open) view = "chats";
+      // Fecha na hora certa mesmo aberta noutra janela ou antes desta tela.
+      clearTimeout(lockedTimer);
+      if (locked.open && locked.openSecs) lockedTimer = setTimeout(() => void loadChats(), locked.openSecs * 1000 + 500);
+    } catch {
+      // Sem a situação: "Trancadas" só não aparece.
+    }
+  }
+
+  /** Menu de contexto aberto; `at` fica para os submenus. */
+  let menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  let menuAt = { x: 0, y: 0 };
+  function openMenu(e: MouseEvent, items: MenuItem[]) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!items.length) return;
+    let { clientX: x, clientY: y } = e;
+    // Pelo teclado (sem ponteiro): abaixo do botão.
+    if (!x && !y && e.currentTarget instanceof HTMLElement) {
+      const r = e.currentTarget.getBoundingClientRect();
+      x = r.left;
+      y = r.bottom;
+    }
+    menuAt = { x, y };
+    menu = { x, y, items };
+  }
+  function submenu(items: MenuItem[]) {
+    menu = { ...menuAt, items };
+  }
+
+  /** Pergunta antes de apagar ou limpar (R31, R33). */
+  let confirming = $state<{ title: string; message: string; label: string; run: () => void } | null>(null);
+
+  function chatMenu(c: WaChat): MenuItem[] {
+    const act = (action: WaChatAction) => () => void chatAction(c, action);
+    const items: MenuItem[] = [];
+    const online = link.phase === "connected";
+    if (online) {
+      items.push(
+        c.archived
+          ? { label: tk("Desarquivar"), icon: Archive, run: act({ op: "archive", on: false }) }
+          : { label: tk("Arquivar"), icon: Archive, run: act({ op: "archive", on: true }) },
+      );
+      if (!c.archived) {
+        items.push(
+          c.pinned
+            ? { label: tk("Desafixar"), icon: PinOff, run: act({ op: "pin", on: false }) }
+            : { label: tk("Fixar no topo"), icon: Pin, run: act({ op: "pin", on: true }) },
+        );
+      }
+      const unread = c.unread > 0 || c.markedUnread;
+      items.push({
+        label: unread ? tk("Marcar como lida") : tk("Marcar como não lida"),
+        icon: unread ? CheckCheck : Mail,
+        run: act({ op: "read", read: unread }),
+      });
+      items.push(
+        c.muted
+          ? { label: tk("Reativar o som"), icon: Bell, run: act({ op: "unmute" }) }
+          : {
+              label: tk("Silenciar…"),
+              icon: BellOff,
+              run: () =>
+                submenu([
+                  { label: tk("Por 8 horas"), icon: BellOff, run: act({ op: "mute", hours: 8 }) },
+                  { label: tk("Por 1 semana"), icon: BellOff, run: act({ op: "mute", hours: 24 * 7 }) },
+                  { label: tk("Sempre"), icon: BellOff, run: act({ op: "mute", hours: null }) },
+                ]),
+            },
+      );
+    }
+    items.push({
+      label: c.remindAt ? tk("Trocar o lembrete…") : tk("Lembrar depois…"),
+      icon: AlarmClock,
+      run: () =>
+        submenu([
+          ...quickTimes(new Date()).map((q) => ({ label: q.label, icon: AlarmClock, run: act({ op: "remind", at: q.at }) })),
+          ...(c.remindAt ? [{ label: tk("Cancelar o lembrete"), icon: X, run: act({ op: "remind", at: null }) }] : []),
+        ]),
+    });
+    if (online) {
+      items.push(
+        c.locked
+          ? { label: tk("Destrancar"), icon: LockOpen, run: act({ op: "lock", on: false }) }
+          : { label: tk("Trancar"), icon: Lock, run: act({ op: "lock", on: true }) },
+      );
+      items.push({
+        label: tk("Limpar a conversa"),
+        icon: Eraser,
+        danger: true,
+        run: () =>
+          (confirming = {
+            title: t("Limpar a conversa?"),
+            message: t("As mensagens saem deste computador e do celular; as favoritas ficam. A conversa continua na lista."),
+            label: t("Limpar"),
+            run: act({ op: "clear" }),
+          }),
+      });
+      items.push({
+        label: tk("Apagar a conversa"),
+        icon: Trash2,
+        danger: true,
+        run: () =>
+          (confirming = {
+            title: t("Apagar a conversa?"),
+            message: t("A conversa e as mensagens saem deste computador e do celular."),
+            label: t("Apagar"),
+            run: act({ op: "delete" }),
+          }),
+      });
+    }
+    return items;
+  }
+
+  async function chatAction(c: WaChat, action: WaChatAction) {
+    try {
+      await api.waChatAction(service.id, c.id, action);
+      if (action.op === "delete" && c.id === chatId) closeChat();
+      else if (action.op === "clear" && c.id === chatId) reloadMessages();
+      else if (action.op === "remind" && action.at) ontoast(t("Lembrete marcado: {quando}.", { quando: when(action.at) }));
+      else if (action.op === "lock" && action.on && c.id === chatId && !locked.open) closeChat();
+      await loadChats();
+    } catch (err) {
+      ontoast(errorMessage(err));
+    }
+  }
+
+  /** Recarrega a conversa aberta (limpa aqui). */
+  function reloadMessages() {
+    const current = chatId;
+    if (!current) return;
+    chatId = null;
+    void openChat(current);
+  }
+
+  /** Relê as mensagens da conversa aberta sem mexer no rascunho (limpa
+   * noutro aparelho). */
+  async function refreshMessages() {
+    const current = chatId;
+    if (!current) return;
+    try {
+      const list = await api.waMessages(service.id, current);
+      if (current !== chatId) return;
+      messages = list;
+      more = list.length >= PAGE;
+      if (editing && !list.some((m) => m.id === editing!.id)) cancelEdit();
+      if (replyTo && !list.some((m) => m.id === replyTo!.id)) replyTo = null;
+    } catch (err) {
+      ontoast(errorMessage(err));
+    }
+  }
+
+  // "Trancadas" (R28): abre com o PIN do Papeo ou a autenticação do sistema.
+  let unlockAsk = $state(false);
+  let unlockPin = $state("");
+  let unlockBusy = $state(false);
+  let unlockError = $state("");
+  let lockedTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Conversa trancada pedida por um aviso, a abrir depois de "Trancadas". */
+  let pendingLocked: string | null = null;
+  function cancelUnlock() {
+    unlockAsk = false;
+    pendingLocked = null;
+  }
+  async function openLocked(e?: SubmitEvent) {
+    e?.preventDefault();
+    // O método pode ter mudado (PIN criado nas Configurações).
+    if (!unlockAsk) await loadLocked();
+    if (locked.open) {
+      view = "locked";
+      const next = pendingLocked;
+      pendingLocked = null;
+      if (next && chats.some((c) => c.id === next)) void openChat(next);
+      return;
+    }
+    if (locked.method === "pin" && !unlockAsk) {
+      unlockAsk = true;
+      unlockPin = "";
+      unlockError = "";
+      return;
+    }
+    if (unlockBusy) return;
+    unlockBusy = true;
+    unlockError = "";
+    try {
+      await api.waLockedOpen(service.id, true, locked.method === "pin" ? unlockPin : null);
+      unlockAsk = false;
+      unlockPin = "";
+      view = "locked";
+      filter = "";
+      await loadChats();
+      // Aberta pelo aviso de uma conversa trancada: abre a conversa.
+      const next = pendingLocked;
+      pendingLocked = null;
+      if (next && chats.some((c) => c.id === next)) void openChat(next);
+    } catch (err) {
+      // No PIN dá para tentar de novo; fora dele, a conversa pedida cai.
+      if (unlockAsk) unlockError = errorMessage(err);
+      else {
+        pendingLocked = null;
+        ontoast(errorMessage(err));
+      }
+    } finally {
+      unlockBusy = false;
+    }
+  }
+  async function closeLocked() {
+    view = "chats";
+    clearTimeout(lockedTimer);
+    if (chat?.locked) closeChat();
+    await api.waLockedOpen(service.id, false).catch(() => {});
+    await loadChats();
+  }
+  $effect(() => () => clearTimeout(lockedTimer));
+
+  // Minhas mensagens (R32–R35).
+  let starredOnly = $state(false);
+  let starredBusy = $state(false);
+  async function toggleStarred() {
+    if (starredOnly) return void (starredOnly = false);
+    if (starredBusy) return;
+    const current = chatId;
+    starredBusy = true;
+    try {
+      // Todas as guardadas (até 500), não só as já carregadas.
+      for (let i = 0; i < 12 && more && current === chatId; i++) if (!(await loadOlder())) return;
+      if (current === chatId) starredOnly = true;
+    } finally {
+      starredBusy = false;
+    }
+  }
+  const visible = $derived(starredOnly ? messages.filter((m) => m.starred) : messages);
+
+  function msgMenu(m: WaMsg): MenuItem[] {
+    if (link.phase !== "connected") return [];
+    const act = (action: WaMsgAction) => () => void msgAction(m, action);
+    const age = Date.now() / 1000 - m.ts;
+    const items: MenuItem[] = [];
+    if (!m.revoked) {
+      items.push(
+        m.starred
+          ? { label: tk("Desfavoritar"), icon: StarOff, run: act({ op: "star", on: false }) }
+          : { label: tk("Favoritar"), icon: Star, run: act({ op: "star", on: true }) },
+      );
+      if (m.kind === "text" || m.hasMedia) items.push({ label: tk("Encaminhar…"), icon: Forward, run: () => startForward(m) });
+      if (m.text) items.push({ label: tk("Copiar o texto"), icon: Copy, run: () => void copyText(m.text ?? "") });
+      if (m.fromMe && m.kind === "text" && age <= 15 * 60) items.push({ label: tk("Editar"), icon: Pencil, run: () => startEdit(m) });
+      if (m.fromMe && age <= 2 * 86400) {
+        items.push({
+          label: tk("Apagar para todos"),
+          icon: Trash2,
+          danger: true,
+          run: () =>
+            (confirming = {
+              title: t("Apagar para todos?"),
+              message: t("A mensagem some para todos na conversa; no lugar dela fica um aviso de que foi apagada."),
+              label: t("Apagar para todos"),
+              run: act({ op: "revoke" }),
+            }),
+        });
+      }
+    }
+    items.push({
+      label: tk("Apagar para mim"),
+      icon: Trash,
+      danger: true,
+      run: () =>
+        (confirming = {
+          title: t("Apagar para você?"),
+          message: t("A mensagem sai deste computador e dos seus aparelhos; quem está na conversa continua vendo."),
+          label: t("Apagar para mim"),
+          run: act({ op: "delete" }),
+        }),
+    });
+    return items;
+  }
+
+  async function msgAction(m: WaMsg, action: WaMsgAction) {
+    const current = chatId;
+    if (!current) return;
+    try {
+      const updated = await api.waMsgAction(service.id, current, m.id, action);
+      if (current !== chatId) return;
+      if (updated) receive(updated);
+      else messages = messages.filter((x) => x.id !== m.id);
+    } catch (err) {
+      ontoast(errorMessage(err));
+    }
+  }
+
+  async function copyText(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      ontoast(t("Copiado"));
+    } catch {
+      ontoast(text);
+    }
+  }
+
+  // Editar (R32): o texto vai ao campo; Enter salva, Esc cancela.
+  let editing = $state<WaMsg | null>(null);
+  let savedDraft = "";
+  function startEdit(m: WaMsg) {
+    if (!editing) savedDraft = draft;
+    editing = m;
+    replyTo = null;
+    draft = m.text ?? "";
+    void tick().then(() => {
+      autosize();
+      field?.focus();
+    });
+  }
+  function cancelEdit() {
+    editing = null;
+    draft = savedDraft;
+    savedDraft = "";
+    void tick().then(autosize);
+  }
+  async function saveEdit() {
+    const m = editing;
+    const current = chatId;
+    const text = draft.trim();
+    if (!m || !current || sending || !text) return;
+    if (text === (m.text ?? "").trim()) return cancelEdit();
+    sending = true;
+    try {
+      const updated = await api.waMsgAction(service.id, current, m.id, { op: "edit", text });
+      if (current === chatId && updated) receive(updated);
+      if (editing === m) cancelEdit();
+    } catch (err) {
+      ontoast(errorMessage(err));
+    } finally {
+      sending = false;
+      field?.focus();
+    }
+  }
+
+  // Encaminhar (R34): até 5 conversas.
+  const FORWARD_MAX = 5;
+  let forwarding = $state<WaMsg | null>(null);
+  let forwardTo = $state<string[]>([]);
+  let forwardFilter = $state("");
+  let forwardBusy = $state(false);
+  const forwardList = $derived.by(() => {
+    const q = forwardFilter.trim().toLowerCase();
+    const list = chats.filter((c) => !c.locked || locked.open);
+    return q ? list.filter((c) => chatTitle(c).toLowerCase().includes(q) || (c.phone ?? "").includes(q.replace(/\D/g, "") || "\u0000")) : list;
+  });
+  function startForward(m: WaMsg) {
+    forwarding = m;
+    forwardTo = [];
+    forwardFilter = "";
+  }
+  function toggleForward(id: string) {
+    if (forwardTo.includes(id)) forwardTo = forwardTo.filter((x) => x !== id);
+    else if (forwardTo.length < FORWARD_MAX) forwardTo = [...forwardTo, id];
+  }
+  async function sendForward() {
+    const m = forwarding;
+    const current = chatId;
+    if (!m || !current || !forwardTo.length || forwardBusy) return;
+    forwardBusy = true;
+    try {
+      const n = await api.waForward(service.id, current, m.id, forwardTo);
+      forwarding = null;
+      ontoast(n === 1 ? t("Mensagem encaminhada.") : t("Mensagem encaminhada para {n} conversas.", { n }));
+    } catch (err) {
+      ontoast(errorMessage(err));
+    } finally {
+      forwardBusy = false;
+    }
+  }
+
+  // Conversa nova pelo número (R38).
+  let newChatOpen = $state(false);
+  let newPhone = $state("");
+  let newBusy = $state(false);
+  let newError = $state("");
+  async function startNewChat(e: SubmitEvent) {
+    e.preventDefault();
+    if (newBusy || !newPhone.trim()) return;
+    newBusy = true;
+    newError = "";
+    try {
+      const jid = await api.waNewChat(service.id, newPhone);
+      newChatOpen = false;
+      newPhone = "";
+      view = "chats";
+      filter = "";
+      await loadChats();
+      void openChat(jid);
+    } catch (err) {
+      newError = errorMessage(err);
+    } finally {
+      newBusy = false;
+    }
   }
 
   function mediaLine(m: WaMsg) {
@@ -812,7 +1296,30 @@
           <input bind:value={filter} placeholder={t("Buscar conversa")} aria-label={t("Buscar conversa")} />
           {#if filter}<button class="icon-btn ghost" onclick={() => (filter = "")} aria-label={t("Limpar a busca")}><X size={13} /></button>{/if}
         </div>
+        <button
+          class="icon-btn ghost"
+          onclick={() => {
+            newChatOpen = true;
+            newPhone = "";
+            newError = "";
+          }}
+          disabled={link.phase !== "connected"}
+          aria-label={t("Conversa nova")}
+          title={t("Conversa nova pelo número")}
+        ><MessageSquarePlus size={16} /></button>
       </div>
+      {#if view !== "chats"}
+        <div class="view-head">
+          <button
+            class="icon-btn ghost"
+            onclick={() => (view === "locked" ? closeLocked() : (view = "chats"))}
+            aria-label={view === "locked" ? t("Fechar as trancadas") : t("Voltar às conversas")}
+            title={view === "locked" ? t("Fechar as trancadas") : t("Voltar às conversas")}
+          ><ArrowLeft size={16} /></button>
+          <strong>{view === "archived" ? t("Arquivadas") : t("Trancadas")}</strong>
+          {#if view === "locked"}<span class="view-note">{t("Fecham sozinhas em 10 min ou quando o Papeo bloqueia.")}</span>{/if}
+        </div>
+      {/if}
       <ul class="room-list">
         {#if chatsError}
           <li class="empty error" role="alert">{chatsError} <button class="btn" onclick={() => loadChats()}>{t("Tentar de novo")}</button></li>
@@ -820,6 +1327,10 @@
           <li class="empty">
             {#if filter}
               {t("Nada encontrado.")}
+            {:else if view === "archived"}
+              {t("Nenhuma conversa arquivada.")}
+            {:else if view === "locked"}
+              {t("Nenhuma conversa trancada.")}
             {:else if link.phase === "connected"}
               {t("Nenhuma conversa ainda. As recentes chegam do celular em instantes.")}
             {:else}
@@ -827,9 +1338,38 @@
             {/if}
           </li>
         {/if}
+        {#if view === "chats" && !filter && !chatsError}
+          {#if archivedCount}
+            <li>
+              <button class="room special" class:unread={archivedUnread} onclick={() => (view = "archived")}>
+                <span class="avatar"><Archive size={16} /></span>
+                <span class="room-text"><span class="line"><span class="name">{t("Arquivadas")}</span><span class="date">{archivedCount}</span></span></span>
+              </button>
+            </li>
+          {/if}
+          {#if locked.count}
+            <li>
+              <button class="room special" class:unread={locked.unread > 0} onclick={() => openLocked()}>
+                <span class="avatar"><Lock size={16} /></span>
+                <span class="room-text">
+                  <span class="line">
+                    <span class="name">{t("Trancadas")}</span>
+                    {#if locked.unread}<span class="badge">{locked.unread > 99 ? "99+" : locked.unread}</span>{/if}
+                  </span>
+                </span>
+              </button>
+            </li>
+          {/if}
+        {/if}
         {#each shown as c (c.id)}
-          <li>
-            <button class="room" class:on={c.id === chatId} class:unread={c.unread > 0} onclick={() => openChat(c.id)}>
+          <li class="room-item">
+            <button
+              class="room"
+              class:on={c.id === chatId}
+              class:unread={c.unread > 0 || c.markedUnread}
+              onclick={() => openChat(c.id)}
+              oncontextmenu={(e) => openMenu(e, chatMenu(c))}
+            >
               <span class="avatar" use:avatarOf={c.id}>
                 {#if avatars[c.id]}<img src={avatars[c.id]} alt="" />{:else if c.group}<Users size={17} />{:else if c.name?.trim()}{initials(c.name)}{:else}<User size={17} />{/if}
               </span>
@@ -840,10 +1380,19 @@
                 </span>
                 <span class="line">
                   <span class="last">{preview(c.last, c.group)}</span>
-                  {#if c.muted}<span class="muted-icon" title={t("Silenciada no celular")}><BellOff size={12} /></span>{/if}
-                  {#if c.unread}<span class="badge" class:quiet={c.muted}>{c.unread > 99 ? "99+" : c.unread}</span>{/if}
+                  {#if c.remindAt}<span class="muted-icon" title={t("Lembrete: {quando}", { quando: when(c.remindAt) })}><AlarmClock size={12} /></span>{/if}
+                  {#if c.pinned}<span class="muted-icon" title={t("Fixada")}><Pin size={12} /></span>{/if}
+                  {#if c.muted}<span class="muted-icon" title={t("Silenciada")}><BellOff size={12} /></span>{/if}
+                  {#if c.unread}
+                    <span class="badge" class:quiet={c.muted}>{c.unread > 99 ? "99+" : c.unread}</span>
+                  {:else if c.markedUnread}
+                    <span class="badge dot" class:quiet={c.muted} title={t("Marcada como não lida")}></span>
+                  {/if}
                 </span>
               </span>
+            </button>
+            <button class="icon-btn ghost room-more" onclick={(e) => openMenu(e, chatMenu(c))} aria-label={t("Mais ações")} title={t("Mais ações")}>
+              <Ellipsis size={15} />
             </button>
           </li>
         {/each}
@@ -885,8 +1434,21 @@
             <h2>{chat ? chatTitle(chat) : ""}</h2>
             {#if chat && !chat.group && chat.name && chat.phone}<span class="sub">{chat.phone}</span>{/if}
           </div>
-          {#if chat?.muted}<span class="muted-icon" title={t("Silenciada no celular")}><BellOff size={14} /></span>{/if}
+          {#if chat?.muted}<span class="muted-icon" title={t("Silenciada")}><BellOff size={14} /></span>{/if}
+          <button
+            class="icon-btn"
+            class:pressed={starredOnly}
+            onclick={toggleStarred}
+            disabled={starredBusy}
+            aria-pressed={starredOnly}
+            title={t("Só as favoritas")}
+            aria-label={t("Só as favoritas")}
+          ><Star size={16} /></button>
           <button class="icon-btn" onclick={onsite} title={t("Chamada (abre o site do WhatsApp)")} aria-label={t("Chamada (abre o site do WhatsApp)")}><Phone size={16} /></button>
+          {#if chat}
+            {@const current = chat}
+            <button class="icon-btn" onclick={(e) => openMenu(e, chatMenu(current))} aria-label={t("Mais ações da conversa")} title={t("Mais ações da conversa")}><EllipsisVertical size={16} /></button>
+          {/if}
         </header>
         <div class="messages" bind:this={scroller}>
           {#if loadingChat && !messages.length}
@@ -894,17 +1456,28 @@
           {:else if chatError}
             <div class="placeholder error" role="alert">{chatError}</div>
           {:else}
-            {#if more}
+            {#if starredOnly}
+              {#if !visible.length}<p class="history-note">{t("Nenhuma favorita entre as mensagens guardadas neste computador.")}</p>{/if}
+            {:else if more}
               <div class="older" use:nearTop>{#if olderBusy}<LoaderCircle size={15} class="spin" />{/if}</div>
             {:else if messages.length}
               <p class="history-note">{t("Só as mensagens guardadas neste computador aparecem aqui; as mais antigas ficam no celular.")}</p>
             {/if}
-            {#each messages as m, i (m.id)}
+            {#each visible as m, i (m.id)}
               {@const h = head(i)}
               {#if h.day}<div class="day"><span>{day(m.ts)}</span></div>{/if}
-              <div class="msg" class:own={m.fromMe} class:first={h.first} class:flash={flashId === m.id} data-msg={m.id}>
+              <div
+                class="msg"
+                class:own={m.fromMe}
+                class:first={h.first}
+                class:flash={flashId === m.id}
+                data-msg={m.id}
+                role="group"
+                oncontextmenu={(e) => openMenu(e, msgMenu(m))}
+              >
                 {#if h.author}<span class="author">{author(m)}</span>{/if}
                 <div class="bubble" class:sticker={m.kind === "sticker" && !m.revoked}>
+                  {#if m.forwarded && !m.revoked}<span class="forwarded"><Forward size={12} /> {t("Encaminhada")}</span>{/if}
                   {#if m.revoked}
                     <span class="gone"><Ban size={13} /> {m.fromMe ? t("Você apagou esta mensagem") : t("Mensagem apagada")}</span>
                   {:else}
@@ -982,7 +1555,7 @@
                       <span class="text">{m.text}</span>
                     {/if}
                   {/if}
-                  <span class="time">{#if m.edited && !m.revoked}{t("editada")} · {/if}{time(m.ts)}</span>
+                  <span class="time">{#if m.starred}<span class="star" title={t("Favoritada")}><Star size={10} /></span>{/if}{#if m.edited && !m.revoked}{t("editada")} · {/if}{time(m.ts)}</span>
                 </div>
                 {#if reactions(m).length}
                   <div class="reactions">
@@ -1005,6 +1578,7 @@
                     {:else}
                       <button class="icon-btn ghost" onclick={() => (picking = m.id)} aria-label={t("Reagir")} title={t("Reagir")}><SmilePlus size={14} /></button>
                       <button class="icon-btn ghost" onclick={() => startReply(m)} aria-label={t("Responder")} title={t("Responder")}><Reply size={14} /></button>
+                      <button class="icon-btn ghost" onclick={(e) => openMenu(e, msgMenu(m))} aria-label={t("Mais ações")} title={t("Mais ações")}><Ellipsis size={14} /></button>
                     {/if}
                   </div>
                 {/if}
@@ -1013,7 +1587,13 @@
           {/if}
         </div>
         <div class="composer">
-          {#if replyTo}
+          {#if editing}
+            <div class="replying">
+              <Pencil size={13} />
+              <span><strong>{t("Editando")}</strong> {editing.text}</span>
+              <button class="icon-btn ghost" onclick={cancelEdit} aria-label={t("Cancelar a edição")}><X size={13} /></button>
+            </div>
+          {:else if replyTo}
             <div class="replying">
               <Reply size={13} />
               <span><strong>{quoteAuthor(replyTo)}</strong> {summary(replyTo.kind, replyTo.text, replyTo.fileName) || t("Mensagem")}</span>
@@ -1024,7 +1604,7 @@
             <button
               class="icon-btn ghost"
               onclick={attach}
-              disabled={uploading || link.phase !== "connected"}
+              disabled={uploading || !!editing || link.phase !== "connected"}
               aria-label={t("Enviar arquivo")}
               title={t("Enviar arquivo (numa foto, o texto escrito vira a legenda)")}
             >
@@ -1039,8 +1619,14 @@
               oninput={autosize}
               onkeydown={keydown}
             ></textarea>
-            <button class="icon-btn send" onclick={sendDraft} disabled={sending || !draft.trim()} aria-label={t("Enviar")} title={t("Enviar")}>
-              {#if sending}<LoaderCircle size={16} class="spin" />{:else}<Send size={16} />{/if}
+            <button
+              class="icon-btn send"
+              onclick={sendDraft}
+              disabled={sending || !draft.trim()}
+              aria-label={editing ? t("Salvar a edição") : t("Enviar")}
+              title={editing ? t("Salvar a edição") : t("Enviar")}
+            >
+              {#if sending}<LoaderCircle size={16} class="spin" />{:else if editing}<CheckCheck size={16} />{:else}<Send size={16} />{/if}
             </button>
           </div>
         </div>
@@ -1048,6 +1634,109 @@
     </section>
   {/if}
 </div>
+
+{#if menu}
+  {#key menu}
+    <ContextMenu x={menu.x} y={menu.y} items={menu.items} maxX={window.innerWidth} onclose={() => (menu = null)} />
+  {/key}
+{/if}
+
+{#if confirming}
+  {@const c = confirming}
+  <ConfirmDialog
+    title={c.title}
+    message={c.message}
+    confirmLabel={c.label}
+    onclose={() => (confirming = null)}
+    onconfirm={() => {
+      // `c` acompanha `confirming`: a ação sai antes de fechar.
+      const run = c.run;
+      confirming = null;
+      run();
+    }}
+  />
+{/if}
+
+{#if forwarding}
+  <Modal onclose={() => !forwardBusy && (forwarding = null)} label={t("Encaminhar")} width={420}>
+    <h2>{t("Encaminhar")}</h2>
+    <p class="muted">{t("Escolha até {n} conversas.", { n: FORWARD_MAX })}</p>
+    <div class="search dialog-search">
+      <Search size={14} />
+      <input bind:value={forwardFilter} placeholder={t("Buscar conversa")} aria-label={t("Buscar conversa")} />
+    </div>
+    <ul class="pick-list">
+      {#each forwardList as c (c.id)}
+        <li>
+          <label class="pick" class:off={!forwardTo.includes(c.id) && forwardTo.length >= FORWARD_MAX}>
+            <input
+              type="checkbox"
+              checked={forwardTo.includes(c.id)}
+              disabled={!forwardTo.includes(c.id) && forwardTo.length >= FORWARD_MAX}
+              onchange={() => toggleForward(c.id)}
+            />
+            <span class="name">{chatTitle(c)}</span>
+          </label>
+        </li>
+      {:else}
+        <li class="empty">{t("Nada encontrado.")}</li>
+      {/each}
+    </ul>
+    <div class="dialog-actions">
+      <button class="btn" onclick={() => (forwarding = null)} disabled={forwardBusy}>{t("Cancelar")}</button>
+      <button class="btn btn-primary" onclick={sendForward} disabled={forwardBusy || !forwardTo.length}>
+        {#if forwardBusy}<LoaderCircle size={14} class="spin" />{/if}
+        {forwardTo.length > 1 ? t("Encaminhar para {n}", { n: forwardTo.length }) : t("Encaminhar")}
+      </button>
+    </div>
+  </Modal>
+{/if}
+
+{#if newChatOpen}
+  <Modal onclose={() => !newBusy && (newChatOpen = false)} label={t("Conversa nova")} width={400}>
+    <form onsubmit={startNewChat}>
+      <h2>{t("Conversa nova")}</h2>
+      <p class="muted">{t("Digite o número com o código do país e o DDD.")}</p>
+      <!-- svelte-ignore a11y_autofocus -->
+      <input
+        class="field"
+        type="tel"
+        bind:value={newPhone}
+        placeholder="+55 11 98765-4321"
+        aria-label={t("Número do celular")}
+        autocomplete="off"
+        autofocus
+      />
+      {#if newError}<p class="error" role="alert">{newError}</p>{/if}
+      <div class="dialog-actions">
+        <button type="button" class="btn" onclick={() => (newChatOpen = false)} disabled={newBusy}>{t("Cancelar")}</button>
+        <button type="submit" class="btn btn-primary" disabled={newBusy || !newPhone.trim()}>
+          {#if newBusy}<LoaderCircle size={14} class="spin" />{/if}
+          {t("Conversar")}
+        </button>
+      </div>
+    </form>
+  </Modal>
+{/if}
+
+{#if unlockAsk}
+  <Modal onclose={() => !unlockBusy && cancelUnlock()} label={t("Abrir as trancadas")} width={380}>
+    <form onsubmit={openLocked}>
+      <h2>{t("Abrir as trancadas")}</h2>
+      <p class="muted">{t("Digite o PIN do Papeo.")}</p>
+      <!-- svelte-ignore a11y_autofocus -->
+      <input class="field" type="password" bind:value={unlockPin} aria-label={t("PIN")} autocomplete="off" autofocus />
+      {#if unlockError}<p class="error" role="alert">{unlockError}</p>{/if}
+      <div class="dialog-actions">
+        <button type="button" class="btn" onclick={cancelUnlock} disabled={unlockBusy}>{t("Cancelar")}</button>
+        <button type="submit" class="btn btn-primary" disabled={unlockBusy || !unlockPin}>
+          {#if unlockBusy}<LoaderCircle size={14} class="spin" />{/if}
+          {t("Abrir")}
+        </button>
+      </div>
+    </form>
+  </Modal>
+{/if}
 
 {#snippet fileRow(m: WaMsg, label: string)}
   <span class="file" class:busy={fileBusy === m.id}>
@@ -1326,6 +2015,99 @@
   .badge.quiet {
     background: var(--bg-hover);
     color: var(--text-muted);
+  }
+  .badge.dot {
+    min-width: 10px;
+    width: 10px;
+    height: 10px;
+    padding: 0;
+  }
+  .room-item {
+    position: relative;
+  }
+  .room-more {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    opacity: 0;
+    background: var(--bg);
+  }
+  .room-item:hover .room-more,
+  .room-more:focus-visible {
+    opacity: 1;
+  }
+  .room.special .avatar {
+    color: var(--text-muted);
+  }
+  .view-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 0 10px 8px;
+  }
+  .view-note {
+    flex-basis: 100%;
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+  .forwarded {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11.5px;
+    font-style: italic;
+    color: var(--text-muted);
+  }
+  .star {
+    display: inline-flex;
+    vertical-align: -1px;
+    margin-right: 3px;
+  }
+  .icon-btn.pressed {
+    color: var(--primary);
+  }
+  .dialog-search {
+    margin: 8px 0;
+  }
+  .pick-list {
+    max-height: min(320px, 50vh);
+    overflow-y: auto;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .pick {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 4px;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .pick:hover {
+    background: var(--bg-hover);
+  }
+  .pick.off {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .field {
+    width: 100%;
+    box-sizing: border-box;
+    margin: 8px 0 4px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg);
+    font: inherit;
+    color: var(--text);
+  }
+  .dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 14px;
   }
   .foot {
     display: flex;

@@ -40,6 +40,11 @@ pub struct HistoryChat {
     pub ts: i64,
     /// Silenciada até (segundos; `i64::MAX` = para sempre).
     pub muted_until: Option<i64>,
+    pub archived: bool,
+    /// Fixada: instante (segundos).
+    pub pinned: Option<i64>,
+    pub locked: bool,
+    pub marked_unread: bool,
     pub messages: Vec<Incoming>,
 }
 
@@ -99,6 +104,46 @@ pub enum WaEvent {
         chat: String,
         until: Option<i64>,
     },
+    /// Arquivada ou desarquivada em outro aparelho (R26).
+    Archived {
+        chat: String,
+        archived: bool,
+    },
+    /// Fixada (com o instante, segundos) ou desafixada (R27).
+    Pinned {
+        chat: String,
+        at: Option<i64>,
+    },
+    /// Trancada ou destrancada (R28).
+    Locked {
+        chat: String,
+        locked: bool,
+    },
+    /// Marcada como lida ou não lida noutro aparelho (R29).
+    MarkedRead {
+        chat: String,
+        read: bool,
+    },
+    /// Conversa apagada ou limpa noutro aparelho (R31).
+    ChatDeleted {
+        chat: String,
+    },
+    ChatCleared {
+        chat: String,
+    },
+    /// Mensagem apagada só para mim noutro aparelho (R33).
+    DeletedForMe {
+        chat: String,
+        id: String,
+    },
+    /// Mensagem favoritada ou não (R35).
+    Starred {
+        chat: String,
+        id: String,
+        starred: bool,
+    },
+    /// "Manter conversas arquivadas" (R26).
+    KeepArchived(bool),
 }
 
 fn some_jid(s: Option<String>) -> Option<String> {
@@ -194,6 +239,10 @@ pub(crate) fn history(sync: &wa::HistorySync, per_chat: usize) -> History {
                 .mute_end_time
                 .filter(|t| *t > 0)
                 .and_then(|t| mute_until(true, Some(t.min(i64::MAX as u64) as i64))),
+            archived: c.archived == Some(true),
+            pinned: c.pinned.filter(|t| *t > 0).map(i64::from),
+            locked: c.locked == Some(true),
+            marked_unread: c.marked_as_unread == Some(true),
             messages,
         });
     }

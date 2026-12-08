@@ -67,11 +67,35 @@ pub struct Chat {
     /// para sempre).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub muted_until: Option<i64>,
+    /// Arquivada (R26), sincronizado com o celular.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub archived: bool,
+    /// Fixada desde (segundos) (R27).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<i64>,
+    /// Trancada (R28).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub locked: bool,
+    /// Marcada como não lida (R29).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub marked_unread: bool,
+    /// Lembrar depois (R37): só neste computador.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remind_at: Option<i64>,
+    /// Quando o lembrete chegou: a conversa sobe na lista até ser lida (a
+    /// hora dela continua a da última mensagem).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surfaced: Option<i64>,
 }
 
 impl Chat {
     pub fn muted(&self, now: i64) -> bool {
         self.muted_until.is_some_and(|t| t > now)
+    }
+
+    /// Só a marca de trancada, sem nada vindo do WhatsApp ainda.
+    fn is_stub(&self) -> bool {
+        self.ts == 0 && self.last.is_none()
     }
 }
 
@@ -124,6 +148,12 @@ pub struct Msg {
     pub edited: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub revoked: bool,
+    /// Favoritada (R35).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub starred: bool,
+    /// Chegou encaminhada (R34).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub forwarded: bool,
     /// A mensagem original codificada (base64), para baixar a mídia. Nunca
     /// vai para a tela (`for_ui`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -169,6 +199,11 @@ pub struct ChatView {
     pub unread: u32,
     pub muted: bool,
     pub last: Option<Preview>,
+    pub archived: bool,
+    pub pinned: Option<i64>,
+    pub locked: bool,
+    pub marked_unread: bool,
+    pub remind_at: Option<i64>,
 }
 
 /// O que mudou com uma mensagem.
@@ -189,6 +224,10 @@ struct Index {
     lid_pn: HashMap<String, String>,
     #[serde(default)]
     names: HashMap<String, String>,
+    /// "Manter conversas arquivadas" do WhatsApp (R26); sem o sinal do
+    /// WhatsApp, vale o padrão dele (manter).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    keep_archived: Option<bool>,
 }
 
 pub struct Store {
@@ -196,6 +235,7 @@ pub struct Store {
     chats: HashMap<String, Chat>,
     lid_pn: HashMap<String, String>,
     names: HashMap<String, String>,
+    keep_archived: Option<bool>,
     msgs: HashMap<String, Vec<Msg>>,
     loaded: VecDeque<String>,
     dirty: HashSet<String>,
@@ -241,6 +281,7 @@ impl Store {
             chats: index.chats.into_iter().map(|c| (c.id.clone(), c)).collect(),
             lid_pn: index.lid_pn,
             names: index.names,
+            keep_archived: index.keep_archived,
             msgs: HashMap::new(),
             loaded: VecDeque::new(),
             dirty: HashSet::new(),
@@ -255,6 +296,7 @@ impl Store {
             chats: HashMap::new(),
             lid_pn: HashMap::new(),
             names: HashMap::new(),
+            keep_archived: None,
             msgs: HashMap::new(),
             loaded: VecDeque::new(),
             dirty: HashSet::new(),
@@ -319,6 +361,7 @@ impl Store {
                 chats: self.chats.values().cloned().collect(),
                 lid_pn: self.lid_pn.clone(),
                 names: self.names.clone(),
+                keep_archived: self.keep_archived,
             };
             let data = serde_json::to_vec(&index).map_err(std::io::Error::other)?;
             write_atomic(&self.dir.join(INDEX_FILE), &data)?;
@@ -363,11 +406,23 @@ impl Store {
         list.sort_by_key(|m| m.ts);
         let excess = list.len().saturating_sub(MSGS_MAX);
         list.drain(..excess);
+        let created = self.chats.get(to).is_none_or(Chat::is_stub);
         let chat = self.chats.entry(to.to_owned()).or_insert_with(|| Chat {
             id: to.to_owned(),
             ..Chat::default()
         });
         chat.unread = chat.unread.saturating_add(old.unread);
+        // Trancada continua trancada; o resto vem da antiga só se a outra é
+        // nova.
+        chat.locked |= old.locked;
+        chat.marked_unread |= old.marked_unread;
+        chat.pinned = chat.pinned.or(old.pinned);
+        chat.remind_at = chat.remind_at.or(old.remind_at);
+        if created {
+            chat.archived = old.archived;
+            chat.muted_until = old.muted_until;
+            chat.group = old.group;
+        }
         if old.ts > chat.ts {
             chat.ts = old.ts;
             chat.last = old.last;
@@ -480,6 +535,7 @@ impl Store {
                 .map(|t| base64::engine::general_purpose::STANDARD.encode(t)),
             width: body.width,
             height: body.height,
+            forwarded: body.forwarded,
             quote: body.quote.clone(),
             media: inc
                 .media
@@ -513,7 +569,8 @@ impl Store {
             let Some(oldest) = self
                 .chats
                 .values()
-                .filter(|c| c.id != keep)
+                // Fixada e trancada não saem (a trancada perderia a tranca).
+                .filter(|c| c.id != keep && c.pinned.is_none() && !c.locked)
                 .min_by_key(|c| c.ts)
                 .map(|c| c.id.clone())
             else {
@@ -561,8 +618,13 @@ impl Store {
                 if inc.from_me {
                     // Respondida em outro aparelho: lida.
                     c.unread = 0;
+                    c.marked_unread = false;
                 } else if count_unread {
                     c.unread = c.unread.saturating_add(1);
+                }
+                // Mensagem nova tira do arquivo, salvo "manter arquivadas".
+                if c.archived && !self.keep_archived.unwrap_or(true) && msg.ts >= c.ts {
+                    c.archived = false;
                 }
                 self.index_dirty = true;
                 Some(Change::New { chat, msg })
@@ -682,6 +744,8 @@ impl Store {
         c.ts = c.ts.max(msg.ts);
         c.last = Some(msg.preview());
         c.unread = 0;
+        c.marked_unread = false;
+        c.surfaced = None;
         self.index_dirty = true;
         Some(Change::New {
             chat: chat.to_owned(),
@@ -705,7 +769,9 @@ impl Store {
                 hc.lid.as_deref()
             };
             let chat = self.canonical(&hc.id, alt);
-            let is_new = !self.chats.contains_key(&chat);
+            // A conversa mínima (trancada antes de chegar qualquer coisa)
+            // conta como nova: o celular dá o resto.
+            let is_new = self.chats.get(&chat).is_none_or(Chat::is_stub);
             self.ensure_chat(&chat, chat.ends_with("@g.us"), hc.ts);
             if let Some(c) = self.chats.get_mut(&chat) {
                 if is_new {
@@ -725,10 +791,22 @@ impl Store {
                 m.chat_alt = None;
                 self.apply(&m, false);
             }
-            // `apply` de mensagens próprias zera as não lidas: vale a do celular.
-            if is_new {
-                if let Some(c) = self.chats.get_mut(&chat) {
+            if let Some(c) = self.chats.get_mut(&chat) {
+                // `apply` de mensagens próprias zera as não lidas: vale a do
+                // celular.
+                if is_new {
                     c.unread = hc.unread;
+                }
+                // O que o celular diz no histórico vale para conversa nova
+                // (ou quando ligado); depois, mandam os eventos de cada ação.
+                // Depois das mensagens: elas não tiram do arquivo aqui.
+                if is_new {
+                    c.archived = hc.archived;
+                    c.pinned = hc.pinned;
+                    c.marked_unread = hc.marked_unread;
+                }
+                if hc.locked {
+                    c.locked = true;
                 }
             }
         }
@@ -767,13 +845,25 @@ impl Store {
             unread: c.unread,
             muted: c.muted(now),
             last: c.last.clone(),
+            archived: c.archived,
+            pinned: c.pinned,
+            locked: c.locked,
+            marked_unread: c.marked_unread,
+            remind_at: c.remind_at,
         }
     }
 
     /// Conversas, mais recentes primeiro.
     pub fn chats(&self, now: i64) -> Vec<ChatView> {
         let mut list: Vec<ChatView> = self.chats.values().map(|c| self.view(c, now)).collect();
-        list.sort_by(|a, b| b.ts.cmp(&a.ts).then_with(|| a.id.cmp(&b.id)));
+        // O lembrete que chegou (R37) põe a conversa no topo até ser lida.
+        let rank = |v: &ChatView| {
+            self.chats
+                .get(&v.id)
+                .and_then(|c| c.surfaced)
+                .map_or(v.ts, |s| s.max(v.ts))
+        };
+        list.sort_by(|a, b| rank(b).cmp(&rank(a)).then_with(|| a.id.cmp(&b.id)));
         list
     }
 
@@ -831,6 +921,7 @@ impl Store {
         };
         let n = (c.unread as usize).min(50);
         c.unread = 0;
+        c.surfaced = None;
         self.index_dirty = true;
         let list = self.msgs_mut(chat);
         list.iter()
@@ -844,10 +935,26 @@ impl Store {
     /// Lida em outro aparelho: só zera aqui (o WhatsApp já sabe).
     pub fn mark_read_local(&mut self, chat: &str) {
         if let Some(c) = self.chats.get_mut(chat) {
-            if c.unread > 0 {
+            if c.unread > 0 || c.marked_unread {
                 c.unread = 0;
+                c.marked_unread = false;
+                c.surfaced = None;
                 self.index_dirty = true;
             }
+        }
+    }
+
+    /// Abriu a conversa marcada como não lida: tira a marca (`true` se
+    /// tinha, para avisar os outros aparelhos).
+    pub fn take_marked_unread(&mut self, chat: &str) -> bool {
+        match self.chats.get_mut(chat) {
+            Some(c) if c.marked_unread => {
+                c.marked_unread = false;
+                c.surfaced = None;
+                self.index_dirty = true;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -860,7 +967,245 @@ impl Store {
         self.chats
             .values()
             .filter(|c| !c.muted(now))
-            .fold(0u32, |n, c| n.saturating_add(c.unread))
+            // Marcada como não lida conta uma (como no WhatsApp).
+            .fold(0u32, |n, c| {
+                n.saturating_add(c.unread.max(u32::from(c.marked_unread)))
+            })
+    }
+
+    // ---- Organizar (R26–R31, R37)
+
+    fn chat_mut(&mut self, chat: &str) -> Option<&mut Chat> {
+        let c = self.chats.get_mut(chat)?;
+        self.index_dirty = true;
+        Some(c)
+    }
+
+    /// Arquiva ou desarquiva; `true` se mudou.
+    pub fn set_archived(&mut self, chat: &str, archived: bool) -> bool {
+        let Some(c) = self.chat_mut(chat) else {
+            return false;
+        };
+        let changed = c.archived != archived;
+        c.archived = archived;
+        if archived {
+            // Arquivar desafixa, como no WhatsApp.
+            c.pinned = None;
+        }
+        changed
+    }
+
+    pub fn set_pinned(&mut self, chat: &str, at: Option<i64>) -> bool {
+        let Some(c) = self.chat_mut(chat) else {
+            return false;
+        };
+        let changed = c.pinned.is_some() != at.is_some();
+        c.pinned = at;
+        changed
+    }
+
+    /// Quantas fixadas (o WhatsApp deixa 3).
+    pub fn pinned_count(&self) -> usize {
+        self.chats.values().filter(|c| c.pinned.is_some()).count()
+    }
+
+    pub fn set_locked(&mut self, chat: &str, locked: bool) -> bool {
+        // Ainda não guardada (fora do histórico): nasce trancada, para a
+        // primeira mensagem não aparecer aberta.
+        if locked && !self.chats.contains_key(chat) {
+            self.chats.insert(
+                chat.to_owned(),
+                Chat {
+                    id: chat.to_owned(),
+                    group: chat.ends_with("@g.us"),
+                    locked: true,
+                    ..Chat::default()
+                },
+            );
+            self.index_dirty = true;
+            return true;
+        }
+        let Some(c) = self.chat_mut(chat) else {
+            return false;
+        };
+        let changed = c.locked != locked;
+        c.locked = locked;
+        changed
+    }
+
+    pub fn is_locked(&self, chat: &str) -> bool {
+        self.chats.get(chat).is_some_and(|c| c.locked)
+    }
+
+    /// Marcada como não lida (`true`) ou lida (zera as não lidas).
+    pub fn set_marked_unread(&mut self, chat: &str, unread: bool) -> bool {
+        let Some(c) = self.chat_mut(chat) else {
+            return false;
+        };
+        let before = (c.marked_unread, c.unread);
+        c.marked_unread = unread;
+        if !unread {
+            c.unread = 0;
+            c.surfaced = None;
+        }
+        before != (c.marked_unread, c.unread)
+    }
+
+    pub fn set_keep_archived(&mut self, keep: bool) {
+        if self.keep_archived != Some(keep) {
+            self.keep_archived = Some(keep);
+            self.index_dirty = true;
+        }
+    }
+
+    /// Lembrar depois (R37); `None` cancela.
+    pub fn set_remind(&mut self, chat: &str, at: Option<i64>) -> bool {
+        let Some(c) = self.chat_mut(chat) else {
+            return false;
+        };
+        let changed = c.remind_at != at;
+        c.remind_at = at;
+        changed
+    }
+
+    /// Conversas cujo "lembrar depois" chegou: voltam como não lidas.
+    pub fn due_reminders(&mut self, now: i64) -> Vec<String> {
+        let due: Vec<String> = self
+            .chats
+            .values()
+            .filter(|c| c.remind_at.is_some_and(|t| t <= now))
+            .map(|c| c.id.clone())
+            .collect();
+        for id in &due {
+            if let Some(c) = self.chats.get_mut(id) {
+                c.remind_at = None;
+                c.marked_unread = true;
+                c.archived = false;
+                c.surfaced = Some(now);
+            }
+            self.index_dirty = true;
+        }
+        due
+    }
+
+    /// Apaga a conversa e as mensagens dela (R31).
+    pub fn delete_chat(&mut self, chat: &str) -> bool {
+        if self.chats.remove(chat).is_none() {
+            return false;
+        }
+        self.msgs.remove(chat);
+        self.loaded.retain(|c| c != chat);
+        self.dirty.remove(chat);
+        let _ = std::fs::remove_file(self.msgs_path(chat));
+        self.index_dirty = true;
+        true
+    }
+
+    /// Tira as mensagens e mantém a conversa (R31); as favoritas ficam.
+    pub fn clear_chat(&mut self, chat: &str) -> bool {
+        if !self.chats.contains_key(chat) {
+            return false;
+        }
+        self.msgs_mut(chat).retain(|m| m.starred);
+        let last = self.msgs_mut(chat).last().map(Msg::preview);
+        if let Some(c) = self.chats.get_mut(chat) {
+            c.last = last;
+            c.unread = 0;
+            c.marked_unread = false;
+            c.surfaced = None;
+        }
+        self.dirty.insert(chat.to_owned());
+        self.index_dirty = true;
+        true
+    }
+
+    /// Apaga uma mensagem só aqui (R33).
+    pub fn delete_message(&mut self, chat: &str, id: &str) -> bool {
+        if !self.chats.contains_key(chat) {
+            return false;
+        }
+        let list = self.msgs_mut(chat);
+        let before = list.len();
+        list.retain(|m| m.id != id);
+        if list.len() == before {
+            return false;
+        }
+        let last = list.last().map(Msg::preview);
+        if let Some(c) = self.chats.get_mut(chat) {
+            c.last = last;
+        }
+        self.dirty.insert(chat.to_owned());
+        self.index_dirty = true;
+        true
+    }
+
+    /// Favorita ou não (R35); devolve a mensagem como ficou.
+    pub fn set_starred(&mut self, chat: &str, id: &str, starred: bool) -> Option<Msg> {
+        match self.update(chat, id, |m| {
+            m.starred = starred;
+            true
+        })? {
+            Change::Updated { msg, .. } | Change::New { msg, .. } => Some(msg),
+        }
+    }
+
+    /// Texto novo de uma mensagem própria (R32).
+    pub fn edit_own(&mut self, chat: &str, id: &str, text: &str) -> Option<Msg> {
+        match self.update(chat, id, |m| {
+            if !m.from_me || m.revoked {
+                return false;
+            }
+            m.text = text.to_owned();
+            m.edited = true;
+            true
+        })? {
+            Change::Updated { msg, .. } | Change::New { msg, .. } => Some(msg),
+        }
+    }
+
+    /// Apagada para todos por mim (R33).
+    pub fn revoke_own(&mut self, chat: &str, id: &str) -> Option<Msg> {
+        match self.update(chat, id, |m| {
+            if !m.from_me {
+                return false;
+            }
+            m.revoked = true;
+            m.text.clear();
+            m.thumb = None;
+            m.media = None;
+            m.quote = None;
+            m.file_name = None;
+            true
+        })? {
+            Change::Updated { msg, .. } | Change::New { msg, .. } => Some(msg),
+        }
+    }
+
+    /// A última mensagem da conversa (para o intervalo das ações).
+    pub fn last_msg(&mut self, chat: &str) -> Option<Msg> {
+        if !self.chats.contains_key(chat) {
+            return None;
+        }
+        self.msgs_mut(chat).last().cloned()
+    }
+
+    /// Cria a conversa individual nova (R38), se faltar; `true` se criou.
+    pub fn open_chat(&mut self, chat: &str, now: i64) -> bool {
+        let created = !self.chats.contains_key(chat);
+        self.ensure_chat(chat, chat.ends_with("@g.us"), now);
+        created
+    }
+
+    /// Tira a conversa nova que ficou sem mensagem (R38); `true` se tirou.
+    pub fn drop_if_empty(&mut self, chat: &str) -> bool {
+        let empty = self.chats.get(chat).is_some_and(|c| {
+            c.last.is_none()
+                && c.pinned.is_none()
+                && !c.locked
+                && !c.archived
+                && c.remind_at.is_none()
+        }) && self.msgs_mut(chat).is_empty();
+        empty && self.delete_chat(chat)
     }
 }
 
@@ -917,6 +1262,158 @@ mod tests {
     }
 
     const ANA: &str = "5511999@s.whatsapp.net";
+    const BIA: &str = "5511888@s.whatsapp.net";
+
+    #[test]
+    fn organize_chats() {
+        let dir = tmp();
+        let mut s = Store::open(&dir);
+        s.apply(&inc(ANA, "a", 10, "oi", false), true);
+        s.apply(&inc(BIA, "b", 20, "olá", false), true);
+        // Fixar e arquivar: arquivar desafixa.
+        assert!(s.set_pinned(ANA, Some(30)));
+        assert_eq!(s.pinned_count(), 1);
+        assert!(s.set_archived(ANA, true));
+        assert_eq!(s.pinned_count(), 0, "arquivar desafixa");
+        // Sem o sinal do WhatsApp, vale o padrão: manter arquivada.
+        s.apply(&inc(ANA, "b2", 35, "ainda arquivada", false), true);
+        assert!(s.chats(0).iter().find(|c| c.id == ANA).unwrap().archived);
+        // Mensagem nova tira do arquivo, salvo "manter arquivadas".
+        s.set_keep_archived(false);
+        s.apply(&inc(ANA, "c", 40, "e aí", false), true);
+        assert!(!s.chats(0).iter().find(|c| c.id == ANA).unwrap().archived);
+        s.set_archived(ANA, true);
+        s.set_keep_archived(true);
+        s.apply(&inc(ANA, "d", 50, "?", false), true);
+        assert!(s.chats(0).iter().find(|c| c.id == ANA).unwrap().archived);
+        // Mensagem antiga fora de ordem não tira do arquivo.
+        s.set_keep_archived(false);
+        s.apply(&inc(ANA, "old", 5, "velha", false), true);
+        assert!(s.chats(0).iter().find(|c| c.id == ANA).unwrap().archived);
+        // Não lida: conta uma; abrir tira a marca.
+        s.mark_read(BIA);
+        assert!(s.set_marked_unread(BIA, true));
+        assert_eq!(s.chats(0).iter().find(|c| c.id == BIA).unwrap().unread, 0);
+        let total = s.unread_total(0);
+        assert!(total >= 1);
+        assert!(s.take_marked_unread(BIA));
+        assert!(!s.take_marked_unread(BIA));
+        // Trancada.
+        assert!(s.set_locked(BIA, true));
+        assert!(s.is_locked(BIA));
+        // Persiste.
+        s.flush().unwrap();
+        let s = Store::open(&dir);
+        let ana = s.chats(0).into_iter().find(|c| c.id == ANA).unwrap();
+        assert!(ana.archived);
+        assert!(s.is_locked(BIA));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn locked_survives_unknown_chats_and_merges() {
+        let dir = tmp();
+        let mut s = Store::open(&dir);
+        // Trancada no celular antes de chegar mensagem: a primeira já chega
+        // trancada.
+        assert!(s.set_locked("777@lid", true));
+        s.apply(&inc("777@lid", "a", 10, "segredo", false), true);
+        assert!(s.is_locked("777@lid"));
+        // O LID vira número: continua trancada.
+        let mut m = inc("777@lid", "b", 20, "de novo", false);
+        m.chat_alt = Some(ANA.into());
+        s.apply(&m, true);
+        assert!(s.is_locked(ANA) && !s.has_chat("777@lid"));
+        // O teto de conversas não tira a trancada.
+        for i in 0..(CHATS_MAX + 2) {
+            s.apply(
+                &inc(
+                    &format!("55{i:09}@s.whatsapp.net"),
+                    "x",
+                    100 + i as i64,
+                    "oi",
+                    false,
+                ),
+                false,
+            );
+        }
+        assert!(s.is_locked(ANA), "trancada ficou");
+        // Conversa nova sem mensagem sai; com mensagem, fica.
+        assert!(s.open_chat("5511111@s.whatsapp.net", 5));
+        assert!(s.drop_if_empty("5511111@s.whatsapp.net"));
+        assert!(!s.drop_if_empty(ANA));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn remind_later_brings_the_chat_back() {
+        let dir = tmp();
+        let mut s = Store::open(&dir);
+        s.apply(&inc(ANA, "a", 10, "oi", false), true);
+        s.apply(
+            &inc("5521888@s.whatsapp.net", "z", 60, "outra", false),
+            true,
+        );
+        s.mark_read(ANA);
+        s.set_archived(ANA, true);
+        assert!(s.set_remind(ANA, Some(100)));
+        assert!(s.due_reminders(99).is_empty());
+        assert_eq!(s.due_reminders(100), vec![ANA.to_owned()]);
+        let c = s.chats(0).into_iter().find(|c| c.id == ANA).unwrap();
+        assert!(c.marked_unread && !c.archived && c.remind_at.is_none());
+        assert_eq!(c.ts, 10, "a hora mostrada é a da última mensagem");
+        assert_eq!(s.chats(0)[0].id, ANA, "sobe na lista");
+        assert!(s.due_reminders(200).is_empty(), "uma vez só");
+        // A hora da conversa continua a da última mensagem: uma mensagem
+        // posterior a ela (mas anterior ao lembrete) ainda conta como nova.
+        s.set_keep_archived(false);
+        s.set_archived(ANA, true);
+        s.apply(&inc(ANA, "b", 50, "depois", false), true);
+        assert!(!s.chats(0)[0].archived, "mensagem nova tirou do arquivo");
+        s.mark_read(ANA);
+        let list = s.chats(0);
+        assert_eq!(
+            (list[0].ts, list[1].id.as_str()),
+            (60, ANA),
+            "lida: volta ao lugar"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn delete_clear_star_edit_revoke() {
+        let dir = tmp();
+        let mut s = Store::open(&dir);
+        s.apply(&inc(ANA, "a", 10, "oi", false), true);
+        s.apply(&inc(ANA, "b", 20, "minha", true), true);
+        s.apply(&inc(ANA, "c", 30, "última", false), true);
+        // Editar e apagar para todos: só a própria.
+        assert!(s.edit_own(ANA, "a", "trocada").is_none(), "de outra pessoa");
+        let m = s.edit_own(ANA, "b", "minha, editada").unwrap();
+        assert!(m.edited && m.text == "minha, editada");
+        assert!(s.revoke_own(ANA, "a").is_none());
+        assert!(s.revoke_own(ANA, "b").unwrap().revoked);
+        assert!(
+            s.edit_own(ANA, "b", "de novo").is_none(),
+            "apagada não edita"
+        );
+        // Favoritar; limpar deixa só as favoritas.
+        assert!(s.set_starred(ANA, "a", true).unwrap().starred);
+        assert!(s.clear_chat(ANA));
+        let left = s.messages(ANA, None, 50);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].id, "a");
+        assert_eq!(s.chats(0)[0].last.as_ref().unwrap().text, "oi");
+        // Apagar para mim.
+        assert!(s.delete_message(ANA, "a"));
+        assert!(!s.delete_message(ANA, "a"));
+        assert!(s.chats(0)[0].last.is_none());
+        // Apagar a conversa.
+        assert!(s.delete_chat(ANA));
+        assert!(s.chats(0).is_empty());
+        assert!(s.messages(ANA, None, 50).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn messages_unread_and_persistence() {
@@ -1106,10 +1603,13 @@ mod tests {
                 unread: 3,
                 ts: 50,
                 muted_until: Some(i64::MAX),
+                archived: true,
+                pinned: Some(45),
                 messages: vec![
                     inc("888@lid", "h1", 40, "antiga", false),
                     inc("888@lid", "h2", 50, "minha", true),
                 ],
+                ..HistoryChat::default()
             }],
             push_names: vec![],
             lid_pn: vec![],
@@ -1121,6 +1621,10 @@ mod tests {
         assert_eq!(v[0].name.as_deref(), Some("Ana Souza"));
         assert_eq!(v[0].unread, 3, "a contagem do celular vale");
         assert!(v[0].muted, "silenciada no celular");
+        assert!(
+            v[0].archived && v[0].pinned == Some(45),
+            "arquivada e fixada no celular"
+        );
         assert_eq!(s.unread_total(0), 0, "silenciada não conta");
         assert_eq!(s.messages(ANA, None, 10).len(), 2);
         let _ = std::fs::remove_dir_all(dir);

@@ -752,6 +752,19 @@ export const api = {
   /** Reage (`emoji` vazio tira a reação). */
   waReact: (id: string, chat: string, msg: string, emoji: string) => invoke<WaMsg>("wa_react", { id, chat, msg, emoji }),
   waAvatar: (id: string, chat: string) => invoke<string | null>("wa_avatar", { id, chat }),
+  /** Organizar (arquivar, fixar, trancar, lida, silenciar, apagar, limpar) e lembrar depois. */
+  waChatAction: (id: string, chat: string, action: WaChatAction) => invoke<void>("wa_chat_action", { id, chat, action }),
+  /** Editar, apagar (para todos ou para mim) e favoritar; `null` quando a mensagem saiu. */
+  waMsgAction: (id: string, chat: string, msg: string, action: WaMsgAction) =>
+    invoke<WaMsg | null>("wa_msg_action", { id, chat, msg, action }),
+  /** Encaminha para 1 a 5 conversas; devolve quantas receberam. */
+  waForward: (id: string, chat: string, msg: string, to: string[]) => invoke<number>("wa_forward", { id, chat, msg, to }),
+  /** Conversa nova pelo número; devolve o endereço dela. */
+  waNewChat: (id: string, phone: string) => invoke<string>("wa_new_chat", { id, phone }),
+  waLocked: (id: string) => invoke<WaLocked>("wa_locked", { id }),
+  /** Abre "Trancadas" (PIN do Papeo ou autenticação do sistema) ou fecha. */
+  waLockedOpen: (id: string, open: boolean, pin?: string | null) =>
+    invoke<void>("wa_locked_open", { id, open, pin: pin ?? null }),
   // ---- Leitor do Nextcloud Talk (spec 29)
   /** Abre a aprovação no navegador; o resultado chega por `onTalkLogin`. */
   talkLogin: (id: string) => invoke<void>("talk_login", { id }),
@@ -1498,6 +1511,16 @@ export function onWaReveal(cb: (r: { id: string; chat: string }) => void): Promi
   return listen<{ id: string; chat: string }>("papeo://wa-reveal", (e) => cb(e.payload));
 }
 
+/** Mensagem apagada só aqui (R33). */
+export function onWaRemoved(cb: (r: { id: string; chat: string; msg: string }) => void): Promise<UnlistenFn> {
+  return listen<{ id: string; chat: string; msg: string }>("papeo://wa-removed", (e) => cb(e.payload));
+}
+
+/** Conversa limpa noutro aparelho (R31). */
+export function onWaCleared(cb: (r: { id: string; chat: string }) => void): Promise<UnlistenFn> {
+  return listen<{ id: string; chat: string }>("papeo://wa-cleared", (e) => cb(e.payload));
+}
+
 export interface WaLink {
   phase: "unlinked" | "linking" | "connecting" | "connected" | "offline";
   /** QR enquanto vincula: `data:image/svg+xml;base64,…` (para um `<img>`). */
@@ -1540,6 +1563,41 @@ export interface WaChat {
   unread: number;
   muted: boolean;
   last?: WaPreview | null;
+  archived: boolean;
+  /** Fixada desde (segundos). */
+  pinned?: number | null;
+  locked: boolean;
+  markedUnread: boolean;
+  /** Lembrar depois (segundos), só neste computador. */
+  remindAt?: number | null;
+}
+
+export type WaChatAction =
+  | { op: "archive"; on: boolean }
+  | { op: "pin"; on: boolean }
+  | { op: "lock"; on: boolean }
+  | { op: "read"; read: boolean }
+  | { op: "mute"; hours: number | null }
+  | { op: "unmute" }
+  | { op: "delete" }
+  | { op: "clear" }
+  | { op: "remind"; at: number | null };
+
+export type WaMsgAction =
+  | { op: "edit"; text: string }
+  | { op: "revoke" }
+  | { op: "delete" }
+  | { op: "star"; on: boolean };
+
+export interface WaLocked {
+  count: number;
+  /** Não lidas somadas, sem dizer de quais. */
+  unread: number;
+  open: boolean;
+  /** Segundos até "Trancadas" fechar sozinha (aberta). */
+  openSecs?: number | null;
+  /** Como abrir: PIN do Papeo, autenticação do sistema ou nenhum (criar PIN). */
+  method: "pin" | "system" | "none";
 }
 
 export interface WaMsg {
@@ -1564,6 +1622,8 @@ export interface WaMsg {
   reactions?: { sender: string; emoji: string }[];
   edited?: boolean;
   revoked?: boolean;
+  starred?: boolean;
+  forwarded?: boolean;
   hasMedia?: boolean;
 }
 

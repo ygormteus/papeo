@@ -15,5 +15,7 @@ pub mod store;
 
 pub use content::{Body, Kind, Parsed, Quote};
 pub use event::{History, HistoryChat, Incoming, WaEvent};
-pub use session::{chat_jid, phone_digits, Downloaded, MediaTarget, Options, Session, Sink};
+pub use session::{
+    chat_jid, phone_digits, ChatOp, Downloaded, MediaTarget, MsgKey, Options, Session, Sink,
+};
 pub use store::{Change, ChatView, Msg, Store};

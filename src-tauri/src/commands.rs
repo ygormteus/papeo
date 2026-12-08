@@ -2375,6 +2375,64 @@ pub async fn wa_react(
     crate::whatsapp::react(&app, &id, &chat, &msg, &emoji).await
 }
 
+/// Organizar a conversa (R26–R31) e lembrar depois (R37).
+#[tauri::command]
+pub async fn wa_chat_action(
+    app: AppHandle,
+    id: String,
+    chat: String,
+    action: crate::whatsapp::ChatAction,
+) -> CmdResult<()> {
+    crate::whatsapp::chat_action(&app, &id, &chat, action).await
+}
+
+/// Editar, apagar e favoritar uma mensagem (R32, R33, R35).
+#[tauri::command]
+pub async fn wa_msg_action(
+    app: AppHandle,
+    id: String,
+    chat: String,
+    msg: String,
+    action: crate::whatsapp::MsgAction,
+) -> CmdResult<Option<papeo_whatsapp::Msg>> {
+    crate::whatsapp::msg_action(&app, &id, &chat, &msg, action).await
+}
+
+/// Encaminhar uma mensagem (R34).
+#[tauri::command]
+pub async fn wa_forward(
+    app: AppHandle,
+    id: String,
+    chat: String,
+    msg: String,
+    to: Vec<String>,
+) -> CmdResult<usize> {
+    crate::whatsapp::forward(&app, &id, &chat, &msg, &to).await
+}
+
+/// Conversa nova pelo número (R38).
+#[tauri::command]
+pub async fn wa_new_chat(app: AppHandle, id: String, phone: String) -> CmdResult<String> {
+    crate::whatsapp::new_chat(&app, &id, &phone).await
+}
+
+/// "Trancadas" (R28): situação.
+#[tauri::command]
+pub async fn wa_locked(app: AppHandle, id: String) -> CmdResult<crate::whatsapp::LockedInfo> {
+    crate::whatsapp::locked_info(&app, &id)
+}
+
+/// Abre (com o PIN ou o sistema) ou fecha "Trancadas" (R28).
+#[tauri::command]
+pub async fn wa_locked_open(
+    app: AppHandle,
+    id: String,
+    open: bool,
+    pin: Option<String>,
+) -> CmdResult<()> {
+    crate::whatsapp::locked_open_set(&app, &id, open, pin).await
+}
+
 #[tauri::command]
 pub async fn wa_avatar(app: AppHandle, id: String, chat: String) -> CmdResult<Option<String>> {
     crate::whatsapp::avatar(&app, &id, &chat).await

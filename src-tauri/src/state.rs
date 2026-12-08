@@ -1340,7 +1340,9 @@ pub fn snapshot(app: &AppHandle) -> Snapshot {
                         .get(&s.id)
                         .map(|t| t.elapsed().as_secs() / 60)
                 },
-                chat: if inner.locked || !loaded {
+                // O leitor do WhatsApp informa a conversa aberta sem o site
+                // (painel do contato, spec 52 R36).
+                chat: if inner.locked || !(loaded || s.wa_reader()) {
                     None
                 } else {
                     inner.current_chat.get(&s.id).cloned()

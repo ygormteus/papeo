@@ -131,7 +131,8 @@ dois sentidos):
 - **R26.** Arquivar e desarquivar uma conversa. Arquivadas saem da lista e
   ficam em "Arquivadas", no topo da lista, com o número delas; mensagem
   nova numa arquivada segue a escolha do WhatsApp ("manter conversas
-  arquivadas"): sem ela, a conversa volta para a lista.
+  arquivadas"): sem ela, a conversa volta para a lista; antes de o
+  WhatsApp informar a escolha, vale o padrão dele (manter).
 - **R27.** Fixar e desafixar (até 3, como no WhatsApp); fixadas ficam no
   topo da lista, na ordem em que foram fixadas.
 - **R28.** Trancar e destrancar uma conversa. Trancada (no celular ou no
@@ -140,7 +141,10 @@ dois sentidos):
   app bloqueia ou depois de 10 min; o aviso de mensagem nova numa trancada
   não mostra nome nem texto, e o contador a conta sem dizer qual. Sem
   método de confirmação (sem PIN nem autenticação do sistema), trancar
-  pede para criar um PIN.
+  pede para criar um PIN. Com "Trancadas" fechada, a trancada nunca conta
+  como lida e abrir pelo aviso pede a confirmação antes; a tranca vale
+  também para conversa ainda sem mensagem aqui e continua quando o
+  WhatsApp junta o LID ao número.
 - **R29.** Marcar como não lida e como lida.
 - **R30.** Silenciar pelo Papeo (8 horas, 1 semana, sempre) e reativar.
 - **R31.** Apagar a conversa (sai da lista daqui e do celular) e limpar a
@@ -154,8 +158,10 @@ Minhas mensagens:
   e apagar só para mim (qualquer mensagem), com confirmação.
 - **R34.** Encaminhar uma mensagem (texto ou mídia, sem enviar o arquivo de
   novo) para uma ou mais conversas; a mensagem chega com "Encaminhada".
+  Mídia antiga pode já ter saído do servidor do WhatsApp; aí quem recebe
+  não consegue baixá-la (limite do WhatsApp).
 - **R35.** Favoritar e desfavoritar uma mensagem (sincronizado); a conversa
-  filtra as favoritas.
+  filtra as favoritas guardadas aqui (até 500 por conversa).
 
 Do Papeo (o que o WhatsApp não faz):
 
@@ -163,9 +169,11 @@ Do Papeo (o que o WhatsApp não faz):
   conversa, o mesmo dos sites) abre para a conversa aberta no leitor.
 - **R37.** Lembrar depois: adiar uma conversa (1 hora, hoje à noite,
   amanhã de manhã, próxima semana); na hora, ela volta ao topo como não
-  lida e com aviso. Fica só neste computador.
+  lida e com aviso, e fica no topo até ser lida. Fica só neste
+  computador.
 - **R38.** Começar uma conversa nova pelo número (com código do país), com
-  aviso quando o número não tem WhatsApp.
+  aviso quando o número não tem WhatsApp; se nada for enviado, ela sai da
+  lista ao trocar de conversa.
 
 ### Etapa 5 — o resto do WhatsApp
 
@@ -348,7 +356,7 @@ Do Papeo (o que o WhatsApp não faz):
    apagadas/editadas, fotos (R19–R25).
 4. [x] Correção da etapa 3 (antes da 4): fotos na imagem de verdade, com
    cache em disco e mídia expirada pedida de novo (R39).
-5. [ ] Etapa 4: organizar (R26–R31), minhas mensagens (R32–R35), do Papeo
+5. [x] Etapa 4: organizar (R26–R31), minhas mensagens (R32–R35), do Papeo
    (R36–R38).
 6. [ ] Etapa 5: o resto (R40–R50).
 
@@ -372,4 +380,18 @@ Do Papeo (o que o WhatsApp não faz):
 | R24 | mock: fotos na lista e no cabeçalho, ícone sem foto; `avatar` (cache de 20 MB, 1 h sem foto, `image_mime`) | clippy cruzado | não verificado (conta real) |
 | R25 | mock: botão de chamada abre o site ("Voltar ao leitor" na barra) | clippy cruzado | ok (mock) |
 | R39 | conta real: foto recebida sem prévia (relato do Ygor, 2026-12-08); mock: foto com miniatura troca pela baixada, foto sem miniatura aparece pela baixada, em retrato, sem pular a conversa; teste `cache::tests` (guarda e tira as menos usadas) | clippy cruzado | não verificado (conta real depois da correção) |
+| R26 | testes `store::tests::organize_chats` (arquivar desafixa; sem o sinal, mantém; mensagem nova tira do arquivo, salvo "manter arquivadas"; antiga fora de ordem não tira) e `history_sets_names_and_unread`; mock: arquivar, "Arquivadas" com o número, desarquivar | clippy cruzado | não verificado (conta real) |
+| R27 | mock: fixada no topo na ordem, ícone, arquivada não fixa; recusa da 4ª (`PINS_MAX`) | clippy cruzado | não verificado (conta real) |
+| R28 | mock: "Trancadas" com contador sem nome, abre pela autenticação do sistema e pelo PIN (errado recusa), fecha e tira a conversa aberta; trancar sem método pede PIN; `ensure_unlocked` nos comandos (foto inclusive), `close_locked` no `lock_app` (contador contra abrir no meio do bloqueio), prazo vencido no backend avisa a tela, aviso sem nome; teste `locked_survives_unknown_chats_and_merges` (trancada sem mensagem, LID→número, teto de conversas) | clippy cruzado | não verificado (conta real) |
+| R29 | mock: marcar como não lida (ponto); teste `organize_chats` (conta uma, abrir tira a marca) | clippy cruzado | não verificado (conta real) |
+| R30 | mock: silenciar por 8 h pelo submenu, ícone | clippy cruzado | não verificado (conta real) |
+| R31 | mock: limpar e apagar com confirmação; teste `delete_clear_star_edit_revoke` (favoritas ficam) | clippy cruzado | não verificado (conta real) |
+| R32 | mock: editar a enviada agora (campo com o texto, "editada"), antiga sem "Editar"; teste `delete_clear_star_edit_revoke` (só a própria, apagada não edita) | clippy cruzado | não verificado (conta real) |
+| R33 | mock: apagar para todos e para mim, com confirmação; teste (só a própria) | clippy cruzado | não verificado (conta real) |
+| R34 | mock: encaminhar para uma conversa, chega com "Encaminhada"; recebida encaminhada mostra o rótulo (`content::parse`) | clippy cruzado | não verificado (conta real) |
+| R35 | mock: marca de favorita, filtro "Só as favoritas", favoritar | clippy cruzado | não verificado (conta real) |
+| R36 | `wa_open` põe o nome em `current_chat`; `Snapshot.chat` com o site descarregado; o botão "Tarefas e anotações" da barra abre o painel | clippy cruzado | não verificado (app nativo) |
+| R37 | mock: lembrete marcado, ícone; teste `remind_later_brings_the_chat_back` (volta não lida, desarquivada, no topo até ser lida, uma vez, sem mudar a hora da conversa) | clippy cruzado | não verificado (app nativo) |
+| R38 | mock: número sem WhatsApp avisa; com WhatsApp abre a conversa; teste (conversa nova vazia sai, com mensagem fica) | clippy cruzado | não verificado (conta real) |
+| Etapa 4, janela | leitor separado a 420 px com seções e menu sem rolagem lateral; menu e seções no escuro | — | ok (mock) |
 | Janela | leitor separado a 420 px (mínimo da janela) sem rolagem lateral com ações e seletor; escuro | — | ok (mock) |

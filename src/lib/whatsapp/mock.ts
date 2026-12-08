@@ -2,7 +2,7 @@
 // conversas de exemplo, vinculação simulada (QR que "é escaneado" em
 // alguns segundos) e eventos como os do backend. Nunca entra no app.
 import { emit } from "@tauri-apps/api/event";
-import type { WaChat, WaLink, WaMsg } from "../api";
+import type { WaChat, WaChatAction, WaLink, WaMsg, WaMsgAction } from "../api";
 
 const QR_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/>' +
@@ -13,7 +13,19 @@ const QR = `data:image/svg+xml;base64,${btoa(QR_SVG)}`;
 const THUMB =
   "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==";
 
-type Account = { link: WaLink; chats: WaChat[]; msgs: Map<string, WaMsg[]>; timer?: ReturnType<typeof setTimeout> };
+type Account = {
+  link: WaLink;
+  chats: WaChat[];
+  msgs: Map<string, WaMsg[]>;
+  timer?: ReturnType<typeof setTimeout>;
+  /** "Trancadas" aberta até (ms). */
+  lockedOpen?: number;
+};
+
+/** Como o app confirma a identidade e se está bloqueado (do `devMock`). */
+export type WaMockLock = () => { method: "pin" | "system" | "none"; pin: string | null; locked: boolean };
+
+const NO_METHOD = "Este computador não tem Touch ID, senha do sistema nem Windows Hello. Crie um PIN do Papeo.";
 
 /** Áudio WAV de 1 s em silêncio (para o "tocar" do mock). */
 function silentWav(): string {
@@ -58,6 +70,8 @@ function sample(): { chats: WaChat[]; msgs: Map<string, WaMsg[]> } {
   const ana = "5511987654321@s.whatsapp.net";
   const fam = "120363000000000001@g.us";
   const leo = "5521912345678@s.whatsapp.net";
+  const condo = "120363000000000002@g.us";
+  const marcos = "5511955554444@s.whatsapp.net";
   const msgs = new Map<string, WaMsg[]>();
   const filler = (from: number, to: number, base: number): WaMsg[] =>
     Array.from({ length: to - from + 1 }, (_, k) => ({
@@ -70,7 +84,7 @@ function sample(): { chats: WaChat[]; msgs: Map<string, WaMsg[]> } {
   msgs.set(ana, [
     ...filler(1, 60, t - 86400 * 2),
     { id: "A1", fromMe: false, ts: t - 3600, kind: "text", text: "Oi! Você viu o orçamento?" },
-    { id: "A2", fromMe: true, ts: t - 3500, kind: "text", text: "Vi sim, mando as fotos já", reactions: [{ sender: ana, emoji: "👍" }] },
+    { id: "A2", fromMe: true, ts: t - 3500, kind: "text", text: "Vi sim, mando as fotos já", reactions: [{ sender: ana, emoji: "👍" }], starred: true },
     { id: "A3", fromMe: true, ts: t - 3400, kind: "image", text: "Sala pronta", thumb: THUMB, hasMedia: true, mime: "image/jpeg", size: 284000, width: 1280, height: 960 },
     { id: "A4", fromMe: false, ts: t - 600, kind: "text", text: "Ficou ótimo! https://exemplo.com.br/orcamento", quote: { id: "A3", text: "Sala pronta", kind: "image" } },
     { id: "A5", fromMe: false, ts: t - 300, kind: "voice", seconds: 14, hasMedia: true, mime: "audio/ogg" },
@@ -83,7 +97,13 @@ function sample(): { chats: WaChat[]; msgs: Map<string, WaMsg[]> } {
     { id: "G4", fromMe: true, ts: t - 6900, kind: "text", text: "Levo a sobremesa 🍰" },
     // Foto sem miniatura embutida (R39): aparece pela imagem baixada.
     { id: "G5", fromMe: false, sender: "5511900000002@s.whatsapp.net", senderName: "Pedro", ts: t - 6800, kind: "image", hasMedia: true, mime: "image/jpeg", size: 1200000, width: 900, height: 1200 },
+    { id: "G6", fromMe: false, sender: "5511900000001@s.whatsapp.net", senderName: "Mãe", ts: t - 6750, kind: "text", text: "Receita do bolo: 3 ovos, 2 xícaras de farinha", forwarded: true },
   ]);
+  msgs.set(condo, [
+    { id: "C1", fromMe: false, sender: "5511900000003@s.whatsapp.net", senderName: "Síndica", ts: t - 86400, kind: "text", text: "Reunião na quinta às 19h" },
+    { id: "C2", fromMe: false, sender: "5511900000004@s.whatsapp.net", senderName: "Zelador", ts: t - 80000, kind: "text", text: "Água desligada amanhã cedo" },
+  ]);
+  msgs.set(marcos, [{ id: "M1", fromMe: false, ts: t - 5000, kind: "text", text: "Assunto reservado, te ligo depois" }]);
   msgs.set(leo, [{ id: "L1", fromMe: false, ts: t - 86400 * 3, kind: "sticker", hasMedia: true }]);
   const last = (chat: string): WaChat["last"] => {
     const m = msgs.get(chat)!.at(-1)!;
@@ -92,15 +112,17 @@ function sample(): { chats: WaChat[]; msgs: Map<string, WaMsg[]> } {
   return {
     msgs,
     chats: [
-      { id: ana, name: "Ana Souza", phone: "+5511987654321", group: false, ts: t - 120, unread: 3, muted: false, last: last(ana) },
-      { id: fam, name: "Família", phone: null, group: true, ts: t - 6900, unread: 0, muted: true, last: last(fam) },
-      { id: leo, name: null, phone: "+5521912345678", group: false, ts: t - 86400 * 3, unread: 0, muted: false, last: last(leo) },
+      { id: ana, name: "Ana Souza", phone: "+5511987654321", group: false, ts: t - 120, unread: 3, muted: false, last: last(ana), archived: false, locked: false, markedUnread: false },
+      { id: fam, name: "Família", phone: null, group: true, ts: t - 6750, unread: 0, muted: true, last: last(fam), archived: false, pinned: t - 86400, locked: false, markedUnread: false },
+      { id: leo, name: null, phone: "+5521912345678", group: false, ts: t - 86400 * 3, unread: 0, muted: false, last: last(leo), archived: false, locked: false, markedUnread: false },
+      { id: condo, name: "Condomínio Jardins", phone: null, group: true, ts: t - 80000, unread: 2, muted: false, last: last(condo), archived: true, locked: false, markedUnread: false },
+      { id: marcos, name: "Marcos Lima", phone: "+5511955554444", group: false, ts: t - 5000, unread: 1, muted: false, last: last(marcos), archived: false, locked: true, markedUnread: false },
     ],
   };
 }
 
 /** Comandos `wa_*` do mock. `setStatus` muda o `mailStatus` da conta. */
-export function createWaMock(setStatus: (id: string, state: string) => void) {
+export function createWaMock(setStatus: (id: string, state: string) => void, lock: WaMockLock) {
   const accounts = new Map<string, Account>();
   const get = (id: string): Account => {
     let a = accounts.get(id);
@@ -114,6 +136,18 @@ export function createWaMock(setStatus: (id: string, state: string) => void) {
     return a;
   };
   const push = (id: string, a: Account) => void emit("papeo://wa-state", { id, link: a.link });
+  // "Trancadas" (R28): aberta por 10 min; fecha quando o app bloqueia.
+  const lockedOpen = (a: Account) => {
+    if (lock().locked) a.lockedOpen = 0;
+    return (a.lockedOpen ?? 0) > Date.now();
+  };
+  const guard = (a: Account, chat: string) => {
+    if (a.chats.some((c) => c.id === chat && c.locked) && !lockedOpen(a)) throw 'Conversa trancada. Abra "Trancadas" para ver.';
+  };
+  const lastOf = (a: Account, chat: string): WaChat["last"] => {
+    const m = a.msgs.get(chat)?.at(-1);
+    return m ? { kind: m.kind, text: m.text ?? "", fromMe: m.fromMe, senderName: m.senderName, fileName: m.fileName, revoked: m.revoked } : null;
+  };
 
   return (cmd: string, args: Record<string, unknown>): unknown => {
     const id = String(args.id);
@@ -151,9 +185,12 @@ export function createWaMock(setStatus: (id: string, state: string) => void) {
         setStatus(id, "noPassword");
         push(id, a);
         return undefined;
-      case "wa_chats":
-        return structuredClone(a.chats);
+      case "wa_chats": {
+        const open = lockedOpen(a);
+        return structuredClone(a.chats.filter((c) => open || !c.locked));
+      }
       case "wa_messages": {
+        guard(a, chat);
         const list = a.msgs.get(chat) ?? [];
         const end = args.before ? list.findIndex((m) => m.id === args.before) : list.length;
         return structuredClone(list.slice(Math.max(0, end - 50), Math.max(0, end)));
@@ -162,7 +199,7 @@ export function createWaMock(setStatus: (id: string, state: string) => void) {
         return undefined;
       case "wa_read": {
         const c = a.chats.find((c) => c.id === chat);
-        if (c) c.unread = 0;
+        if (c) Object.assign(c, { unread: 0, markedUnread: false });
         void emit("papeo://wa-chats", { id });
         return undefined;
       }
@@ -226,6 +263,130 @@ export function createWaMock(setStatus: (id: string, state: string) => void) {
         m.reactions = (m.reactions ?? []).filter((r) => r.sender !== "");
         if (args.emoji) m.reactions.push({ sender: "", emoji: String(args.emoji) });
         return structuredClone(m);
+      }
+      case "wa_chat_action": {
+        const c = a.chats.find((x) => x.id === chat);
+        if (!c) throw "Conversa não encontrada.";
+        guard(a, chat);
+        const act = args.action as WaChatAction;
+        if (act.op !== "remind" && a.link.phase !== "connected") throw "Sem conexão com o WhatsApp. Tente de novo em instantes.";
+        switch (act.op) {
+          case "archive":
+            c.archived = act.on;
+            if (act.on) c.pinned = null;
+            break;
+          case "pin":
+            if (act.on && !c.pinned && a.chats.filter((x) => x.pinned).length >= 3) throw "Dá para fixar até 3 conversas.";
+            c.pinned = act.on ? now() : null;
+            break;
+          case "lock":
+            if (act.on && lock().method === "none") throw NO_METHOD;
+            c.locked = act.on;
+            break;
+          case "read":
+            Object.assign(c, act.read ? { unread: 0, markedUnread: false } : { markedUnread: true });
+            break;
+          case "mute":
+            c.muted = true;
+            break;
+          case "unmute":
+            c.muted = false;
+            break;
+          case "delete":
+            a.chats = a.chats.filter((x) => x.id !== chat);
+            a.msgs.delete(chat);
+            break;
+          case "clear":
+            a.msgs.set(chat, (a.msgs.get(chat) ?? []).filter((m) => m.starred));
+            Object.assign(c, { last: lastOf(a, chat), unread: 0, markedUnread: false });
+            break;
+          case "remind":
+            if (act.at !== null && act.at <= now()) throw "Escolha um horário no futuro.";
+            c.remindAt = act.at;
+            break;
+        }
+        void emit("papeo://wa-chats", { id });
+        return undefined;
+      }
+      case "wa_msg_action": {
+        guard(a, chat);
+        const list = a.msgs.get(chat) ?? [];
+        const m = list.find((x) => x.id === args.msg);
+        if (!m) throw "Mensagem não encontrada.";
+        const act = args.action as WaMsgAction;
+        const age = now() - m.ts;
+        switch (act.op) {
+          case "edit":
+            if (!m.fromMe || m.revoked || m.kind !== "text") throw "Só dá para editar mensagens de texto suas.";
+            if (age > 15 * 60) throw "Só dá para editar até 15 minutos depois do envio.";
+            Object.assign(m, { text: act.text.trim(), edited: true });
+            break;
+          case "revoke":
+            if (!m.fromMe || m.revoked) throw "Só dá para apagar para todos as suas mensagens.";
+            if (age > 2 * 86400) throw "Só dá para apagar para todos até 2 dias depois do envio.";
+            Object.assign(m, { revoked: true, text: "", thumb: undefined, hasMedia: false, quote: null, fileName: undefined });
+            break;
+          case "star":
+            m.starred = act.on;
+            break;
+          case "delete":
+            a.msgs.set(chat, list.filter((x) => x !== m));
+            break;
+        }
+        const c = a.chats.find((x) => x.id === chat);
+        if (c) c.last = lastOf(a, chat);
+        void emit("papeo://wa-chats", { id });
+        return act.op === "delete" ? null : structuredClone(m);
+      }
+      case "wa_forward": {
+        guard(a, chat);
+        const m = a.msgs.get(chat)?.find((x) => x.id === args.msg);
+        if (!m || m.revoked) throw "Mensagem não encontrada.";
+        const to = args.to as string[];
+        if (!to.length || to.length > 5) throw "Escolha de 1 a 5 conversas.";
+        for (const target of to) {
+          const copy: WaMsg = { ...structuredClone(m), id: `W${Date.now()}${target.slice(0, 4)}`, fromMe: true, ts: now(), sender: undefined, senderName: undefined, forwarded: true, reactions: [], starred: false, edited: false, quote: null };
+          a.msgs.set(target, [...(a.msgs.get(target) ?? []), copy]);
+          const c = a.chats.find((x) => x.id === target);
+          if (c) Object.assign(c, { ts: copy.ts, last: lastOf(a, target), unread: 0 });
+        }
+        void emit("papeo://wa-chats", { id });
+        return to.length;
+      }
+      case "wa_new_chat": {
+        const digits = String(args.phone).replace(/\D/g, "");
+        if (digits.length < 8 || digits.length > 15) throw "Número inválido: use o código do país e o DDD (ex.: +55 11 98765-4321).";
+        // Na demonstração, números terminados em 0000 não têm WhatsApp.
+        if (digits.endsWith("0000")) throw "Este número não tem WhatsApp.";
+        const jid = `${digits}@s.whatsapp.net`;
+        if (!a.chats.some((c) => c.id === jid)) {
+          a.chats.unshift({ id: jid, name: null, phone: `+${digits}`, group: false, ts: now(), unread: 0, muted: false, last: null, archived: false, locked: false, markedUnread: false });
+          a.msgs.set(jid, []);
+        }
+        void emit("papeo://wa-chats", { id });
+        return jid;
+      }
+      case "wa_locked": {
+        const locked = a.chats.filter((c) => c.locked);
+        return {
+          count: locked.length,
+          unread: locked.reduce((n, c) => n + Math.max(c.unread, c.markedUnread ? 1 : 0), 0),
+          open: lockedOpen(a),
+          openSecs: lockedOpen(a) ? Math.ceil(((a.lockedOpen ?? 0) - Date.now()) / 1000) : null,
+          method: lock().method,
+        };
+      }
+      case "wa_locked_open": {
+        if (args.open) {
+          const l = lock();
+          if (l.method === "none") throw NO_METHOD;
+          if (l.method === "pin" && args.pin !== l.pin) throw "PIN incorreto.";
+          a.lockedOpen = Date.now() + 10 * 60 * 1000;
+        } else {
+          a.lockedOpen = 0;
+        }
+        void emit("papeo://wa-chats", { id });
+        return undefined;
       }
       case "wa_avatar":
         return chat.startsWith("5511987654321") ? avatarSvg("A", "#c2410c") : chat.endsWith("@g.us") ? avatarSvg("F", "#0f766e") : null;

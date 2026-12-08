@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wa-locked-open"
+description = "Enables the wa_locked_open command without any pre-configured scope."
+commands.allow = ["wa_locked_open"]
+
+[[permission]]
+identifier = "deny-wa-locked-open"
+description = "Denies the wa_locked_open command without any pre-configured scope."
+commands.deny = ["wa_locked_open"]

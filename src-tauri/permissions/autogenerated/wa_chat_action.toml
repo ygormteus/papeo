@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wa-chat-action"
+description = "Enables the wa_chat_action command without any pre-configured scope."
+commands.allow = ["wa_chat_action"]
+
+[[permission]]
+identifier = "deny-wa-chat-action"
+description = "Denies the wa_chat_action command without any pre-configured scope."
+commands.deny = ["wa_chat_action"]

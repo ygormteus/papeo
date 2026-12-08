@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use whatsapp_rust::download::{DownloadLimits, MediaType};
 use whatsapp_rust::features::{
-    MediaRetryResult, MediaReuploadRequest, ProfilePictureLookup, ProfilePictureRequest,
-    ProfilePictureTarget, ProfilePictureType,
+    message_range, ClearChatOptions, MediaRetryResult, MediaReuploadRequest, ProfilePictureLookup,
+    ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType,
 };
 use whatsapp_rust::pair_code::PairCodeOptions;
 use whatsapp_rust::prelude::*;
@@ -21,7 +21,7 @@ use whatsapp_rust::wacore::proto_helpers::{
 use whatsapp_rust::wacore::store::DevicePropsOverride;
 use whatsapp_rust::waproto::protobuf::MessageField;
 use whatsapp_rust::waproto::whatsapp as wa;
-use whatsapp_rust::{MessageId, MessageRef, PresencePolicy, UploadOptions};
+use whatsapp_rust::{EditRequest, MessageId, MessageRef, PresencePolicy, UploadOptions};
 
 /// Mensagem guardada cuja mídia baixar (R19, R39).
 pub struct MediaTarget<'a> {
@@ -135,6 +135,52 @@ pub struct Outgoing {
     pub photo: bool,
 }
 
+/// Uma mensagem guardada, para as ações sobre ela (R32–R35).
+pub struct MsgKey<'a> {
+    pub chat: &'a str,
+    pub id: &'a str,
+    /// Quem enviou, em grupo (vazio na própria ou fora de grupo).
+    pub sender: &'a str,
+    pub from_me: bool,
+    /// Segundos Unix.
+    pub ts: i64,
+}
+
+/// Organizar a conversa (R26–R31), igual em todos os aparelhos.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatOp {
+    Archive(bool),
+    Pin(bool),
+    Lock(bool),
+    /// `true` = lida; `false` = marcada como não lida.
+    Read(bool),
+    /// Silenciar até (segundos; `i64::MAX` = sempre) ou `None` para tirar.
+    Mute(Option<i64>),
+    Delete,
+    Clear,
+}
+
+/// Quem escreveu, para endereçar a mensagem (só em grupo, de outra pessoa).
+fn author_of(sender: &str, from_me: bool) -> Result<Option<Jid>, String> {
+    if from_me || sender.is_empty() {
+        return Ok(None);
+    }
+    sender
+        .parse()
+        .map(Some)
+        .map_err(|_| "remetente inválido".to_owned())
+}
+
+fn msg_ref<'a>(
+    jid: &'a Jid,
+    author: Option<&'a Jid>,
+    id: &str,
+    from_me: bool,
+) -> Result<MessageRef<'a>, String> {
+    let msg_id = MessageId::new(id).map_err(|e| e.to_string())?;
+    MessageRef::new(jid, msg_id, author, from_me).map_err(|e| e.to_string())
+}
+
 /// Mensagem enviada: id e a mensagem codificada (para guardar a mídia).
 pub struct Sent {
     pub id: String,
@@ -239,10 +285,47 @@ fn translate(event: &Event, per_chat: usize, sink: &Sink) {
                 chat: jid_text(&u.jid),
             });
         }
+        Event::MarkChatAsReadUpdate(u) if u.action.read == Some(false) => {
+            sink(WaEvent::MarkedRead {
+                chat: jid_text(&u.jid),
+                read: false,
+            });
+        }
         Event::MuteUpdate(u) => sink(WaEvent::Muted {
             chat: jid_text(&u.jid),
             until: event::mute_until(u.action.muted.unwrap_or(false), u.action.mute_end_timestamp),
         }),
+        Event::ArchiveUpdate(u) => sink(WaEvent::Archived {
+            chat: jid_text(&u.jid),
+            archived: u.action.archived == Some(true),
+        }),
+        Event::PinUpdate(u) => sink(WaEvent::Pinned {
+            chat: jid_text(&u.jid),
+            at: (u.action.pinned == Some(true)).then(|| u.timestamp.as_secs()),
+        }),
+        Event::LockChatUpdate(u) => sink(WaEvent::Locked {
+            chat: jid_text(&u.jid),
+            locked: u.action.locked == Some(true),
+        }),
+        Event::DeleteChatUpdate(u) => sink(WaEvent::ChatDeleted {
+            chat: jid_text(&u.jid),
+        }),
+        Event::ClearChatUpdate(u) => sink(WaEvent::ChatCleared {
+            chat: jid_text(&u.jid),
+        }),
+        Event::DeleteMessageForMeUpdate(u) => sink(WaEvent::DeletedForMe {
+            chat: jid_text(&u.chat_jid),
+            id: u.message_id.clone(),
+        }),
+        Event::StarUpdate(u) => sink(WaEvent::Starred {
+            chat: jid_text(&u.chat_jid),
+            id: u.message_id.clone(),
+            starred: u.action.starred == Some(true),
+        }),
+        Event::UnarchiveChatsSettingUpdate(u) => {
+            // O sinal do WhatsApp é o contrário da chave do celular.
+            sink(WaEvent::KeepArchived(!u.unarchive_chats));
+        }
         _ => {}
     }
 }
@@ -440,16 +523,9 @@ impl Session {
             return Err(first);
         };
         let jid = chat_jid(target.chat)?;
-        let author: Option<Jid> = if target.from_me || target.sender.is_empty() {
-            None
-        } else {
-            target.sender.parse().ok()
-        };
-        let msg_id = MessageId::new(target.id).map_err(|e| e.to_string())?;
-        let msg_ref = MessageRef::new(&jid, msg_id, author.as_ref(), target.from_me)
-            .map_err(|e| e.to_string())?;
+        let author = author_of(target.sender, target.from_me).unwrap_or(None);
         let request = MediaReuploadRequest {
-            target: msg_ref,
+            target: msg_ref(&jid, author.as_ref(), target.id, target.from_me)?,
             media_key: &key,
         };
         let Ok(MediaRetryResult::Success { direct_path, .. }) =
@@ -502,23 +578,138 @@ impl Session {
         emoji: &str,
     ) -> Result<(), String> {
         let jid = chat_jid(chat)?;
-        let author: Option<Jid> = if from_me || sender.is_empty() {
-            None
-        } else {
-            Some(
-                sender
-                    .parse()
-                    .map_err(|_| "remetente inválido".to_owned())?,
-            )
-        };
-        let msg_id = MessageId::new(id).map_err(|e| e.to_string())?;
-        let target =
-            MessageRef::new(&jid, msg_id, author.as_ref(), from_me).map_err(|e| e.to_string())?;
+        let author = author_of(sender, from_me)?;
+        let target = msg_ref(&jid, author.as_ref(), id, from_me)?;
         self.client
             .send_reaction(&target, emoji)
             .await
             .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    /// Organiza a conversa (R26–R31). `last` (a última mensagem guardada)
+    /// deixa o celular resolver o conflito entre aparelhos.
+    pub async fn chat_op(
+        &self,
+        chat: &str,
+        op: ChatOp,
+        last: Option<&MsgKey<'_>>,
+    ) -> Result<(), String> {
+        let jid = chat_jid(chat)?;
+        let range = match last {
+            Some(k) => {
+                let author = author_of(k.sender, k.from_me)?;
+                let r = msg_ref(&jid, author.as_ref(), k.id, k.from_me)?;
+                Some(message_range(k.ts, None, [(r, k.ts)]))
+            }
+            None => None,
+        };
+        let a = self.client.chat_actions();
+        let done = match op {
+            ChatOp::Archive(true) => a.archive_chat(&jid, range).await,
+            ChatOp::Archive(false) => a.unarchive_chat(&jid, range).await,
+            ChatOp::Pin(true) => a.pin_chat(&jid).await,
+            ChatOp::Pin(false) => a.unpin_chat(&jid).await,
+            ChatOp::Lock(true) => a.lock_chat(&jid).await,
+            ChatOp::Lock(false) => a.unlock_chat(&jid).await,
+            ChatOp::Read(read) => a.mark_chat_as_read(&jid, read, range).await,
+            ChatOp::Mute(None) => a.unmute_chat(&jid).await,
+            ChatOp::Mute(Some(i64::MAX)) => a.mute_chat(&jid).await,
+            ChatOp::Mute(Some(until)) => a.mute_chat_until(&jid, until.saturating_mul(1000)).await,
+            ChatOp::Delete => a.delete_chat(&jid, true, range).await,
+            ChatOp::Clear => {
+                a.clear_chat_with_options(&jid, ClearChatOptions::default(), range)
+                    .await
+            }
+        };
+        done.map_err(|e| e.to_string())
+    }
+
+    /// Troca o texto de uma mensagem própria (R32).
+    pub async fn edit_text(&self, key: &MsgKey<'_>, text: &str) -> Result<(), String> {
+        let jid = chat_jid(key.chat)?;
+        let target = msg_ref(&jid, None, key.id, true)?;
+        self.client
+            .edit_message(EditRequest::new(target, wa::Message::text(text)))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Apaga para todos uma mensagem própria (R33).
+    pub async fn revoke(&self, key: &MsgKey<'_>) -> Result<(), String> {
+        let jid = chat_jid(key.chat)?;
+        let target = msg_ref(&jid, None, key.id, true)?;
+        self.client
+            .revoke_message(&target)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Apaga só para mim (R33), em todos os aparelhos da conta.
+    pub async fn delete_for_me(&self, key: &MsgKey<'_>) -> Result<(), String> {
+        let jid = chat_jid(key.chat)?;
+        let author = author_of(key.sender, key.from_me)?;
+        let target = msg_ref(&jid, author.as_ref(), key.id, key.from_me)?;
+        self.client
+            .chat_actions()
+            .delete_message_for_me(&target, true, Some(key.ts))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// Favorita ou não (R35).
+    pub async fn star(&self, key: &MsgKey<'_>, starred: bool) -> Result<(), String> {
+        let jid = chat_jid(key.chat)?;
+        let author = author_of(key.sender, key.from_me)?;
+        let target = msg_ref(&jid, author.as_ref(), key.id, key.from_me)?;
+        let a = self.client.chat_actions();
+        let done = if starred {
+            a.star_message(&target).await
+        } else {
+            a.unstar_message(&target).await
+        };
+        done.map_err(|e| e.to_string())
+    }
+
+    /// Encaminha (R34): a mídia guardada vai do mesmo arquivo do servidor,
+    /// sem enviar de novo; texto vai como texto. Marca "Encaminhada".
+    pub async fn forward(&self, to: &str, raw: Option<&[u8]>, text: &str) -> Result<Sent, String> {
+        let jid = chat_jid(to)?;
+        let original = match raw {
+            Some(bytes) => wa::Message::decode_from_slice(bytes)
+                .map_err(|_| "mensagem ilegível".to_owned())?
+                .into_base_message(),
+            None => wa::Message::text(text),
+        };
+        let message = original.prepare_for_forward();
+        let encoded = message.encode_to_vec();
+        let sent = self
+            .client
+            .send_message(jid, message)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(Sent {
+            id: sent.message_id.to_string(),
+            message: encoded,
+        })
+    }
+
+    /// Endereço da conversa de um número (só dígitos), se tem WhatsApp
+    /// (R38).
+    pub async fn on_whatsapp(&self, digits: &str) -> Result<Option<String>, String> {
+        let jid = Jid::pn(digits);
+        let found = self
+            .client
+            .contacts()
+            .is_on_whatsapp(&[jid])
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(found
+            .into_iter()
+            .find(|r| r.is_registered)
+            .map(|r| jid_text(r.pn_jid.as_ref().unwrap_or(&r.jid))))
     }
 
     /// Nomes dos grupos de que a conta participa: `(jid, nome)` (R22).

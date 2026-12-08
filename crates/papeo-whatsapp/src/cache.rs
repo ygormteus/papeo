@@ -47,6 +47,11 @@ pub fn put(dir: &Path, chat: &str, id: &str, bytes: &[u8], max: u64) -> std::io:
     Ok(())
 }
 
+/// Tira a mídia guardada de uma mensagem (conversa ou mensagem apagada).
+pub fn remove(dir: &Path, chat: &str, id: &str) {
+    let _ = std::fs::remove_file(path(dir, chat, id));
+}
+
 /// Apaga as mais antigas (pela última vez usada) até ficar em 80% do teto.
 fn trim(folder: &Path, max: u64) {
     let Ok(entries) = std::fs::read_dir(folder) else {
@@ -117,6 +122,8 @@ mod tests {
             "a menos usada saiu"
         );
         assert!(get(&dir, "a@s.whatsapp.net", "3").is_some());
+        remove(&dir, "a@s.whatsapp.net", "3");
+        assert!(get(&dir, "a@s.whatsapp.net", "3").is_none(), "apagada");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

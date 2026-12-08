@@ -55,7 +55,8 @@ async fn main() {
             let n: usize = h.chats.iter().map(|c| c.messages.len()).sum();
             m.fetch_add(n, Ordering::Relaxed);
         }
-        WaEvent::ReadElsewhere { .. } | WaEvent::PushName { .. } | WaEvent::Muted { .. } => {}
+        // O resto (lida, nomes, organizar) não entra na medição.
+        _ => {}
     });
 
     let session = match Session::start(

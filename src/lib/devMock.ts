@@ -475,12 +475,15 @@ export function installDevMock() {
   const pdfMock = createPdfMock();
   const writerMock = createWriterMock();
   // WhatsApp no leitor (spec 52): a situação da conexão vira o `mailStatus`.
-  const waMock = createWaMock((id, state) => {
-    const s = services.find((x) => x.id === id);
-    if (!s) return;
-    s.mailStatus = { state } as ServiceView["mailStatus"];
-    void emit("papeo://state", snap());
-  });
+  const waMock = createWaMock(
+    (id, state) => {
+      const s = services.find((x) => x.id === id);
+      if (!s) return;
+      s.mailStatus = { state } as ServiceView["mailStatus"];
+      void emit("papeo://state", snap());
+    },
+    () => ({ method: pin !== null ? "pin" : systemAuth ? "system" : "none", pin, locked }),
+  );
   let recentDocs: import("./api").RecentDoc[] = [
     { path: "C:\Users\Ana\Documents\Orçamento 2026.xlsx", name: "Orçamento 2026.xlsx", dir: "C:\Users\Ana\Documents", at: Math.floor(Date.now() / 1000) - 600, exists: true, kind: "sheet" },
     { path: "C:\Users\Ana\Documents\Contrato.pdf", name: "Contrato.pdf", dir: "C:\Users\Ana\Documents", at: Math.floor(Date.now() / 1000) - 3600, exists: true, kind: "pdf" },

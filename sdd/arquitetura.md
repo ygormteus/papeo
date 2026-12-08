@@ -286,7 +286,7 @@ continuar notificando).
 | `content.rs` | `parse`: texto de qualquer formato, tipo de mídia, citação, reação, apagada, editada |
 | `event.rs` | `WaEvent` (QR, vinculado, conectado, mensagem, histórico…) sem tipos da biblioteca; histórico com teto por conversa |
 | `qr.rs` | QR em SVG (tela) e em texto (exemplo `medir`) |
-| `store.rs` | Conversas e mensagens guardadas (`chats.json` e `msgs/<hash>.json`, gravação atômica): teto de 500 conversas e 500 mensagens por conversa, LID e número viram a mesma conversa (`learn`, `canonical`), não lidas, silenciadas, reações, apagadas e editadas; a mídia cifrada (chaves para baixar) nunca vai à tela (`Msg::for_ui`) |
+| `store.rs` | Conversas e mensagens guardadas (`chats.json` e `msgs/<hash>.json`, gravação atômica): teto de 500 conversas e 500 mensagens por conversa, LID e número viram a mesma conversa (`learn`, `canonical`), não lidas, silenciadas, reações, apagadas e editadas, arquivadas, fixadas, trancadas, marcadas como não lidas, lembretes, favoritas e encaminhadas; a mídia cifrada (chaves para baixar) nunca vai à tela (`Msg::for_ui`) |
 
 Sem frases da interface no crate: o app monta os resumos no idioma da
 pessoa. `examples/medir.rs` vincula pelo terminal e mostra a memória.
@@ -424,7 +424,7 @@ Todos ficam na pasta de dados do app (`app_config_dir`/`app_data_dir`).
 | `services.json` | `store.rs` | `version` 2, lido campo a campo (`store::lenient`). Versão mais nova, ou serviço/configurações que não desserializam (tipo de serviço desconhecido, valor fora da faixa): mostra o que entende e a sessão grava em `services.sessao.json` (o original fica). Serviço que desserializa mas não passa na validação: descartado sozinho, com cópia do original. Ilegível: vai para `.corrompido` e entram os padrões. Sem permissão de gravação: a sessão grava em `services.sessao.json`. Campos só locais: `pending_removal`, `open`, `lock_pin` |
 | `organizer.json` | `organizer.rs` | `version` 1. Versão mais nova bloqueia a gravação. Inválido: renomeado para `.corrompido-<s>` e começa vazio |
 | `sessions/<session>/` | `sessions.rs` | Dados do site (Windows). No macOS, `WKWebsiteDataStore` pelo identificador da sessão |
-| `sessions/<session>/papeo-whatsapp/` | `whatsapp.rs`, `papeo-whatsapp` | WhatsApp pelo leitor (spec 52), também no macOS: `wa.db` (SQLite da biblioteca: chaves e estado do protocolo, sem cifra, como o IndexedDB do WhatsApp Web), `linked` (marca de conta vinculada), `chats.json` (`chats`, `lidPn`, `names`) e `msgs/<sha256 do jid, 12 bytes em hex>.json` (até 500 mensagens) e `media/<sha256 da conversa e do id, 16 bytes em hex>` (mídia já baixada, decifrada, até 500 MB; as menos usadas saem primeiro; arquivo acima de 64 MB não entra). Grava no máximo a cada 2 s e ao sair. Sai junto com a pasta da sessão (remover a conta, apagar os dados, "Esqueci o PIN") e ao desvincular; desvinculado pelo celular, apaga chaves e conversas. Fora do backup e da sincronização |
+| `sessions/<session>/papeo-whatsapp/` | `whatsapp.rs`, `papeo-whatsapp` | WhatsApp pelo leitor (spec 52), também no macOS: `wa.db` (SQLite da biblioteca: chaves e estado do protocolo, sem cifra, como o IndexedDB do WhatsApp Web), `linked` (marca de conta vinculada), `chats.json` (`chats` com arquivada, fixada, trancada, marcada como não lida, o lembrete local e quando ele voltou; `lidPn`, `names`, `keepArchived`, ausente até o WhatsApp informar = manter) e `msgs/<sha256 do jid, 12 bytes em hex>.json` (até 500 mensagens) e `media/<sha256 da conversa e do id, 16 bytes em hex>` (mídia já baixada, decifrada, até 500 MB; as menos usadas saem primeiro; arquivo acima de 64 MB não entra). Grava no máximo a cada 2 s e ao sair. Sai junto com a pasta da sessão (remover a conta, apagar os dados, "Esqueci o PIN") e ao desvincular; desvinculado pelo celular, apaga chaves e conversas. Fora do backup e da sincronização |
 | `mail-secrets.json` | `secrets.rs` | Só macOS. Senha presa a host, porta e usuário, modo 0600. No Windows, Gerenciador de Credenciais. Também guarda a senha de app do Talk (spec 29): `host` = servidor, `port` 0, `user` = login. Ilegível: vai para `.corrompido` antes de gravar; existindo sem abrir, nada é gravado por cima. "Esqueci o PIN" apaga o arquivo e as cópias |
 | `sync.json` | `sync.rs` | Token do Google, chave derivada e base da junção, modo 0600. Inválido: `.corrompido` e padrões; existindo sem abrir: nada é gravado nesta sessão |
 | `webcrypto-master.key` | `webcrypto.rs` | macOS 15+, 16 bytes, 0600 |
@@ -454,13 +454,13 @@ removido se a gravação falhar.
 
 ### 7.1 Comandos e ACL
 
-Os 274 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
+Os 280 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
 `generate_handler!` (`lib.rs`). As duas listas são mantidas à mão. Cada
 janela só chama o que sua capability libera:
 
 | Capability | Webviews | Comandos |
 |---|---|---|
-| `default` | `ui`, `rd-*` (leitor em janela separada, spec 32), `mc-*` (editor de e-mail em janela, spec 38: `mail_compose_start`, `mail_compose_dirty` e `mail_compose_close` agem só na janela que chama) | quase todos os da interface; `diagnostic_report` e `diagnostic_save` (spec 48) só aqui, recusados com o app bloqueado; `mail_search_global` (spec 47: `UID SEARCH` na Caixa de Entrada e nos Enviados, até 5 por pasta, no máximo 2 ao mesmo tempo, só com o vigia da conta conectado, sem gravar lista nem endereços) e `mail_reveal` (abre o leitor na mensagem achada: emite `papeo://mail-reveal` com a pasta); WhatsApp pelo leitor (spec 52): `wa_state`, `wa_link` (QR ou, com `phone`, código de 8 letras), `wa_link_cancel`, `wa_unlink`, `wa_use_site`, `wa_chats`, `wa_messages` (50 por pedido, `before` = id), `wa_open` (conversa à vista), `wa_read`, `wa_send` (`quote` = id da citada), `wa_media` (`view`/`save`/`data`, até 100 MB; `data` só áudio, figurinha e foto até 16 MB), `wa_upload` (caminho do diálogo, até 100 MB; foto ou documento), `wa_react` (emoji vazio tira), `wa_avatar` (`data:` da prévia ou nada); todos recusados com o app bloqueado e em conta fora do leitor |
+| `default` | `ui`, `rd-*` (leitor em janela separada, spec 32), `mc-*` (editor de e-mail em janela, spec 38: `mail_compose_start`, `mail_compose_dirty` e `mail_compose_close` agem só na janela que chama) | quase todos os da interface; `diagnostic_report` e `diagnostic_save` (spec 48) só aqui, recusados com o app bloqueado; `mail_search_global` (spec 47: `UID SEARCH` na Caixa de Entrada e nos Enviados, até 5 por pasta, no máximo 2 ao mesmo tempo, só com o vigia da conta conectado, sem gravar lista nem endereços) e `mail_reveal` (abre o leitor na mensagem achada: emite `papeo://mail-reveal` com a pasta); WhatsApp pelo leitor (spec 52): `wa_state`, `wa_link` (QR ou, com `phone`, código de 8 letras), `wa_link_cancel`, `wa_unlink`, `wa_use_site`, `wa_chats`, `wa_messages` (50 por pedido, `before` = id), `wa_open` (conversa à vista), `wa_read`, `wa_send` (`quote` = id da citada), `wa_media` (`view`/`save`/`data`, até 100 MB; `data` só áudio, figurinha e foto até 16 MB), `wa_upload` (caminho do diálogo, até 100 MB; foto ou documento), `wa_react` (emoji vazio tira), `wa_avatar` (`data:` da prévia ou nada), `wa_chat_action` (organizar: `archive`, `pin` até 3, `lock` só com PIN do Papeo ou autenticação do sistema, `read`, `mute` 1 h a 1 ano ou sempre, `unmute`, `delete`, `clear`; `remind` só neste computador), `wa_msg_action` (`edit` até 15 min, `revoke` até 2 dias, só a própria; `delete` para mim; `star`), `wa_forward` (1 a 5 conversas, a mídia vai do mesmo arquivo do servidor), `wa_new_chat` (número que tem WhatsApp), `wa_locked` (contagem, não lidas e segundos até fechar) e `wa_locked_open` ("Trancadas": PIN do Papeo ou sistema, aberta por 10 min, fecha no bloqueio e no prazo, avisando a tela); todos recusados com o app bloqueado e em conta fora do leitor; conversa trancada com "Trancadas" fechada é recusada em todos |
 | `popover` | `popover` | `get_state`, `send_reply`, `show_app`, `hide_popover`, `set_dnd`, `lock_now`, `get_organizer`, `set_task_done`, `show_task`, `reply_later` |
 | `services` | `svc-*` (remoto `http(s)://*`) | **só** `service_notify` e `service_status` |
 | `preview` | `preview-bar` | `preview_state`, `preview_open_browser`, `preview_close` |
@@ -500,6 +500,8 @@ certa, em `api.ts` e em `devMock.ts`.
 | `papeo://wa-chats` | a lista de conversas do WhatsApp mudou (`{id}`): a tela relê `wa_chats` |
 | `papeo://wa-message` | mensagem nova ou alterada numa conversa (`{id, chat, msg}`), só desbloqueado |
 | `papeo://wa-reveal` | abrir uma conversa do WhatsApp no leitor a partir de um aviso ou das recentes (`{id, chat}`) |
+| `papeo://wa-removed` | mensagem apagada só para mim, aqui ou noutro aparelho (`{id, chat, msg}`) |
+| `papeo://wa-cleared` | conversa limpa noutro aparelho (`{id, chat}`): a tela relê as mensagens |
 | `papeo://preview`, `papeo://attachment` | estado das janelas de prévia e anexo |
 | `sheet-ask-close` | pede à janela de planilha a pergunta Salvar/Descartar/Cancelar (fechar ou sair com mudanças; spec 35 R15) |
 | `writer-ask-close` | o mesmo para a janela de documento de texto (spec 50 R16) |
@@ -828,6 +830,22 @@ desligado até medir os seletores em conta real
   depois de desvincular ou apagar (`epoch`) não volta ao guarda. Fotos de perfil (`wa_avatar`) ficam só na
   memória da conta (até 20 MB; sem foto, 1 h sem perguntar de novo) e
   saem ao desvincular e no bloqueio que apaga.
+- **Organizar e minhas mensagens (etapa 4):** cada ação vai primeiro ao
+  WhatsApp (`Session::chat_op`, com o intervalo da última mensagem
+  guardada; `edit_text`, `revoke`, `delete_for_me`, `star`, `forward`) e
+  só depois ao guarda, se a conta não mudou (`epoch`). Os mesmos estados
+  chegam dos outros aparelhos como `WaEvent` (`Archived`, `Pinned`,
+  `Locked`, `MarkedRead`, `ChatDeleted`, `ChatCleared`, `DeletedForMe`,
+  `Starred`, `KeepArchived`) e pelo histórico (conversa nova). Mensagem
+  nova tira do arquivo, salvo "manter arquivadas". Apagar ou limpar tira
+  também a mídia do cache. Trancada: fora de `wa_chats` e recusada nos
+  comandos até `wa_locked_open` (`lock::confirm`), por 10 min; fecha no
+  `lock_app` (`close_locked`); o aviso não diz quem nem o quê, a resposta
+  rápida recusa e o painel do contato não recebe o nome. "Lembrar depois"
+  é só local: o thread da sessão confere a cada volta parada e a conversa
+  volta como não lida, com aviso. `wa_open` põe o nome da conversa em
+  `current_chat`, que o `Snapshot` mostra também sem o site carregado
+  (painel do contato, R36).
 
 ### 8.5.3 Arquivos do Nextcloud (spec 51)
 
@@ -1035,7 +1053,8 @@ qualquer domínio: a tela de visitante (`#body-login`) marca
 - WhatsApp pelo leitor: `Service.whatsapp_reader` decide leitor, sessão
   e resposta pela conexão nativa (`Service::wa_reader`/`replies_by_api`,
   `Inner::reader`, `can_reply`, `whatsapp::sync`, `webviews::show_site`,
-  `Topbar.svelte`, `App.svelte`, `devMock.ts`); o formato de
+  `Topbar.svelte`, `App.svelte`, `devMock.ts`; `ServiceView.chat` vem do
+  leitor com o site descarregado); o formato de
   `papeo_whatsapp::store` é o arquivo guardado (mudar campo exige
   `serde(default)`).
 - Cópias de trabalho do Nextcloud: `cloud_work::saved`, `closed`,

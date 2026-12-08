@@ -72,6 +72,8 @@ pub struct Body {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub quote: Option<Quote>,
+    /// Chegou com "Encaminhada" (R34).
+    pub forwarded: bool,
 }
 
 /// Leitura de uma mensagem.
@@ -148,6 +150,20 @@ fn quote_of(ctx: Option<&wa::ContextInfo>) -> Option<Quote> {
 
 /// Lê a mensagem (já sem os embrulhos de efêmera e visualização única).
 pub fn parse(message: &wa::Message) -> Parsed {
+    match parse_inner(message) {
+        Parsed::Body(mut b) => {
+            b.forwarded = message
+                .get_base_message()
+                .context_info()
+                .and_then(|c| c.is_forwarded)
+                == Some(true);
+            Parsed::Body(b)
+        }
+        other => other,
+    }
+}
+
+fn parse_inner(message: &wa::Message) -> Parsed {
     let m = message.get_base_message();
     if let Some(p) = m.protocol_message.as_option() {
         let target = p
