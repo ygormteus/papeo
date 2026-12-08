@@ -167,6 +167,8 @@ pub struct Body {
     /// Prazo das mensagens temporárias informado pela mensagem (segundos;
     /// 0 = desligadas).
     pub expiration: Option<u32>,
+    /// Fundo do status de texto (`0xAARRGGBB`, R60).
+    pub background: Option<u32>,
 }
 
 /// Leitura de uma mensagem. Vive pouco (uma por mensagem que chega): o
@@ -433,6 +435,7 @@ fn parse_inner(message: &wa::Message) -> Parsed {
             text: text_of(&x.text),
             quote: quote_of(x.context_info.as_option()),
             link: link_of(x),
+            background: x.background_argb,
             ..Body::default()
         });
     }

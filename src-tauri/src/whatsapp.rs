@@ -28,6 +28,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
+mod social;
+pub use social::*;
+
 /// Situação da vinculação e da conexão (`{ id, link }`).
 pub const STATE_EVENT: &str = "papeo://wa-state";
 /// A lista de conversas mudou (`{ id }`; a tela pede `wa_chats`).
@@ -167,6 +170,15 @@ struct Account {
     /// Grupos cujo tamanho já foi pedido nesta sessão (R52); `true` com a
     /// consulta em voo.
     sized: HashMap<String, bool>,
+    /// Canal aberto na tela (R63) e a vez da escuta ao vivo.
+    watch: Option<String>,
+    watch_seq: u64,
+    /// Opções das enquetes vistas nos canais, por canal e `server_id` (R63).
+    channel_polls: HashMap<(String, u64), Vec<String>>,
+    /// Endereço da foto de cada canal (R63).
+    channel_pics: HashMap<String, String>,
+    /// A agenda já foi pedida ao celular nesta sessão (R61).
+    contacts_asked: bool,
 }
 
 #[derive(Default)]
@@ -447,6 +459,11 @@ pub fn sync(app: &AppHandle) {
                     active: false,
                     active_seq: 0,
                     sized: Default::default(),
+                    watch: None,
+                    watch_seq: 0,
+                    channel_polls: HashMap::new(),
+                    channel_pics: HashMap::new(),
+                    contacts_asked: false,
                 },
             );
             statuses.push((
@@ -777,6 +794,7 @@ fn handle(
             reannounce(app, id);
         }
         WaEvent::Disconnected => {
+            lock_store(store).abort_contacts_sync();
             set_link(app, id, generation, |l| {
                 if l.phase == Phase::Connected {
                     l.phase = Phase::Offline;
@@ -1026,6 +1044,23 @@ fn handle(
                 emit_chats(app, id);
             }
         }
+        WaEvent::Status(inc) => social::on_status(app, id, store, &inc),
+        WaEvent::StatusViewed { ids, who, at } => {
+            social::on_status_viewed(app, id, store, &ids, &who, at);
+        }
+        WaEvent::Contact { jid, contact, full } => {
+            let mut s = lock_store(store);
+            match contact {
+                Some(c) => s.set_contact(&jid, c, full, now()),
+                None => s.remove_contact(&jid),
+            }
+        }
+        WaEvent::ChannelPost { channel, post } => {
+            social::on_channel_post(app, id, &channel, *post);
+        }
+        WaEvent::ChannelCounts { channel, updates } => {
+            social::on_channel_counts(app, id, &channel, updates);
+        }
     }
 }
 
@@ -1043,7 +1078,12 @@ fn stop_quiet(app: &AppHandle, id: &str, generation: u64, wipe: bool) {
         acc.open_chat = None;
         acc.fresh.clear();
         acc.sized.clear();
+        acc.watch = None;
+        acc.watch_seq = acc.watch_seq.wrapping_add(1);
+        acc.channel_polls.clear();
+        acc.contacts_asked = false;
         if wipe {
+            acc.channel_pics.clear();
             acc.avatars.clear();
             acc.avatar_bytes = 0;
             acc.groups_at = None;
@@ -1579,6 +1619,10 @@ pub async fn unlink(app: &AppHandle, id: &str) -> Result<(), String> {
         acc.avatars.clear();
         acc.avatar_bytes = 0;
         acc.groups_at = None;
+        acc.watch = None;
+        acc.channel_polls.clear();
+        acc.channel_pics.clear();
+        acc.contacts_asked = false;
         let _ = std::fs::remove_file(acc.dir.join(LINKED));
         *lock_store(&acc.store) = Store::empty(&acc.dir);
         acc.link = LinkState::default();

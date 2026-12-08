@@ -14,6 +14,9 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
+mod stories;
+pub use stories::{Contact, Story, StoryAuthor, Viewer, CONTACTS_MAX, STATUS_JID, STATUS_TTL};
+
 pub const CHATS_MAX: usize = 500;
 pub const MSGS_MAX: usize = 500;
 /// Recibos por pessoa (R52) só em grupos de até tantos outros participantes
@@ -427,6 +430,9 @@ struct Index {
     /// WhatsApp, vale o padrão dele (manter).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     keep_archived: Option<bool>,
+    /// Agenda do celular (R61), pelo JID que o WhatsApp sincroniza.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    contacts: HashMap<String, Contact>,
 }
 
 pub struct Store {
@@ -444,6 +450,13 @@ pub struct Store {
     /// antes dele não vale mais (R52). Só na memória.
     size_gen: u64,
     size_forgot: HashMap<String, u64>,
+    /// Status das últimas 24 h (R60–R62), em `status.json`.
+    stories: Vec<Story>,
+    stories_dirty: bool,
+    contacts: HashMap<String, Contact>,
+    /// Cópia inteira da agenda chegando: quando chegou o último contato
+    /// dela e quem veio (quem não veio saiu, R61). Só na memória.
+    contacts_sync: Option<(i64, HashSet<String>)>,
 }
 
 /// Grava num temporário e troca (nunca deixa o arquivo pela metade).
@@ -486,6 +499,10 @@ impl Store {
             lid_pn: index.lid_pn,
             names: index.names,
             keep_archived: index.keep_archived,
+            contacts: index.contacts,
+            stories: stories::load(dir),
+            stories_dirty: false,
+            contacts_sync: None,
             msgs: HashMap::new(),
             loaded: VecDeque::new(),
             dirty: HashSet::new(),
@@ -503,6 +520,10 @@ impl Store {
             lid_pn: HashMap::new(),
             names: HashMap::new(),
             keep_archived: None,
+            contacts: HashMap::new(),
+            stories: Vec::new(),
+            stories_dirty: false,
+            contacts_sync: None,
             msgs: HashMap::new(),
             loaded: VecDeque::new(),
             dirty: HashSet::new(),
@@ -559,6 +580,7 @@ impl Store {
 
     /// Grava o que mudou.
     pub fn flush(&mut self) -> std::io::Result<()> {
+        self.settle_stories();
         std::fs::create_dir_all(&self.dir)?;
         let dirty: Vec<String> = self.dirty.drain().collect();
         for chat in &dirty {
@@ -570,16 +592,22 @@ impl Store {
                 lid_pn: self.lid_pn.clone(),
                 names: self.names.clone(),
                 keep_archived: self.keep_archived,
+                contacts: self.contacts.clone(),
             };
             let data = serde_json::to_vec(&index).map_err(std::io::Error::other)?;
             write_atomic(&self.dir.join(INDEX_FILE), &data)?;
             self.index_dirty = false;
         }
+        if self.stories_dirty {
+            let data = serde_json::to_vec(&self.stories).map_err(std::io::Error::other)?;
+            write_atomic(&self.dir.join(stories::STATUS_FILE), &data)?;
+            self.stories_dirty = false;
+        }
         Ok(())
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.index_dirty || !self.dirty.is_empty()
+        self.index_dirty || self.stories_dirty || !self.dirty.is_empty() || self.stories_due()
     }
 
     /// Aprende que `lid` e `pn` são a mesma pessoa; junta as conversas.
@@ -592,6 +620,7 @@ impl Store {
         }
         self.lid_pn.insert(lid.to_owned(), pn.to_owned());
         self.index_dirty = true;
+        self.rekey_stories(lid, pn);
         if self.chats.contains_key(lid) {
             self.merge(lid, pn);
         }
@@ -776,6 +805,43 @@ impl Store {
                 .media
                 .as_ref()
                 .map(|m| base64::engine::general_purpose::STANDARD.encode(m)),
+            ..Msg::default()
+        }
+    }
+
+    /// Mensagem para a tela só a partir do conteúdo, sem conversa (publicação
+    /// de canal, R63): nada guardado, nada de quem enviou.
+    pub fn plain_msg(id: &str, ts: i64, body: &crate::content::Body) -> Msg {
+        Msg {
+            id: id.to_owned(),
+            ts,
+            kind: body.kind,
+            text: body.text.clone(),
+            file_name: body.file_name.clone(),
+            mime: body.mime.clone(),
+            size: body.size,
+            seconds: body.seconds,
+            thumb: body
+                .thumb
+                .as_ref()
+                .filter(|t| t.len() <= THUMB_MAX)
+                .map(|t| base64::engine::general_purpose::STANDARD.encode(t)),
+            width: body.width,
+            height: body.height,
+            forwarded: body.forwarded,
+            link: body.link.clone(),
+            geo: body.geo.clone(),
+            cards: body.cards.clone(),
+            poll: body.poll.clone(),
+            has_media: matches!(
+                body.kind,
+                Kind::Image
+                    | Kind::Video
+                    | Kind::Audio
+                    | Kind::Voice
+                    | Kind::Document
+                    | Kind::Sticker
+            ),
             ..Msg::default()
         }
     }

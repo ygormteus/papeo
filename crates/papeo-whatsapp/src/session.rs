@@ -32,6 +32,13 @@ use whatsapp_rust::{
     SendRequest, UploadOptions,
 };
 
+mod social;
+use social::is_status;
+pub use social::{
+    channel_code, channel_jid_ok, poll_counts, ChannelCounts, ChannelInfo, ChannelPost,
+    CommunityBrief, CommunityGroup, StatusMedia, StatusReady,
+};
+
 /// Mensagem guardada cuja mídia baixar (R19, R39).
 pub struct MediaTarget<'a> {
     pub chat: &'a str,
@@ -482,7 +489,56 @@ fn translate(event: &Event, per_chat: usize, sink: &Sink) {
             for m in event.messages() {
                 if let Some(i) = incoming(m) {
                     sink(WaEvent::Message(Box::new(i)));
+                } else if let Some(i) = social::status_incoming(m) {
+                    sink(WaEvent::Status(Box::new(i)));
+                } else if let Some((channel, post)) = social::channel_incoming(m) {
+                    sink(WaEvent::ChannelPost {
+                        channel,
+                        post: Box::new(post),
+                    });
                 }
+            }
+        }
+        Event::ContactUpdate(u) => {
+            let a = &u.action;
+            let pick = |raw: &Option<String>, server: Server| {
+                raw.as_deref()
+                    .and_then(|j| j.parse::<Jid>().ok())
+                    .filter(|j| j.server == server)
+                    .map(|j| jid_text(&j))
+            };
+            let mut pn = pick(&a.pn_jid, Server::Pn);
+            let mut lid = pick(&a.lid_jid, Server::Lid);
+            match u.jid.server {
+                Server::Pn => pn = pn.or_else(|| Some(jid_text(&u.jid))),
+                Server::Lid => lid = lid.or_else(|| Some(jid_text(&u.jid))),
+                _ => return,
+            }
+            let name = a
+                .full_name
+                .as_deref()
+                .or(a.first_name.as_deref())
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(|n| n.chars().take(100).collect());
+            sink(WaEvent::Contact {
+                jid: jid_text(&u.jid),
+                contact: Some(crate::store::Contact { pn, lid, name }),
+                full: u.from_full_sync,
+            });
+        }
+        Event::ContactRemoved(u) => sink(WaEvent::Contact {
+            jid: jid_text(&u.jid),
+            contact: None,
+            full: false,
+        }),
+        Event::NewsletterLiveUpdate(u) => {
+            let updates = social::channel_counts(u);
+            if !updates.is_empty() {
+                sink(WaEvent::ChannelCounts {
+                    channel: jid_text(&u.newsletter_jid),
+                    updates,
+                });
             }
         }
         Event::HistorySync(lazy) => {
@@ -544,6 +600,24 @@ fn translate(event: &Event, per_chat: usize, sink: &Sink) {
                 _ => return,
             };
             let src = &r.source;
+            // Alguém viu status meus (R62).
+            if is_status(&src.chat) {
+                let person = matches!(src.sender.server, Server::Pn | Server::Lid);
+                if person && !src.is_from_me && matches!(status, Status::Read | Status::Played) {
+                    let pn = src.sender_alt.as_ref().filter(|a| a.server == Server::Pn);
+                    sink(WaEvent::StatusViewed {
+                        ids: r
+                            .message_ids
+                            .iter()
+                            .take(512)
+                            .map(|i| i.to_string())
+                            .collect(),
+                        who: jid_text(pn.unwrap_or(&src.sender)),
+                        at: r.timestamp.as_secs(),
+                    });
+                }
+                return;
+            }
             if src.is_from_me || matches!(src.chat.server, Server::Broadcast | Server::Newsletter) {
                 return;
             }

@@ -179,6 +179,33 @@ pub enum WaEvent {
         ephemeral: Option<u32>,
         members: bool,
     },
+    /// Status de um contato, meu publicado pelo celular, ou o autor
+    /// apagando um (R60, R62).
+    Status(Box<Incoming>),
+    /// Alguém viu status meus (R62).
+    StatusViewed {
+        ids: Vec<String>,
+        who: String,
+        at: i64,
+    },
+    /// Contato da agenda chegou ou mudou (`Some`) ou saiu (`None`) (R61).
+    /// `full`: parte de uma cópia inteira da agenda (quem não vier nela
+    /// saiu).
+    Contact {
+        jid: String,
+        contact: Option<crate::store::Contact>,
+        full: bool,
+    },
+    /// Publicação nova num canal (R63).
+    ChannelPost {
+        channel: String,
+        post: Box<crate::session::ChannelPost>,
+    },
+    /// Contagens novas de publicações de um canal (R63).
+    ChannelCounts {
+        channel: String,
+        updates: Vec<crate::session::ChannelCounts>,
+    },
 }
 
 /// O que a pessoa está fazendo na conversa (R42).

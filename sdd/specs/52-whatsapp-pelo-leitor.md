@@ -1,6 +1,6 @@
 # 52 — WhatsApp pelo leitor do Papeo
 
-- **Estado:** implementada (conferência com conta real no app nativo pendente para as etapas 4 a 6; macOS pendente)
+- **Estado:** implementada (conferência com conta real no app nativo pendente para as etapas 4 a 7; macOS pendente)
 - **Versão:** —
 - **Relacionadas:** 01 (contas e sessões), 02 (notificações), 03 (resposta
   rápida), 05 (bloqueio), 11 (backup), 23 e 29 (o mesmo padrão "site ou
@@ -17,9 +17,11 @@ custo do site o tempo todo.
 ## Fora do escopo
 
 - Chamadas de voz e vídeo: o botão abre o site (como o Talk, spec 29 R10).
-- Status (stories), comunidades, canais, pagamentos e catálogo: pelo
-  celular ou pelo site.
-- Quiz (enquete com resposta certa): o WhatsApp só oferece nos canais.
+- Pagamentos e catálogo: pelo celular ou pelo site.
+- Criar e administrar canais e comunidades (publicar no canal, quiz, criar
+  comunidade, ligar grupos): pelo celular. Responder a um status, silenciar
+  o status de um contato e "Amigos próximos" ou listas personalizadas de
+  status: pelo celular.
 - Abrir foto ou vídeo de visualização única: o WhatsApp só deixa no
   celular (o leitor mostra o aviso, como o WhatsApp Web).
 - Levar a sessão do site para o leitor: são dispositivos vinculados
@@ -263,6 +265,53 @@ Do Papeo (o que o WhatsApp não faz):
   configurações, participantes) aparecem na lista e nos dados abertos sem
   recarregar.
 
+### Etapa 7 — status, canais e comunidades
+
+- **R60.** Ver status: a aba "Status" do leitor lista os contatos com
+  status das últimas 24 horas, os não vistos primeiro. Abrir um contato
+  mostra os status dele em ordem (texto sobre fundo colorido, foto ou
+  vídeo, com legenda), avançando sozinho (6 s; vídeo até o fim), com
+  anterior, próximo, pausar e fechar pelo mouse e pelo teclado. Ver um
+  status avisa quem postou, como no celular. Status apagado por quem postou
+  some; passadas 24 horas, também. Status de contato com conversa trancada
+  só aparece com "Trancadas" aberta (R28). Status não gera aviso.
+- **R61.** Publicar status: texto (até 700 caracteres, fundo em uma de 8
+  cores), foto ou vídeo (até 16 MB e 60 s) com legenda (até 700). Quem
+  recebe segue a privacidade de status escolhida no celular: "Meus
+  contatos" (a agenda que o celular sincroniza), "Meus contatos, exceto…" ou
+  "Compartilhar só com…". Antes de publicar, o leitor diz qual é a
+  privacidade e para quantas pessoas vai. O Papeo não publica (e diz por
+  quê) quando a privacidade ainda não chegou do celular, quando é "Amigos
+  próximos" ou lista personalizada, ou quando falta a agenda para "Meus
+  contatos" e "exceto"; na falta da agenda, pede ao celular uma vez por
+  sessão. Nunca vai para quem a privacidade exclui nem para contato
+  bloqueado (sem a lista de bloqueados, não publica); quem recebe é decidido
+  depois de enviar o arquivo, logo antes de publicar. Contato apagado no
+  celular sai da agenda do Papeo quando o celular manda a agenda inteira.
+- **R62.** Meus status: os meus das últimas 24 horas (publicados pelo
+  Papeo ou pelo celular), com quem viu (nome e hora; quem tem conversa
+  trancada só aparece com "Trancadas" aberta). Apagar um status
+  publicado pelo Papeo o tira de quem recebeu, como no celular (com
+  confirmação); o publicado pelo celular se apaga pelo celular.
+- **R63.** Canais: a aba "Canais" lista os que sigo (nome, foto, selo de
+  verificado, seguidores, silenciado). Abrir mostra as 30 publicações mais
+  recentes e mais 30 ao chegar ao topo: texto, foto, vídeo e enquete, com
+  as reações contadas e a minha marcada. Publicações novas e mudanças nas
+  contagens chegam enquanto o canal está aberto. Foto inteira baixa ao
+  aparecer; vídeo, só ao tocar. Nada de canal fica guardado no
+  computador.
+- **R64.** Em canal: reagir a uma publicação (escolher, trocar ou tirar a
+  minha reação) e votar em enquete (escolher, trocar ou tirar o voto; mais
+  de uma opção quando a enquete deixa).
+- **R65.** Seguir canal pelo link (`https://whatsapp.com/channel/<código>`;
+  o leitor mostra nome, descrição, seguidores e selo antes), deixar de
+  seguir (com confirmação) e silenciar ou reativar.
+- **R66.** Comunidades: a aba "Comunidades" lista as comunidades de que
+  participo. Abrir uma mostra os grupos dela (avisos primeiro); os que já
+  participo abrem a conversa, os outros têm "Entrar" (com aprovação, avisa
+  que o pedido foi enviado). Grupo com conversa trancada só aparece com
+  "Trancadas" aberta.
+
 ## Perguntas
 
 - [x] O site continua padrão? Sim: o leitor é experimental e opcional
@@ -403,6 +452,63 @@ Do Papeo (o que o WhatsApp não faz):
   - Nome do perfil: a biblioteca manda uma presença com o nome; sem a
     conversa à vista no leitor, o Papeo manda "indisponível" logo depois
     (R2).
+- **Etapa 7 (status, canais e comunidades):**
+  - Status recebidos chegam como mensagens de `status@broadcast`
+    (`is_status_stanza`), com o conteúdo lido como nas conversas; o recibo
+    de quem viu o meu chega como recibo de `status@broadcast` com o
+    participante. Ficam em `status.json` (até 500, só das últimas 24 h,
+    podados ao abrir e ao gravar): id, autor, hora, tipo, texto, cor de
+    fundo, legenda, se vi, e a mensagem codificada para baixar a mídia
+    (nunca vai à tela); os meus guardam também os destinatários (LID) e
+    quem viu. Visto: `mark_as_read` em `status@broadcast` com o autor (a
+    biblioteca faz como o WhatsApp Web). Apagado pelo autor (protocolo de
+    revogação) sai da lista.
+  - Publicar (R61): a privacidade vem de `status().audience()` (sincronizada
+    do celular; `None` = ainda não chegou). "Meus contatos" usa a agenda:
+    `ContactUpdate`/`ContactRemoved` guardados em `chats.json`
+    (`contacts`: número, LID e nome, até 10 000); sem agenda, o Papeo pede
+    `resync_app_state` da coleção `critical_unblock_low` em modo
+    `Snapshot`, uma vez por sessão. Os destinatários e a lista "exceto"
+    viram LID pelo mapa da biblioteca (`get_lid_pn_entry`) e a exclusão é
+    feita em LID e por qualquer endereço em comum; contato sem LID
+    conhecido não recebe, e alguém da lista "exceto" sem LID conhecido faz
+    recusar (não dá para garantir que fica de fora). "Compartilhar só com"
+    usa só a lista do celular. "Amigos próximos" e listas personalizadas:
+    recusa. Mais de 5 000
+    destinatários: recusa. Foto: JPEG gerado no leitor (até 1600 px) com
+    miniatura; vídeo: MP4 com miniatura e duração lidas no leitor; envio
+    pelo corpo cru (como `wa_upload_bytes`). Apagar (R62) usa
+    `status().revoke` com os destinatários guardados.
+  - Canais (R63–R65): `newsletter()`: `list_subscribed`, `get_messages`
+    (30 por vez, `before` pelo `server_id`), `get_my_addons` (minha reação e
+    meu voto), `send_reaction` e `send_poll_vote` (pelo `server_id`; voto
+    pelo hash SHA-256 da opção), `get_metadata_by_invite`, `join`, `leave`,
+    `set_admin_mute`. Com um canal aberto, `subscribe_live_updates` e
+    renovação antes de vencer; `Event::NewsletterLiveUpdate` traz contagens
+    e publicações novas chegam em `Event::Messages` do servidor
+    `newsletter`; tudo vai à tela pelo evento `papeo://wa-channel`, só do
+    canal aberto. Mídia de canal não é cifrada: baixa por
+    `DownloadParams::plaintext` (caminho, SHA-256 e tamanho da mensagem).
+    Foto do canal pela `preview_url` (ou `picture_url`; só `https` de
+    `*.whatsapp.net` ou `*.cdninstagram.com`, até 1 MB), em cache como as
+    fotos de conversa. As opções das enquetes ficam na memória da conta
+    (até 2000) para contar os votos ao vivo, que chegam pelo hash.
+  - Comunidades (R66): `groups().list_participating()` já traz a hierarquia
+    (`Community`, `Subgroup { parent, kind }`); os grupos da comunidade vêm
+    de `community().get_subgroups` (avisos e geral marcados); entrar por
+    `join_subgroup` (com aprovação, erro `MembershipApprovalRequired` =
+    pedido enviado).
+  - Comandos: `wa_statuses`, `wa_status_seen`, `wa_status_media`,
+    `wa_status_audience`, `wa_status_post` (corpo cru), `wa_status_delete`,
+    `wa_channels`, `wa_channel_messages`, `wa_channel_watch` (`on`: escuta
+    o canal; fechar só vale para o canal escutado, para um "fechar"
+    atrasado não desligar o canal aberto depois), `wa_channel_act` (reagir,
+    votar, seguir, deixar de seguir, silenciar), `wa_channel_preview`,
+    `wa_channel_media`, `wa_channel_picture`, `wa_communities`, `wa_community_groups` e `wa_community_join`. Todos
+    recusados com o app bloqueado e fora do leitor; status de contato com
+    conversa trancada e grupo trancado fora da resposta com "Trancadas"
+    fechada. Eventos `papeo://wa-status` (status mudaram) e
+    `papeo://wa-channel`.
 - **Revisão crítica independente (etapas 1–3, 2026-12-08):** 1
   bloqueante, 1 importante e 11 menores; corrigidos:
   - edição e "apagar para todos" só do autor da mensagem (a biblioteca não
@@ -455,6 +561,40 @@ Do Papeo (o que o WhatsApp não faz):
     respostas de todos). Limite aceito: se a consulta logo depois de criar
     o grupo falhar, o aviso não lista ninguém de fora (sem como saber) e o
     tamanho vem no próximo recibo.
+- **Revisão crítica independente (etapa 7, 2026-12-08):** nenhum
+  bloqueante, 6 importantes e 9 menores; corrigidos:
+  - privacidade do status: lista personalizada escolhida recusa; contatos
+    bloqueados nunca recebem (lista pedida a cada publicação; sem ela,
+    recusa); a lista "exceto" vai inteira (antes cortada em 10 000); o
+    envio declara a privacidade usada (`allowlist`, `denylist` ou
+    `contacts`, como o WhatsApp Web); o arquivo sobe antes e quem recebe é
+    decidido logo antes de publicar;
+  - agenda: contato que sai pelo LID tira também o guardado pelo número; a
+    cópia inteira da agenda (`from_full_sync`) tira, 10 s depois do último
+    contato dela, quem não veio (apagado no celular com o Papeo desligado);
+  - "Trancadas": autor de status guardado pelo LID passa ao número quando o
+    par é aprendido; status, quem viu, grupos e a contagem de grupos da
+    comunidade conferem a trava por qualquer endereço da pessoa; o autor
+    que apaga pelo LID ou pelo número acha o status;
+  - status publicado fica guardado (para apagar) mesmo se a tela não puder
+    receber a resposta; status passados de 24 h saem também ao abrir e ao
+    gravar (a mensagem codificada não fica no disco);
+  - canal: vídeo não baixa nem toca sozinho; no máximo 24 fotos e vídeos
+    inteiros na memória da tela; a escuta ao vivo volta sozinha depois de
+    bloquear e desbloquear o app; foto de canal só para endereço de canal e
+    só de servidor com letras, números, `-` e `.`;
+  - novo status: o tipo não troca enquanto o vídeo é lido.
+  - Não mudou: ver um status manda o "lido" mesmo com a confirmação de
+    leitura desligada (a biblioteca faz como o WhatsApp Web; conferir com
+    conta real).
+  - Reconferência das correções: nenhum bloqueante, 1 importante e 3
+    menores. A cópia inteira da agenda não tem sinal de fim (a biblioteca
+    só repete o que o servidor tem): agora só tira contatos se trouxe pelo
+    menos metade da agenda guardada, e a queda da conexão no meio a
+    descarta; "visto" e "apagado pelo autor" acham o status guardado pelo
+    LID com o par já conhecido. Limite aceito: bloqueado conhecido só pelo
+    número, sem LID, não é excluído de um contato da agenda conhecido só
+    pelo LID (a agenda do celular traz os dois).
 - **Plataformas:** iguais; a biblioteca não é testada oficialmente em
   Windows e macOS (só Linux), então a conferência no app nativo nas duas é
   obrigatória antes de sair da fase experimental.
@@ -473,6 +613,7 @@ Do Papeo (o que o WhatsApp não faz):
    (R36–R38).
 6. [x] Etapa 5: o resto (R40–R50).
 7. [x] Etapa 6: grupos, enquete e perfil (R51–R59).
+8. [x] Etapa 7: status, canais e comunidades (R60–R66).
 
 ## Verificação
 
@@ -529,5 +670,13 @@ Do Papeo (o que o WhatsApp não faz):
 | R58 | mock: pedido listado e aprovado | clippy cruzado | não verificado (conta real) |
 | R59 | `Event::GroupUpdate` → nome, prazo e tamanho guardados e `papeo://wa-group` (nunca de trancada fechada); mock: dados recarregam depois de promover e remover | clippy cruzado | não verificado (conta real) |
 | Etapa 6 na tela | mock (`wa-visual6`): 33 conferências sem erro no console, claro a 1280 px e escuro no leitor separado a 420 px (dados do grupo e enquete cabem); etapas 4 (44/44) e 5 (42/42) de novo | — | — |
+| R60 | testes `store::stories::tests::statuses_expire_revoke_and_persist` (24 h, repetido, só o autor apaga, não vistos primeiro, visto uma vez, volta do disco) e `lid_author_is_rekeyed_revoked_and_locked` (autor pelo LID passa ao número, trava por qualquer endereço, revogação acha); mock: lista sem o contato trancado, visualizador com setas, Espaço e Esc, foto carregada, avanço sozinho em 6 s | clippy cruzado | não verificado (conta real) |
+| R61 | testes `audience::tests::except_never_reaches_the_excluded`, `modes_and_limits` e `blocked_never_receive` (excluído pelo LID ou pelo número, excluído sem LID recusa, bloqueado nunca recebe, só com, vazio, mais de 5000), `store::stories::tests::contacts_addresses_and_names` e `full_copy_of_contacts_drops_the_missing` (agenda que encolhe) e `whatsapp::social::tests::status_colors_and_files`; mock: público "Vai para 87 pessoas (Meus contatos)", texto publicado com cor, vídeo que não é MP4 recusado | clippy cruzado | não verificado (conta real) |
+| R62 | teste de quem viu (LID e número = a mesma pessoa; só nos meus) e `for_ui` sem mensagem codificada nem destinatários; mock: quem viu, apagar com confirmação | clippy cruzado | não verificado (conta real) |
+| R63 | teste `session::social::tests::channel_links_and_votes`; mock: verificado, silenciado, "12,8 mil seguidores", 30 publicações e mais 17 no topo, foto da publicação carregada | clippy cruzado | não verificado (conta real) |
+| R64 | mock: voto marcado, trocado e tirado com a contagem; reação marcada e tirada | clippy cruzado | não verificado (conta real) |
+| R65 | mock: silenciar marca a lista, deixar de seguir com confirmação tira da lista, link de canal já seguido avisa, link novo segue | clippy cruzado | não verificado (conta real) |
+| R66 | mock: avisos primeiro, "Entrar" com aprovação avisa o pedido, "Entrar" abre a conversa na aba Conversas | clippy cruzado | não verificado (conta real) |
+| Etapa 7 na tela | mock (`wa-visual7`): 49 conferências sem erro no console, claro a 1280 px e escuro no leitor separado a 420 px (abas, visualizador, novo status, canal em tela cheia com volta, comunidade); etapas 4 (44/44), 5 (42/42) e 6 (33/33) de novo no estado final | — | — |
 | Etapa 4, janela | leitor separado a 420 px com seções e menu sem rolagem lateral; menu e seções no escuro | — | ok (mock) |
 | Janela | leitor separado a 420 px (mínimo da janela) sem rolagem lateral com ações e seletor; escuro | — | ok (mock) |

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wa-statuses"
+description = "Enables the wa_statuses command without any pre-configured scope."
+commands.allow = ["wa_statuses"]
+
+[[permission]]
+identifier = "deny-wa-statuses"
+description = "Denies the wa_statuses command without any pre-configured scope."
+commands.deny = ["wa_statuses"]

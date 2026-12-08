@@ -5,6 +5,7 @@
 //! Este crate não conhece o Tauri nem frases da interface: entrega eventos
 //! e dados; o app traduz e mostra.
 
+pub mod audience;
 pub mod cache;
 pub mod content;
 pub mod event;
@@ -14,6 +15,7 @@ pub mod qr;
 pub mod session;
 pub mod store;
 
+pub use audience::{recipients, AudienceMode, AudienceProblem, Person, RECIPIENTS_MAX};
 pub use content::{Body, Card, CardPhone, Geo, Kind, LinkPreview, Parsed, Poll, Quote, Vote};
 pub use event::{Activity, History, HistoryChat, Incoming, WaEvent};
 pub use session::{
@@ -21,4 +23,7 @@ pub use session::{
     Downloaded, GroupBrief, GroupPreview, GroupSettings, JoinRequest, MediaTarget, MemberFailure,
     MemberOp, MsgKey, NewGroup, Options, Participant, Profile, Session, Sink, EPHEMERAL_CHOICES,
 };
-pub use store::{Change, ChatView, Found, Msg, Status, Store};
+pub use store::{
+    Change, ChatView, Contact, Found, Msg, Status, Store, Story, StoryAuthor, Viewer, STATUS_JID,
+    STATUS_TTL,
+};

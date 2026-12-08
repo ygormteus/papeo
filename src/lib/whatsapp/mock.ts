@@ -3,10 +3,18 @@
 // alguns segundos) e eventos como os do backend. Nunca entra no app.
 import { emit } from "@tauri-apps/api/event";
 import type {
+  WaChannel,
+  WaChannelAction,
+  WaChannelPost,
   WaChat,
   WaChatAction,
   WaChatChange,
+  WaCommunity,
+  WaCommunityGroup,
   WaFound,
+  WaStatusAuthor,
+  WaStatusItem,
+  WaStatusPost,
   WaGroupSettings,
   WaLink,
   WaMemberAction,
@@ -45,6 +53,11 @@ type Account = {
   invite?: Map<string, string>;
   about?: Map<string, string>;
   photos?: Map<string, string>;
+  /** Etapa 7: status, canais e comunidades (R60–R66). */
+  stories?: { authors: WaStatusAuthor[]; mine: WaStatusItem[] };
+  channels?: WaChannel[];
+  posts?: Map<string, WaChannelPost[]>;
+  community?: Map<string, WaCommunityGroup[]>;
 };
 
 const SEM_PERMISSAO = "O WhatsApp recusou: not-authorized";
@@ -248,6 +261,146 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
     return d.length >= 8 && d.length <= 15 ? `${d}@s.whatsapp.net` : null;
   };
   const nameOf = (a: Account, jid: string) => a.chats.find((c) => c.id === jid)?.name ?? null;
+
+  // Etapa 7: status (Ana e Marcos, que está trancado), um canal e uma
+  // comunidade de exemplo (R60–R66).
+  const ANA = "5511987654321@s.whatsapp.net";
+  const MARCOS = "5511955554444@s.whatsapp.net";
+  const LEO = "5521912345678@s.whatsapp.net";
+  const NEWS = "120363999999999001@newsletter";
+  const RECEITAS = "120363999999999002@newsletter";
+  const BAIRRO = "120363888888888001@g.us";
+  const storiesOf = (a: Account) => {
+    if (!a.stories) {
+      const t = Math.floor(Date.now() / 1000);
+      const item = (id: string, ts: number, extra: Partial<WaStatusItem>): WaStatusItem => ({
+        id,
+        fromMe: false,
+        ts,
+        kind: "text",
+        seen: false,
+        ...extra,
+      });
+      a.stories = {
+        authors: [
+          {
+            jid: ANA,
+            name: "Ana Souza",
+            phone: "+5511987654321",
+            unseen: 2,
+            last: t - 600,
+            items: [
+              item("st-a1", t - 7200, { kind: "text", text: "Bom dia! ☀️", background: "#c2185b" }),
+              item("st-a2", t - 600, {
+                kind: "image",
+                text: "Vista da janela",
+                hasMedia: true,
+                thumb: THUMB,
+                width: 120,
+                height: 90,
+              }),
+            ],
+          },
+          {
+            jid: LEO,
+            name: "Leo",
+            phone: "+5521912345678",
+            unseen: 0,
+            last: t - 30000,
+            items: [item("st-l1", t - 30000, { kind: "text", text: "Feriado chegando", background: "#283593", seen: true })],
+          },
+          {
+            jid: MARCOS,
+            name: "Marcos Lima",
+            phone: "+5511955554444",
+            unseen: 1,
+            last: t - 900,
+            items: [item("st-m1", t - 900, { kind: "text", text: "Status de conversa trancada", background: "#455a64" })],
+          },
+        ],
+        mine: [
+          {
+            id: "st-me1",
+            fromMe: true,
+            ts: t - 3600,
+            kind: "text",
+            text: "Trabalhando no Papeo",
+            background: "#1e6e4f",
+            seen: true,
+            deletable: true,
+            viewers: [{ jid: ANA, name: "Ana Souza", at: t - 1800 }],
+          },
+        ],
+      };
+    }
+    return a.stories;
+  };
+  const channelsOf = (a: Account) =>
+    (a.channels ??= [
+      { jid: NEWS, name: "Papeo Notícias", description: "Novidades do Papeo.", subscribers: 12840, verified: true, muted: false, role: "subscriber" },
+      { jid: RECEITAS, name: "Receitas da Vó", description: null, subscribers: 321, verified: false, muted: true, role: "subscriber" },
+    ]);
+  const postsOf = (a: Account, channel: string) => {
+    a.posts ??= new Map();
+    if (!a.posts.has(channel)) {
+      const t = Math.floor(Date.now() / 1000);
+      const list: WaChannelPost[] = [];
+      for (let i = 0; i < 45; i++) {
+        list.push({
+          id: `cp-${channel}-${i}`,
+          serverId: 100 + i,
+          fromMe: false,
+          ts: t - (45 - i) * 3600,
+          kind: "text",
+          text: `Publicação ${i + 1} do canal.`,
+          counts: i % 3 === 0 ? [{ emoji: "👍", count: 12 + i }, { emoji: "❤️", count: 4 }] : [],
+          myReaction: null,
+        });
+      }
+      list.push({
+        id: `cp-${channel}-img`,
+        serverId: 150,
+        fromMe: false,
+        ts: t - 1200,
+        kind: "image",
+        text: "Foto nova",
+        hasMedia: true,
+        thumb: THUMB,
+        width: 120,
+        height: 90,
+        counts: [{ emoji: "😮", count: 3 }],
+        myReaction: null,
+      });
+      list.push({
+        id: `cp-${channel}-poll`,
+        serverId: 151,
+        fromMe: false,
+        ts: t - 600,
+        kind: "poll",
+        text: "Qual recurso você quer?",
+        poll: { options: ["Status", "Canais", "Comunidades"], selectable: 1, votes: [] },
+        pollCounts: [40, 25, 10],
+        counts: [],
+        myReaction: null,
+      });
+      a.posts.set(channel, list);
+    }
+    return a.posts.get(channel)!;
+  };
+  const communityOf = (a: Account) => {
+    a.community ??= new Map([
+      [
+        BAIRRO,
+        [
+          { jid: "120363888888888002@g.us", name: "Avisos do Bairro", size: 210, announcement: true, member: true },
+          { jid: "120363000000000002@g.us", name: "Condomínio Jardins", size: 48, announcement: false, member: true },
+          { jid: "120363888888888003@g.us", name: "Feira de domingo", size: 35, announcement: false, member: false },
+          { jid: "120363888888888004@g.us", name: "Segurança", size: 80, announcement: false, member: false },
+        ],
+      ],
+    ]);
+    return a.community;
+  };
 
   return (cmd: string, raw: unknown): unknown => {
     // `wa_upload_bytes`: cabeçalho em JSON e os bytes (como o backend).
@@ -776,6 +929,154 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
         }
         void emit("papeo://wa-chats", { id });
         return undefined;
+      }
+      // ---- Etapa 7 (R60–R66)
+      case "wa_statuses": {
+        const s = storiesOf(a);
+        // Contato com conversa trancada só com "Trancadas" aberta (R60).
+        const hidden = (jid: string) => a.chats.some((c) => c.id === jid && c.locked) && !lockedOpen(a);
+        return { authors: s.authors.filter((x) => !hidden(x.jid)), mine: s.mine };
+      }
+      case "wa_status_seen": {
+        const au = storiesOf(a).authors.find((x) => x.jid === args.author);
+        const it = au?.items.find((x) => x.id === args.status);
+        if (au && it && !it.seen) {
+          it.seen = true;
+          au.unseen = au.items.filter((x) => !x.seen).length;
+          void emit("papeo://wa-status", { id });
+        }
+        return undefined;
+      }
+      case "wa_status_media":
+        return photoSvg(String(args.status));
+      case "wa_status_audience":
+        return { mode: "contacts", count: 87, problem: null };
+      case "wa_status_post": {
+        const post = args.post as WaStatusPost;
+        if (post.kind === "text" && !post.text.trim()) throw "Escreva o status.";
+        if (post.kind !== "text" && !bytes?.length) throw "Escolha a foto ou o vídeo.";
+        const t = Math.floor(Date.now() / 1000);
+        const item: WaStatusItem = {
+          id: `st-me-${t}`,
+          fromMe: true,
+          ts: t,
+          kind: post.kind,
+          text: post.kind === "text" ? post.text : (post.caption ?? undefined),
+          background: post.kind === "text" ? post.background : null,
+          hasMedia: post.kind !== "text",
+          thumb: post.kind === "text" ? undefined : THUMB,
+          seconds: post.kind === "video" ? post.seconds : undefined,
+          seen: true,
+          deletable: true,
+          viewers: [],
+        };
+        storiesOf(a).mine.push(item);
+        void emit("papeo://wa-status", { id });
+        return item;
+      }
+      case "wa_status_delete": {
+        const s = storiesOf(a);
+        const it = s.mine.find((x) => x.id === args.status);
+        if (!it) throw "Status não encontrado.";
+        if (!it.deletable) throw "Este status foi publicado pelo celular: apague por lá.";
+        s.mine = s.mine.filter((x) => x.id !== args.status);
+        void emit("papeo://wa-status", { id });
+        return undefined;
+      }
+      case "wa_channels":
+        return channelsOf(a);
+      case "wa_channel_messages": {
+        if (!channelsOf(a).some((c) => c.jid === args.channel)) throw "Canal não encontrado.";
+        const list = postsOf(a, String(args.channel));
+        const before = typeof args.before === "number" ? args.before : null;
+        const older = before === null ? list : list.filter((p) => p.serverId < before);
+        return older.slice(-30);
+      }
+      case "wa_channel_watch":
+        return undefined;
+      case "wa_channel_act": {
+        const action = args.action as WaChannelAction;
+        const channel = String(args.channel);
+        const list = channelsOf(a);
+        switch (action.op) {
+          case "follow": {
+            if (!list.some((c) => c.jid === channel)) {
+              list.push({ jid: channel, name: "Canal do link", description: "Prévia do mock.", subscribers: 99, verified: false, muted: false, role: "subscriber" });
+            }
+            return undefined;
+          }
+          case "unfollow":
+            a.channels = list.filter((c) => c.jid !== channel);
+            return undefined;
+          case "mute": {
+            const c = list.find((x) => x.jid === channel);
+            if (c) c.muted = action.on;
+            return undefined;
+          }
+          case "react": {
+            const p = postsOf(a, channel).find((x) => x.serverId === action.serverId);
+            if (!p) throw "Publicação não encontrada.";
+            const counts = new Map(p.counts.map((c) => [c.emoji, c.count]));
+            if (p.myReaction) counts.set(p.myReaction, Math.max(0, (counts.get(p.myReaction) ?? 1) - 1));
+            if (action.emoji) counts.set(action.emoji, (counts.get(action.emoji) ?? 0) + 1);
+            p.myReaction = action.emoji || null;
+            p.counts = [...counts].filter(([, n]) => n > 0).map(([emoji, count]) => ({ emoji, count })).sort((x, y) => y.count - x.count);
+            void emit("papeo://wa-channel", { id, channel, kind: "counts", serverId: p.serverId, counts: p.counts, pollCounts: p.pollCounts ?? null });
+            return undefined;
+          }
+          case "vote": {
+            const p = postsOf(a, channel).find((x) => x.serverId === action.serverId);
+            if (!p?.poll) throw "Enquete não encontrada.";
+            const mine = p.poll.votes?.find((v) => v.voter === "")?.options ?? [];
+            const counts = [...(p.pollCounts ?? p.poll.options.map(() => 0))];
+            p.poll.options.forEach((o, i) => {
+              if (mine.includes(o)) counts[i] = Math.max(0, counts[i] - 1);
+              if (action.options.includes(o)) counts[i] += 1;
+            });
+            p.pollCounts = counts;
+            p.poll.votes = action.options.length ? [{ voter: "", options: action.options }] : [];
+            void emit("papeo://wa-channel", { id, channel, kind: "counts", serverId: p.serverId, counts: p.counts, pollCounts: counts });
+            return undefined;
+          }
+        }
+        return undefined;
+      }
+      case "wa_channel_preview": {
+        const m = /^(?:https?:\/\/)?(?:www\.)?whatsapp\.com\/channel\/([A-Za-z0-9]{6,64})\/?$/.exec(String(args.link).trim());
+        if (!m) throw "Link de canal inválido.";
+        // Link que começa com "papeo": o canal que já sigo.
+        const known = m[1].startsWith("papeo") ? channelsOf(a)[0] : undefined;
+        if (known) return { ...known, following: true };
+        return { jid: `120363999999999${m[1].length.toString().padStart(3, "0")}@newsletter`, name: "Canal do link", description: "Prévia do mock.", subscribers: 99, verified: false, muted: false, role: null, following: false };
+      }
+      case "wa_channel_media":
+        return photoSvg(String(args.serverId));
+      case "wa_channel_picture":
+        return args.channel === NEWS ? avatarSvg("P", "#1e6e4f") : null;
+      case "wa_communities": {
+        const groups = communityOf(a).get(BAIRRO) ?? [];
+        const list: WaCommunity[] = [{ jid: BAIRRO, name: "Bairro Jardins", joined: groups.filter((g) => g.member).length }];
+        return list;
+      }
+      case "wa_community_groups": {
+        const groups = communityOf(a).get(String(args.community));
+        if (!groups) throw "Comunidade não encontrada.";
+        // Grupo trancado só com "Trancadas" aberta (R66).
+        return groups.filter((g) => !(a.chats.some((c) => c.id === g.jid && c.locked) && !lockedOpen(a)));
+      }
+      case "wa_community_join": {
+        const groups = communityOf(a).get(String(args.community));
+        const g = groups?.find((x) => x.jid === args.group);
+        if (!g) throw "Grupo não encontrado.";
+        // "Segurança" pede aprovação.
+        if (g.name === "Segurança") return null;
+        g.member = true;
+        if (!a.chats.some((c) => c.id === g.jid)) {
+          a.chats.unshift({ id: g.jid, name: g.name, phone: null, group: true, ts: Math.floor(Date.now() / 1000), unread: 0, muted: false, last: null, archived: false, locked: false, markedUnread: false });
+          a.msgs.set(g.jid, []);
+          void emit("papeo://wa-chats", { id });
+        }
+        return g.jid;
       }
       case "wa_avatar":
         return chat.startsWith("5511987654321") ? avatarSvg("A", "#c2410c") : chat.endsWith("@g.us") ? avatarSvg("F", "#0f766e") : null;

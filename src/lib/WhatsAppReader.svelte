@@ -9,6 +9,7 @@
     Check,
     CheckCheck,
     CircleAlert,
+    CircleDashed,
     Clock,
     Contact,
     Copy,
@@ -28,6 +29,7 @@
     LockOpen,
     Mail,
     MapPin,
+    Megaphone,
     MessageCircle,
     MessageSquarePlus,
     Mic,
@@ -58,13 +60,17 @@
     UsersRound,
     X,
   } from "@lucide/svelte";
+  import ChannelFeed from "./whatsapp/ChannelFeed.svelte";
+  import ChannelsPanel from "./whatsapp/ChannelsPanel.svelte";
   import ChatInfo from "./whatsapp/ChatInfo.svelte";
+  import CommunitiesPanel from "./whatsapp/CommunitiesPanel.svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import EmojiPicker from "./whatsapp/EmojiPicker.svelte";
   import JoinGroup from "./whatsapp/JoinGroup.svelte";
   import NewGroup from "./whatsapp/NewGroup.svelte";
   import PollCreate from "./whatsapp/PollCreate.svelte";
   import Profile from "./whatsapp/Profile.svelte";
+  import StatusPanel from "./whatsapp/StatusPanel.svelte";
   import ContextMenu from "./ContextMenu.svelte";
   import Modal from "./Modal.svelte";
   import { quickTimes } from "./tasks";
@@ -88,6 +94,7 @@
     type WaChat,
     type WaChatAction,
     type WaChatChange,
+    type WaChannel,
     type WaChatInfo,
     type WaFound,
     type WaGeo,
@@ -207,6 +214,46 @@
     }
   }
 
+  // ---- Abas: conversas, status, canais e comunidades (R60–R66)
+
+  type Tab = "chats" | "status" | "channels" | "communities";
+  const TABS = [
+    { id: "chats", label: tk("Conversas"), icon: MessageCircle },
+    { id: "status", label: tk("Status"), icon: CircleDashed },
+    { id: "channels", label: tk("Canais"), icon: Megaphone },
+    { id: "communities", label: tk("Comunidades"), icon: UsersRound },
+  ] as const;
+  let tab = $state<Tab>("chats");
+  let channels = $state<WaChannel[]>([]);
+  let channelPictures = $state<Record<string, string>>({});
+  let channelId = $state<string | null>(null);
+  let channelsPanel = $state<ChannelsPanel>();
+  const channel = $derived(channels.find((c) => c.jid === channelId) ?? null);
+
+  function selectTab(next: Tab) {
+    if (next === tab) return;
+    // A conversa aberta não fica escondida atrás de outra aba.
+    if (next !== "chats" && chatId) closeChat();
+    if (next !== "channels") channelId = null;
+    tab = next;
+  }
+  function tabKeys(e: KeyboardEvent) {
+    const at = TABS.findIndex((x) => x.id === tab);
+    const to = e.key === "ArrowRight" ? at + 1 : e.key === "ArrowLeft" ? at - 1 : e.key === "Home" ? 0 : e.key === "End" ? TABS.length - 1 : -1;
+    if (to < 0) return;
+    e.preventDefault();
+    selectTab(TABS[(to + TABS.length) % TABS.length].id);
+    void tick().then(() => document.getElementById(`wa-tab-${tab}`)?.focus());
+  }
+  /** "Abrir" de um grupo da comunidade: volta à aba Conversas e abre a conversa. */
+  async function openFromCommunity(target: string) {
+    selectTab("chats");
+    view = "chats";
+    filter = "";
+    if (!chats.some((c) => c.id === target)) await loadChats();
+    await openChat(target);
+  }
+
   // ---- Conversas (R11)
 
   let chats = $state<WaChat[]>([]);
@@ -269,6 +316,9 @@
     } else {
       chats = [];
       closeChat();
+      channelId = null;
+      channels = [];
+      tab = "chats";
     }
   });
 
@@ -2169,7 +2219,25 @@
       {#if linkError}<p class="error" role="alert">{linkError}</p>{/if}
     </div>
   {:else}
-    <section class="rooms" class:hide-narrow={!!chatId} aria-label={t("Conversas")}>
+    <section class="rooms" class:hide-narrow={!!chatId || !!channel} aria-label={t("Conversas")}>
+      <div class="tabs" role="tablist" aria-label={t("Seções do WhatsApp")} tabindex="-1" onkeydown={tabKeys}>
+        {#each TABS as tb (tb.id)}
+          {@const Icon = tb.icon}
+          <button
+            id="wa-tab-{tb.id}"
+            class="tab"
+            class:on={tab === tb.id}
+            role="tab"
+            aria-selected={tab === tb.id}
+            aria-controls="wa-tabpanel"
+            tabindex={tab === tb.id ? 0 : -1}
+            title={t(tb.label)}
+            onclick={() => selectTab(tb.id)}
+          ><Icon size={15} /><span>{t(tb.label)}</span></button>
+        {/each}
+      </div>
+      <div class="tabpanel" id="wa-tabpanel" role="tabpanel" aria-labelledby="wa-tab-{tab}">
+      {#if tab === "chats"}
       <div class="rooms-bar">
         <div class="search">
           <Search size={14} />
@@ -2281,6 +2349,28 @@
           </li>
         {/each}
       </ul>
+      {:else if tab === "status"}
+        <StatusPanel id={service.id} connected={link.phase === "connected"} {ontoast} />
+      {:else if tab === "channels"}
+        <ChannelsPanel
+          bind:this={channelsPanel}
+          id={service.id}
+          connected={link.phase === "connected"}
+          openJid={channelId}
+          bind:channels
+          bind:pictures={channelPictures}
+          onopen={(jid) => (channelId = jid)}
+        />
+      {:else}
+        <CommunitiesPanel
+          id={service.id}
+          connected={link.phase === "connected"}
+          {ontoast}
+          onopenchat={(c) => void openFromCommunity(c)}
+          onjoined={loadChats}
+        />
+      {/if}
+      </div>
       <div class="foot">
         {#if link.phase === "connecting"}
           <p class="status wait"><LoaderCircle size={13} class="spin" /> {t("Conectando ao WhatsApp…")}</p>
@@ -2305,6 +2395,31 @@
       </div>
     </section>
 
+    {#if channel}
+      <section class="chat" aria-label={t("Canal")}>
+        <ChannelFeed
+          id={service.id}
+          {channel}
+          picture={channelPictures[channel.jid]}
+          connected={link.phase === "connected"}
+          {ontoast}
+          onback={() => (channelId = null)}
+          onchange={() => void channelsPanel?.reload()}
+          onleft={() => {
+            channelId = null;
+            void channelsPanel?.reload();
+          }}
+        />
+      </section>
+    {:else if tab !== "chats"}
+      <section class="chat hide-narrow" aria-label={t("Conversa")}>
+        <div class="placeholder">
+          {#if tab === "channels"}<Megaphone size={28} /><span>{t("Escolha um canal.")}</span>
+          {:else if tab === "status"}<CircleDashed size={28} /><span>{t("Abra o status de um contato.")}</span>
+          {:else}<UsersRound size={28} /><span>{t("Escolha uma comunidade.")}</span>{/if}
+        </div>
+      </section>
+    {:else}
     <section
       class="chat"
       class:hide-narrow={!chatId}
@@ -2725,6 +2840,7 @@
         {/if}
       {/if}
     </section>
+    {/if}
   {/if}
 </div>
 
@@ -3008,6 +3124,59 @@
     min-height: 0;
     border-right: 1px solid var(--border);
     background: var(--bg-subtle, var(--bg));
+  }
+  .tabs {
+    display: flex;
+    gap: 2px;
+    padding: 8px 10px 0;
+    container-type: inline-size;
+  }
+  .tab {
+    flex: 1;
+    min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 32px;
+    padding: 0 4px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    font: inherit;
+    font-size: 12.5px;
+    color: var(--text-muted);
+  }
+  .tab span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tab:hover {
+    color: var(--text);
+  }
+  .tab.on {
+    border-bottom-color: var(--primary);
+    color: var(--text);
+    font-weight: 600;
+  }
+  /* Estreito: só a aba aberta mostra o nome (as outras ficam no ícone,
+     com o nome na dica), para nenhuma ficar cortada. */
+  @container (max-width: 420px) {
+    .tab:not(.on) {
+      flex: 0 0 40px;
+    }
+    .tab:not(.on) span {
+      display: none;
+    }
+  }
+  .tabpanel {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding-top: 4px;
   }
   .rooms-bar {
     display: flex;

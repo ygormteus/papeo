@@ -2615,3 +2615,156 @@ pub async fn wa_locked_open(
 pub async fn wa_avatar(app: AppHandle, id: String, chat: String) -> CmdResult<Option<String>> {
     crate::whatsapp::avatar(&app, &id, &chat).await
 }
+
+/// Status dos contatos e os meus (R60, R62).
+#[tauri::command]
+pub async fn wa_statuses(app: AppHandle, id: String) -> CmdResult<crate::whatsapp::StatusFeedView> {
+    crate::whatsapp::statuses(&app, &id)
+}
+
+/// Vi um status (R60): avisa quem postou.
+#[tauri::command]
+pub async fn wa_status_seen(
+    app: AppHandle,
+    id: String,
+    author: String,
+    status: String,
+) -> CmdResult<()> {
+    crate::whatsapp::status_seen(&app, &id, &author, &status).await
+}
+
+/// Foto ou vídeo de um status como `data:` (R60).
+#[tauri::command]
+pub async fn wa_status_media(app: AppHandle, id: String, status: String) -> CmdResult<String> {
+    crate::whatsapp::status_media(&app, &id, &status).await
+}
+
+/// Para quem vai o próximo status (R61).
+#[tauri::command]
+pub async fn wa_status_audience(
+    app: AppHandle,
+    id: String,
+) -> CmdResult<crate::whatsapp::AudienceView> {
+    crate::whatsapp::status_audience(&app, &id).await
+}
+
+/// Publica um status (R61). Corpo cru: cabeçalho, miniatura e mídia.
+#[tauri::command]
+pub async fn wa_status_post(
+    app: AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> CmdResult<crate::whatsapp::StatusItemView> {
+    let tauri::ipc::InvokeBody::Raw(body) = request.body() else {
+        return Err(tr("Arquivo não encontrado.").into());
+    };
+    crate::whatsapp::status_post(&app, body).await
+}
+
+/// Apaga um status meu publicado pelo Papeo (R62).
+#[tauri::command]
+pub async fn wa_status_delete(app: AppHandle, id: String, status: String) -> CmdResult<()> {
+    crate::whatsapp::status_delete(&app, &id, &status).await
+}
+
+/// Canais que sigo (R63).
+#[tauri::command]
+pub async fn wa_channels(
+    app: AppHandle,
+    id: String,
+) -> CmdResult<Vec<crate::whatsapp::ChannelView>> {
+    crate::whatsapp::channels(&app, &id).await
+}
+
+/// Publicações do canal (R63).
+#[tauri::command]
+pub async fn wa_channel_messages(
+    app: AppHandle,
+    id: String,
+    channel: String,
+    before: Option<u64>,
+) -> CmdResult<Vec<crate::whatsapp::ChannelPostView>> {
+    crate::whatsapp::channel_messages(&app, &id, &channel, before).await
+}
+
+/// Canal aberto (`on`) ou fechado na tela (R63).
+#[tauri::command]
+pub async fn wa_channel_watch(
+    app: AppHandle,
+    id: String,
+    channel: String,
+    on: bool,
+) -> CmdResult<()> {
+    crate::whatsapp::channel_watch(&app, &id, channel, on)
+}
+
+/// Reagir, votar, seguir, deixar de seguir ou silenciar (R64, R65).
+#[tauri::command]
+pub async fn wa_channel_act(
+    app: AppHandle,
+    id: String,
+    channel: String,
+    action: crate::whatsapp::ChannelAction,
+) -> CmdResult<()> {
+    crate::whatsapp::channel_act(&app, &id, &channel, action).await
+}
+
+/// Prévia do canal pelo link (R65).
+#[tauri::command]
+pub async fn wa_channel_preview(
+    app: AppHandle,
+    id: String,
+    link: String,
+) -> CmdResult<crate::whatsapp::ChannelPreviewView> {
+    crate::whatsapp::channel_preview(&app, &id, &link).await
+}
+
+/// Foto ou vídeo de uma publicação de canal como `data:` (R63).
+#[tauri::command]
+pub async fn wa_channel_media(
+    app: AppHandle,
+    id: String,
+    channel: String,
+    server_id: u64,
+) -> CmdResult<String> {
+    crate::whatsapp::channel_media(&app, &id, &channel, server_id).await
+}
+
+/// Foto do canal como `data:`, ou nada (R63).
+#[tauri::command]
+pub async fn wa_channel_picture(
+    app: AppHandle,
+    id: String,
+    channel: String,
+) -> CmdResult<Option<String>> {
+    crate::whatsapp::channel_picture(&app, &id, &channel).await
+}
+
+/// Comunidades de que participo (R66).
+#[tauri::command]
+pub async fn wa_communities(
+    app: AppHandle,
+    id: String,
+) -> CmdResult<Vec<crate::whatsapp::CommunityView>> {
+    crate::whatsapp::communities(&app, &id).await
+}
+
+/// Grupos de uma comunidade (R66).
+#[tauri::command]
+pub async fn wa_community_groups(
+    app: AppHandle,
+    id: String,
+    community: String,
+) -> CmdResult<Vec<crate::whatsapp::CommunityGroupView>> {
+    crate::whatsapp::community_groups(&app, &id, &community).await
+}
+
+/// Entra num grupo da comunidade (R66).
+#[tauri::command]
+pub async fn wa_community_join(
+    app: AppHandle,
+    id: String,
+    community: String,
+    group: String,
+) -> CmdResult<Option<String>> {
+    crate::whatsapp::community_join(&app, &id, &community, &group).await
+}

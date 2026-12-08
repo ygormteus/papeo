@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wa-community-join"
+description = "Enables the wa_community_join command without any pre-configured scope."
+commands.allow = ["wa_community_join"]
+
+[[permission]]
+identifier = "deny-wa-community-join"
+description = "Denies the wa_community_join command without any pre-configured scope."
+commands.deny = ["wa_community_join"]

@@ -795,6 +795,51 @@ export const api = {
   /** Prévia do grupo pelo link (`confirm` falso) ou entrar nele (R57). */
   waGroupJoin: (id: string, link: string, confirm: boolean) =>
     invoke<WaJoinResult>("wa_group_join", { id, link, confirm }),
+  /** Status dos contatos e os meus (R60, R62). */
+  waStatuses: (id: string) => invoke<WaStatusFeed>("wa_statuses", { id }),
+  /** Vi um status (R60): avisa quem postou. */
+  waStatusSeen: (id: string, author: string, status: string) =>
+    invoke<void>("wa_status_seen", { id, author, status }),
+  /** Foto ou vídeo de um status como `data:` (R60). */
+  waStatusMedia: (id: string, status: string) => invoke<string>("wa_status_media", { id, status }),
+  /** Para quem vai o próximo status (R61). */
+  waStatusAudience: (id: string) => invoke<WaStatusAudience>("wa_status_audience", { id }),
+  /** Publica um status (R61): foto e vídeo com os bytes e a miniatura JPEG. */
+  waStatusPost: (id: string, post: WaStatusPost, media?: Uint8Array | null, thumb?: Uint8Array | null) => {
+    const t = thumb ?? new Uint8Array();
+    const m = media ?? new Uint8Array();
+    const data = new Uint8Array(t.length + m.length);
+    data.set(t, 0);
+    data.set(m, t.length);
+    return invoke<WaStatusItem>("wa_status_post", packUpload({ id, post, thumb: t.length }, data));
+  },
+  /** Apaga um status meu publicado pelo Papeo (R62). */
+  waStatusDelete: (id: string, status: string) => invoke<void>("wa_status_delete", { id, status }),
+  /** Canais que sigo (R63). */
+  waChannels: (id: string) => invoke<WaChannel[]>("wa_channels", { id }),
+  /** Publicações do canal, as 30 antes de `before` (`serverId`) ou as mais novas. */
+  waChannelMessages: (id: string, channel: string, before?: number | null) =>
+    invoke<WaChannelPost[]>("wa_channel_messages", { id, channel, before: before ?? null }),
+  /** Canal aberto (`on`, recebe novidades ao vivo) ou fechado na tela; fechar só vale para esse canal. */
+  waChannelWatch: (id: string, channel: string, on: boolean) => invoke<void>("wa_channel_watch", { id, channel, on }),
+  /** Reagir, votar, seguir, deixar de seguir ou silenciar (R64, R65). */
+  waChannelAct: (id: string, channel: string, action: WaChannelAction) =>
+    invoke<void>("wa_channel_act", { id, channel, action }),
+  /** Prévia do canal pelo link (R65). */
+  waChannelPreview: (id: string, link: string) => invoke<WaChannelPreview>("wa_channel_preview", { id, link }),
+  /** Foto ou vídeo de uma publicação de canal como `data:` (R63). */
+  waChannelMedia: (id: string, channel: string, serverId: number) =>
+    invoke<string>("wa_channel_media", { id, channel, serverId }),
+  /** Foto do canal como `data:`, ou nada (R63). */
+  waChannelPicture: (id: string, channel: string) => invoke<string | null>("wa_channel_picture", { id, channel }),
+  /** Comunidades de que participo (R66). */
+  waCommunities: (id: string) => invoke<WaCommunity[]>("wa_communities", { id }),
+  /** Grupos de uma comunidade (R66). */
+  waCommunityGroups: (id: string, community: string) =>
+    invoke<WaCommunityGroup[]>("wa_community_groups", { id, community }),
+  /** Entra num grupo da comunidade (R66): a conversa, ou nada se ficou esperando aprovação. */
+  waCommunityJoin: (id: string, community: string, group: string) =>
+    invoke<string | null>("wa_community_join", { id, community, group }),
   /** Mídia de uma mensagem: `view` abre (ou salva, sem visualização; devolve
    * o caminho salvo ou ""), `save` salva em Downloads, `data` devolve `data:`. */
   waMedia: (id: string, chat: string, msg: string, mode: "view" | "save" | "data") =>
@@ -1578,6 +1623,16 @@ export function onWaGroup(cb: (r: { id: string; chat: string }) => void): Promis
   return listen<{ id: string; chat: string }>("papeo://wa-group", (e) => cb(e.payload));
 }
 
+/** Status mudaram (R60–R62): pedir `waStatuses`. */
+export function onWaStatus(cb: (r: { id: string }) => void): Promise<UnlistenFn> {
+  return listen<{ id: string }>("papeo://wa-status", (e) => cb(e.payload));
+}
+
+/** Canal aberto (R63): publicação nova ou contagens novas. */
+export function onWaChannel(cb: (r: WaChannelEvent) => void): Promise<UnlistenFn> {
+  return listen<WaChannelEvent>("papeo://wa-channel", (e) => cb(e.payload));
+}
+
 /** Corpo de `wa_upload_bytes`: tamanho do cabeçalho (4 bytes), o cabeçalho
  * em JSON e os bytes do arquivo. */
 function packUpload(meta: Record<string, unknown>, data: Uint8Array): Uint8Array {
@@ -1853,6 +1908,121 @@ export interface WaChatInfo {
 
 /** Presença numa conversa (R42): `typing` com quem (`sender`, em grupo) ou
  * `online`/`lastSeen` do contato. */
+/** Cores de fundo do status de texto (R61), na ordem do seletor. */
+export const WA_STATUS_COLORS = ["#1e6e4f", "#7e57c2", "#c2185b", "#00838f", "#ef6c00", "#5d4037", "#283593", "#455a64"];
+
+/** Um status (R60–R62): a mensagem (texto, foto ou vídeo com legenda). */
+export interface WaStatusItem extends WaMsg {
+  /** Fundo do status de texto (`#rrggbb`). */
+  background?: string | null;
+  /** Já vi (dos outros). */
+  seen: boolean;
+  /** Meus: quem viu e quando (segundos). */
+  viewers?: { jid: string; name?: string | null; at: number }[];
+  /** Meus: publicado pelo Papeo (dá para apagar). */
+  deletable?: boolean;
+}
+
+/** Contato com status das últimas 24 h (R60), do mais antigo ao mais novo. */
+export interface WaStatusAuthor {
+  jid: string;
+  name?: string | null;
+  phone?: string | null;
+  items: WaStatusItem[];
+  /** Quantos ainda não vi. */
+  unseen: number;
+  /** Hora do mais novo (segundos). */
+  last: number;
+}
+
+export interface WaStatusFeed {
+  authors: WaStatusAuthor[];
+  mine: WaStatusItem[];
+}
+
+/** Para quem vai o status (R61), pela privacidade do celular. */
+export interface WaStatusAudience {
+  mode: "contacts" | "except" | "only" | "closeFriends" | "custom" | null;
+  /** Quantas pessoas recebem, quando dá para publicar. */
+  count?: number | null;
+  /** Por que não dá para publicar (frase pronta), ou nada. */
+  problem?: string | null;
+}
+
+/** Status a publicar (R61). Foto e vídeo levam os bytes e a miniatura JPEG. */
+export type WaStatusPost =
+  | { kind: "text"; text: string; background: string }
+  | { kind: "image"; caption?: string | null }
+  | { kind: "video"; caption?: string | null; seconds: number };
+
+/** Canal que sigo (R63). */
+export interface WaChannel {
+  jid: string;
+  name: string;
+  description?: string | null;
+  subscribers: number;
+  verified: boolean;
+  muted: boolean;
+  /** `owner`, `admin`, `subscriber` ou `guest`. */
+  role?: string | null;
+}
+
+/** Publicação de canal (R63, R64): a mensagem e as contagens. `poll.votes`
+ * traz só o meu voto (`voter` vazio). */
+export interface WaChannelPost extends WaMsg {
+  serverId: number;
+  /** Reações contadas, da mais usada para a menos. */
+  counts: { emoji: string; count: number }[];
+  /** A minha reação, se houver. */
+  myReaction?: string | null;
+  /** Votos por opção, na ordem de `poll.options`. */
+  pollCounts?: number[] | null;
+}
+
+/** Evento do canal aberto: publicação nova ou contagens de uma. */
+export type WaChannelEvent =
+  | { id: string; channel: string; kind: "post"; post: WaChannelPost }
+  | {
+      id: string;
+      channel: string;
+      kind: "counts";
+      serverId: number;
+      counts: { emoji: string; count: number }[];
+      pollCounts?: number[] | null;
+    };
+
+/** Prévia do canal pelo link (R65); `following` = já sigo. */
+export interface WaChannelPreview extends WaChannel {
+  following: boolean;
+}
+
+/** Ação num canal (R64, R65). */
+export type WaChannelAction =
+  | { op: "react"; serverId: number; emoji: string }
+  | { op: "vote"; serverId: number; options: string[] }
+  | { op: "follow" }
+  | { op: "unfollow" }
+  | { op: "mute"; on: boolean };
+
+/** Comunidade de que participo (R66). */
+export interface WaCommunity {
+  jid: string;
+  name: string;
+  /** Grupos dela de que participo. */
+  joined: number;
+}
+
+/** Grupo de uma comunidade (R66). */
+export interface WaCommunityGroup {
+  jid: string;
+  name: string;
+  size?: number | null;
+  /** Avisos da comunidade. */
+  announcement: boolean;
+  /** Participo: abre a conversa. */
+  member: boolean;
+}
+
 export interface WaPresence {
   id: string;
   chat: string;
