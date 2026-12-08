@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { Component } from "svelte";
 import { locale, t, tk } from "./i18n.svelte";
 import { setTranslator } from "./tasks";
@@ -1439,6 +1439,15 @@ export function onShowFiles(cb: () => void): Promise<UnlistenFn> {
   return listen(SHOW_FILES, () => cb());
 }
 
+/** Avisa as telas Documentos que as contas Nextcloud mudaram. */
+export function notifyCloudAccounts(): Promise<void> {
+  return emit(CLOUD_ACCOUNTS);
+}
+
+export function onCloudAccounts(cb: () => void): Promise<UnlistenFn> {
+  return listen(CLOUD_ACCOUNTS, () => cb());
+}
+
 /** Clique num aviso do Talk com o leitor: abre a conversa. */
 export function onTalkReveal(cb: (r: { id: string; token: string }) => void): Promise<UnlistenFn> {
   return listen<{ id: string; token: string }>("papeo://talk-reveal", (e) => cb(e.payload));
@@ -2012,6 +2021,9 @@ export const SHEET_ERROR = "sheet-error";
 /** "Abrir do Nextcloud" em Documentos (também na camada `docs-*`): a
  *  interface troca para a tela Arquivos (spec 51, R2). Só navega. */
 export const SHOW_FILES = "papeo://show-files";
+/** As contas Nextcloud mudaram (a `ui` avisa): a tela Documentos, também
+ *  na camada `docs-*`, relê se mostra "Abrir do Nextcloud". */
+export const CLOUD_ACCOUNTS = "papeo://cloud-accounts";
 
 // ---- Leitor de PDF (spec 36, tarefas 2 e 3) ----
 // A janela `pdf-<n>` só recebe os comandos `pdf_*` da capability `pdf`; o

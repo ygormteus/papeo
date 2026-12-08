@@ -476,6 +476,7 @@ certa, em `api.ts` e em `devMock.ts`.
 | `papeo://docs` | a lista de documentos recentes mudou (`ui` e camada `docs-*`): a tela Documentos e o cartão do Início releem `docs_recent` |
 | `papeo://docs-drag` | arquivo arrastado por cima da camada `docs-*` (`true`/`false`), para realçar |
 | `papeo://show-files` | emitido pela tela Documentos (inclusive a camada `docs-*`) no cartão "Abrir do Nextcloud": a `ui` abre a tela Arquivos (spec 51, R2). Sem dados; só navega |
+| `papeo://cloud-accounts` | emitido pela `ui` quando uma conta Nextcloud entra ou sai: a tela Documentos (inclusive a camada `docs-*`, que fica viva escondida e não recebe o estado) relê `cloud_accounts` para mostrar ou esconder "Abrir do Nextcloud". Sem dados |
 | `sheet-error` | código de erro fora de um comando (arquivo arrastado que não abriu) |
 
 ### 7.3 Protocolo com os sites (`notification_shim.js`)

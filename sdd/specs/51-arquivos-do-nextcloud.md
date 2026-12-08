@@ -298,7 +298,8 @@ e Graphify em 2026-12-07).
   em Documentos, cartão "Abrir do Nextcloud" com o seletor de conta e
   "Conectar ao Nextcloud" (desde a revisão de 2026-12-08: tela própria
   Arquivos, `src/lib/files/CloudFiles.svelte`, e a camada `docs` só com
-  `cloud_accounts`). "Abrir no site" e "Mostrar na pasta" só onde a
+  `cloud_accounts`; a `ui` avisa por `papeo://cloud-accounts` quando uma
+  conta entra ou sai, e o cartão aparece ou some sem recriar a camada). "Abrir no site" e "Mostrar na pasta" só onde a
   capability permite (leitor do Talk).
 
 **Etapa 2, como ficou:**
