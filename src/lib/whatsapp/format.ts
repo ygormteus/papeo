@@ -58,6 +58,35 @@ export function preview(last: WaPreview | null | undefined, group: boolean) {
   return text;
 }
 
+/** Prazo das mensagens temporárias (R50): "24 horas", "7 dias", "90 dias". */
+export function ephemeralLabel(secs: number) {
+  if (secs >= 86400 && secs % 86400 === 0) {
+    const days = secs / 86400;
+    return days === 1 ? t("24 horas") : t("{n} dias", { n: days });
+  }
+  return t("{n} h", { n: Math.max(1, Math.round(secs / 3600)) });
+}
+
+/** Trechos do texto com o nome no lugar do "@número" citado (R43). */
+export function withMentions(
+  text: string,
+  mentions: { jid: string; name?: string | null }[] | undefined,
+): { text: string; mention?: boolean }[] {
+  if (!mentions?.length) return [{ text }];
+  const byUser = new Map(mentions.map((m) => [m.jid.split("@")[0], m]));
+  const out: { text: string; mention?: boolean }[] = [];
+  let last = 0;
+  for (const match of text.matchAll(/@(\d{5,20})/g)) {
+    const m = byUser.get(match[1]);
+    if (!m || match.index === undefined) continue;
+    if (match.index > last) out.push({ text: text.slice(last, match.index) });
+    out.push({ text: `@${m.name?.trim() || phoneOf(m.jid) || match[1]}`, mention: true });
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) out.push({ text: text.slice(last) });
+  return out;
+}
+
 /** Duração de áudio e vídeo (`1:05`). */
 export function duration(secs: number | undefined) {
   if (!secs) return "";

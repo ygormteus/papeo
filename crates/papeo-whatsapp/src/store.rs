@@ -6,7 +6,7 @@
 //! cada conversa tem `msgs/<hash>.json`, carregado sob demanda (poucas na
 //! memória ao mesmo tempo).
 
-use crate::content::{Kind, Parsed, Quote};
+use crate::content::{Card, Geo, Kind, LinkPreview, Parsed, Poll, Quote, Vote};
 use crate::event::{History, Incoming};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,51 @@ const MSGS_DIR: &str = "msgs";
 fn is_false(b: &bool) -> bool {
     !*b
 }
+
+/// Situação de uma mensagem minha (R41); só avança.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Sent,
+    Delivered,
+    Read,
+    Played,
+}
+
+/// Pessoa citada com "@" (R43): o JID e o nome conhecido.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Mention {
+    pub jid: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// Resultado da busca na conversa (R46).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Found {
+    pub id: String,
+    pub ts: i64,
+    pub from_me: bool,
+    pub sender_name: Option<String>,
+    pub kind: Kind,
+    /// Trecho com o termo.
+    pub text: String,
+}
+
+/// Fotos, vídeos, documentos e links guardados da conversa (R49), dos
+/// mais novos para os mais antigos.
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Gallery {
+    pub media: Vec<Msg>,
+    pub docs: Vec<Msg>,
+    pub links: Vec<Found>,
+}
+
+/// Teto de cada lista da galeria.
+const GALLERY_MAX: usize = 60;
 
 /// Última mensagem, para a lista.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -86,6 +131,9 @@ pub struct Chat {
     /// hora dela continua a da última mensagem).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surfaced: Option<i64>,
+    /// Prazo das mensagens temporárias (segundos), se ligadas (R50).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ephemeral: Option<u32>,
 }
 
 impl Chat {
@@ -154,6 +202,26 @@ pub struct Msg {
     /// Chegou encaminhada (R34).
     #[serde(default, skip_serializing_if = "is_false")]
     pub forwarded: bool,
+    /// Situação (minhas mensagens, R41).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<Status>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<Mention>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<LinkPreview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geo: Option<Geo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cards: Vec<Card>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll: Option<Poll>,
+    /// Segredo da enquete (base64), para votar e abrir os votos. Nunca vai
+    /// para a tela.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+    /// Visualização única (R50): só o aviso, sem o conteúdo.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub view_once: bool,
     /// A mensagem original codificada (base64), para baixar a mídia. Nunca
     /// vai para a tela (`for_ui`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -169,14 +237,81 @@ impl Msg {
         Msg {
             has_media: self.media.is_some(),
             media: None,
+            secret: None,
             ..self.clone()
         }
+    }
+
+    /// Texto em que a busca procura (R46).
+    fn searchable(&self) -> String {
+        let mut s = self.text.to_lowercase();
+        for extra in [
+            self.file_name.as_deref(),
+            self.link.as_ref().and_then(|l| l.title.as_deref()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            s.push('\n');
+            s.push_str(&extra.to_lowercase());
+        }
+        if let Some(p) = &self.poll {
+            for o in &p.options {
+                s.push('\n');
+                s.push_str(&o.to_lowercase());
+            }
+        }
+        s
+    }
+
+    /// Texto com o nome no lugar do "@número" citado (R43), para a lista e
+    /// os avisos.
+    pub fn shown_text(&self) -> String {
+        if self.mentions.is_empty() {
+            return self.text.clone();
+        }
+        // "@" seguido do número inteiro (5 a 20 dígitos), como na tela
+        // (`withMentions`): "@5511" não acerta dentro de "@55119".
+        let mut out = String::with_capacity(self.text.len());
+        let mut rest = self.text.as_str();
+        while let Some(at) = rest.find('@') {
+            out.push_str(&rest[..at]);
+            out.push('@');
+            let after = &rest[at + 1..];
+            let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+            let user = &after[..digits];
+            let mention = (5..=20)
+                .contains(&digits)
+                .then(|| {
+                    self.mentions
+                        .iter()
+                        .find(|m| m.jid.split('@').next() == Some(user))
+                })
+                .flatten();
+            match mention {
+                Some(m) => {
+                    let name = m
+                        .name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|n| !n.is_empty())
+                        .map(str::to_owned)
+                        .or_else(|| phone_of(&m.jid))
+                        .unwrap_or_else(|| user.to_owned());
+                    out.push_str(&name);
+                    rest = &after[digits..];
+                }
+                None => rest = after,
+            }
+        }
+        out.push_str(rest);
+        out
     }
 
     fn preview(&self) -> Preview {
         Preview {
             kind: self.kind,
-            text: self.text.chars().take(200).collect(),
+            text: self.shown_text().chars().take(200).collect(),
             from_me: self.from_me,
             sender_name: self.sender_name.clone(),
             file_name: self.file_name.clone(),
@@ -204,6 +339,7 @@ pub struct ChatView {
     pub locked: bool,
     pub marked_unread: bool,
     pub remind_at: Option<i64>,
+    pub ephemeral: Option<u32>,
 }
 
 /// O que mudou com uma mensagem.
@@ -213,6 +349,8 @@ pub enum Change {
     New { chat: String, msg: Msg },
     /// Mensagem existente mudou (reação, edição, apagada).
     Updated { chat: String, msg: Msg },
+    /// Só a conversa mudou (prazo das temporárias, R50).
+    Chat { chat: String },
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -510,7 +648,16 @@ impl Store {
         self.chats.get(chat).is_some_and(|c| c.name.is_none())
     }
 
-    fn msg_of(inc: &Incoming, body: &crate::content::Body) -> Msg {
+    fn msg_of(&self, inc: &Incoming, body: &crate::content::Body) -> Msg {
+        let poll = body.poll.clone().map(|mut p| {
+            p.votes = votes_from_hashes(&p.options, &inc.votes);
+            p.creator = if inc.from_me {
+                String::new()
+            } else {
+                inc.sender.clone()
+            };
+            p
+        });
         Msg {
             id: inc.id.clone(),
             from_me: inc.from_me,
@@ -537,6 +684,24 @@ impl Store {
             height: body.height,
             forwarded: body.forwarded,
             quote: body.quote.clone(),
+            status: inc.from_me.then_some(Status::Sent),
+            mentions: body
+                .mentions
+                .iter()
+                .map(|jid| Mention {
+                    jid: jid.clone(),
+                    name: self.name_of(jid),
+                })
+                .collect(),
+            link: body.link.clone(),
+            geo: body.geo.clone(),
+            cards: body.cards.clone(),
+            poll,
+            secret: body
+                .secret
+                .as_ref()
+                .map(|s| base64::engine::general_purpose::STANDARD.encode(s)),
+            view_once: body.view_once,
             media: inc
                 .media
                 .as_ref()
@@ -599,7 +764,7 @@ impl Store {
         match &inc.parsed {
             Parsed::Body(body) => {
                 self.ensure_chat(&chat, inc.is_group, inc.ts);
-                let msg = Self::msg_of(inc, body);
+                let msg = self.msg_of(inc, body);
                 let list = self.msgs_mut(&chat);
                 if list.iter().any(|m| m.id == msg.id) {
                     return None;
@@ -625,6 +790,10 @@ impl Store {
                 // Mensagem nova tira do arquivo, salvo "manter arquivadas".
                 if c.archived && !self.keep_archived.unwrap_or(true) && msg.ts >= c.ts {
                     c.archived = false;
+                }
+                // O prazo das temporárias vem em cada mensagem (R50).
+                if let Some(secs) = body.expiration.filter(|_| msg.ts >= c.ts) {
+                    c.ephemeral = (secs > 0).then_some(secs);
                 }
                 self.index_dirty = true;
                 Some(Change::New { chat, msg })
@@ -677,8 +846,137 @@ impl Store {
                 m.edited = true;
                 true
             }),
-            Parsed::Skip => None,
+            Parsed::Ephemeral { seconds } => {
+                self.ensure_chat(&chat, inc.is_group, inc.ts);
+                let c = self.chats.get_mut(&chat)?;
+                let next = (*seconds > 0).then_some(*seconds);
+                if c.ephemeral == next {
+                    return None;
+                }
+                c.ephemeral = next;
+                self.index_dirty = true;
+                Some(Change::Chat { chat })
+            }
+            // O voto precisa da sessão para abrir: o app cuida (`set_vote`).
+            Parsed::PollVote { .. } | Parsed::Skip => None,
         }
+    }
+
+    /// Recibo de mensagens minhas (R41): a situação só avança. Devolve as
+    /// mensagens que mudaram.
+    pub fn set_status(&mut self, chat: &str, ids: &[String], status: Status) -> Vec<Msg> {
+        if !self.chats.contains_key(chat) {
+            return Vec::new();
+        }
+        let mut changed = Vec::new();
+        for m in self.msgs_mut(chat).iter_mut().rev().take(MSGS_MAX) {
+            if m.from_me && ids.contains(&m.id) && m.status.is_none_or(|s| s < status) {
+                m.status = Some(status);
+                changed.push(m.clone());
+            }
+        }
+        if !changed.is_empty() {
+            self.dirty.insert(chat.to_owned());
+        }
+        changed
+    }
+
+    /// Voto aberto numa enquete guardada (R44): troca o voto anterior da
+    /// mesma pessoa (`voter` vazio = a própria conta; `alt` = o outro
+    /// endereço dela).
+    pub fn set_vote(
+        &mut self,
+        chat: &str,
+        target: &str,
+        voter: &str,
+        alt: Option<&str>,
+        options: Vec<String>,
+    ) -> Option<Change> {
+        self.update(chat, target, |m| {
+            let Some(p) = m.poll.as_mut() else {
+                return false;
+            };
+            let options: Vec<String> = options
+                .into_iter()
+                .filter(|o| p.options.contains(o))
+                .collect();
+            p.votes
+                .retain(|v| v.voter != voter && Some(v.voter.as_str()) != alt);
+            if !options.is_empty() && p.votes.len() < 2048 {
+                p.votes.push(Vote {
+                    voter: voter.to_owned(),
+                    options,
+                });
+            }
+            true
+        })
+    }
+
+    /// Busca nas mensagens guardadas da conversa (R46), das mais novas para
+    /// as mais antigas.
+    pub fn search(&mut self, chat: &str, query: &str, limit: usize) -> Vec<Found> {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() || !self.chats.contains_key(chat) {
+            return Vec::new();
+        }
+        self.msgs_mut(chat)
+            .iter()
+            .rev()
+            .filter(|m| !m.revoked && m.searchable().contains(&query))
+            .take(limit)
+            .map(|m| Found {
+                id: m.id.clone(),
+                ts: m.ts,
+                from_me: m.from_me,
+                sender_name: m.sender_name.clone(),
+                kind: m.kind,
+                text: snippet(&m.text, &query),
+            })
+            .collect()
+    }
+
+    /// Fotos, vídeos, documentos e links guardados da conversa (R49).
+    pub fn gallery(&mut self, chat: &str) -> Gallery {
+        let mut g = Gallery::default();
+        if !self.chats.contains_key(chat) {
+            return g;
+        }
+        for m in self.msgs_mut(chat).iter().rev().filter(|m| !m.revoked) {
+            match m.kind {
+                Kind::Image | Kind::Video if g.media.len() < GALLERY_MAX => {
+                    g.media.push(m.for_ui())
+                }
+                Kind::Document if g.docs.len() < GALLERY_MAX => g.docs.push(m.for_ui()),
+                _ => {}
+            }
+            if g.links.len() < GALLERY_MAX {
+                for url in urls_in(&m.text) {
+                    g.links.push(Found {
+                        id: m.id.clone(),
+                        ts: m.ts,
+                        from_me: m.from_me,
+                        sender_name: m.sender_name.clone(),
+                        kind: m.kind,
+                        text: url,
+                    });
+                }
+            }
+        }
+        g.links.truncate(GALLERY_MAX);
+        g
+    }
+
+    /// Prazo das mensagens temporárias da conversa (R50).
+    pub fn ephemeral(&self, chat: &str) -> Option<u32> {
+        self.chats.get(chat).and_then(|c| c.ephemeral)
+    }
+
+    /// Nomes das pessoas citadas que faltavam (aprendidos depois).
+    fn named(&self, mut m: Msg) -> Msg {
+        for mention in m.mentions.iter_mut().filter(|x| x.name.is_none()) {
+            mention.name = self.name_of(&mention.jid);
+        }
+        m
     }
 
     /// Altera uma mensagem guardada; `f` devolve `false` quando recusa.
@@ -725,11 +1023,13 @@ impl Store {
             true
         })? {
             Change::Updated { msg, .. } | Change::New { msg, .. } => Some(msg),
+            Change::Chat { .. } => None,
         }
     }
 
     /// Mensagem enviada daqui (o WhatsApp não devolve as nossas).
-    pub fn push_sent(&mut self, chat: &str, msg: Msg) -> Option<Change> {
+    pub fn push_sent(&mut self, chat: &str, mut msg: Msg) -> Option<Change> {
+        msg.status.get_or_insert(Status::Sent);
         let group = chat.ends_with("@g.us");
         self.ensure_chat(chat, group, msg.ts);
         let list = self.msgs_mut(chat);
@@ -805,6 +1105,9 @@ impl Store {
                     c.pinned = hc.pinned;
                     c.marked_unread = hc.marked_unread;
                 }
+                if is_new || hc.ephemeral.is_some() {
+                    c.ephemeral = hc.ephemeral;
+                }
                 if hc.locked {
                     c.locked = true;
                 }
@@ -850,6 +1153,7 @@ impl Store {
             locked: c.locked,
             marked_unread: c.marked_unread,
             remind_at: c.remind_at,
+            ephemeral: c.ephemeral,
         }
     }
 
@@ -886,7 +1190,8 @@ impl Store {
             None => list.len(),
         };
         let start = end.saturating_sub(limit);
-        list[start..end].iter().map(Msg::for_ui).collect()
+        let page: Vec<Msg> = list[start..end].iter().map(Msg::for_ui).collect();
+        page.into_iter().map(|m| self.named(m)).collect()
     }
 
     /// Uma mensagem (com a mídia codificada), para baixar.
@@ -1146,6 +1451,7 @@ impl Store {
             true
         })? {
             Change::Updated { msg, .. } | Change::New { msg, .. } => Some(msg),
+            Change::Chat { .. } => None,
         }
     }
 
@@ -1160,6 +1466,7 @@ impl Store {
             true
         })? {
             Change::Updated { msg, .. } | Change::New { msg, .. } => Some(msg),
+            Change::Chat { .. } => None,
         }
     }
 
@@ -1178,6 +1485,7 @@ impl Store {
             true
         })? {
             Change::Updated { msg, .. } | Change::New { msg, .. } => Some(msg),
+            Change::Chat { .. } => None,
         }
     }
 
@@ -1212,6 +1520,81 @@ impl Store {
 /// A alteração veio de quem escreveu a mensagem: eu (qualquer aparelho)
 /// na minha, o contato na conversa individual, a mesma pessoa no grupo (pelo
 /// LID ou pelo número).
+/// Opções de uma enquete cujos hashes foram marcados (R44).
+pub fn option_names(options: &[String], hashes: &[Vec<u8>]) -> Vec<String> {
+    options
+        .iter()
+        .filter(|o| {
+            let h = whatsapp_rust::wacore::poll::compute_option_hash(o);
+            hashes.iter().any(|c| c.as_slice() == h.as_slice())
+        })
+        .cloned()
+        .collect()
+}
+
+/// Votos que o histórico traz já abertos (hashes das opções) em nomes.
+fn votes_from_hashes(options: &[String], votes: &[(String, Vec<Vec<u8>>)]) -> Vec<Vote> {
+    if votes.is_empty() {
+        return Vec::new();
+    }
+    let hashes: Vec<([u8; 32], &String)> = options
+        .iter()
+        .map(|o| (whatsapp_rust::wacore::poll::compute_option_hash(o), o))
+        .collect();
+    let mut out: Vec<Vote> = Vec::new();
+    for (voter, chosen) in votes {
+        let names: Vec<String> = hashes
+            .iter()
+            .filter(|(h, _)| chosen.iter().any(|c| c.as_slice() == h.as_slice()))
+            .map(|(_, o)| (*o).clone())
+            .collect();
+        // O último voto da pessoa vale.
+        out.retain(|v| &v.voter != voter);
+        if !names.is_empty() {
+            out.push(Vote {
+                voter: voter.clone(),
+                options: names,
+            });
+        }
+    }
+    out
+}
+
+/// Trecho do texto em volta do termo (minúsculo), até ~120 caracteres.
+fn snippet(text: &str, query: &str) -> String {
+    let lower = text.to_lowercase();
+    let chars: Vec<char> = text.chars().collect();
+    // Posição em caracteres (o minúsculo pode mudar o tamanho em bytes).
+    let at = lower
+        .find(query)
+        .map(|b| lower[..b].chars().count())
+        .unwrap_or(0)
+        .min(chars.len());
+    let start = at.saturating_sub(40);
+    let end = (at + 80).min(chars.len());
+    let mut s: String = chars[start..end].iter().collect();
+    if start > 0 {
+        s.insert(0, '…');
+    }
+    if end < chars.len() {
+        s.push('…');
+    }
+    s
+}
+
+/// Links `http(s)://` do texto (R49), até 5.
+fn urls_in(text: &str) -> Vec<String> {
+    text.split(|c: char| c.is_whitespace())
+        .filter(|w| w.starts_with("https://") || w.starts_with("http://"))
+        .map(|w| {
+            w.trim_end_matches(['.', ',', ')', ';', '!', '?'])
+                .to_owned()
+        })
+        .filter(|w| w.len() > 8 && w.len() <= 2048)
+        .take(5)
+        .collect()
+}
+
 fn same_author(m: &Msg, inc: &Incoming) -> bool {
     if m.from_me != inc.from_me {
         return false;
@@ -1258,7 +1641,129 @@ mod tests {
                 ..Body::default()
             }),
             media: None,
+            votes: Vec::new(),
         }
+    }
+
+    #[test]
+    fn receipts_polls_search_and_gallery() {
+        let dir = tmp();
+        let mut s = Store::open(&dir);
+        s.apply(
+            &inc(ANA, "a", 10, "veja https://exemplo.com/x.", false),
+            true,
+        );
+        s.push_sent(
+            ANA,
+            Msg {
+                id: "m".into(),
+                from_me: true,
+                ts: 20,
+                text: "Combinado".into(),
+                ..Msg::default()
+            },
+        );
+        // Recibos só avançam e só nas minhas.
+        let ids = vec!["m".to_owned(), "a".to_owned()];
+        assert_eq!(s.set_status(ANA, &ids, Status::Read).len(), 1);
+        assert!(s.set_status(ANA, &ids, Status::Delivered).is_empty());
+        assert_eq!(s.find(ANA, "m").unwrap().status, Some(Status::Read));
+        assert_eq!(s.find(ANA, "a").unwrap().status, None);
+
+        // Enquete: votos do histórico (hashes) e votos abertos depois.
+        let mut p = inc(ANA, "p", 30, "Almoço?", false);
+        let poll = Poll {
+            options: vec!["Sim".into(), "Não".into()],
+            selectable: 1,
+            ..Poll::default()
+        };
+        if let Parsed::Body(b) = &mut p.parsed {
+            b.kind = Kind::Poll;
+            b.poll = Some(poll);
+            b.secret = Some(vec![1; 32]);
+        }
+        p.votes = vec![(
+            ANA.to_owned(),
+            vec![whatsapp_rust::wacore::poll::compute_option_hash("Não").to_vec()],
+        )];
+        s.apply(&p, true);
+        let m = s.find(ANA, "p").unwrap();
+        assert!(
+            m.secret.is_some() && m.for_ui().secret.is_none(),
+            "segredo não vai à tela"
+        );
+        assert_eq!(m.poll.as_ref().unwrap().votes[0].options, ["Não"]);
+        s.set_vote(ANA, "p", ANA, None, vec!["Sim".into(), "Talvez".into()]);
+        s.set_vote(ANA, "p", "", None, vec!["Não".into()]);
+        let votes = s.find(ANA, "p").unwrap().poll.unwrap().votes;
+        assert_eq!(votes.len(), 2);
+        assert_eq!(
+            votes[0].options,
+            ["Sim"],
+            "troca o voto; opção estranha sai"
+        );
+        s.set_vote(ANA, "p", "", None, vec![]);
+        assert_eq!(
+            s.find(ANA, "p").unwrap().poll.unwrap().votes.len(),
+            1,
+            "tirou o voto"
+        );
+
+        // Menção: o nome na lista.
+        s.push_sent(
+            ANA,
+            Msg {
+                id: "n".into(),
+                from_me: true,
+                ts: 60,
+                text: "oi @5511777".into(),
+                mentions: vec![Mention {
+                    jid: "5511777@s.whatsapp.net".into(),
+                    name: Some("Bia".into()),
+                }],
+                ..Msg::default()
+            },
+        );
+        assert_eq!(s.chat(ANA).unwrap().last.unwrap().text, "oi @Bia");
+        let longer = Msg {
+            text: "@55117778 e @5511777".into(),
+            mentions: vec![Mention {
+                jid: "5511777@s.whatsapp.net".into(),
+                name: None,
+            }],
+            ..Msg::default()
+        };
+        assert_eq!(
+            longer.shown_text(),
+            "@55117778 e @+5511777",
+            "só o número inteiro"
+        );
+
+        // Busca: mais novas primeiro, sem diferença de maiúsculas.
+        let found = s.search(ANA, "COMBIN", 10);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, "m");
+        assert_eq!(s.search(ANA, "almoço", 10)[0].id, "p");
+        assert!(s.search(ANA, "  ", 10).is_empty());
+
+        // Galeria: links sem a pontuação do fim.
+        let g = s.gallery(ANA);
+        assert_eq!(g.links.len(), 1);
+        assert_eq!(g.links[0].text, "https://exemplo.com/x");
+
+        // Temporárias: ligadas pela mensagem de protocolo e pelo prazo da
+        // mensagem.
+        let mut e = inc(ANA, "e", 40, "", false);
+        e.parsed = Parsed::Ephemeral { seconds: 86_400 };
+        assert!(matches!(s.apply(&e, true), Some(Change::Chat { .. })));
+        assert_eq!(s.chat(ANA).unwrap().ephemeral, Some(86_400));
+        let mut off = inc(ANA, "f", 70, "oi", false);
+        if let Parsed::Body(b) = &mut off.parsed {
+            b.expiration = Some(0);
+        }
+        s.apply(&off, true);
+        assert_eq!(s.chat(ANA).unwrap().ephemeral, None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     const ANA: &str = "5511999@s.whatsapp.net";

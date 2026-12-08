@@ -2327,8 +2327,80 @@ pub async fn wa_send(
     chat: String,
     text: String,
     quote: Option<String>,
+    mentions: Option<Vec<String>>,
 ) -> CmdResult<papeo_whatsapp::Msg> {
-    crate::whatsapp::send(&app, &id, &chat, &text, quote.as_deref()).await
+    let mentions = mentions.unwrap_or_default();
+    crate::whatsapp::send(&app, &id, &chat, &text, quote.as_deref(), &mentions).await
+}
+
+/// Envia bytes arrastados, colados ou gravados (spec 52, R47 e R48): o
+/// corpo cru traz o cabeçalho (conta, conversa, nome) e o arquivo.
+#[tauri::command]
+pub async fn wa_upload_bytes(
+    app: AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> CmdResult<papeo_whatsapp::Msg> {
+    let tauri::ipc::InvokeBody::Raw(body) = request.body() else {
+        return Err(tr("Arquivo não encontrado.").into());
+    };
+    crate::whatsapp::upload_bytes(&app, body).await
+}
+
+/// Digitando, gravando ou parou (R42).
+#[tauri::command]
+pub async fn wa_typing(app: AppHandle, id: String, chat: String, state: String) -> CmdResult<()> {
+    crate::whatsapp::typing(&app, &id, &chat, &state).await
+}
+
+/// Conversa aberta e à vista: aparece disponível (R2, R42).
+#[tauri::command]
+pub async fn wa_active(app: AppHandle, id: String, active: bool) -> CmdResult<()> {
+    crate::whatsapp::set_active(&app, &id, active).await
+}
+
+/// Vota numa enquete (R44).
+#[tauri::command]
+pub async fn wa_poll_vote(
+    app: AppHandle,
+    id: String,
+    chat: String,
+    msg: String,
+    options: Vec<String>,
+) -> CmdResult<papeo_whatsapp::Msg> {
+    crate::whatsapp::poll_vote(&app, &id, &chat, &msg, &options).await
+}
+
+/// Busca na conversa (R46).
+#[tauri::command]
+pub async fn wa_search(
+    app: AppHandle,
+    id: String,
+    chat: String,
+    query: String,
+) -> CmdResult<Vec<papeo_whatsapp::Found>> {
+    crate::whatsapp::search(&app, &id, &chat, &query)
+}
+
+/// Dados da conversa (R49).
+#[tauri::command]
+pub async fn wa_chat_info(
+    app: AppHandle,
+    id: String,
+    chat: String,
+) -> CmdResult<crate::whatsapp::ChatInfoView> {
+    crate::whatsapp::chat_info(&app, &id, &chat).await
+}
+
+/// Bloqueia ou desbloqueia o contato (R49).
+#[tauri::command]
+pub async fn wa_block(app: AppHandle, id: String, chat: String, on: bool) -> CmdResult<()> {
+    crate::whatsapp::block(&app, &id, &chat, on).await
+}
+
+/// Sai do grupo (R49).
+#[tauri::command]
+pub async fn wa_leave_group(app: AppHandle, id: String, chat: String) -> CmdResult<()> {
+    crate::whatsapp::leave_group(&app, &id, &chat).await
 }
 
 /// Mídia de uma mensagem (R19): `view`, `save` ou `data`.

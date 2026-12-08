@@ -3,13 +3,15 @@
 //! manual, nome "Papeo") e entrega os eventos já no formato do Papeo.
 
 use crate::content::{self, Parsed};
-use crate::event::{self, Incoming, WaEvent};
+use crate::event::{self, Activity, Incoming, WaEvent};
 use crate::http::ReqwestHttp;
+use crate::store::Status;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use whatsapp_rust::download::{DownloadLimits, MediaType};
 use whatsapp_rust::features::{
-    message_range, ClearChatOptions, MediaRetryResult, MediaReuploadRequest, ProfilePictureLookup,
+    message_range, ChatActivity, ClearChatOptions, MediaRetryResult, MediaReuploadRequest,
+    ParticipantType, PollVoteCiphertext, PresenceStatus, ProfilePictureLookup,
     ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType,
 };
 use whatsapp_rust::pair_code::PairCodeOptions;
@@ -19,9 +21,13 @@ use whatsapp_rust::wacore::proto_helpers::{
     build_quote_context_with_info, MessageBuilderExt, MessageExt,
 };
 use whatsapp_rust::wacore::store::DevicePropsOverride;
+use whatsapp_rust::wacore::types::presence::ReceiptType;
 use whatsapp_rust::waproto::protobuf::MessageField;
 use whatsapp_rust::waproto::whatsapp as wa;
-use whatsapp_rust::{EditRequest, MessageId, MessageRef, PresencePolicy, UploadOptions};
+use whatsapp_rust::{
+    EditRequest, MessageId, MessageRef, MessageSecret, PollRef, PresencePolicy, SendOptions,
+    SendRequest, UploadOptions,
+};
 
 /// Mensagem guardada cuja mídia baixar (R19, R39).
 pub struct MediaTarget<'a> {
@@ -133,6 +139,30 @@ pub struct Outgoing {
     pub caption: String,
     /// Como foto (senão, documento).
     pub photo: bool,
+    /// Mensagem de voz gravada (Ogg/Opus), com a duração em segundos (R48).
+    pub voice: Option<u32>,
+}
+
+/// Participante de grupo (R49).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Participant {
+    pub jid: String,
+    /// Número com `+`, quando o WhatsApp informa.
+    pub phone: Option<String>,
+    pub admin: bool,
+}
+
+/// Dados da conversa vindos do WhatsApp (R49).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ChatInfo {
+    /// Recado do contato ou descrição do grupo.
+    pub about: Option<String>,
+    pub participants: Vec<Participant>,
+    /// Contato bloqueado (só conversa individual).
+    pub blocked: Option<bool>,
+    /// Ainda participa (só grupo).
+    pub member: Option<bool>,
 }
 
 /// Uma mensagem guardada, para as ações sobre ela (R32–R35).
@@ -254,6 +284,7 @@ fn incoming(m: &InboundMessage) -> Option<Incoming> {
         ts: info.timestamp.as_secs(),
         media: event::media_of(&m.message, &parsed),
         parsed,
+        votes: Vec::new(),
     })
 }
 
@@ -326,6 +357,51 @@ fn translate(event: &Event, per_chat: usize, sink: &Sink) {
             // O sinal do WhatsApp é o contrário da chave do celular.
             sink(WaEvent::KeepArchived(!u.unarchive_chats));
         }
+        Event::Receipt(r) => {
+            let status = match r.r#type {
+                ReceiptType::Delivered => Status::Delivered,
+                ReceiptType::Read => Status::Read,
+                ReceiptType::Played => Status::Played,
+                _ => return,
+            };
+            let src = &r.source;
+            if src.is_from_me || matches!(src.chat.server, Server::Broadcast | Server::Newsletter) {
+                return;
+            }
+            sink(WaEvent::Receipt {
+                chat: jid_text(&src.chat),
+                chat_alt: (!src.is_group)
+                    .then(|| src.sender_alt.as_ref().map(jid_text))
+                    .flatten(),
+                ids: r
+                    .message_ids
+                    .iter()
+                    .take(512)
+                    .map(|i| i.to_string())
+                    .collect(),
+                status,
+            });
+        }
+        Event::ChatPresence(u) => {
+            let src = &u.source;
+            if src.is_from_me || matches!(src.chat.server, Server::Broadcast | Server::Newsletter) {
+                return;
+            }
+            sink(WaEvent::Typing {
+                chat: jid_text(&src.chat),
+                sender: jid_text(&src.sender),
+                state: match u.state {
+                    ChatActivity::Typing => Activity::Typing,
+                    ChatActivity::RecordingAudio => Activity::Recording,
+                    _ => Activity::Idle,
+                },
+            });
+        }
+        Event::Presence(p) => sink(WaEvent::Presence {
+            jid: jid_text(&p.from),
+            online: matches!(p.status, PresenceStatus::Available),
+            last_seen: p.last_seen.map(|t| t.as_secs()).filter(|t| *t > 0),
+        }),
         _ => {}
     }
 }
@@ -386,27 +462,246 @@ impl Session {
 
     /// Envia texto; devolve o id da mensagem.
     pub async fn send_text(&self, chat: &str, text: &str) -> Result<String, String> {
-        self.send_text_quoted(chat, text, None).await
+        self.send_text_quoted(chat, text, None, &[], None).await
     }
 
-    /// Envia texto citando uma mensagem (R21).
+    /// Envia texto citando uma mensagem (R21), com menções (R43) e o prazo
+    /// das temporárias da conversa (R50).
     pub async fn send_text_quoted(
         &self,
         chat: &str,
         text: &str,
         quote: Option<&QuoteRef>,
+        mentions: &[String],
+        ephemeral: Option<u32>,
     ) -> Result<String, String> {
         let jid = chat_jid(chat)?;
-        let message = match quote {
-            Some(q) => wa::Message::text_with_context(text, self.quote_context(&jid, q)?),
+        let mut ctx = match quote {
+            Some(q) => Some(self.quote_context(&jid, q)?),
+            None => None,
+        };
+        if !mentions.is_empty() {
+            ctx.get_or_insert_with(wa::ContextInfo::default)
+                .mentioned_jid = mentions.to_vec();
+        }
+        let message = match ctx {
+            Some(ctx) => wa::Message::text_with_context(text, ctx),
             None => wa::Message::text(text),
         };
-        let sent = self
-            .client
-            .send_message(jid, message)
+        let sent = self.deliver(jid, message, ephemeral).await?;
+        Ok(sent.message_id.to_string())
+    }
+
+    /// Envia com o prazo das temporárias, quando ligadas (R50).
+    async fn deliver(
+        &self,
+        jid: Jid,
+        message: wa::Message,
+        ephemeral: Option<u32>,
+    ) -> Result<whatsapp_rust::SendResult, String> {
+        let mut request = SendRequest::new(&jid, message);
+        if let Some(secs) = ephemeral.filter(|s| *s > 0) {
+            request = request.with_options(SendOptions::default().with_ephemeral_expiration(secs));
+        }
+        self.client.send(request).await.map_err(|e| e.to_string())
+    }
+
+    /// Avisa "digitando", "gravando áudio" ou que parou (R42).
+    pub async fn typing(&self, chat: &str, state: Activity) -> Result<(), String> {
+        let jid = chat_jid(chat)?;
+        let activity = match state {
+            Activity::Typing => ChatActivity::Typing,
+            Activity::Recording => ChatActivity::RecordingAudio,
+            Activity::Idle => ChatActivity::Idle,
+        };
+        self.client
+            .chatstate()
+            .send(&jid, activity)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// Disponível (conversa aberta e à vista no leitor) ou não (R2, R42).
+    pub async fn set_active(&self, active: bool) -> Result<(), String> {
+        let presence = self.client.presence();
+        let done = if active {
+            presence.set_available().await
+        } else {
+            presence.set_unavailable().await
+        };
+        done.map_err(|e| e.to_string())
+    }
+
+    /// Pede ao WhatsApp a presença de um contato (R42).
+    pub async fn watch_presence(&self, chat: &str) -> Result<(), String> {
+        let jid = chat_jid(chat)?;
+        if jid.server == Server::Group {
+            return Ok(());
+        }
+        self.client
+            .presence()
+            .subscribe(jid)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// Quem criou a enquete, para endereçar o voto: quem enviou (como
+    /// veio) ou a própria conta, no endereço que a conversa usa.
+    fn poll_creator(&self, chat: &Jid, creator: &str) -> Result<Jid, String> {
+        if !creator.is_empty() {
+            return creator.parse().map_err(|_| "criador inválido".to_owned());
+        }
+        let lid = self.client.lid().map(|j| j.to_non_ad());
+        let own = if chat.is_lid() || chat.server == Server::Group {
+            lid.or_else(|| self.me())
+        } else {
+            self.me()
+        };
+        own.ok_or_else(|| "conta sem número".to_owned())
+    }
+
+    /// Vota (ou troca o voto) numa enquete guardada (R44). `creator`: quem
+    /// a criou como veio (vazio = a própria conta).
+    pub async fn poll_vote(
+        &self,
+        key: &MsgKey<'_>,
+        creator: &str,
+        secret: &[u8],
+        options: &[String],
+    ) -> Result<(), String> {
+        let jid = chat_jid(key.chat)?;
+        let author = author_of(key.sender, key.from_me)?;
+        let target = msg_ref(&jid, author.as_ref(), key.id, key.from_me)?;
+        let creator = self.poll_creator(&jid, creator)?;
+        let secret = MessageSecret::try_from(secret).map_err(|e| e.to_string())?;
+        let poll = PollRef::new(target, &creator, &secret).map_err(|e| e.to_string())?;
+        self.client
+            .polls()
+            .vote(&poll, options)
             .await
             .map_err(|e| e.to_string())?;
-        Ok(sent.message_id.to_string())
+        Ok(())
+    }
+
+    /// Abre um voto recebido (R44): os hashes das opções marcadas.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn open_vote(
+        &self,
+        chat: &str,
+        poll_id: &str,
+        creator: &str,
+        secret: &[u8],
+        voter: &str,
+        enc_payload: &[u8],
+        enc_iv: &[u8],
+    ) -> Result<Vec<Vec<u8>>, String> {
+        let jid = chat_jid(chat)?;
+        let creator = self.poll_creator(&jid, creator)?;
+        let voter: Jid = voter.parse().map_err(|_| "votante inválido".to_owned())?;
+        self.client
+            .polls()
+            .decrypt_vote_raw(
+                PollVoteCiphertext {
+                    enc_payload,
+                    enc_iv,
+                },
+                secret,
+                poll_id,
+                &creator,
+                &voter,
+            )
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// Recado do contato, participantes do grupo e bloqueio (R49).
+    pub async fn chat_info(&self, chat: &str) -> Result<ChatInfo, String> {
+        let jid = chat_jid(chat)?;
+        if jid.server == Server::Group {
+            let meta = self
+                .client
+                .groups()
+                .fetch_metadata(&jid)
+                .await
+                .map_err(|e| e.to_string())?;
+            let me = self.me();
+            let my_lid = self.client.lid().map(|j| j.to_non_ad());
+            let participants: Vec<Participant> = meta
+                .participants
+                .iter()
+                .take(1024)
+                .map(|p| {
+                    let pn = p
+                        .phone_number
+                        .clone()
+                        .or_else(|| (p.jid.server == Server::Pn).then(|| p.jid.clone()));
+                    Participant {
+                        jid: jid_text(&p.jid),
+                        phone: pn.map(|j| format!("+{}", j.user)),
+                        admin: matches!(
+                            p.participant_type,
+                            ParticipantType::Admin | ParticipantType::SuperAdmin
+                        ),
+                    }
+                })
+                .collect();
+            let member = meta.participants.iter().any(|p| {
+                let jid = p.jid.to_non_ad();
+                Some(&jid) == me.as_ref()
+                    || Some(&jid) == my_lid.as_ref()
+                    || p.phone_number.as_ref().map(|j| j.to_non_ad()) == me
+            });
+            return Ok(ChatInfo {
+                about: meta.description.filter(|d| !d.trim().is_empty()),
+                participants,
+                blocked: None,
+                member: Some(member),
+            });
+        }
+        let about = self
+            .client
+            .contacts()
+            .get_user_info(std::slice::from_ref(&jid))
+            .await
+            .ok()
+            .and_then(|mut m| m.remove(&jid))
+            .and_then(|u| u.status)
+            .filter(|s| !s.trim().is_empty());
+        let blocked = self.client.blocking().is_blocked(&jid).await.ok();
+        Ok(ChatInfo {
+            about,
+            participants: Vec::new(),
+            blocked,
+            member: None,
+        })
+    }
+
+    /// Bloqueia ou desbloqueia o contato (R49).
+    pub async fn block(&self, chat: &str, on: bool) -> Result<(), String> {
+        let jid = chat_jid(chat)?;
+        if jid.server == Server::Group {
+            return Err("grupo não se bloqueia".to_owned());
+        }
+        let blocking = self.client.blocking();
+        let done = if on {
+            blocking.block(&jid).await
+        } else {
+            blocking.unblock(&jid).await
+        };
+        done.map_err(|e| e.to_string())
+    }
+
+    /// Sai do grupo (R49).
+    pub async fn leave_group(&self, chat: &str) -> Result<(), String> {
+        let jid = chat_jid(chat)?;
+        if jid.server != Server::Group {
+            return Err("não é grupo".to_owned());
+        }
+        self.client
+            .groups()
+            .leave(jid)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     /// Contexto da citação: a citada guardada (mídia) ou o texto dela.
@@ -447,9 +742,12 @@ impl Session {
         chat: &str,
         file: Outgoing,
         quote: Option<&QuoteRef>,
+        ephemeral: Option<u32>,
     ) -> Result<Sent, String> {
         let jid = chat_jid(chat)?;
-        let media_type = if file.photo {
+        let media_type = if file.voice.is_some() {
+            MediaType::Audio
+        } else if file.photo {
             MediaType::Image
         } else {
             MediaType::Document
@@ -461,7 +759,20 @@ impl Session {
             .map_err(|e| e.to_string())?;
         let caption = (!file.caption.trim().is_empty()).then(|| file.caption.clone());
         let mut message = wa::Message::default();
-        if file.photo {
+        if let Some(seconds) = file.voice {
+            let mut x = wa::message::AudioMessage::default();
+            x.url = Some(up.url);
+            x.direct_path = Some(up.direct_path);
+            x.media_key = Some(up.media_key.to_vec());
+            x.file_enc_sha256 = Some(up.file_enc_sha256.to_vec());
+            x.file_sha256 = Some(up.file_sha256.to_vec());
+            x.file_length = Some(up.file_length);
+            x.media_key_timestamp = Some(up.media_key_timestamp);
+            x.mimetype = Some(file.mime);
+            x.seconds = Some(seconds);
+            x.ptt = Some(true);
+            message.audio_message = MessageField::some(x);
+        } else if file.photo {
             let mut x = wa::message::ImageMessage::default();
             x.url = Some(up.url);
             x.direct_path = Some(up.direct_path);
@@ -492,11 +803,7 @@ impl Session {
             message.set_context_info(self.quote_context(&jid, q)?);
         }
         let encoded = message.encode_to_vec();
-        let sent = self
-            .client
-            .send_message(jid, message)
-            .await
-            .map_err(|e| e.to_string())?;
+        let sent = self.deliver(jid, message, ephemeral).await?;
         Ok(Sent {
             id: sent.message_id.to_string(),
             message: encoded,
@@ -675,7 +982,13 @@ impl Session {
 
     /// Encaminha (R34): a mídia guardada vai do mesmo arquivo do servidor,
     /// sem enviar de novo; texto vai como texto. Marca "Encaminhada".
-    pub async fn forward(&self, to: &str, raw: Option<&[u8]>, text: &str) -> Result<Sent, String> {
+    pub async fn forward(
+        &self,
+        to: &str,
+        raw: Option<&[u8]>,
+        text: &str,
+        ephemeral: Option<u32>,
+    ) -> Result<Sent, String> {
         let jid = chat_jid(to)?;
         let original = match raw {
             Some(bytes) => wa::Message::decode_from_slice(bytes)
@@ -685,11 +998,7 @@ impl Session {
         };
         let message = original.prepare_for_forward();
         let encoded = message.encode_to_vec();
-        let sent = self
-            .client
-            .send_message(jid, message)
-            .await
-            .map_err(|e| e.to_string())?;
+        let sent = self.deliver(jid, message, ephemeral).await?;
         Ok(Sent {
             id: sent.message_id.to_string(),
             message: encoded,

@@ -9,13 +9,15 @@ pub mod cache;
 pub mod content;
 pub mod event;
 pub mod http;
+pub mod ogg;
 pub mod qr;
 pub mod session;
 pub mod store;
 
-pub use content::{Body, Kind, Parsed, Quote};
-pub use event::{History, HistoryChat, Incoming, WaEvent};
+pub use content::{Body, Card, CardPhone, Geo, Kind, LinkPreview, Parsed, Poll, Quote, Vote};
+pub use event::{Activity, History, HistoryChat, Incoming, WaEvent};
 pub use session::{
-    chat_jid, phone_digits, ChatOp, Downloaded, MediaTarget, MsgKey, Options, Session, Sink,
+    chat_jid, phone_digits, ChatInfo, ChatOp, Downloaded, MediaTarget, MsgKey, Options,
+    Participant, Session, Sink,
 };
-pub use store::{Change, ChatView, Msg, Store};
+pub use store::{Change, ChatView, Found, Msg, Status, Store};

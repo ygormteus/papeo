@@ -6,22 +6,29 @@
     Ban,
     Bell,
     BellOff,
+    Check,
     CheckCheck,
     CircleAlert,
+    Clock,
+    Contact,
     Copy,
     Download,
     Ellipsis,
     EllipsisVertical,
     Eraser,
+    EyeOff,
     FileText,
     Forward,
     Globe,
+    Info,
     LoaderCircle,
     Lock,
     LockOpen,
     Mail,
+    MapPin,
     MessageCircle,
     MessageSquarePlus,
+    Mic,
     Paperclip,
     Pencil,
     Phone,
@@ -33,18 +40,23 @@
     Search,
     Send,
     Smartphone,
+    Smile,
     SmilePlus,
     Star,
     StarOff,
+    Timer,
     Trash,
     Trash2,
     TriangleAlert,
     Unlink,
+    Upload,
     User,
     Users,
     X,
   } from "@lucide/svelte";
+  import ChatInfo from "./whatsapp/ChatInfo.svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
+  import EmojiPicker from "./whatsapp/EmojiPicker.svelte";
   import ContextMenu from "./ContextMenu.svelte";
   import Modal from "./Modal.svelte";
   import { quickTimes } from "./tasks";
@@ -52,23 +64,29 @@
   import { open as pickFile } from "@tauri-apps/plugin-dialog";
   import { locale, t, tk } from "./i18n.svelte";
   import { pieces, size, when } from "./mail/format";
-  import { chatTitle, duration, kindLabel, phoneOf, preview, summary } from "./whatsapp/format";
+  import { chatTitle, duration, ephemeralLabel, kindLabel, phoneOf, preview, summary, withMentions } from "./whatsapp/format";
   import {
     api,
     errorMessage,
     onWaChats,
     onWaCleared,
     onWaMessage,
+    onWaPresence,
     onWaRemoved,
     onWaState,
     type MenuItem,
     type ServiceView,
     type WaChat,
     type WaChatAction,
+    type WaChatInfo,
+    type WaFound,
+    type WaGeo,
     type WaLink,
     type WaLocked,
     type WaMsg,
     type WaMsgAction,
+    type WaParticipant,
+    type WaPresence,
   } from "./api";
 
   // WhatsApp pelo leitor do Papeo (spec 52): vincular como aparelho
@@ -267,6 +285,11 @@
         if (r.id === id && r.chat === chatId) void refreshMessages();
       }),
     );
+    keep(
+      onWaPresence((r) => {
+        if (r.id === id) onPresence(r);
+      }),
+    );
     return () => {
       gone = true;
       clearTimeout(chatsTimer);
@@ -337,6 +360,7 @@
 
   function closeChat() {
     clearTimeout(readTimer);
+    stopComposing();
     chatSeq++;
     if (chatId) api.waOpen(service.id, null).catch(() => {});
     chatId = null;
@@ -354,8 +378,18 @@
     starredOnly = false;
     picking = null;
     audio = {};
+    videos = {};
     visuals = {};
     visualAsked.clear();
+    typingNow = null;
+    online = null;
+    clearTimeout(typingTimer);
+    closeSearch();
+    closeInfo();
+    emojiOpen = false;
+    mentionQuery = null;
+    picked = [];
+    stopRecording(false);
   }
 
   function atBottom() {
@@ -372,6 +406,7 @@
   async function openChat(next: string) {
     if (next === chatId) return;
     clearTimeout(readTimer);
+    stopComposing();
     const seq = ++chatSeq;
     chatId = next;
     messages = [];
@@ -500,6 +535,8 @@
   $effect(() => () => {
     clearTimeout(readTimer);
     clearTimeout(flashTimer);
+    stopComposing();
+    stopRecording(false);
     chatSeq++;
     // Conversa fechada junto com o leitor: o que chegar volta a contar.
     api.waOpen(service.id, null).catch(() => {});
@@ -551,22 +588,44 @@
     const text = draft;
     const current = chatId;
     const reply = replyTo;
+    const mentioned = picked;
+    const cited = resolveMentions(text);
     sending = true;
     // O texto sai do campo já: o que for digitado durante o envio é o
     // próximo rascunho.
     draft = "";
     replyTo = null;
+    picked = [];
+    mentionQuery = null;
+    typingSent = 0;
+    clearTimeout(idleTimer);
     autosize();
+    // "Enviando" (R41) até o WhatsApp aceitar.
+    const temp: WaMsg = {
+      id: `pending-${Date.now()}`,
+      fromMe: true,
+      ts: Math.floor(Date.now() / 1000),
+      kind: "text",
+      text: text.trim(),
+      pending: true,
+      quote: reply ? { id: reply.id, sender: reply.sender, text: reply.text ?? "", kind: reply.kind } : null,
+    };
+    messages = [...messages, temp];
+    toBottom();
     try {
-      const sent = await api.waSend(service.id, current, text, reply?.id ?? null);
+      const sent = await api.waSend(service.id, current, cited.text, reply?.id ?? null, cited.mentions);
       if (current !== chatId) return;
+      messages = messages.filter((m) => m.id !== temp.id);
       receive(sent);
       toBottom();
     } catch (err) {
+      if (current === chatId) messages = messages.filter((m) => m.id !== temp.id);
       // Não enviou: o texto volta (antes do que já foi digitado depois).
       if (current === chatId) {
         draft = draft.trim() ? `${text}\n${draft}` : text;
         replyTo ??= reply;
+        // As menções voltam com o texto.
+        picked = [...mentioned.filter((x) => !picked.some((y) => y.jid === x.jid)), ...picked];
         void tick().then(autosize);
         ontoast(errorMessage(err));
       } else {
@@ -588,6 +647,25 @@
   }
 
   function keydown(e: KeyboardEvent) {
+    // Sugestões de "@" (R43): setas, Enter ou Tab escolhem, Esc fecha.
+    if (mentionQuery !== null && suggestions.length) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const step = e.key === "ArrowDown" ? 1 : suggestions.length - 1;
+        mentionIndex = (mentionIndex + step) % suggestions.length;
+        return;
+      }
+      if ((e.key === "Enter" || e.key === "Tab") && !e.isComposing) {
+        e.preventDefault();
+        pickMention(suggestions[mentionIndex] ?? suggestions[0]);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        mentionQuery = null;
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       void sendDraft();
@@ -612,17 +690,21 @@
     // A conversa de quando a pessoa pediu: trocar de conversa com o seletor
     // aberto não manda o arquivo para a outra.
     const current = chatId;
-    const picked = await pickFile({ multiple: false, directory: false }).catch(() => null);
-    if (typeof picked !== "string" || current !== chatId || uploading) return;
-    const photo = /\.(jpe?g|png|webp)$/i.test(picked);
+    const chosen = await pickFile({ multiple: true, directory: false }).catch(() => null);
+    const paths = (Array.isArray(chosen) ? chosen : typeof chosen === "string" ? [chosen] : []).slice(0, FILES_MAX);
+    if (!paths.length || current !== chatId || uploading) return;
+    // Legenda só numa foto sozinha.
+    const photo = paths.length === 1 && /\.(jpe?g|png|webp)$/i.test(paths[0]);
     const caption = photo ? draft.trim() : "";
     const reply = replyTo;
     uploading = true;
     try {
-      const sent = await api.waUpload(service.id, current, picked, caption || null, reply?.id ?? null);
-      if (current !== chatId) return;
-      receive(sent);
-      toBottom();
+      for (const [i, path] of paths.entries()) {
+        const sent = await api.waUpload(service.id, current, path, i === 0 ? caption || null : null, i === 0 ? (reply?.id ?? null) : null);
+        if (current !== chatId) return;
+        receive(sent);
+        toBottom();
+      }
       if (caption) {
         draft = "";
         void tick().then(autosize);
@@ -633,6 +715,532 @@
     } finally {
       uploading = false;
     }
+  }
+
+  /** Arquivos arrastados ou colados (R47), um depois do outro. */
+  const FILES_MAX = 30;
+  const BYTES_MAX = 100 * 1024 * 1024;
+  async function sendFiles(files: File[]) {
+    if (!chatId || uploading || !files.length || link.phase !== "connected") return;
+    const current = chatId;
+    const list = files.slice(0, FILES_MAX);
+    const photo = list.length === 1 && /^image\/(jpeg|png|webp)$/.test(list[0].type);
+    const caption = photo ? draft.trim() : "";
+    const reply = replyTo;
+    uploading = true;
+    try {
+      let first = true;
+      for (const f of list) {
+        if (f.size > BYTES_MAX) {
+          ontoast(t("Arquivo grande demais (o limite é 100 MB)."));
+          continue;
+        }
+        const ext = f.type === "image/png" ? "png" : f.type === "image/jpeg" ? "jpg" : f.type === "image/webp" ? "webp" : "";
+        const name = f.name || (ext ? `imagem.${ext}` : "arquivo");
+        const bytes = new Uint8Array(await f.arrayBuffer());
+        const sent = await api.waUploadBytes(service.id, current, name, bytes, {
+          caption: first ? caption || null : null,
+          quote: first ? (reply?.id ?? null) : null,
+        });
+        first = false;
+        // Trocou de conversa no meio: o resto segue para a conversa onde
+        // os arquivos foram soltos, sem mexer na tela da nova.
+        if (current !== chatId) continue;
+        receive(sent);
+        toBottom();
+      }
+      if (current !== chatId) return;
+      if (caption) {
+        draft = "";
+        void tick().then(autosize);
+      }
+      if (replyTo === reply) replyTo = null;
+    } catch (err) {
+      ontoast(errorMessage(err));
+    } finally {
+      uploading = false;
+    }
+  }
+
+  let dropping = $state(false);
+  let dragDepth = 0;
+  function hasFiles(e: DragEvent) {
+    return !!chatId && [...(e.dataTransfer?.types ?? [])].includes("Files");
+  }
+  function dragEnter(e: DragEvent) {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth++;
+    dropping = true;
+  }
+  function dragOver(e: DragEvent) {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+  }
+  function dragLeave(e: DragEvent) {
+    if (!hasFiles(e)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) dropping = false;
+  }
+  function drop(e: DragEvent) {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth = 0;
+    dropping = false;
+    void sendFiles([...(e.dataTransfer?.files ?? [])]);
+  }
+  function paste(e: ClipboardEvent) {
+    const files = [...(e.clipboardData?.files ?? [])];
+    if (!files.length) return;
+    e.preventDefault();
+    void sendFiles(files);
+  }
+
+  // Emoji no editor (R47).
+  let emojiOpen = $state(false);
+  function insertEmoji(emoji: string) {
+    const el = field;
+    const start = el?.selectionStart ?? draft.length;
+    const end = el?.selectionEnd ?? start;
+    draft = draft.slice(0, start) + emoji + draft.slice(end);
+    const pos = start + emoji.length;
+    void tick().then(() => {
+      el?.setSelectionRange(pos, pos);
+      autosize();
+    });
+  }
+  function closeEmoji() {
+    emojiOpen = false;
+    field?.focus();
+  }
+
+  // Mensagem de voz (R48): WebM/Opus do microfone; o backend passa para
+  // Ogg. Sem esse formato na janela, o botão não aparece.
+  const VOICE_TYPE = "audio/webm;codecs=opus";
+  const VOICE_MAX = 15 * 60;
+  const canRecord =
+    typeof MediaRecorder !== "undefined" &&
+    typeof MediaRecorder.isTypeSupported === "function" &&
+    MediaRecorder.isTypeSupported(VOICE_TYPE) &&
+    !!navigator.mediaDevices?.getUserMedia;
+  let recording = $state<{ started: number; chat: string } | null>(null);
+  let recordSecs = $state(0);
+  let recorder: MediaRecorder | null = null;
+  let recordTimer: ReturnType<typeof setInterval> | undefined;
+  let recordSend = false;
+  async function startRecording() {
+    if (!chatId || recording || uploading || link.phase !== "connected") return;
+    const current = chatId;
+    const seq = chatSeq;
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      ontoast(t("Sem acesso ao microfone."));
+      return;
+    }
+    // Leitor fechado ou outra conversa enquanto a permissão estava aberta.
+    if (seq !== chatSeq || current !== chatId || recording) {
+      stream.getTracks().forEach((tr) => tr.stop());
+      return;
+    }
+    const chunks: Blob[] = [];
+    recordSend = false;
+    let rec: MediaRecorder;
+    try {
+      rec = new MediaRecorder(stream, { mimeType: VOICE_TYPE });
+    } catch {
+      stream.getTracks().forEach((tr) => tr.stop());
+      ontoast(t("Sem acesso ao microfone."));
+      return;
+    }
+    rec.ondataavailable = (e) => {
+      if (e.data.size) chunks.push(e.data);
+    };
+    rec.onstop = () => {
+      stream.getTracks().forEach((tr) => tr.stop());
+      clearInterval(recordTimer);
+      recording = null;
+      recorder = null;
+      api.waTyping(service.id, current, "idle").catch(() => {});
+      if (recordSend && current === chatId) void sendVoice(current, new Blob(chunks, { type: VOICE_TYPE }));
+    };
+    recorder = rec;
+    rec.start(1000);
+    recording = { started: Date.now(), chat: current };
+    recordSecs = 0;
+    recordTimer = setInterval(() => {
+      recordSecs = Math.floor((Date.now() - (recording?.started ?? Date.now())) / 1000);
+      if (recordSecs >= VOICE_MAX && rec.state === "recording") {
+        // No limite, pausa e deixa a pessoa decidir (nada sai sozinho).
+        rec.pause();
+        clearInterval(recordTimer);
+        api.waTyping(service.id, current, "idle").catch(() => {});
+        ontoast(t("A gravação chegou a 15 min: envie ou cancele."));
+      }
+    }, 500);
+    api.waTyping(service.id, current, "recording").catch(() => {});
+  }
+  function stopRecording(send: boolean) {
+    if (!recorder) return;
+    recordSend = send;
+    if (recorder.state !== "inactive") recorder.stop();
+  }
+  async function sendVoice(current: string, blob: Blob) {
+    if (blob.size < 500) return void ontoast(t("Mensagem de voz curta demais."));
+    const reply = replyTo;
+    uploading = true;
+    try {
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const sent = await api.waUploadBytes(service.id, current, "voz.webm", bytes, { voice: true, quote: reply?.id ?? null });
+      if (current !== chatId) return;
+      receive(sent);
+      toBottom();
+      if (replyTo === reply) replyTo = null;
+    } catch (err) {
+      ontoast(errorMessage(err));
+    } finally {
+      uploading = false;
+    }
+  }
+
+  // ---- Digitando (R42): avisa o outro lado, no máximo a cada 8 s.
+  let typingSent = 0;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  function composing() {
+    if (!chatId || editing || link.phase !== "connected" || !draft.trim()) return;
+    const current = chatId;
+    if (Date.now() - typingSent > 8000) {
+      typingSent = Date.now();
+      api.waTyping(service.id, current, "typing").catch(() => {});
+    }
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => stopComposing(current), 6000);
+  }
+  function stopComposing(current: string | null = chatId) {
+    clearTimeout(idleTimer);
+    if (!typingSent || !current) return;
+    typingSent = 0;
+    api.waTyping(service.id, current, "idle").catch(() => {});
+  }
+
+  // Disponível só com uma conversa aberta e a janela à vista e em foco
+  // (R2): fora disso, o celular continua avisando.
+  let activeSent = false;
+  let activeTimer: ReturnType<typeof setTimeout> | undefined;
+  function syncActive() {
+    clearTimeout(activeTimer);
+    activeTimer = setTimeout(() => {
+      const want = !!chatId && link.phase === "connected" && document.visibilityState === "visible" && document.hasFocus();
+      if (want === activeSent) return;
+      activeSent = want;
+      api.waActive(service.id, want).catch(() => (activeSent = !want));
+    }, 400);
+  }
+  $effect(() => {
+    void chatId;
+    void link.phase;
+    syncActive();
+  });
+  $effect(() => {
+    const on = () => syncActive();
+    window.addEventListener("focus", on);
+    window.addEventListener("blur", on);
+    document.addEventListener("visibilitychange", on);
+    return () => {
+      window.removeEventListener("focus", on);
+      window.removeEventListener("blur", on);
+      document.removeEventListener("visibilitychange", on);
+      clearTimeout(activeTimer);
+      if (activeSent) {
+        activeSent = false;
+        api.waActive(service.id, false).catch(() => {});
+      }
+    };
+  });
+
+  // ---- Presença do outro lado (R42).
+  let typingNow = $state<{ state: "typing" | "recording"; who: string } | null>(null);
+  let online = $state<{ online: boolean; lastSeen: number | null } | null>(null);
+  let typingTimer: ReturnType<typeof setTimeout> | undefined;
+  function onPresence(r: WaPresence) {
+    if (r.chat !== chatId) return;
+    if (r.typing) {
+      clearTimeout(typingTimer);
+      if (r.typing === "idle") {
+        typingNow = null;
+      } else {
+        typingNow = { state: r.typing, who: chat?.group ? r.senderName?.trim() || phoneOf(r.sender) : "" };
+        // Sem o "parou" (perdido na rede), some sozinho.
+        typingTimer = setTimeout(() => (typingNow = null), 25_000);
+      }
+    }
+    if (typeof r.online === "boolean") {
+      online = { online: r.online, lastSeen: r.lastSeen ?? online?.lastSeen ?? null };
+    }
+  }
+  function seenAt(secs: number) {
+    const d = new Date(secs * 1000);
+    const now = new Date();
+    const hour = d.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
+    if (d.toDateString() === now.toDateString()) return t("hoje às {hora}", { hora: hour });
+    const yesterday = new Date(now);
+    yesterday.setDate(now.getDate() - 1);
+    if (d.toDateString() === yesterday.toDateString()) return t("ontem às {hora}", { hora: hour });
+    return when(secs);
+  }
+  const presenceLine = $derived.by(() => {
+    if (typingNow) {
+      const what = typingNow.state === "recording" ? t("gravando áudio…") : t("digitando…");
+      return typingNow.who ? `${typingNow.who}: ${what}` : what;
+    }
+    if (!chat || chat.group || !online) return "";
+    if (online.online) return t("online");
+    return online.lastSeen ? t("visto por último {quando}", { quando: seenAt(online.lastSeen) }) : "";
+  });
+
+  // ---- Menções (R43): "@" num grupo sugere os participantes.
+  let people = $state<Record<string, WaParticipant[]>>({});
+  let mentionQuery = $state<string | null>(null);
+  let mentionIndex = $state(0);
+  let mentionAt = 0;
+  let picked: { jid: string; label: string }[] = [];
+  const suggestions = $derived.by(() => {
+    if (mentionQuery === null || !chatId) return [];
+    const q = mentionQuery.toLowerCase();
+    const digits = q.replace(/\D/g, "");
+    return (people[chatId] ?? [])
+      .filter((p) => !q || (p.name ?? "").toLowerCase().includes(q) || (!!digits && (p.phone ?? "").includes(digits)))
+      .slice(0, 8);
+  });
+  async function loadPeople(current: string) {
+    if (people[current]) return;
+    people = { ...people, [current]: [] };
+    try {
+      const got = await api.waChatInfo(service.id, current);
+      people = { ...people, [current]: got.participants };
+    } catch {
+      // Sem a lista agora: tenta de novo no próximo "@".
+      const rest = { ...people };
+      delete rest[current];
+      people = rest;
+    }
+  }
+  function mentionInput() {
+    if (!chat?.group || !field || !chatId) {
+      mentionQuery = null;
+      return;
+    }
+    const upTo = draft.slice(0, field.selectionStart ?? draft.length);
+    const m = /(^|\s)@([^\s@]{0,30})$/.exec(upTo);
+    if (!m) {
+      mentionQuery = null;
+      return;
+    }
+    mentionAt = upTo.length - m[2].length - 1;
+    mentionQuery = m[2];
+    mentionIndex = 0;
+    void loadPeople(chatId);
+  }
+  function personName(p: WaParticipant) {
+    return p.name?.trim() || p.phone || p.jid.split("@")[0];
+  }
+  function pickMention(p: WaParticipant | undefined) {
+    if (!p || !field) return;
+    const label = `@${personName(p).replace(/\s+/g, " ")}`;
+    const caret = field.selectionStart ?? draft.length;
+    draft = `${draft.slice(0, mentionAt)}${label} ${draft.slice(caret)}`;
+    picked = [...picked.filter((x) => x.jid !== p.jid), { jid: p.jid, label }];
+    mentionQuery = null;
+    const pos = mentionAt + label.length + 1;
+    void tick().then(() => {
+      field?.setSelectionRange(pos, pos);
+      field?.focus();
+      autosize();
+    });
+  }
+  /** Troca "@Nome" pelo "@número" que o WhatsApp entende. */
+  function resolveMentions(text: string) {
+    let out = text;
+    const mentions: string[] = [];
+    // Rótulo mais longo primeiro: "@Ana Souza" antes de "@Ana".
+    for (const p of [...picked].sort((a, b) => b.label.length - a.label.length)) {
+      if (!out.includes(p.label)) continue;
+      out = out.split(p.label).join(`@${p.jid.split("@")[0]}`);
+      mentions.push(p.jid);
+    }
+    return { text: out, mentions };
+  }
+
+  // ---- Enquetes (R44).
+  let voting = $state<string | null>(null);
+  function myVote(m: WaMsg) {
+    return m.poll?.votes?.find((v) => v.voter === "")?.options ?? [];
+  }
+  function pollCount(m: WaMsg, option: string) {
+    return m.poll?.votes?.filter((v) => v.options.includes(option)).length ?? 0;
+  }
+  async function vote(m: WaMsg, option: string) {
+    if (!chatId || !m.poll || voting) return;
+    const mine = myVote(m);
+    let next: string[];
+    if (mine.includes(option)) next = mine.filter((o) => o !== option);
+    else if (m.poll.selectable === 1) next = [option];
+    else next = [...mine, option];
+    if (m.poll.selectable > 1 && next.length > m.poll.selectable) {
+      ontoast(t("Escolha no máximo {n} opções.", { n: m.poll.selectable }));
+      return;
+    }
+    const current = chatId;
+    voting = m.id;
+    try {
+      const updated = await api.waPollVote(service.id, current, m.id, next);
+      if (current === chatId) receive(updated);
+    } catch (err) {
+      ontoast(errorMessage(err));
+    } finally {
+      voting = null;
+    }
+  }
+
+  // ---- Localização e contato (R45).
+  function mapUrl(g: WaGeo) {
+    return `https://www.google.com/maps/search/?api=1&query=${g.lat},${g.lng}`;
+  }
+  async function chatWith(digits: string) {
+    try {
+      const jid = await api.waNewChat(service.id, `+${digits.replace(/\D/g, "")}`);
+      view = "chats";
+      filter = "";
+      await loadChats();
+      void openChat(jid);
+    } catch (err) {
+      ontoast(errorMessage(err));
+    }
+  }
+  function host(url: string) {
+    try {
+      return new URL(url).host;
+    } catch {
+      return "";
+    }
+  }
+
+  // ---- Busca na conversa (R46).
+  let searchOpen = $state(false);
+  let searchQuery = $state("");
+  let searchResults = $state<WaFound[]>([]);
+  let searchBusy = $state(false);
+  let searchTimer: ReturnType<typeof setTimeout> | undefined;
+  let searchSeq = 0;
+  function runSearch() {
+    clearTimeout(searchTimer);
+    const q = searchQuery.trim();
+    const current = chatId;
+    if (!q || !current) {
+      searchResults = [];
+      searchBusy = false;
+      return;
+    }
+    searchBusy = true;
+    searchTimer = setTimeout(async () => {
+      const seq = ++searchSeq;
+      try {
+        const found = await api.waSearch(service.id, current, q);
+        if (seq === searchSeq && current === chatId) searchResults = found;
+      } catch (err) {
+        if (seq === searchSeq) ontoast(errorMessage(err));
+      } finally {
+        if (seq === searchSeq) searchBusy = false;
+      }
+    }, 250);
+  }
+  function closeSearch() {
+    clearTimeout(searchTimer);
+    searchSeq++;
+    searchOpen = false;
+    searchQuery = "";
+    searchResults = [];
+    searchBusy = false;
+  }
+  function goToFound(f: WaFound) {
+    closeSearch();
+    starredOnly = false;
+    void jumpTo(f.id);
+  }
+
+  // ---- Dados da conversa (R49).
+  let infoOpen = $state(false);
+  let info = $state<WaChatInfo | null>(null);
+  let infoLoading = $state(false);
+  let infoError = $state("");
+  let infoBusy = $state(false);
+  async function loadInfo() {
+    const current = chatId;
+    if (!current) return;
+    infoLoading = true;
+    infoError = "";
+    try {
+      const got = await api.waChatInfo(service.id, current);
+      if (current !== chatId) return;
+      info = got;
+      if (got.participants.length) people = { ...people, [current]: got.participants };
+    } catch (err) {
+      if (current === chatId) infoError = errorMessage(err);
+    } finally {
+      if (current === chatId) infoLoading = false;
+    }
+  }
+  function openInfo() {
+    infoOpen = true;
+    info = null;
+    void loadInfo();
+  }
+  function closeInfo() {
+    infoOpen = false;
+    info = null;
+    infoError = "";
+    infoLoading = false;
+  }
+  async function runInfo(op: () => Promise<void>) {
+    infoBusy = true;
+    try {
+      await op();
+      await loadInfo();
+    } catch (err) {
+      ontoast(errorMessage(err));
+    } finally {
+      infoBusy = false;
+    }
+  }
+  function askBlock(on: boolean) {
+    const current = chatId;
+    if (!current || !chat) return;
+    const nome = chatTitle(chat);
+    confirming = {
+      title: on ? t("Bloquear {nome}?", { nome }) : t("Desbloquear {nome}?", { nome }),
+      message: on
+        ? t("Contatos bloqueados não podem ligar nem mandar mensagens para você.")
+        : t("O contato volta a poder ligar e mandar mensagens para você."),
+      label: on ? t("Bloquear") : t("Desbloquear"),
+      run: () => void runInfo(() => api.waBlock(service.id, current, on)),
+    };
+  }
+  function askLeave() {
+    const current = chatId;
+    if (!current || !chat) return;
+    confirming = {
+      title: t("Sair de {nome}?", { nome: chatTitle(chat) }),
+      message: t("Você deixa de receber as mensagens do grupo; a conversa continua aqui para ler."),
+      label: t("Sair do grupo"),
+      run: () => void runInfo(() => api.waLeaveGroup(service.id, current)),
+    };
+  }
+  function infoJump(id: string) {
+    if (window.innerWidth < 760) closeInfo();
+    starredOnly = false;
+    void jumpTo(id);
   }
 
   // ---- Reações (R21)
@@ -689,6 +1297,29 @@
     } finally {
       fileBusy = null;
     }
+  }
+
+  // Vídeo toca no leitor (R40), até 16 MB; maior abre fora.
+  let videos = $state<Record<string, string>>({});
+  async function playVideo(m: WaMsg) {
+    if (!chatId || fileBusy || !m.hasMedia) return;
+    if (m.size && m.size > 16 * 1024 * 1024) return void openMedia(m, "view");
+    const current = chatId;
+    fileBusy = m.id;
+    try {
+      const data = await api.waMedia(service.id, current, m.id, "data");
+      if (current === chatId) videos = { ...videos, [m.id]: data };
+    } catch (err) {
+      ontoast(errorMessage(err));
+    } finally {
+      fileBusy = null;
+    }
+  }
+  function videoFailed(m: WaMsg) {
+    const rest = { ...videos };
+    delete rest[m.id];
+    videos = rest;
+    ontoast(t("Este vídeo não toca aqui."), { label: t("Salvar em Downloads"), run: () => void openMedia(m, "save") });
   }
 
   /** A janela não toca este formato: oferece salvar. */
@@ -1421,7 +2052,15 @@
       </div>
     </section>
 
-    <section class="chat" class:hide-narrow={!chatId} aria-label={t("Conversa")}>
+    <section
+      class="chat"
+      class:hide-narrow={!chatId}
+      aria-label={t("Conversa")}
+      ondragenter={dragEnter}
+      ondragover={dragOver}
+      ondragleave={dragLeave}
+      ondrop={drop}
+    >
       {#if !chatId}
         <div class="placeholder"><MessageCircle size={28} /><span>{t("Escolha uma conversa.")}</span></div>
       {:else}
@@ -1432,9 +2071,26 @@
           </span>
           <div class="chat-title">
             <h2>{chat ? chatTitle(chat) : ""}</h2>
-            {#if chat && !chat.group && chat.name && chat.phone}<span class="sub">{chat.phone}</span>{/if}
+            {#if presenceLine}<span class="sub live">{presenceLine}</span>{:else if chat && !chat.group && chat.name && chat.phone}<span class="sub">{chat.phone}</span>{/if}
           </div>
           {#if chat?.muted}<span class="muted-icon" title={t("Silenciada")}><BellOff size={14} /></span>{/if}
+          {#if chat?.ephemeral}<span class="muted-icon" title={t("Mensagens temporárias: {prazo}", { prazo: ephemeralLabel(chat.ephemeral) })}><Timer size={14} /></span>{/if}
+          <button
+            class="icon-btn"
+            class:pressed={searchOpen}
+            onclick={() => (searchOpen ? closeSearch() : (searchOpen = true))}
+            aria-pressed={searchOpen}
+            title={t("Buscar nesta conversa")}
+            aria-label={t("Buscar nesta conversa")}
+          ><Search size={16} /></button>
+          <button
+            class="icon-btn"
+            class:pressed={infoOpen}
+            onclick={() => (infoOpen ? closeInfo() : openInfo())}
+            aria-pressed={infoOpen}
+            title={t("Dados da conversa")}
+            aria-label={t("Dados da conversa")}
+          ><Info size={16} /></button>
           <button
             class="icon-btn"
             class:pressed={starredOnly}
@@ -1450,6 +2106,37 @@
             <button class="icon-btn" onclick={(e) => openMenu(e, chatMenu(current))} aria-label={t("Mais ações da conversa")} title={t("Mais ações da conversa")}><EllipsisVertical size={16} /></button>
           {/if}
         </header>
+        {#if searchOpen}
+          <div class="search-bar">
+            <Search size={14} />
+            <!-- svelte-ignore a11y_autofocus -->
+            <input
+              type="search"
+              bind:value={searchQuery}
+              oninput={runSearch}
+              onkeydown={(e) => e.key === "Escape" && closeSearch()}
+              placeholder={t("Buscar nesta conversa")}
+              aria-label={t("Buscar nesta conversa")}
+              autofocus
+            />
+            {#if searchBusy}<LoaderCircle size={14} class="spin" />{/if}
+            <button class="icon-btn ghost" onclick={closeSearch} aria-label={t("Fechar a busca")} title={t("Fechar a busca")}><X size={14} /></button>
+          </div>
+          {#if searchQuery.trim() && !searchBusy}
+            <ul class="search-results">
+              {#each searchResults as f (f.id)}
+                <li>
+                  <button onclick={() => goToFound(f)}>
+                    <span class="found-head"><strong>{f.fromMe ? t("Você") : f.senderName || (chat ? chatTitle(chat) : "")}</strong><span>{when(f.ts)}</span></span>
+                    <span class="found-text">{f.text || summary(f.kind, "")}</span>
+                  </button>
+                </li>
+              {:else}
+                <li class="found-none">{t("Nada encontrado nas mensagens guardadas.")}</li>
+              {/each}
+            </ul>
+          {/if}
+        {/if}
         <div class="messages" bind:this={scroller}>
           {#if loadingChat && !messages.length}
             <div class="placeholder"><LoaderCircle size={20} class="spin" /></div>
@@ -1463,6 +2150,9 @@
             {:else if messages.length}
               <p class="history-note">{t("Só as mensagens guardadas neste computador aparecem aqui; as mais antigas ficam no celular.")}</p>
             {/if}
+            {#if chat?.ephemeral && !starredOnly}
+              <p class="history-note"><Timer size={12} /> {t("Mensagens temporárias ligadas: as novas somem depois de {prazo}.", { prazo: ephemeralLabel(chat.ephemeral) })}</p>
+            {/if}
             {#each visible as m, i (m.id)}
               {@const h = head(i)}
               {#if h.day}<div class="day"><span>{day(m.ts)}</span></div>{/if}
@@ -1473,7 +2163,7 @@
                 class:flash={flashId === m.id}
                 data-msg={m.id}
                 role="group"
-                oncontextmenu={(e) => openMenu(e, msgMenu(m))}
+                oncontextmenu={(e) => !m.pending && openMenu(e, msgMenu(m))}
               >
                 {#if h.author}<span class="author">{author(m)}</span>{/if}
                 <div class="bubble" class:sticker={m.kind === "sticker" && !m.revoked}>
@@ -1486,7 +2176,9 @@
                         {summary(m.quote.kind, m.quote.text) || t("Mensagem")}
                       </button>
                     {/if}
-                    {#if m.kind === "sticker"}
+                    {#if m.viewOnce}
+                      <span class="media once"><EyeOff size={14} /> {kindLabel(m.kind)} · {t("Visualização única: abra no celular.")}</span>
+                    {:else if m.kind === "sticker"}
                       {#if visuals[m.id]}
                         <img class="sticker-img" src={visuals[m.id]} alt={kindLabel(m.kind)} />
                       {:else if m.hasMedia}
@@ -1517,15 +2209,20 @@
                         <span class="media">{mediaLine(m)}</span>
                       {/if}
                     {:else if m.kind === "video"}
-                      {#if m.thumb}
+                      {#if videos[m.id]}
+                        <!-- svelte-ignore a11y_media_has_caption -->
+                        <video class="video" controls autoplay src={videos[m.id]} onerror={() => videoFailed(m)}></video>
+                      {:else if m.thumb || m.hasMedia}
                         <button
                           class="thumb"
-                          onclick={() => openMedia(m, "view")}
+                          class:empty={!m.thumb}
+                          onclick={() => playVideo(m)}
                           disabled={!m.hasMedia || fileBusy === m.id}
-                          title={t("Abrir o vídeo")}
+                          title={t("Tocar o vídeo")}
+                          aria-label={t("Tocar o vídeo")}
                         >
-                          <img src={`data:image/jpeg;base64,${m.thumb}`} alt={kindLabel(m.kind)} />
-                          <span class="play-badge"><Play size={18} /></span>
+                          {#if m.thumb}<img src={`data:image/jpeg;base64,${m.thumb}`} alt={kindLabel(m.kind)} />{/if}
+                          <span class="play-badge">{#if fileBusy === m.id}<LoaderCircle size={18} class="spin" />{:else}<Play size={18} />{/if}</span>
                         </button>
                       {/if}
                       {@render fileRow(m, mediaLine(m))}
@@ -1546,16 +2243,72 @@
                       {/if}
                     {:else if m.kind === "document"}
                       {@render fileRow(m, m.fileName ?? kindLabel(m.kind))}
+                    {:else if m.kind === "poll" && m.poll}
+                      {@const mine = myVote(m)}
+                      {@const total = m.poll.votes?.length ?? 0}
+                      <div class="poll">
+                        <strong class="poll-q">{m.text}</strong>
+                        <span class="poll-hint">{m.poll.selectable === 1 ? t("Escolha uma opção.") : t("Escolha uma ou mais opções.")}</span>
+                        {#each m.poll.options as o (o)}
+                          {@const n = pollCount(m, o)}
+                          <button
+                            class="poll-opt"
+                            class:mine={mine.includes(o)}
+                            onclick={() => vote(m, o)}
+                            disabled={voting === m.id || link.phase !== "connected"}
+                            aria-pressed={mine.includes(o)}
+                          >
+                            <span class="poll-mark">{#if mine.includes(o)}<Check size={12} />{/if}</span>
+                            <span class="poll-name">{o}</span>
+                            <span class="poll-n">{n}</span>
+                            <span class="poll-bar" style:width={total ? `${Math.round((n / total) * 100)}%` : "0%"}></span>
+                          </button>
+                        {/each}
+                        <span class="poll-hint">{total === 1 ? t("1 voto") : t("{n} votos", { n: total })}</span>
+                      </div>
+                    {:else if m.kind === "location" && m.geo}
+                      {@const g = m.geo}
+                      <div class="place">
+                        {#if m.thumb}<img class="place-map" src={`data:image/jpeg;base64,${m.thumb}`} alt="" />{/if}
+                        <span class="place-name"><MapPin size={14} /> {g.name || g.address || t("📍 Localização")}</span>
+                        {#if g.name && g.address}<span class="place-address">{g.address}</span>{/if}
+                        <button class="link-btn" onclick={() => void api.openUrl(mapUrl(g))}>{t("Abrir no mapa")}</button>
+                      </div>
+                    {:else if m.kind === "contact" && m.cards?.length}
+                      <div class="cards">
+                        {#each m.cards as c, k (k)}
+                          <div class="card">
+                            <span class="card-name"><Contact size={14} /> {c.name || t("Contato sem nome")}</span>
+                            {#each c.phones ?? [] as ph, j (j)}
+                              <span class="card-phone">
+                                {ph.number}
+                                {#if ph.wa}<button class="link-btn" onclick={() => chatWith(ph.wa!)}>{t("Conversar")}</button>{/if}
+                              </span>
+                            {/each}
+                          </div>
+                        {/each}
+                      </div>
                     {:else if m.kind !== "text"}
                       <span class="media">{mediaLine(m)}</span>
                     {/if}
-                    {#if m.text && m.kind !== "document"}
-                      <span class="text">{#each pieces(m.text) as p, k (k)}{#if p.url}<a href={p.url} onclick={(e) => { e.preventDefault(); void api.openUrl(p.url!); }}>{p.text}</a>{:else}{p.text}{/if}{/each}</span>
+                    {#if m.link && !m.viewOnce}
+                      {@const l = m.link}
+                      <button class="link-card" onclick={() => void api.openUrl(l.url)} title={l.url}>
+                        {#if l.thumb}<img src={`data:image/jpeg;base64,${l.thumb}`} alt="" />{/if}
+                        <span class="link-text">
+                          {#if l.title}<strong>{l.title}</strong>{/if}
+                          {#if l.description}<span class="link-desc">{l.description}</span>{/if}
+                          <span class="link-host">{host(l.url)}</span>
+                        </span>
+                      </button>
+                    {/if}
+                    {#if m.text && m.kind !== "document" && !m.poll && !m.geo && !m.cards?.length}
+                      <span class="text">{#each pieces(m.text) as p, k (k)}{#if p.url}<a href={p.url} onclick={(e) => { e.preventDefault(); void api.openUrl(p.url!); }}>{p.text}</a>{:else}{#each withMentions(p.text, m.mentions) as q, j (j)}{#if q.mention}<span class="mention">{q.text}</span>{:else}{q.text}{/if}{/each}{/if}{/each}</span>
                     {:else if m.text && m.kind === "document" && m.text !== m.fileName}
                       <span class="text">{m.text}</span>
                     {/if}
                   {/if}
-                  <span class="time">{#if m.starred}<span class="star" title={t("Favoritada")}><Star size={10} /></span>{/if}{#if m.edited && !m.revoked}{t("editada")} · {/if}{time(m.ts)}</span>
+                  <span class="time">{#if m.starred}<span class="star" title={t("Favoritada")}><Star size={10} /></span>{/if}{#if m.edited && !m.revoked}{t("editada")} · {/if}{time(m.ts)}{#if m.fromMe && !m.revoked}{@render ticks(m)}{/if}</span>
                 </div>
                 {#if reactions(m).length}
                   <div class="reactions">
@@ -1570,7 +2323,7 @@
                     {/each}
                   </div>
                 {/if}
-                {#if !m.revoked && link.phase === "connected"}
+                {#if !m.revoked && !m.pending && link.phase === "connected"}
                   <div class="msg-actions" class:open={picking === m.id}>
                     {#if picking === m.id}
                       {#each QUICK as e (e)}<button class="emoji" onclick={() => react(m, e)}>{e}</button>{/each}
@@ -1587,6 +2340,17 @@
           {/if}
         </div>
         <div class="composer">
+          {#if mentionQuery !== null && suggestions.length}
+            <ul class="mentions" role="listbox" aria-label={t("Pessoas do grupo")}>
+              {#each suggestions as p, i (p.jid)}
+                <li role="option" aria-selected={i === mentionIndex}>
+                  <button class:on={i === mentionIndex} onmousedown={(e) => e.preventDefault()} onclick={() => pickMention(p)}>
+                    <strong>{personName(p)}</strong>{#if p.name && p.phone}<span>{p.phone}</span>{/if}
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
           {#if editing}
             <div class="replying">
               <Pencil size={13} />
@@ -1600,7 +2364,27 @@
               <button class="icon-btn ghost" onclick={() => (replyTo = null)} aria-label={t("Cancelar a resposta")}><X size={13} /></button>
             </div>
           {/if}
+          {#if recording}
+            <div class="write recording" role="group" aria-label={t("Gravando mensagem de voz")}>
+              <button class="icon-btn ghost" onclick={() => stopRecording(false)} aria-label={t("Cancelar a gravação")} title={t("Cancelar a gravação")}><Trash2 size={16} /></button>
+              <span class="rec-dot" aria-hidden="true"></span>
+              <span class="rec-time">{duration(recordSecs) || "0:00"}</span>
+              <span class="rec-label">{t("Gravando…")}</span>
+              <button class="icon-btn send" onclick={() => stopRecording(true)} aria-label={t("Enviar a mensagem de voz")} title={t("Enviar a mensagem de voz")}><Send size={16} /></button>
+            </div>
+          {:else}
           <div class="write">
+            <span class="emoji-wrap">
+              <button
+                class="icon-btn ghost"
+                data-emoji-toggle
+                onclick={() => (emojiOpen = !emojiOpen)}
+                aria-expanded={emojiOpen}
+                aria-label={t("Emojis")}
+                title={t("Emojis")}
+              ><Smile size={16} /></button>
+              {#if emojiOpen}<EmojiPicker onpick={insertEmoji} onclose={closeEmoji} />{/if}
+            </span>
             <button
               class="icon-btn ghost"
               onclick={attach}
@@ -1616,20 +2400,58 @@
               rows="1"
               placeholder={t("Escreva uma mensagem")}
               aria-label={t("Mensagem")}
-              oninput={autosize}
+              oninput={() => {
+                autosize();
+                composing();
+                mentionInput();
+              }}
+              onclick={mentionInput}
               onkeydown={keydown}
+              onpaste={paste}
             ></textarea>
-            <button
-              class="icon-btn send"
-              onclick={sendDraft}
-              disabled={sending || !draft.trim()}
-              aria-label={editing ? t("Salvar a edição") : t("Enviar")}
-              title={editing ? t("Salvar a edição") : t("Enviar")}
-            >
-              {#if sending}<LoaderCircle size={16} class="spin" />{:else if editing}<CheckCheck size={16} />{:else}<Send size={16} />{/if}
-            </button>
+            {#if canRecord && !draft.trim() && !editing}
+              <button
+                class="icon-btn send"
+                onclick={startRecording}
+                disabled={uploading || link.phase !== "connected"}
+                aria-label={t("Gravar mensagem de voz")}
+                title={t("Gravar mensagem de voz")}
+              ><Mic size={16} /></button>
+            {:else}
+              <button
+                class="icon-btn send"
+                onclick={sendDraft}
+                disabled={sending || !draft.trim()}
+                aria-label={editing ? t("Salvar a edição") : t("Enviar")}
+                title={editing ? t("Salvar a edição") : t("Enviar")}
+              >
+                {#if sending}<LoaderCircle size={16} class="spin" />{:else if editing}<CheckCheck size={16} />{:else}<Send size={16} />{/if}
+              </button>
+            {/if}
           </div>
+          {/if}
         </div>
+        {#if dropping}
+          <div class="drop-zone" aria-hidden="true"><Upload size={28} /><span>{t("Solte para enviar")}</span></div>
+        {/if}
+        {#if infoOpen && chat}
+          <div class="info-pane">
+            <ChatInfo
+              {chat}
+              avatar={avatars[chat.id]}
+              {info}
+              loading={infoLoading}
+              error={infoError}
+              busy={infoBusy}
+              onclose={closeInfo}
+              onblock={askBlock}
+              onleave={askLeave}
+              onjump={infoJump}
+              onopenlink={(url) => void api.openUrl(url)}
+              onmessage={(p) => p.phone && void chatWith(p.phone)}
+            />
+          </div>
+        {/if}
       {/if}
     </section>
   {/if}
@@ -1737,6 +2559,18 @@
     </form>
   </Modal>
 {/if}
+
+{#snippet ticks(m: WaMsg)}
+  {#if m.pending}
+    <span class="tick" title={t("Enviando")} aria-label={t("Enviando")}><Clock size={11} /></span>
+  {:else if m.status === "read" || m.status === "played"}
+    <span class="tick read" title={m.status === "played" ? t("Ouvida") : t("Lida")} aria-label={m.status === "played" ? t("Ouvida") : t("Lida")}><CheckCheck size={13} /></span>
+  {:else if m.status === "delivered"}
+    <span class="tick" title={t("Entregue")} aria-label={t("Entregue")}><CheckCheck size={13} /></span>
+  {:else}
+    <span class="tick" title={t("Enviada")} aria-label={t("Enviada")}><Check size={13} /></span>
+  {/if}
+{/snippet}
 
 {#snippet fileRow(m: WaMsg, label: string)}
   <span class="file" class:busy={fileBusy === m.id}>
@@ -2155,10 +2989,345 @@
     gap: 6px;
   }
   .chat {
+    position: relative;
     display: flex;
     flex-direction: column;
     min-width: 0;
     min-height: 0;
+  }
+  .sub.live {
+    color: var(--primary);
+  }
+  .search-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 14px;
+    border-bottom: 1px solid var(--border);
+    color: var(--text-muted);
+  }
+  .search-bar input {
+    flex: 1;
+    min-width: 0;
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg);
+    font: inherit;
+    color: var(--text);
+  }
+  .search-results {
+    max-height: 40%;
+    margin: 0;
+    padding: 4px 0;
+    overflow-y: auto;
+    list-style: none;
+    border-bottom: 1px solid var(--border);
+  }
+  .search-results button {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 100%;
+    padding: 6px 14px;
+    border: 0;
+    background: none;
+    font: inherit;
+    color: var(--text);
+    text-align: start;
+    cursor: pointer;
+  }
+  .search-results button:hover,
+  .search-results button:focus-visible {
+    background: var(--bg-hover);
+  }
+  .found-head {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+  .found-text {
+    font-size: 13px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .found-none {
+    padding: 8px 14px;
+    font-size: 13px;
+    color: var(--text-muted);
+  }
+  .tick {
+    display: inline-flex;
+    vertical-align: -2px;
+    margin-inline-start: 3px;
+  }
+  .tick.read {
+    color: #34b7f1;
+  }
+  .mention {
+    font-weight: 600;
+    color: var(--primary);
+  }
+  .msg.own .mention {
+    color: inherit;
+    text-decoration: underline;
+  }
+  .once {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-style: italic;
+  }
+  .video {
+    display: block;
+    width: min(320px, 100%);
+    max-height: 360px;
+    border-radius: 10px;
+    background: #000;
+  }
+  .thumb.empty {
+    width: min(240px, 100%);
+    height: 135px;
+    background: var(--bg-hover);
+  }
+  .poll {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: min(260px, 100%);
+  }
+  .poll-hint {
+    font-size: 11.5px;
+    opacity: 0.75;
+  }
+  .poll-opt {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--bg);
+    font: inherit;
+    font-size: 13px;
+    color: var(--text);
+    text-align: start;
+    cursor: pointer;
+  }
+  .poll-opt:disabled {
+    cursor: default;
+  }
+  .poll-opt.mine {
+    border-color: var(--primary);
+  }
+  .poll-mark {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: 16px;
+    height: 16px;
+    border: 1.5px solid var(--text-muted);
+    border-radius: 50%;
+  }
+  .poll-opt.mine .poll-mark {
+    border-color: var(--primary);
+    background: var(--primary);
+    color: var(--primary-text);
+  }
+  .poll-name {
+    flex: 1;
+    min-width: 0;
+    z-index: 1;
+  }
+  .poll-n {
+    z-index: 1;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+  .poll-bar {
+    position: absolute;
+    inset: auto auto 0 0;
+    height: 3px;
+    background: var(--primary);
+  }
+  .place,
+  .cards {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .place-map {
+    width: min(240px, 100%);
+    border-radius: 8px;
+  }
+  .place-name,
+  .card-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 600;
+  }
+  .place-address,
+  .card-phone {
+    font-size: 12.5px;
+    opacity: 0.85;
+  }
+  .card + .card {
+    padding-top: 6px;
+    border-top: 1px solid var(--border);
+  }
+  .card-phone {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .link-btn {
+    align-self: flex-start;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .link-card {
+    display: flex;
+    gap: 8px;
+    max-width: 320px;
+    padding: 6px;
+    border: 0;
+    border-left: 3px solid currentColor;
+    border-radius: 6px;
+    background: rgb(0 0 0 / 6%);
+    font: inherit;
+    color: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+  .link-card img {
+    flex: none;
+    width: 56px;
+    height: 56px;
+    object-fit: cover;
+    border-radius: 4px;
+  }
+  .link-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    font-size: 12.5px;
+  }
+  .link-desc {
+    opacity: 0.85;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+  .link-host {
+    font-size: 11.5px;
+    opacity: 0.7;
+  }
+  .mentions {
+    position: absolute;
+    bottom: 100%;
+    left: 12px;
+    right: 12px;
+    z-index: 30;
+    max-height: 240px;
+    margin: 0 0 4px;
+    padding: 4px;
+    overflow-y: auto;
+    list-style: none;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--bg);
+    box-shadow: var(--shadow-pop);
+  }
+  .mentions button {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    width: 100%;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    font: inherit;
+    color: var(--text);
+    text-align: start;
+    cursor: pointer;
+  }
+  .mentions button span {
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+  .mentions button.on,
+  .mentions button:hover {
+    background: var(--bg-hover);
+  }
+  .emoji-wrap {
+    position: relative;
+    display: inline-flex;
+  }
+  .write.recording {
+    align-items: center;
+  }
+  .rec-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--danger);
+    animation: pulse 1.2s ease-in-out infinite;
+  }
+  .rec-time {
+    font-variant-numeric: tabular-nums;
+  }
+  .rec-label {
+    flex: 1;
+    color: var(--text-muted);
+  }
+  @keyframes pulse {
+    50% {
+      opacity: 0.35;
+    }
+  }
+  .drop-zone {
+    position: absolute;
+    inset: 8px;
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    border: 2px dashed var(--primary);
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--bg) 88%, transparent);
+    color: var(--primary);
+    pointer-events: none;
+  }
+  .info-pane {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 10;
+    display: flex;
+    width: min(360px, 100%);
+    border-left: 1px solid var(--border);
+    background: var(--bg);
+    box-shadow: var(--shadow-pop);
   }
   .placeholder {
     flex: 1;

@@ -26,6 +26,9 @@ pub struct Incoming {
     pub parsed: Parsed,
     /// A mensagem original codificada, só para mídia (baixar depois).
     pub media: Option<Vec<u8>>,
+    /// Votos já abertos que o histórico traz com a enquete (R44): quem
+    /// votou (vazio = a própria conta) e os hashes das opções.
+    pub votes: Vec<(String, Vec<Vec<u8>>)>,
 }
 
 /// Conversa do histórico enviado pelo celular.
@@ -45,6 +48,8 @@ pub struct HistoryChat {
     pub pinned: Option<i64>,
     pub locked: bool,
     pub marked_unread: bool,
+    /// Prazo das mensagens temporárias (segundos), se ligadas (R50).
+    pub ephemeral: Option<u32>,
     pub messages: Vec<Incoming>,
 }
 
@@ -144,15 +149,46 @@ pub enum WaEvent {
     },
     /// "Manter conversas arquivadas" (R26).
     KeepArchived(bool),
+    /// Mensagens minhas entregues, lidas ou ouvidas (R41).
+    Receipt {
+        chat: String,
+        chat_alt: Option<String>,
+        ids: Vec<String>,
+        status: crate::store::Status,
+    },
+    /// Alguém digitando, gravando áudio ou parando (R42); `sender` é quem
+    /// (em grupo, o participante).
+    Typing {
+        chat: String,
+        sender: String,
+        state: Activity,
+    },
+    /// Online ou não, com o visto por último quando a pessoa permite (R42).
+    Presence {
+        jid: String,
+        online: bool,
+        last_seen: Option<i64>,
+    },
+}
+
+/// O que a pessoa está fazendo na conversa (R42).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Activity {
+    Typing,
+    Recording,
+    Idle,
 }
 
 fn some_jid(s: Option<String>) -> Option<String> {
     s.filter(|s| s.contains('@'))
 }
 
-/// A mensagem codificada, só quando tem mídia para baixar depois.
+/// A mensagem codificada, só quando tem mídia para baixar depois (nunca a
+/// de visualização única, R50).
 pub(crate) fn media_of(message: &wa::Message, parsed: &Parsed) -> Option<Vec<u8>> {
-    matches!(parsed, Parsed::Body(b) if b.kind.has_media()).then(|| message.encode_to_vec())
+    matches!(parsed, Parsed::Body(b) if b.kind.has_media() && !b.view_once)
+        .then(|| message.encode_to_vec())
 }
 
 /// Mensagem do histórico (`WebMessageInfo`), já na conversa `chat`.
@@ -178,6 +214,24 @@ pub(crate) fn from_web(
         chat.to_owned()
     };
     let media = media_of(message, &parsed);
+    // Votos da enquete que o celular já abriu (R44).
+    let votes = info
+        .poll_updates
+        .iter()
+        .take(1024)
+        .filter_map(|u| {
+            let key = u.poll_update_message_key.as_option()?;
+            let voter = if key.from_me == Some(true) {
+                String::new()
+            } else if is_group {
+                some_jid(key.participant.clone())?
+            } else {
+                chat.to_owned()
+            };
+            let hashes = u.vote.as_option()?.selected_options.clone();
+            Some((voter, hashes))
+        })
+        .collect();
     Some(Incoming {
         id,
         chat: chat.to_owned(),
@@ -190,6 +244,7 @@ pub(crate) fn from_web(
         ts: info.message_timestamp.unwrap_or(0).min(i64::MAX as u64) as i64,
         parsed,
         media,
+        votes,
     })
 }
 
@@ -243,6 +298,7 @@ pub(crate) fn history(sync: &wa::HistorySync, per_chat: usize) -> History {
             pinned: c.pinned.filter(|t| *t > 0).map(i64::from),
             locked: c.locked == Some(true),
             marked_unread: c.marked_as_unread == Some(true),
+            ephemeral: c.ephemeral_expiration.filter(|s| *s > 0),
             messages,
         });
     }

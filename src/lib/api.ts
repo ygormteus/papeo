@@ -741,8 +741,36 @@ export const api = {
     invoke<WaMsg[]>("wa_messages", { id, chat, before: before ?? null }),
   waOpen: (id: string, chat: string | null) => invoke<void>("wa_open", { id, chat }),
   waRead: (id: string, chat: string) => invoke<void>("wa_read", { id, chat }),
-  waSend: (id: string, chat: string, text: string, quote?: string | null) =>
-    invoke<WaMsg>("wa_send", { id, chat, text, quote: quote ?? null }),
+  /** Envia texto (citando `quote`), com as pessoas citadas com "@" (R43). */
+  waSend: (id: string, chat: string, text: string, quote?: string | null, mentions?: string[]) =>
+    invoke<WaMsg>("wa_send", { id, chat, text, quote: quote ?? null, mentions: mentions ?? [] }),
+  /** Envia bytes (arrastado, colado ou gravado, R47 e R48): foto pelo nome,
+   * documento, ou mensagem de voz (`voice`: WebM/Opus do microfone). */
+  waUploadBytes: (
+    id: string,
+    chat: string,
+    name: string,
+    data: Uint8Array,
+    opts: { caption?: string | null; quote?: string | null; voice?: boolean } = {},
+  ) =>
+    invoke<WaMsg>(
+      "wa_upload_bytes",
+      packUpload({ id, chat, name, caption: opts.caption ?? null, quote: opts.quote ?? null, voice: !!opts.voice }, data),
+    ),
+  /** Avisa ao outro lado que está digitando, gravando ou parou (R42). */
+  waTyping: (id: string, chat: string, state: "typing" | "recording" | "idle") =>
+    invoke<void>("wa_typing", { id, chat, state }),
+  /** Conversa aberta e à vista no leitor: aparece disponível (R2, R42). */
+  waActive: (id: string, active: boolean) => invoke<void>("wa_active", { id, active }),
+  /** Vota ou troca o voto (sem opções tira) numa enquete (R44). */
+  waPollVote: (id: string, chat: string, msg: string, options: string[]) =>
+    invoke<WaMsg>("wa_poll_vote", { id, chat, msg, options }),
+  /** Busca nas mensagens guardadas da conversa (R46). */
+  waSearch: (id: string, chat: string, query: string) => invoke<WaFound[]>("wa_search", { id, chat, query }),
+  /** Dados da conversa (R49): recado, participantes, mídia, documentos e links. */
+  waChatInfo: (id: string, chat: string) => invoke<WaChatInfo>("wa_chat_info", { id, chat }),
+  waBlock: (id: string, chat: string, on: boolean) => invoke<void>("wa_block", { id, chat, on }),
+  waLeaveGroup: (id: string, chat: string) => invoke<void>("wa_leave_group", { id, chat }),
   /** Mídia de uma mensagem: `view` abre (ou salva, sem visualização; devolve
    * o caminho salvo ou ""), `save` salva em Downloads, `data` devolve `data:`. */
   waMedia: (id: string, chat: string, msg: string, mode: "view" | "save" | "data") =>
@@ -1516,6 +1544,22 @@ export function onWaRemoved(cb: (r: { id: string; chat: string; msg: string }) =
   return listen<{ id: string; chat: string; msg: string }>("papeo://wa-removed", (e) => cb(e.payload));
 }
 
+/** Digitando, gravando, online e visto por último (R42). */
+export function onWaPresence(cb: (r: WaPresence) => void): Promise<UnlistenFn> {
+  return listen<WaPresence>("papeo://wa-presence", (e) => cb(e.payload));
+}
+
+/** Corpo de `wa_upload_bytes`: tamanho do cabeçalho (4 bytes), o cabeçalho
+ * em JSON e os bytes do arquivo. */
+function packUpload(meta: Record<string, unknown>, data: Uint8Array): Uint8Array {
+  const head = new TextEncoder().encode(JSON.stringify(meta));
+  const out = new Uint8Array(4 + head.length + data.length);
+  new DataView(out.buffer).setUint32(0, head.length, true);
+  out.set(head, 4);
+  out.set(data, 4 + head.length);
+  return out;
+}
+
 /** Conversa limpa noutro aparelho (R31). */
 export function onWaCleared(cb: (r: { id: string; chat: string }) => void): Promise<UnlistenFn> {
   return listen<{ id: string; chat: string }>("papeo://wa-cleared", (e) => cb(e.payload));
@@ -1570,6 +1614,8 @@ export interface WaChat {
   markedUnread: boolean;
   /** Lembrar depois (segundos), só neste computador. */
   remindAt?: number | null;
+  /** Prazo das mensagens temporárias (segundos), se ligadas (R50). */
+  ephemeral?: number | null;
 }
 
 export type WaChatAction =
@@ -1625,6 +1671,93 @@ export interface WaMsg {
   starred?: boolean;
   forwarded?: boolean;
   hasMedia?: boolean;
+  /** Minhas: enviada, entregue, lida, ouvida (R41). */
+  status?: WaStatus;
+  /** Só na tela: enviando. */
+  pending?: boolean;
+  /** Pessoas citadas com "@" (R43). */
+  mentions?: { jid: string; name?: string | null }[];
+  link?: WaLinkPreview;
+  geo?: WaGeo;
+  cards?: WaCard[];
+  poll?: WaPoll;
+  /** Visualização única (R50): só abre no celular. */
+  viewOnce?: boolean;
+}
+
+export type WaStatus = "sent" | "delivered" | "read" | "played";
+
+export interface WaLinkPreview {
+  url: string;
+  title?: string | null;
+  description?: string | null;
+  /** Miniatura JPEG em base64. */
+  thumb?: string | null;
+}
+
+export interface WaGeo {
+  lat: number;
+  lng: number;
+  name?: string | null;
+  address?: string | null;
+}
+
+export interface WaCard {
+  name: string;
+  /** `wa`: só os dígitos, quando o número tem WhatsApp. */
+  phones?: { number: string; wa?: string | null }[];
+}
+
+export interface WaPoll {
+  options: string[];
+  /** Quantas opções cada pessoa marca (0 = quantas quiser). */
+  selectable: number;
+  /** `voter` vazio: o meu voto. */
+  votes?: { voter: string; options: string[] }[];
+}
+
+/** Resultado da busca (R46) ou link guardado (R49, `text` = o link). */
+export interface WaFound {
+  id: string;
+  ts: number;
+  fromMe: boolean;
+  senderName?: string | null;
+  kind: WaKind;
+  text: string;
+}
+
+export interface WaParticipant {
+  jid: string;
+  /** Número com `+`. */
+  phone?: string | null;
+  name?: string | null;
+  admin: boolean;
+}
+
+/** Dados da conversa (R49). `partial`: sem conexão, só o que está guardado. */
+export interface WaChatInfo {
+  about?: string | null;
+  participants: WaParticipant[];
+  /** Contato bloqueado (conversa individual). */
+  blocked?: boolean | null;
+  /** Ainda participa (grupo). */
+  member?: boolean | null;
+  media: WaMsg[];
+  docs: WaMsg[];
+  links: WaFound[];
+  partial: boolean;
+}
+
+/** Presença numa conversa (R42): `typing` com quem (`sender`, em grupo) ou
+ * `online`/`lastSeen` do contato. */
+export interface WaPresence {
+  id: string;
+  chat: string;
+  typing?: "typing" | "recording" | "idle" | null;
+  sender?: string | null;
+  senderName?: string | null;
+  online?: boolean | null;
+  lastSeen?: number | null;
 }
 
 export interface TalkRoom {

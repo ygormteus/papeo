@@ -49,7 +49,10 @@ explícita, com aviso, e o site continua o padrão.
   tipos da biblioteca.
 - **R2.** O Papeo deve se anunciar como "Papeo" na lista de aparelhos
   conectados e nunca anunciar presença "disponível" sozinho (presença
-  manual): assim o celular continua recebendo as notificações.
+  manual): só com uma conversa aberta no leitor e a janela à vista e em
+  foco (como o WhatsApp Web, que o WhatsApp exige para mostrar "online" e
+  "visto por último", R42); fora disso, e ao bloquear o app, fica
+  indisponível e o celular continua recebendo as notificações.
 - **R3.** O HTTP do protocolo (mídia, prévias) deve usar o `reqwest` com o
   TLS do sistema que o Papeo já usa, sem seguir redirecionamentos; nada de
   segundo cliente HTTP nem de `aws-lc`.
@@ -184,9 +187,12 @@ Do Papeo (o que o WhatsApp não faz):
   Mídia baixada fica num cache em disco da conta (teto de 500 MB; as
   menos usadas saem primeiro), apagado ao desvincular. Mídia que expirou no
   servidor é pedida de novo ao celular de quem mandou.
-- **R40.** Vídeo toca no leitor (com "Salvar"), sem abrir outra janela.
+- **R40.** Vídeo toca no leitor (com "Salvar"), sem abrir outra janela,
+  até 16 MB; maior abre fora, como antes.
 - **R41.** Minhas mensagens mostram a situação: enviando, enviada (✓),
-  entregue (✓✓) e lida (✓✓ em destaque), pelos recibos do WhatsApp.
+  entregue (✓✓) e lida (✓✓ em destaque), pelos recibos do WhatsApp. A
+  situação só avança; em grupo, vale o primeiro participante que recebe ou
+  lê (limite aceito: não mostra "lida por todos").
 - **R42.** O cabeçalho mostra "digitando…", "gravando áudio…" e "online" ou
   "visto por último" (quando a pessoa permite); escrever no leitor avisa
   "digitando" ao outro lado.
@@ -195,20 +201,27 @@ Do Papeo (o que o WhatsApp não faz):
 - **R44.** Enquetes: opções e votos aparecem; votar e trocar o voto.
 - **R45.** Localização (nome, endereço e "Abrir no mapa", no navegador) e
   contato (nome e números, com "Conversar").
-- **R46.** Buscar nas mensagens guardadas da conversa, com ir para o
-  resultado.
+- **R46.** Buscar nas mensagens guardadas da conversa (texto, legenda,
+  nome do arquivo, título do link e opções de enquete; até 50 resultados,
+  das mais novas), com ir para o resultado.
 - **R47.** Enviar arrastando e soltando, colando uma imagem e vários
-  arquivos de uma vez; seletor de emoji no editor.
+  arquivos de uma vez (até 30, cada um até 100 MB; legenda só numa foto
+  sozinha); seletor de emoji no editor.
 - **R48.** Gravar e enviar mensagem de voz pelo microfone (cancelar antes
-  de enviar), onde a janela grava Opus; sem isso, o botão não aparece.
+  de enviar; até 15 min, quando a gravação pausa e espera enviar ou
+  cancelar, sem sair sozinha), onde a janela grava WebM/Opus (o Papeo passa
+  para Ogg/Opus, o formato do WhatsApp, sem reencodar); sem isso, o botão
+  não aparece. Gravando, o outro lado vê "gravando áudio…". Fechar o
+  leitor ou trocar de conversa com o pedido do microfone aberto não grava.
 - **R49.** Dados da conversa: foto, nome, número e recado do contato;
   participantes do grupo (administradores marcados); fotos, documentos e
   links guardados da conversa; bloquear e desbloquear o contato; sair do
   grupo.
 - **R50.** Prévia de link que vem na mensagem (título, descrição e imagem
   pequena); mensagens temporárias mostram o prazo na conversa e as
-  enviadas daqui seguem o prazo; visualização única mostra "Abra no
-  celular".
+  enviadas daqui (texto, arquivo, voz, encaminhada e resposta rápida)
+  seguem o prazo; visualização única mostra "abra no celular" e nada do
+  conteúdo (texto, miniatura ou mídia) fica guardado.
 
 ## Perguntas
 
@@ -358,7 +371,7 @@ Do Papeo (o que o WhatsApp não faz):
    cache em disco e mídia expirada pedida de novo (R39).
 5. [x] Etapa 4: organizar (R26–R31), minhas mensagens (R32–R35), do Papeo
    (R36–R38).
-6. [ ] Etapa 5: o resto (R40–R50).
+6. [x] Etapa 5: o resto (R40–R50).
 
 ## Verificação
 
@@ -393,5 +406,17 @@ Do Papeo (o que o WhatsApp não faz):
 | R36 | `wa_open` põe o nome em `current_chat`; `Snapshot.chat` com o site descarregado; o botão "Tarefas e anotações" da barra abre o painel | clippy cruzado | não verificado (app nativo) |
 | R37 | mock: lembrete marcado, ícone; teste `remind_later_brings_the_chat_back` (volta não lida, desarquivada, no topo até ser lida, uma vez, sem mudar a hora da conversa) | clippy cruzado | não verificado (app nativo) |
 | R38 | mock: número sem WhatsApp avisa; com WhatsApp abre a conversa; teste (conversa nova vazia sai, com mensagem fica) | clippy cruzado | não verificado (conta real) |
+| R40 | `wa_media` `data` aceita vídeo até 16 MB; tela com `<video>` e "Salvar"; mock sem vídeo de exemplo (não exercitado) | clippy cruzado | não verificado (conta real) |
+| R41 | teste `store::tests::receipts_polls_search_and_gallery` (só avança, só as minhas); `Event::Receipt` → `set_status`; mock: enviando → entregue → lida, tiques e rótulos | clippy cruzado | não verificado (conta real) |
+| R42, R2 | `Event::ChatPresence`/`Presence` → `papeo://wa-presence`; `wa_typing` (no máximo a cada 8 s, "parou" em 6 s), `wa_active` (conversa aberta, janela à vista e em foco; indisponível ao bloquear e de novo ao reconectar), `watch_presence` ao abrir; mock: visto por último, digitando e parou | clippy cruzado | não verificado (conta real) |
+| R43 | testes `content::tests::mentions_links_and_view_once` e da lista ("@Nome"); mock: "@Mãe" na mensagem, "@" sugere os participantes, Enter escolhe, a enviada sai com a menção | clippy cruzado | não verificado (conta real) |
+| R44 | testes (opções sem repetidas, segredo fora da tela, votos do histórico por hash, trocar e tirar o voto); voto recebido aberto pela sessão (`open_vote`); mock: votar e trocar | clippy cruzado | não verificado (conta real) |
+| R45 | teste `content::tests::location_contact_and_poll` (vCard com `waid`); mock: "Abrir no mapa" e "Conversar" | clippy cruzado | não verificado (conta real) |
+| R46 | teste (mais novas primeiro, sem diferença de maiúsculas); mock: resultados, ir à mensagem, nada encontrado | clippy cruzado | não verificado (conta real) |
+| R47 | mock: soltar 2 arquivos (área de soltar), colar imagem, emoji no editor, seletor fecha com Esc; `wa_upload_bytes` (cabeçalho com teto que cabe a maior legenda, 100 MB) | clippy cruzado | não verificado (app nativo) |
+| R48 | testes `ogg::*` (WebM do MediaRecorder com tamanho desconhecido → Ogg com CRC); mock com microfone falso: gravar, tempo, enviar e cancelar | clippy cruzado | não verificado (app nativo; WKWebView pode não gravar WebM, aí o botão some) |
+| R49 | mock: recado, mídia e links guardados, bloquear com confirmação, participantes com administrador, sair do grupo; sem conexão, `partial` | clippy cruzado | não verificado (conta real) |
+| R50 | testes (prévia de link, temporárias pela mensagem de protocolo e pelo prazo, visualização única sem conteúdo e sem mídia guardada); mock: prévia, aviso das temporárias, "abra no celular" | clippy cruzado | não verificado (conta real) |
+| Etapa 5 na tela | mock (`wa-visual5`): 42 conferências sem erro no console, claro e escuro, 1280 e 420 px (cabeçalho, emoji e dados cabem); etapa 4 de novo: 44/44 | — | — |
 | Etapa 4, janela | leitor separado a 420 px com seções e menu sem rolagem lateral; menu e seções no escuro | — | ok (mock) |
 | Janela | leitor separado a 420 px (mínimo da janela) sem rolagem lateral com ações e seletor; escuro | — | ok (mock) |

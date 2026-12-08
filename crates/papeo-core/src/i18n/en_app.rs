@@ -389,6 +389,10 @@ pub(super) fn get(pt: &str) -> Option<&'static str> {
             "O WhatsApp não respondeu a tempo." => "WhatsApp didn't answer in time.",
             "Não deu para conferir o número: {erro}" => "Could not check the number: {erro}",
             "Este número não tem WhatsApp." => "This number isn't on WhatsApp.",
+            "Menção inválida." => "Invalid mention.",
+            "Não deu para preparar a mensagem de voz." => "Could not prepare the voice message.",
+            "Esta enquete não dá para votar daqui." => "You can't vote in this poll from here.",
+            "Escolha no máximo {n} opções." => "Choose at most {n} options.",
         _ => return None,
     })
 }

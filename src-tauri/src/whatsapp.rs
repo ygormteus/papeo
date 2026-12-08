@@ -14,9 +14,10 @@ use crate::state::{publish, AppState, MailLive, MailStatus, MAIN_WINDOW, UI_WEBV
 use base64::Engine as _;
 use papeo_core::i18n::{tr, trf};
 use papeo_whatsapp::session::{MediaTarget, Outgoing, QuoteRef};
-use papeo_whatsapp::store::Msg;
+use papeo_whatsapp::store::{Found, Mention, Msg};
 use papeo_whatsapp::{
-    qr, Change, ChatOp, ChatView, Incoming, Kind, MsgKey, Options, Quote, Session, Store, WaEvent,
+    qr, Activity, Change, ChatOp, ChatView, Incoming, Kind, MsgKey, Options, Parsed, Quote,
+    Session, Store, WaEvent,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -39,6 +40,8 @@ pub const REVEAL_EVENT: &str = "papeo://wa-reveal";
 pub const REMOVED_EVENT: &str = "papeo://wa-removed";
 /// Conversa limpa (`{ id, chat }`, R31): a tela recarrega as mensagens.
 pub const CLEARED_EVENT: &str = "papeo://wa-cleared";
+/// Digitando, gravando, online e visto por último (R42).
+pub const PRESENCE_EVENT: &str = "papeo://wa-presence";
 /// Prefixo do `open` dos avisos (vira o JID da conversa).
 pub const OPEN_PREFIX: &str = "wa:";
 /// Pasta do leitor dentro da pasta da sessão da conta.
@@ -81,6 +84,14 @@ const REVOKE_WINDOW: i64 = 2 * 24 * 60 * 60;
 const FORWARD_MAX: usize = 5;
 /// "Lembrar depois" até um ano à frente (R37).
 const REMIND_MAX: i64 = 366 * 24 * 60 * 60;
+/// Menções numa mensagem (R43).
+const MENTIONS_MAX: usize = 64;
+/// Resultados da busca (R46).
+const SEARCH_MAX: usize = 50;
+/// Espera de digitando, presença e dados da conversa.
+const LIGHT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Tipo da mensagem de voz enviada (R48).
+const VOICE_MIME: &str = "audio/ogg; codecs=opus";
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -133,6 +144,11 @@ struct Account {
     locked_open: Option<Instant>,
     /// Conversas novas pelo número (R38) ainda sem mensagem.
     fresh: std::collections::HashSet<String>,
+    /// Anunciada como disponível (conversa aberta e à vista, R2 e R42).
+    active: bool,
+    /// Sobe a cada mudança de `active`: a falha de um anúncio antigo não
+    /// desfaz um pedido mais novo.
+    active_seq: u64,
 }
 
 #[derive(Default)]
@@ -410,6 +426,8 @@ pub fn sync(app: &AppHandle) {
                     avatar_bytes: 0,
                     locked_open: None,
                     fresh: Default::default(),
+                    active: false,
+                    active_seq: 0,
                 },
             );
             statuses.push((
@@ -737,6 +755,7 @@ fn handle(
             });
             set_live(app, id, Some(MailStatus::Ok), Some(unread_now(store)));
             refresh_groups(app, id, true);
+            reannounce(app, id);
         }
         WaEvent::Disconnected => {
             set_link(app, id, generation, |l| {
@@ -892,6 +911,51 @@ fn handle(
             }
         }
         WaEvent::KeepArchived(keep) => lock_store(store).set_keep_archived(keep),
+        WaEvent::Receipt {
+            chat,
+            chat_alt,
+            ids,
+            status,
+        } => {
+            let key = lock_store(store).canonical(&chat, chat_alt.as_deref());
+            let changed = lock_store(store).set_status(&key, &ids, status);
+            for m in changed {
+                emit_message(app, id, store, &key, &m.for_ui());
+            }
+        }
+        WaEvent::Typing {
+            chat,
+            sender,
+            state,
+        } => {
+            let (key, name) = {
+                let mut s = lock_store(store);
+                let key = s.canonical(&chat, None);
+                let name = s.name_of(&sender);
+                (key, name)
+            };
+            emit_presence(
+                app,
+                id,
+                store,
+                &key,
+                serde_json::json!({ "typing": state, "sender": sender, "senderName": name }),
+            );
+        }
+        WaEvent::Presence {
+            jid,
+            online,
+            last_seen,
+        } => {
+            let key = lock_store(store).canonical(&jid, None);
+            emit_presence(
+                app,
+                id,
+                store,
+                &key,
+                serde_json::json!({ "online": online, "lastSeen": last_seen }),
+            );
+        }
         WaEvent::PushName { jid, name } => lock_store(store).push_name(&jid, &name),
         WaEvent::Muted { chat, until } => {
             let changed = {
@@ -996,6 +1060,15 @@ pub fn summary(kind: Kind, text: &str, file_name: Option<&str>) -> String {
 }
 
 fn on_message(app: &AppHandle, id: &str, store: &Mutex<Store>, inc: &Incoming) {
+    if let Parsed::PollVote {
+        target,
+        enc_payload,
+        enc_iv,
+    } = &inc.parsed
+    {
+        on_poll_vote(app, id, store, inc, target, enc_payload, enc_iv);
+        return;
+    }
     let Some(w) = registry(app) else {
         return;
     };
@@ -1033,6 +1106,10 @@ fn on_message(app: &AppHandle, id: &str, store: &Mutex<Store>, inc: &Incoming) {
     let (chat, msg, new) = match change {
         Change::New { chat, msg } => (chat, msg, true),
         Change::Updated { chat, msg } => (chat, msg, false),
+        Change::Chat { .. } => {
+            emit_chats(app, id);
+            return;
+        }
     };
     if inc.is_group && lock_store(store).is_unnamed(&chat) {
         refresh_groups(app, id, false);
@@ -1094,12 +1171,107 @@ fn on_message(app: &AppHandle, id: &str, store: &Mutex<Store>, inc: &Incoming) {
         );
         return;
     }
-    let text = summary(msg.kind, &msg.text, msg.file_name.as_deref());
+    let text = summary(msg.kind, &msg.shown_text(), msg.file_name.as_deref());
     let body = match sender.filter(|s| !s.is_empty()) {
         Some(who) => format!("{who}: {text}"),
         None => text,
     };
     let _ = crate::notify::deliver(app, id, &title, &body, Some(&open), false);
+}
+
+/// Voto numa enquete guardada (R44): a sessão abre o voto e a enquete
+/// mostra quem marcou o quê.
+fn on_poll_vote(
+    app: &AppHandle,
+    id: &str,
+    store: &Mutex<Store>,
+    inc: &Incoming,
+    target: &str,
+    payload: &[u8],
+    iv: &[u8],
+) {
+    let key = lock_store(store).canonical(&inc.chat, inc.chat_alt.as_deref());
+    let Some(poll_msg) = lock_store(store).find(&key, target) else {
+        return;
+    };
+    let (Some(poll), Some(secret)) = (
+        poll_msg.poll,
+        poll_msg.secret.as_deref().and_then(|s| B64.decode(s).ok()),
+    ) else {
+        return;
+    };
+    let Ok(session) = session_of(app, id) else {
+        return;
+    };
+    // Na enquete, quem votou fica como a conversa guarda (a própria conta
+    // vazia); para abrir, como veio.
+    let voter = if inc.from_me {
+        String::new()
+    } else if inc.is_group {
+        inc.sender.clone()
+    } else {
+        key.clone()
+    };
+    let alt = inc
+        .sender_alt
+        .clone()
+        .filter(|_| inc.is_group && !inc.from_me);
+    let wire_voter = inc.sender.clone();
+    let wire_chat = inc.chat.clone();
+    let before = epoch(app, id);
+    let (app, id, target) = (app.clone(), id.to_owned(), target.to_owned());
+    let (payload, iv) = (payload.to_vec(), iv.to_vec());
+    tauri::async_runtime::spawn(async move {
+        let opened = tokio::time::timeout(
+            LIGHT_TIMEOUT,
+            session.open_vote(
+                &wire_chat,
+                &target,
+                &poll.creator,
+                &secret,
+                &wire_voter,
+                &payload,
+                &iv,
+            ),
+        )
+        .await;
+        let Ok(Ok(hashes)) = opened else {
+            return;
+        };
+        if epoch(&app, &id) != before {
+            return;
+        }
+        let names = papeo_whatsapp::store::option_names(&poll.options, &hashes);
+        let Ok(store) = store_of(&app, &id) else {
+            return;
+        };
+        let change = lock_store(&store).set_vote(&key, &target, &voter, alt.as_deref(), names);
+        if let Some(Change::Updated { chat, msg }) = change {
+            emit_message(&app, &id, &store, &chat, &msg.for_ui());
+        }
+    });
+}
+
+/// Presença numa conversa (R42), fora das trancadas fechadas.
+fn emit_presence(
+    app: &AppHandle,
+    id: &str,
+    store: &Mutex<Store>,
+    chat: &str,
+    mut payload: serde_json::Value,
+) {
+    // Só de conversa guardada: presença de JID que não casa com nenhuma
+    // (trancada guardada com a outra forma do número) não chega à tela.
+    let (known, locked) = {
+        let s = lock_store(store);
+        (s.has_chat(chat), s.is_locked(chat))
+    };
+    if !known || (locked && !locked_open(app, id)) {
+        return;
+    }
+    payload["id"] = id.into();
+    payload["chat"] = chat.into();
+    emit_ui(app, id, PRESENCE_EVENT, &payload);
 }
 
 /// Manda à tela uma mensagem nova ou alterada; de conversa trancada, só
@@ -1341,15 +1513,23 @@ pub fn set_open(app: &AppHandle, id: &str, chat: Option<String>) -> Result<(), S
         }
     };
     let w = registry(app).ok_or(tr("WhatsApp não iniciado."))?;
-    let left = {
+    let (left, changed) = {
         let mut accounts = lock_accounts(&w);
         let acc = accounts.get_mut(id).ok_or(tr("Conta não encontrada."))?;
         let before = std::mem::replace(&mut acc.open_chat, chat.clone());
+        let changed = before != chat;
         // Conversa nova pelo número (R38) deixada sem mensagem: sai.
-        before
+        let left = before
             .filter(|b| chat.as_deref() != Some(b.as_str()))
-            .filter(|b| acc.fresh.remove(b))
+            .filter(|b| acc.fresh.remove(b));
+        (left, changed)
     };
+    // Online e visto por último do contato aberto (R42).
+    if let (true, Some(open), Ok(session)) = (changed, chat.clone(), session_of(app, id)) {
+        tauri::async_runtime::spawn(async move {
+            let _ = tokio::time::timeout(LIGHT_TIMEOUT, session.watch_presence(&open)).await;
+        });
+    }
     if let Some(left) = left {
         let dropped = lock_store(&store).drop_if_empty(&left);
         if dropped {
@@ -1419,6 +1599,7 @@ pub async fn send(
     chat: &str,
     text: &str,
     quote: Option<&str>,
+    mentions: &[String],
 ) -> Result<Msg, String> {
     ensure_reader(app, id)?;
     let text = clean_text(text)?;
@@ -1428,22 +1609,58 @@ pub async fn send(
     }
     ensure_unlocked(app, id, &store, chat)?;
     papeo_whatsapp::chat_jid(chat).map_err(|_| tr("Conversa não encontrada."))?;
+    // Menção só de pessoa (número ou LID), citada no texto como "@número".
+    if mentions.len() > MENTIONS_MAX {
+        return Err(tr("Menção inválida.").into());
+    }
+    let mut cited: Vec<String> = Vec::new();
+    for m in mentions {
+        let jid = papeo_whatsapp::chat_jid(m)
+            .map_err(|_| tr("Menção inválida."))?
+            .to_string();
+        let user = jid.split('@').next().unwrap_or_default();
+        let person = (5..=20).contains(&user.len()) && user.bytes().all(|b| b.is_ascii_digit());
+        if jid.ends_with("@g.us") || !person || !text.contains(&format!("@{user}")) {
+            return Err(tr("Menção inválida.").into());
+        }
+        if !cited.contains(&jid) {
+            cited.push(jid);
+        }
+    }
     let quoted = quote_of(&store, chat, quote)?;
+    let ephemeral = lock_store(&store).ephemeral(chat);
     let session = session_of(app, id)?;
     let before = epoch(app, id);
     let sent = tokio::time::timeout(
         SEND_TIMEOUT,
-        session.send_text_quoted(chat, &text, quoted.as_ref().map(|q| &q.0)),
+        session.send_text_quoted(
+            chat,
+            &text,
+            quoted.as_ref().map(|q| &q.0),
+            &cited,
+            ephemeral,
+        ),
     )
     .await
     .map_err(|_| tr("O WhatsApp não confirmou o envio a tempo; confira antes de mandar de novo."))?
     .map_err(|e| trf("Não deu para enviar: {erro}", &[("erro", &e)]))?;
+    let mentions = {
+        let s = lock_store(&store);
+        cited
+            .into_iter()
+            .map(|jid| Mention {
+                name: s.name_of(&jid),
+                jid,
+            })
+            .collect()
+    };
     let msg = Msg {
         id: sent,
         from_me: true,
         ts: now(),
         text,
         quote: quoted.map(|q| q.1),
+        mentions,
         ..Msg::default()
     };
     keep_sent(app, id, &store, chat, &msg, before);
@@ -1611,7 +1828,7 @@ pub async fn media(
     let max = if mode == MediaMode::Data {
         if !matches!(
             m.kind,
-            Kind::Voice | Kind::Audio | Kind::Sticker | Kind::Image
+            Kind::Voice | Kind::Audio | Kind::Sticker | Kind::Image | Kind::Video
         ) {
             return Err(tr("Esta mensagem não tem arquivo para baixar.").into());
         }
@@ -1761,9 +1978,6 @@ pub async fn upload(
         .map(|n| n.to_string_lossy().into_owned())
         .filter(|n| !n.is_empty())
         .ok_or(tr("Arquivo não encontrado."))?;
-    let (mime, photo) = outgoing_kind(&name);
-    let quoted = quote_of(&store, chat, quote)?;
-    let session = session_of(app, id)?;
     // O arquivo pode crescer depois do `metadata`: lê no máximo o teto.
     let mut bytes = Vec::new();
     {
@@ -1779,18 +1993,65 @@ pub async fn upload(
     if bytes.len() as u64 > MEDIA_MAX {
         return Err(tr("Arquivo grande demais (o limite é 100 MB).").into());
     }
-    let size = bytes.len() as u64;
+    send_upload(
+        app,
+        id,
+        chat,
+        &store,
+        Upload {
+            name,
+            bytes,
+            caption,
+            voice: None,
+        },
+        quote,
+    )
+    .await
+}
+
+/// Arquivo pronto para enviar (R20, R47, R48).
+struct Upload {
+    name: String,
+    bytes: Vec<u8>,
+    caption: String,
+    /// Mensagem de voz (já em Ogg/Opus): a duração em segundos.
+    voice: Option<u32>,
+}
+
+/// Envia o arquivo e guarda a mensagem como ficou.
+async fn send_upload(
+    app: &AppHandle,
+    id: &str,
+    chat: &str,
+    store: &Mutex<Store>,
+    up: Upload,
+    quote: Option<&str>,
+) -> Result<Msg, String> {
+    let (mime, photo) = match up.voice {
+        Some(_) => (VOICE_MIME, false),
+        None => outgoing_kind(&up.name),
+    };
+    let kind = match (up.voice, photo) {
+        (Some(_), _) => Kind::Voice,
+        (None, true) => Kind::Image,
+        (None, false) => Kind::Document,
+    };
+    let quoted = quote_of(store, chat, quote)?;
+    let ephemeral = lock_store(store).ephemeral(chat);
+    let session = session_of(app, id)?;
+    let size = up.bytes.len() as u64;
     let before = epoch(app, id);
     let file = Outgoing {
-        bytes,
-        file_name: name.clone(),
+        bytes: up.bytes,
+        file_name: up.name.clone(),
         mime: mime.to_owned(),
-        caption: caption.clone(),
+        caption: up.caption.clone(),
         photo,
+        voice: up.voice,
     };
     let sent = tokio::time::timeout(
         MEDIA_TIMEOUT,
-        session.send_file(chat, file, quoted.as_ref().map(|q| &q.0)),
+        session.send_file(chat, file, quoted.as_ref().map(|q| &q.0), ephemeral),
     )
     .await
     .map_err(|_| tr("O WhatsApp não confirmou o envio a tempo; confira antes de mandar de novo."))?
@@ -1799,17 +2060,111 @@ pub async fn upload(
         id: sent.id,
         from_me: true,
         ts: now(),
-        kind: if photo { Kind::Image } else { Kind::Document },
-        text: caption,
-        file_name: (!photo).then_some(name),
+        kind,
+        text: up.caption,
+        file_name: (kind == Kind::Document).then_some(up.name),
         mime: Some(mime.to_owned()),
         size: Some(size),
+        seconds: up.voice,
         quote: quoted.map(|q| q.1),
         media: Some(B64.encode(&sent.message)),
         ..Msg::default()
     };
-    keep_sent(app, id, &store, chat, &msg, before);
+    keep_sent(app, id, store, chat, &msg, before);
     Ok(msg.for_ui())
+}
+
+/// Cabeçalho de `wa_upload_bytes`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UploadHead {
+    id: String,
+    chat: String,
+    name: String,
+    caption: Option<String>,
+    quote: Option<String>,
+    #[serde(default)]
+    voice: bool,
+}
+
+/// Teto do cabeçalho de `wa_upload_bytes`.
+/// Cabe a maior legenda (`TEXT_MAX`) mesmo toda escapada no JSON
+/// (um caractere de controle vira 6 bytes), com o resto do cabeçalho.
+const UPLOAD_HEAD_MAX: usize = 6 * TEXT_MAX + 4096;
+
+/// Separa o corpo de `wa_upload_bytes`: tamanho do cabeçalho (4 bytes, LE),
+/// o cabeçalho em JSON e os bytes do arquivo.
+fn split_upload(body: &[u8]) -> Option<(UploadHead, &[u8])> {
+    let len = u32::from_le_bytes(body.get(..4)?.try_into().ok()?) as usize;
+    if len > UPLOAD_HEAD_MAX {
+        return None;
+    }
+    let head = body.get(4..4 + len)?;
+    let head: UploadHead = serde_json::from_slice(head).ok()?;
+    Some((head, &body[4 + len..]))
+}
+
+/// Envia bytes arrastados, colados ou gravados (R47, R48): o `id` e a
+/// conversa vêm no cabeçalho.
+pub async fn upload_bytes(app: &AppHandle, body: &[u8]) -> Result<Msg, String> {
+    let (head, data) = split_upload(body).ok_or(tr("Arquivo não encontrado."))?;
+    let id = head.id.as_str();
+    let chat = head.chat.as_str();
+    ensure_reader(app, id)?;
+    let store = store_of(app, id)?;
+    if !lock_store(&store).has_chat(chat) {
+        return Err(tr("Conversa não encontrada.").into());
+    }
+    ensure_unlocked(app, id, &store, chat)?;
+    papeo_whatsapp::chat_jid(chat).map_err(|_| tr("Conversa não encontrada."))?;
+    if data.is_empty() {
+        return Err(tr("Arquivo não encontrado.").into());
+    }
+    if data.len() as u64 > MEDIA_MAX {
+        return Err(tr("Arquivo grande demais (o limite é 100 MB).").into());
+    }
+    let up = if head.voice {
+        let voice = papeo_whatsapp::ogg::webm_to_ogg(data)
+            .map_err(|_| tr("Não deu para preparar a mensagem de voz."))?;
+        Upload {
+            name: "voz.ogg".to_owned(),
+            bytes: voice.ogg,
+            caption: String::new(),
+            voice: Some(voice.seconds.max(1)),
+        }
+    } else {
+        // Só o nome (sem pastas), com tamanho de nome de arquivo.
+        let name: String = head
+            .name
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(200)
+            .collect();
+        let caption = match head
+            .caption
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+        {
+            Some(c) => clean_text(c)?,
+            None => String::new(),
+        };
+        Upload {
+            name: if name.is_empty() {
+                "arquivo".to_owned()
+            } else {
+                name
+            },
+            bytes: data.to_vec(),
+            caption,
+            voice: None,
+        }
+    };
+    send_upload(app, id, chat, &store, up, head.quote.as_deref()).await
 }
 
 /// Emoji aceito como reação: vazio (tira) ou poucos caracteres, sem letras,
@@ -2008,8 +2363,10 @@ pub async fn quick_reply(
     }
     papeo_whatsapp::chat_jid(chat).map_err(|_| QuickFail::Refused)?;
     let session = session_of(app, id).map_err(|_| QuickFail::Down)?;
+    let ephemeral = lock_store(&store).ephemeral(chat);
     let before = epoch(app, id);
-    let sent = match tokio::time::timeout(SEND_TIMEOUT, session.send_text(chat, text)).await {
+    let sending = session.send_text_quoted(chat, text, None, &[], ephemeral);
+    let sent = match tokio::time::timeout(SEND_TIMEOUT, sending).await {
         Err(_) => return Err(QuickFail::Unsure),
         Ok(Err(_)) => return Err(QuickFail::Unsure),
         Ok(Ok(id)) => id,
@@ -2069,13 +2426,271 @@ pub fn close_locked(app: &AppHandle) {
     let Some(w) = registry(app) else {
         return;
     };
-    let closed: Vec<String> = lock_accounts(&w)
-        .iter_mut()
-        .filter_map(|(id, a)| a.locked_open.take().map(|_| id.clone()))
-        .collect();
+    let (closed, idle): (Vec<String>, Vec<Arc<Session>>) = {
+        let mut accounts = lock_accounts(&w);
+        let closed = accounts
+            .iter_mut()
+            .filter_map(|(id, a)| a.locked_open.take().map(|_| id.clone()))
+            .collect();
+        let idle = accounts
+            .values_mut()
+            .filter_map(|a| {
+                let was = std::mem::take(&mut a.active);
+                if was {
+                    a.active_seq = a.active_seq.wrapping_add(1);
+                }
+                a.session.clone().filter(|_| was)
+            })
+            .collect();
+        (closed, idle)
+    };
     for id in closed {
         emit_chats(app, &id);
     }
+    for session in idle {
+        tauri::async_runtime::spawn(async move {
+            let _ = tokio::time::timeout(LIGHT_TIMEOUT, session.set_active(false)).await;
+        });
+    }
+}
+
+/// Reconectou: volta a anunciar "disponível" se a tela estava ativa.
+fn reannounce(app: &AppHandle, id: &str) {
+    let Some(w) = registry(app) else {
+        return;
+    };
+    let session = lock_accounts(&w)
+        .get(id)
+        .filter(|a| a.active)
+        .and_then(|a| a.session.clone());
+    if let Some(session) = session {
+        tauri::async_runtime::spawn(async move {
+            let _ = tokio::time::timeout(LIGHT_TIMEOUT, session.set_active(true)).await;
+        });
+    }
+}
+
+/// Conversa aberta e à vista no leitor (R2, R42): aparece disponível
+/// (como o WhatsApp Web); fora disso, indisponível, e o celular continua
+/// notificando.
+pub async fn set_active(app: &AppHandle, id: &str, active: bool) -> Result<(), String> {
+    let active = active && ensure_reader(app, id).is_ok();
+    let w = registry(app).ok_or(tr("WhatsApp não iniciado."))?;
+    // Guarda o que a tela quer mesmo sem conexão: ao reconectar,
+    // `reannounce` só anuncia "disponível" se ela ainda quer.
+    let seq = match lock_accounts(&w).get_mut(id) {
+        Some(acc) if acc.active != active => {
+            acc.active = active;
+            acc.active_seq = acc.active_seq.wrapping_add(1);
+            acc.active_seq
+        }
+        _ => return Ok(()),
+    };
+    let Ok(session) = session_of(app, id) else {
+        return Ok(());
+    };
+    let done = tokio::time::timeout(LIGHT_TIMEOUT, session.set_active(active)).await;
+    if active && !matches!(done, Ok(Ok(()))) {
+        // Não deu para anunciar: fica indisponível (o celular segue
+        // notificando) até a tela pedir de novo. Falha ao sair não volta
+        // para "disponível".
+        if let Some(acc) = lock_accounts(&w).get_mut(id) {
+            if acc.active_seq == seq {
+                acc.active = false;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Conversa conhecida, à vista e não trancada (ou com "Trancadas" aberta).
+fn open_store(app: &AppHandle, id: &str, chat: &str) -> Result<Arc<Mutex<Store>>, String> {
+    ensure_reader(app, id)?;
+    let store = store_of(app, id)?;
+    if !lock_store(&store).has_chat(chat) {
+        return Err(tr("Conversa não encontrada.").into());
+    }
+    ensure_unlocked(app, id, &store, chat)?;
+    Ok(store)
+}
+
+/// Avisa "digitando", "gravando áudio" ou que parou (R42).
+pub async fn typing(app: &AppHandle, id: &str, chat: &str, state: &str) -> Result<(), String> {
+    open_store(app, id, chat)?;
+    let state = match state {
+        "typing" => Activity::Typing,
+        "recording" => Activity::Recording,
+        _ => Activity::Idle,
+    };
+    let session = session_of(app, id)?;
+    let _ = tokio::time::timeout(LIGHT_TIMEOUT, session.typing(chat, state)).await;
+    Ok(())
+}
+
+/// Vota, troca ou tira o voto numa enquete (R44).
+pub async fn poll_vote(
+    app: &AppHandle,
+    id: &str,
+    chat: &str,
+    msg_id: &str,
+    options: &[String],
+) -> Result<Msg, String> {
+    let store = open_store(app, id, chat)?;
+    let m = lock_store(&store)
+        .find(chat, msg_id)
+        .ok_or(tr("Mensagem não encontrada."))?;
+    let refused = || tr("Esta enquete não dá para votar daqui.");
+    let poll = m.poll.clone().filter(|_| !m.revoked).ok_or_else(refused)?;
+    let secret = m
+        .secret
+        .as_deref()
+        .and_then(|s| B64.decode(s).ok())
+        .ok_or_else(refused)?;
+    let mut chosen: Vec<String> = Vec::new();
+    for o in options {
+        if poll.options.contains(o) && !chosen.contains(o) {
+            chosen.push(o.clone());
+        }
+    }
+    if poll.selectable > 0 && chosen.len() > poll.selectable as usize {
+        let n = poll.selectable.to_string();
+        return Err(trf("Escolha no máximo {n} opções.", &[("n", &n)]));
+    }
+    let session = session_of(app, id)?;
+    let before = epoch(app, id);
+    tokio::time::timeout(
+        SEND_TIMEOUT,
+        session.poll_vote(&key_of(chat, &m), &poll.creator, &secret, &chosen),
+    )
+    .await
+    .map_err(|_| tr("O WhatsApp não confirmou a tempo."))?
+    .map_err(|e| trf("O WhatsApp recusou: {erro}", &[("erro", &e)]))?;
+    if epoch(app, id) != before {
+        return Err(tr("A conta mudou durante o envio.").into());
+    }
+    let change = lock_store(&store).set_vote(chat, msg_id, "", None, chosen);
+    let updated = match change {
+        Some(Change::Updated { msg, .. }) => msg,
+        _ => m,
+    };
+    Ok(updated.for_ui())
+}
+
+/// Busca nas mensagens guardadas da conversa (R46).
+pub fn search(app: &AppHandle, id: &str, chat: &str, query: &str) -> Result<Vec<Found>, String> {
+    let store = open_store(app, id, chat)?;
+    let query: String = query.chars().take(200).collect();
+    let found = lock_store(&store).search(chat, &query, SEARCH_MAX);
+    Ok(found)
+}
+
+/// Participante para a tela, com o nome conhecido.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParticipantView {
+    pub jid: String,
+    pub phone: Option<String>,
+    pub name: Option<String>,
+    pub admin: bool,
+}
+
+/// Dados da conversa (R49).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatInfoView {
+    pub about: Option<String>,
+    pub participants: Vec<ParticipantView>,
+    pub blocked: Option<bool>,
+    pub member: Option<bool>,
+    pub media: Vec<Msg>,
+    pub docs: Vec<Msg>,
+    pub links: Vec<Found>,
+    /// Sem conexão: só o que está guardado.
+    pub partial: bool,
+}
+
+/// Recado ou descrição, participantes, bloqueio e o que está guardado da
+/// conversa (R49).
+pub async fn chat_info(app: &AppHandle, id: &str, chat: &str) -> Result<ChatInfoView, String> {
+    let store = open_store(app, id, chat)?;
+    let gallery = lock_store(&store).gallery(chat);
+    let info = match session_of(app, id) {
+        Ok(session) => tokio::time::timeout(LIGHT_TIMEOUT, session.chat_info(chat))
+            .await
+            .ok()
+            .and_then(Result::ok),
+        Err(_) => None,
+    };
+    // Bloqueou ou trancou enquanto esperava.
+    open_store(app, id, chat)?;
+    let partial = info.is_none();
+    let info = info.unwrap_or_default();
+    let mut participants: Vec<ParticipantView> = {
+        let s = lock_store(&store);
+        info.participants
+            .into_iter()
+            .map(|p| {
+                let by_phone = p.phone.as_deref().and_then(|ph| {
+                    s.name_of(&format!("{}@s.whatsapp.net", ph.trim_start_matches('+')))
+                });
+                ParticipantView {
+                    name: s.name_of(&p.jid).or(by_phone),
+                    jid: p.jid,
+                    phone: p.phone,
+                    admin: p.admin,
+                }
+            })
+            .collect()
+    };
+    // Administradores primeiro, depois pelo nome.
+    participants.sort_by(|a, b| {
+        b.admin.cmp(&a.admin).then_with(|| {
+            let key = |p: &ParticipantView| {
+                p.name
+                    .clone()
+                    .or_else(|| p.phone.clone())
+                    .unwrap_or_default()
+                    .to_lowercase()
+            };
+            key(a).cmp(&key(b))
+        })
+    });
+    Ok(ChatInfoView {
+        about: info.about,
+        participants,
+        blocked: info.blocked,
+        member: info.member,
+        media: gallery.media,
+        docs: gallery.docs,
+        links: gallery.links,
+        partial,
+    })
+}
+
+/// Bloqueia ou desbloqueia o contato (R49).
+pub async fn block(app: &AppHandle, id: &str, chat: &str, on: bool) -> Result<(), String> {
+    open_store(app, id, chat)?;
+    if chat.ends_with("@g.us") {
+        return Err(tr("Conversa não encontrada.").into());
+    }
+    let session = session_of(app, id)?;
+    tokio::time::timeout(SEND_TIMEOUT, session.block(chat, on))
+        .await
+        .map_err(|_| tr("O WhatsApp não confirmou a tempo."))?
+        .map_err(|e| trf("O WhatsApp recusou: {erro}", &[("erro", &e)]))
+}
+
+/// Sai do grupo (R49); a conversa fica, só para ler.
+pub async fn leave_group(app: &AppHandle, id: &str, chat: &str) -> Result<(), String> {
+    open_store(app, id, chat)?;
+    if !chat.ends_with("@g.us") {
+        return Err(tr("Conversa não encontrada.").into());
+    }
+    let session = session_of(app, id)?;
+    tokio::time::timeout(SEND_TIMEOUT, session.leave_group(chat))
+        .await
+        .map_err(|_| tr("O WhatsApp não confirmou a tempo."))?
+        .map_err(|e| trf("O WhatsApp recusou: {erro}", &[("erro", &e)]))
 }
 
 /// Situação de "Trancadas" (R28): quantas, quantas não lidas (sem dizer
@@ -2465,9 +3080,10 @@ pub async fn forward(
     let mut sent_to = 0;
     let mut last_error = None;
     for target in to {
+        let ephemeral = lock_store(&store).ephemeral(target);
         let sent = tokio::time::timeout(
             SEND_TIMEOUT,
-            session.forward(target, raw.as_deref(), &m.text),
+            session.forward(target, raw.as_deref(), &m.text, ephemeral),
         )
         .await;
         match sent {

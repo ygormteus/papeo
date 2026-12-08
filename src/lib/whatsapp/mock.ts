@@ -2,7 +2,7 @@
 // conversas de exemplo, vinculação simulada (QR que "é escaneado" em
 // alguns segundos) e eventos como os do backend. Nunca entra no app.
 import { emit } from "@tauri-apps/api/event";
-import type { WaChat, WaChatAction, WaLink, WaMsg, WaMsgAction } from "../api";
+import type { WaChat, WaChatAction, WaFound, WaLink, WaMsg, WaMsgAction, WaParticipant } from "../api";
 
 const QR_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/>' +
@@ -17,6 +17,9 @@ type Account = {
   link: WaLink;
   chats: WaChat[];
   msgs: Map<string, WaMsg[]>;
+  /** Contatos bloqueados e grupos de que saiu (R49). */
+  blocked?: Set<string>;
+  left?: Set<string>;
   timer?: ReturnType<typeof setTimeout>;
   /** "Trancadas" aberta até (ms). */
   lockedOpen?: number;
@@ -84,9 +87,19 @@ function sample(): { chats: WaChat[]; msgs: Map<string, WaMsg[]> } {
   msgs.set(ana, [
     ...filler(1, 60, t - 86400 * 2),
     { id: "A1", fromMe: false, ts: t - 3600, kind: "text", text: "Oi! Você viu o orçamento?" },
-    { id: "A2", fromMe: true, ts: t - 3500, kind: "text", text: "Vi sim, mando as fotos já", reactions: [{ sender: ana, emoji: "👍" }], starred: true },
-    { id: "A3", fromMe: true, ts: t - 3400, kind: "image", text: "Sala pronta", thumb: THUMB, hasMedia: true, mime: "image/jpeg", size: 284000, width: 1280, height: 960 },
-    { id: "A4", fromMe: false, ts: t - 600, kind: "text", text: "Ficou ótimo! https://exemplo.com.br/orcamento", quote: { id: "A3", text: "Sala pronta", kind: "image" } },
+    { id: "A2", fromMe: true, ts: t - 3500, kind: "text", text: "Vi sim, mando as fotos já", reactions: [{ sender: ana, emoji: "👍" }], starred: true, status: "read" },
+    { id: "A3", fromMe: true, ts: t - 3400, kind: "image", text: "Sala pronta", thumb: THUMB, hasMedia: true, mime: "image/jpeg", size: 284000, width: 1280, height: 960, status: "delivered" },
+    {
+      id: "A4",
+      fromMe: false,
+      ts: t - 600,
+      kind: "text",
+      text: "Ficou ótimo! https://exemplo.com.br/orcamento",
+      quote: { id: "A3", text: "Sala pronta", kind: "image" },
+      link: { url: "https://exemplo.com.br/orcamento", title: "Orçamento da reforma", description: "Itens, prazos e valores da sala e da cozinha.", thumb: THUMB },
+    },
+    { id: "A41", fromMe: false, ts: t - 500, kind: "location", text: "Loja de tintas", geo: { lat: -23.5617, lng: -46.6559, name: "Loja de tintas", address: "Av. Paulista, 1000 — São Paulo" } },
+    { id: "A42", fromMe: false, ts: t - 450, kind: "image", viewOnce: true, width: 800, height: 600 },
     { id: "A5", fromMe: false, ts: t - 300, kind: "voice", seconds: 14, hasMedia: true, mime: "audio/ogg" },
     { id: "A6", fromMe: false, ts: t - 120, kind: "document", fileName: "orcamento-final.pdf", size: 120000, hasMedia: true, mime: "application/pdf" },
   ]);
@@ -94,17 +107,47 @@ function sample(): { chats: WaChat[]; msgs: Map<string, WaMsg[]> } {
     { id: "G1", fromMe: false, sender: "5511900000001@s.whatsapp.net", senderName: "Mãe", ts: t - 7200, kind: "text", text: "Almoço no domingo?" },
     { id: "G2", fromMe: false, sender: "5511900000002@s.whatsapp.net", senderName: "Pedro", ts: t - 7100, kind: "text", text: "Eu vou!", edited: true },
     { id: "G3", fromMe: false, sender: "5511900000002@s.whatsapp.net", senderName: "Pedro", ts: t - 7000, kind: "text", revoked: true },
-    { id: "G4", fromMe: true, ts: t - 6900, kind: "text", text: "Levo a sobremesa 🍰" },
+    { id: "G4", fromMe: true, ts: t - 6900, kind: "text", text: "Levo a sobremesa 🍰", status: "sent" },
     // Foto sem miniatura embutida (R39): aparece pela imagem baixada.
     { id: "G5", fromMe: false, sender: "5511900000002@s.whatsapp.net", senderName: "Pedro", ts: t - 6800, kind: "image", hasMedia: true, mime: "image/jpeg", size: 1200000, width: 900, height: 1200 },
     { id: "G6", fromMe: false, sender: "5511900000001@s.whatsapp.net", senderName: "Mãe", ts: t - 6750, kind: "text", text: "Receita do bolo: 3 ovos, 2 xícaras de farinha", forwarded: true },
+    {
+      id: "G7",
+      fromMe: false,
+      sender: "5511900000002@s.whatsapp.net",
+      senderName: "Pedro",
+      ts: t - 6740,
+      kind: "text",
+      text: "@5511900000001 pode trazer o bolo?",
+      mentions: [{ jid: "5511900000001@s.whatsapp.net", name: "Mãe" }],
+    },
+    {
+      id: "G8",
+      fromMe: false,
+      sender: "5511900000001@s.whatsapp.net",
+      senderName: "Mãe",
+      ts: t - 6730,
+      kind: "poll",
+      text: "Que horas o almoço?",
+      poll: {
+        options: ["12h", "13h", "14h"],
+        selectable: 1,
+        votes: [
+          { voter: "5511900000001@s.whatsapp.net", options: ["13h"] },
+          { voter: "5511900000002@s.whatsapp.net", options: ["12h"] },
+        ],
+      },
+    },
   ]);
   msgs.set(condo, [
     { id: "C1", fromMe: false, sender: "5511900000003@s.whatsapp.net", senderName: "Síndica", ts: t - 86400, kind: "text", text: "Reunião na quinta às 19h" },
     { id: "C2", fromMe: false, sender: "5511900000004@s.whatsapp.net", senderName: "Zelador", ts: t - 80000, kind: "text", text: "Água desligada amanhã cedo" },
   ]);
   msgs.set(marcos, [{ id: "M1", fromMe: false, ts: t - 5000, kind: "text", text: "Assunto reservado, te ligo depois" }]);
-  msgs.set(leo, [{ id: "L1", fromMe: false, ts: t - 86400 * 3, kind: "sticker", hasMedia: true }]);
+  msgs.set(leo, [
+    { id: "L0", fromMe: false, ts: t - 86400 * 3 - 60, kind: "contact", text: "Carla Dias", cards: [{ name: "Carla Dias", phones: [{ number: "+55 11 91234-5678", wa: "5511912345678" }, { number: "+55 11 3333-4444" }] }] },
+    { id: "L1", fromMe: false, ts: t - 86400 * 3, kind: "sticker", hasMedia: true },
+  ]);
   const last = (chat: string): WaChat["last"] => {
     const m = msgs.get(chat)!.at(-1)!;
     return { kind: m.kind, text: m.text ?? "", fromMe: m.fromMe, senderName: m.senderName, fileName: m.fileName, revoked: m.revoked };
@@ -114,7 +157,7 @@ function sample(): { chats: WaChat[]; msgs: Map<string, WaMsg[]> } {
     chats: [
       { id: ana, name: "Ana Souza", phone: "+5511987654321", group: false, ts: t - 120, unread: 3, muted: false, last: last(ana), archived: false, locked: false, markedUnread: false },
       { id: fam, name: "Família", phone: null, group: true, ts: t - 6750, unread: 0, muted: true, last: last(fam), archived: false, pinned: t - 86400, locked: false, markedUnread: false },
-      { id: leo, name: null, phone: "+5521912345678", group: false, ts: t - 86400 * 3, unread: 0, muted: false, last: last(leo), archived: false, locked: false, markedUnread: false },
+      { id: leo, name: null, phone: "+5521912345678", group: false, ts: t - 86400 * 3, unread: 0, muted: false, last: last(leo), archived: false, locked: false, markedUnread: false, ephemeral: 7 * 86400 },
       { id: condo, name: "Condomínio Jardins", phone: null, group: true, ts: t - 80000, unread: 2, muted: false, last: last(condo), archived: true, locked: false, markedUnread: false },
       { id: marcos, name: "Marcos Lima", phone: "+5511955554444", group: false, ts: t - 5000, unread: 1, muted: false, last: last(marcos), archived: false, locked: true, markedUnread: false },
     ],
@@ -149,7 +192,15 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
     return m ? { kind: m.kind, text: m.text ?? "", fromMe: m.fromMe, senderName: m.senderName, fileName: m.fileName, revoked: m.revoked } : null;
   };
 
-  return (cmd: string, args: Record<string, unknown>): unknown => {
+  return (cmd: string, raw: unknown): unknown => {
+    // `wa_upload_bytes`: cabeçalho em JSON e os bytes (como o backend).
+    let args = raw as Record<string, unknown>;
+    let bytes: Uint8Array | null = null;
+    if (raw instanceof Uint8Array) {
+      const n = new DataView(raw.buffer, raw.byteOffset).getUint32(0, true);
+      args = JSON.parse(new TextDecoder().decode(raw.subarray(4, 4 + n)));
+      bytes = raw.subarray(4 + n);
+    }
     const id = String(args.id);
     const a = get(id);
     const chat = String(args.chat ?? "");
@@ -195,8 +246,97 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
         const end = args.before ? list.findIndex((m) => m.id === args.before) : list.length;
         return structuredClone(list.slice(Math.max(0, end - 50), Math.max(0, end)));
       }
-      case "wa_open":
+      case "wa_open": {
+        // Presença do contato aberto (R42): Ana estava online há 10 min.
+        if (chat.startsWith("5511987654321")) {
+          setTimeout(() => void emit("papeo://wa-presence", { id, chat, online: false, lastSeen: now() - 600 }), 300);
+        }
         return undefined;
+      }
+      case "wa_typing":
+      case "wa_active":
+        return undefined;
+      case "wa_upload_bytes": {
+        if (a.link.phase !== "connected") throw "Sem conexão com o WhatsApp. Tente de novo em instantes.";
+        guard(a, chat);
+        if (!bytes?.length) throw "Arquivo não encontrado.";
+        const name = String(args.name ?? "arquivo");
+        const voice = args.voice === true;
+        const photo = !voice && /\.(jpe?g|png|webp)$/i.test(name);
+        const msg: WaMsg = {
+          id: `B${Date.now()}`,
+          fromMe: true,
+          ts: now(),
+          kind: voice ? "voice" : photo ? "image" : "document",
+          text: String(args.caption ?? ""),
+          fileName: voice || photo ? undefined : name,
+          size: bytes.length,
+          seconds: voice ? Math.max(1, Math.round(bytes.length / 4000)) : undefined,
+          hasMedia: true,
+          mime: voice ? "audio/ogg; codecs=opus" : photo ? "image/png" : "application/octet-stream",
+          status: "sent",
+        };
+        a.msgs.set(chat, [...(a.msgs.get(chat) ?? []), msg]);
+        const c = a.chats.find((c) => c.id === chat);
+        if (c) Object.assign(c, { ts: msg.ts, unread: 0, last: { kind: msg.kind, text: msg.text, fromMe: true, fileName: msg.fileName } });
+        void emit("papeo://wa-chats", { id });
+        return msg;
+      }
+      case "wa_poll_vote": {
+        guard(a, chat);
+        const m = a.msgs.get(chat)?.find((x) => x.id === args.msg);
+        if (!m?.poll) throw "Esta enquete não dá para votar daqui.";
+        const options = (args.options as string[]).filter((o) => m.poll!.options.includes(o));
+        m.poll.votes = (m.poll.votes ?? []).filter((v) => v.voter !== "");
+        if (options.length) m.poll.votes.push({ voter: "", options });
+        return structuredClone(m);
+      }
+      case "wa_search": {
+        guard(a, chat);
+        const q = String(args.query).trim().toLowerCase();
+        if (!q) return [];
+        return (a.msgs.get(chat) ?? [])
+          .filter((m) => !m.revoked && `${m.text ?? ""}\n${m.fileName ?? ""}`.toLowerCase().includes(q))
+          .reverse()
+          .slice(0, 50)
+          .map((m): WaFound => ({ id: m.id, ts: m.ts, fromMe: m.fromMe, senderName: m.senderName ?? null, kind: m.kind, text: (m.text ?? "").slice(0, 120) }));
+      }
+      case "wa_chat_info": {
+        guard(a, chat);
+        const list = [...(a.msgs.get(chat) ?? [])].reverse().filter((m) => !m.revoked);
+        const group = chat.endsWith("@g.us");
+        const participants: WaParticipant[] = group
+          ? [
+              { jid: "5511900000001@s.whatsapp.net", phone: "+5511900000001", name: "Mãe", admin: true },
+              { jid: "5511900000002@s.whatsapp.net", phone: "+5511900000002", name: "Pedro", admin: false },
+              { jid: "5511900000005@s.whatsapp.net", phone: "+5511900000005", name: null, admin: false },
+            ]
+          : [];
+        return {
+          about: group ? "Grupo da família — almoços e avisos." : "Disponível",
+          participants,
+          blocked: group ? null : (a.blocked?.has(chat) ?? false),
+          member: group ? !a.left?.has(chat) : null,
+          media: list.filter((m) => m.kind === "image" || m.kind === "video"),
+          docs: list.filter((m) => m.kind === "document"),
+          links: list.flatMap((m) =>
+            [...(m.text ?? "").matchAll(/https?:\/\/\S+/g)].map((u): WaFound => ({ id: m.id, ts: m.ts, fromMe: m.fromMe, kind: m.kind, text: u[0] })),
+          ),
+          partial: a.link.phase !== "connected",
+        };
+      }
+      case "wa_block": {
+        guard(a, chat);
+        a.blocked ??= new Set();
+        if (args.on) a.blocked.add(chat);
+        else a.blocked.delete(chat);
+        return undefined;
+      }
+      case "wa_leave_group": {
+        guard(a, chat);
+        (a.left ??= new Set()).add(chat);
+        return undefined;
+      }
       case "wa_read": {
         const c = a.chats.find((c) => c.id === chat);
         if (c) Object.assign(c, { unread: 0, markedUnread: false });
@@ -213,13 +353,30 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
           kind: "text",
           text: String(args.text).trim(),
           quote: quoted ? { id: quoted.id, sender: quoted.sender, text: quoted.text ?? "", kind: quoted.kind } : null,
+          mentions: ((args.mentions as string[] | undefined) ?? []).map((jid) => ({
+            jid,
+            name: jid.startsWith("5511900000001") ? "Mãe" : jid.startsWith("5511900000002") ? "Pedro" : null,
+          })),
+          status: "sent",
         };
         a.msgs.set(chat, [...(a.msgs.get(chat) ?? []), msg]);
+        // Recibos (R41) e "digitando" (R42) do outro lado.
+        setTimeout(() => {
+          msg.status = "delivered";
+          void emit("papeo://wa-message", { id, chat, msg: structuredClone(msg) });
+          void emit("papeo://wa-presence", { id, chat, typing: "typing", sender: chat, senderName: null });
+        }, 1000);
+        setTimeout(() => {
+          msg.status = "read";
+          void emit("papeo://wa-message", { id, chat, msg: structuredClone(msg) });
+        }, 2000);
         const c = a.chats.find((c) => c.id === chat);
-        if (c) Object.assign(c, { ts: msg.ts, unread: 0, last: { kind: "text", text: msg.text, fromMe: true } });
+        const shown = (msg.mentions ?? []).reduce((s, m) => s.split(`@${m.jid.split("@")[0]}`).join(`@${m.name ?? m.jid.split("@")[0]}`), msg.text ?? "");
+        if (c) Object.assign(c, { ts: msg.ts, unread: 0, last: { kind: "text", text: shown, fromMe: true } });
         void emit("papeo://wa-chats", { id });
         // Resposta de exemplo depois de 3 s.
         setTimeout(() => {
+          void emit("papeo://wa-presence", { id, chat, typing: "idle", sender: chat });
           const reply: WaMsg = { id: `R${Date.now()}`, fromMe: false, ts: now(), kind: "text", text: "👍 Recebido!" };
           a.msgs.set(chat, [...(a.msgs.get(chat) ?? []), reply]);
           if (c) Object.assign(c, { ts: reply.ts, last: { kind: "text", text: reply.text, fromMe: false } });
