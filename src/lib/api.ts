@@ -1434,6 +1434,11 @@ export function onTalkRooms(cb: (r: { id: string; rooms: TalkRoom[] }) => void):
   return listen<{ id: string; rooms: TalkRoom[] }>("papeo://talk-rooms", (e) => cb(e.payload));
 }
 
+/** "Abrir do Nextcloud" em Documentos pediu a tela Arquivos (spec 51, R2). */
+export function onShowFiles(cb: () => void): Promise<UnlistenFn> {
+  return listen(SHOW_FILES, () => cb());
+}
+
 /** Clique num aviso do Talk com o leitor: abre a conversa. */
 export function onTalkReveal(cb: (r: { id: string; token: string }) => void): Promise<UnlistenFn> {
   return listen<{ id: string; token: string }>("papeo://talk-reveal", (e) => cb(e.payload));
@@ -1929,6 +1934,9 @@ export const sheetApi = {
   /** Janela principal: planilha nova (R1) ou abrir (diálogo; R2). */
   newSheet: () => invoke<void>("sheet_new"),
   openSheet: (path?: string) => invoke<void>("sheet_open", { path: path ?? null }),
+  /** "Abrir do computador…" de Documentos: um diálogo para .xlsx, .csv,
+   *  .docx e .pdf; o editor sai da extensão (spec 35 R29). */
+  openAny: () => invoke<void>("docs_open"),
   /** Abre um PDF no leitor (spec 36 R11); sem caminho, pergunta. */
   openPdf: (path?: string) => invoke<void>("pdf_open", { path: path ?? null }),
   /** Documento de texto novo, em A4 (spec 50 R1). */
@@ -2001,6 +2009,9 @@ export const MAIL_COMPOSE_CLOSE = "mail-compose-close";
 export const SHEET_ASK_CLOSE = "sheet-ask-close";
 /** Erro fora de um comando (arquivo arrastado que não abriu): código para `sheetError`. */
 export const SHEET_ERROR = "sheet-error";
+/** "Abrir do Nextcloud" em Documentos (também na camada `docs-*`): a
+ *  interface troca para a tela Arquivos (spec 51, R2). Só navega. */
+export const SHOW_FILES = "papeo://show-files";
 
 // ---- Leitor de PDF (spec 36, tarefas 2 e 3) ----
 // A janela `pdf-<n>` só recebe os comandos `pdf_*` da capability `pdf`; o

@@ -273,7 +273,13 @@ gravado e recalculou certo.
   `docs_recent`, `docs_forget`, `docs_clear` e `docs_reveal` (este só para
   caminhos que estão na lista) na capability `default`. Abrir um recente
   usa `sheet_open(path)`. Interface: `Documents.svelte` (página
-  `documents`) e o cartão `docs` do Início.
+  `documents`) e o cartão `docs` do Início. Desde 2026-12-08 a tela
+  tem dois grupos, "Criar" (planilha, documento) e "Abrir": "Abrir do
+  computador…" (`docs_open`, um diálogo para `.xlsx`, `.csv`, `.docx` e
+  `.pdf`, que escolhe o editor pela extensão como no soltar), "Abrir do
+  Nextcloud" (leva à tela Arquivos, spec 51 R2) e "Juntar PDFs…"; a dica
+  de arrastar virou uma área tracejada. Os "Abrir planilha/documento/PDF…"
+  separados continuam na paleta de comandos.
 - **Soltar arquivo na tela Documentos:** a interface (`ui`) não tem o
   soltar nativo (no Windows ele desligaria o arrastar do HTML). Enquanto a
   tela está aberta sem conta, o backend põe por cima da área de conteúdo

@@ -55,6 +55,7 @@
   const addServiceDialog = lazy(() => import("./lib/AddServiceDialog.svelte"));
   const tasksPage = lazy(() => import("./lib/Tasks.svelte"));
   const documentsPage = lazy(() => import("./lib/Documents.svelte"));
+  const filesPage = lazy(() => import("./lib/files/CloudFiles.svelte"));
   const customizeDialog = lazy(() => import("./lib/CustomizeDialog.svelte"));
   const mailDialog = lazy(() => import("./lib/MailDialog.svelte"));
   const mailReader = lazy(() => import("./lib/MailReader.svelte"));
@@ -79,6 +80,7 @@
     onDownload,
     onMailReveal,
     onTalkReveal,
+    onShowFiles,
     onMailSend,
     onOrganizer,
     onState,
@@ -126,7 +128,16 @@
   let snap = $state<Snapshot>(EMPTY_SNAPSHOT);
   $effect(() => setLang(snap.lang));
   let ready = $state(false);
-  let page = $state<"home" | "settings" | "tasks" | "documents">("home");
+  let page = $state<"home" | "settings" | "tasks" | "documents" | "files">("home");
+  /** Conta Nextcloud recém-adicionada que a tela Arquivos conecta (spec 51, R36). */
+  let filesConnect = $state<string | null>(null);
+  /** Contas Nextcloud (relê a lista da tela Arquivos quando mudam). */
+  const cloudKey = $derived(
+    snap.services
+      .filter((s) => s.kind === "nextcloud")
+      .map((s) => s.id)
+      .join(","),
+  );
   let org = $state<Organizer>(EMPTY_ORGANIZER);
   let panelOpen = $state(store.get("papeo.panel") === "open");
   // Relógio das tarefas ("Hoje", "Atrasada"): avança a cada 30 s.
@@ -634,6 +645,15 @@
     if (snap.active !== null) run(api.activate(null));
   }
 
+  /** Tela Arquivos do Nextcloud (spec 51, R2); `connect`: conta que já
+   *  começa a conectar (R36). */
+  function openFiles(connect: string | null = null) {
+    paletteOpen = false;
+    filesConnect = connect;
+    page = "files";
+    if (snap.active !== null) run(api.activate(null));
+  }
+
   function togglePanel() {
     panelOpen = !panelOpen;
     store.set("papeo.panel", panelOpen ? "open" : "closed");
@@ -744,10 +764,17 @@
     url: string,
     reader: boolean,
     mail?: { host: string; user: string },
+    files = false,
   ) {
     // Erros sobem para o diálogo, que os mostra no próprio formulário.
     snap = fresher(await api.addService(kind, name || undefined, url || undefined, reader), snap);
     addOpen = false;
+    // Nextcloud pelo site com "Também usar meus arquivos": a tela Arquivos
+    // abre e já pede a aprovação no navegador (spec 51, R36).
+    if (files && kind === "nextcloud" && !reader && snap.active) {
+      openFiles(snap.active);
+      return;
+    }
     // E-mail no leitor do Papeo: já pede o IMAP (sem carregar o site).
     if (reader && supportsMailWatch(kind) && snap.active) {
       mailStart = mail ?? null;
@@ -964,6 +991,10 @@
       onMailReveal((r) => {
         if (!snap.services.find((s) => s.id === r.id)?.detached) mailReveal = { ...r, n: (mailReveal?.n ?? 0) + 1 };
       }),
+      // "Abrir do Nextcloud" em Documentos (também da camada `docs-*`).
+      onShowFiles(() => {
+        if (!snap.locked) openFiles();
+      }),
       onTalkReveal((r) => {
         if (!snap.services.find((s) => s.id === r.id)?.detached) talkReveal = { ...r, n: (talkReveal?.n ?? 0) + 1 };
       }),
@@ -1068,6 +1099,7 @@
     onnotes={() => showNotes("available")}
     ontasks={openTasks}
     ondocuments={openDocuments}
+    onfiles={() => openFiles()}
     onmode={changeMode}
     onautomode={() => run(api.setModeSchedule(snap.settings.mode, snap.settings.workHours))}
   />
@@ -1240,6 +1272,8 @@
         <tasksPage.component {org} services={snap.services} actions={taskActions} {now} oncreate={createTask} />
       {:else if page === "documents"}
         <documentsPage.component />
+      {:else if page === "files"}
+        <filesPage.component accountsKey={cloudKey} connect={filesConnect} onstarted={() => (filesConnect = null)} onadd={openAdd} />
       {:else}
         <Home
           {snap}

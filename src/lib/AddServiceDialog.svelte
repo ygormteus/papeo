@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { Check, CirclePlus, X } from "@lucide/svelte";
+  import { ArrowLeft, Check, CirclePlus, X } from "@lucide/svelte";
+  import { tick } from "svelte";
   import Modal from "./Modal.svelte";
   import ServiceAvatar from "./ServiceAvatar.svelte";
   import { t } from "./i18n.svelte";
@@ -28,6 +29,7 @@
       url: string,
       reader: boolean,
       mail?: { host: string; user: string },
+      files?: boolean,
     ) => Promise<void>;
   } = $props();
 
@@ -58,9 +60,36 @@
   const isMail = $derived(kind === "gmail" || kind === "outlook" || kind === "email");
   /** Pode abrir no leitor do Papeo (e-mail por IMAP, Talk pela API). */
   const offersReader = $derived(isMail || kind === "nextcloud");
+  /** Nextcloud pelo site: conectar também os arquivos (spec 51, R36). */
+  let files = $state(true);
+
+  // Dois passos (spec 51, R35): a escolha do serviço e, depois, só o
+  // formulário dele.
+  let step = $state<1 | 2>(1);
+  let content = $state<HTMLElement>();
+
+  async function next() {
+    step = 2;
+    error = "";
+    await tick();
+    content?.scrollTo(0, 0);
+    content?.querySelector<HTMLElement>("input:not([type=checkbox]), select")?.focus();
+  }
+
+  async function back() {
+    step = 1;
+    error = "";
+    busy = false;
+    await tick();
+    content?.querySelector<HTMLElement>("input[name=kind]:checked")?.focus();
+  }
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
+    if (step === 1) {
+      void next();
+      return;
+    }
     if (offersReader && !openAs) {
       error = t("Escolha como abrir a conta: pelo site ou pelo leitor do Papeo.");
       return;
@@ -103,7 +132,7 @@
           : kind === "teams" && teamsPersonal
             ? TEAMS_PERSONAL_URL
             : "";
-      await onsubmit(kind, name.trim(), site, reader);
+      await onsubmit(kind, name.trim(), site, reader, undefined, kind === "nextcloud" && !reader && files);
     } catch (err) {
       error = errorMessage(err);
       busy = false;
@@ -114,19 +143,40 @@
 <Modal {onclose} label={t("Adicionar serviço")} width={600} flush>
   <form onsubmit={submit}>
     <header class="head">
-      <span class="head-icon" aria-hidden="true"><CirclePlus size={20} /></span>
-      <div class="head-text">
-        <h2>{t("Adicionar serviço")}</h2>
-        <p>{t("Cada serviço tem sessão própria: dá para ter duas contas do mesmo mensageiro.")}</p>
-      </div>
+      {#if step === 1}
+        <span class="head-icon" aria-hidden="true"><CirclePlus size={20} /></span>
+        <div class="head-text">
+          <h2>{t("Adicionar serviço")}</h2>
+          <p>{t("Cada serviço tem sessão própria: dá para ter duas contas do mesmo mensageiro.")}</p>
+        </div>
+      {:else}
+        <span class="head-avatar" aria-hidden="true"><ServiceAvatar service={{ kind }} size={40} /></span>
+        <div class="head-text">
+          <h2>{t("Adicionar {tipo}", { tipo: t(KIND_META[kind].label) })}</h2>
+          <p>{t(KIND_META[kind].hint)}</p>
+        </div>
+      {/if}
       <button type="button" class="close" onclick={onclose} aria-label={t("Fechar")}><X size={18} /></button>
     </header>
 
-    <div class="content">
+    <div class="content" bind:this={content}>
+    {#if step === 1}
     <fieldset class="kinds">
       <legend class="sr-only">{t("Tipo de serviço")}</legend>
       {#each kinds as k (k)}
-        <label class="kind" class:selected={kind === k}>
+        <!-- Clique (não as setas) escolhe e avança; pelo teclado, as setas
+             escolhem e Enter ou "Continuar" avançam. -->
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+        <label
+          class="kind"
+          class:selected={kind === k}
+          onclick={(e) => {
+            if (e.detail === 0) return;
+            if (kind !== k) openAs = null;
+            kind = k;
+            void next();
+          }}
+        >
           <!-- svelte-ignore a11y_autofocus -->
           <input
             type="radio"
@@ -147,6 +197,7 @@
         </label>
       {/each}
     </fieldset>
+    {:else}
 
     {#if kind === "email"}
       <div class="field">
@@ -267,6 +318,17 @@
         </label>
         {#if kind === "nextcloud"}
           <p class="note">{t("Dá para trocar depois pelo botão \"Abrir no site\" no leitor.")}</p>
+          {#if openAs === "site"}
+            <label class="choice files">
+              <input type="checkbox" bind:checked={files} />
+              <span>
+                {t("Também usar meus arquivos do Nextcloud no Papeo")}
+                <span class="muted">{t("(você aprova o acesso no navegador; os arquivos ficam em Arquivos, na barra lateral)")}</span>
+              </span>
+            </label>
+          {:else if openAs === "reader"}
+            <p class="note">{t("Os arquivos desta conta também ficam em Arquivos, na barra lateral.")}</p>
+          {/if}
         {:else}
           <p class="note">{t("Dá para trocar depois: botão direito na conta → \"E-mail por IMAP…\" ou \"Abrir no site\" no leitor.")}</p>
         {/if}
@@ -287,12 +349,19 @@
       />
     </div>
 
+    {/if}
+
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     </div>
 
     <div class="actions">
-      <button type="button" class="btn" onclick={onclose}>{t("Cancelar")}</button>
-      <button type="submit" class="btn btn-primary" disabled={busy || (offersReader && !openAs)}>{busy ? t("Adicionando…") : t("Adicionar")}</button>
+      {#if step === 1}
+        <button type="button" class="btn" onclick={onclose}>{t("Cancelar")}</button>
+        <button type="submit" class="btn btn-primary">{t("Continuar")}</button>
+      {:else}
+        <button type="button" class="btn back" onclick={back}><ArrowLeft size={15} /> {t("Voltar")}</button>
+        <button type="submit" class="btn btn-primary" disabled={busy || (offersReader && !openAs)}>{busy ? t("Adicionando…") : t("Adicionar")}</button>
+      {/if}
     </div>
   </form>
 </Modal>
@@ -451,10 +520,6 @@
     color: var(--text-muted);
   }
 
-  .kinds + .note {
-    margin: 0;
-  }
-
   .account {
     display: flex;
     flex-wrap: wrap;
@@ -491,6 +556,28 @@
     color: var(--warn-text);
     background: var(--warn-bg);
     border: 1px solid var(--warn-border);
+  }
+
+  .head-avatar {
+    flex: none;
+    display: grid;
+  }
+
+  .choice.files {
+    align-items: flex-start;
+    width: 100%;
+    margin-top: 4px;
+  }
+
+  .choice.files input {
+    margin-top: 3px;
+  }
+
+  .back {
+    margin-right: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
   }
 
   .actions {

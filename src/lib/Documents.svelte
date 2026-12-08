@@ -2,10 +2,9 @@
   // Tela Documentos (spec 35 R29, R30; spec 36 R11; spec 50 R1, R2): criar e
   // abrir planilhas e documentos de texto, abrir PDFs e a lista de recentes.
   import { onMount } from "svelte";
-  import { listen } from "@tauri-apps/api/event";
-  import { Cloud, FilePen, FilePlus2, FileStack, FileText, FolderOpen, LoaderCircle, Upload, X } from "@lucide/svelte";
-  import { api, errorMessage, onTalkLogin, SHEET_ERROR, sheetApi, type CloudAccount } from "./api";
-  import CloudBrowser from "./files/CloudBrowser.svelte";
+  import { emit, listen } from "@tauri-apps/api/event";
+  import { Cloud, FilePen, FilePlus2, FileStack, FolderOpen, Upload } from "@lucide/svelte";
+  import { api, SHEET_ERROR, SHOW_FILES, sheetApi } from "./api";
   import { t } from "./i18n.svelte";
   import RecentDocs from "./RecentDocs.svelte";
   import { sheetError } from "./sheet/errors";
@@ -34,61 +33,16 @@
     return () => offs.forEach((p) => void p.then((off) => off()));
   });
 
-  // ---- Arquivos do Nextcloud (spec 51, R2)
+  // ---- Arquivos do Nextcloud (spec 51, R2): o cartão leva à tela
+  // Arquivos da interface (a camada só avisa; quem troca de tela é o App).
 
-  let accounts = $state<CloudAccount[]>([]);
-  let cloudOpen = $state(false);
-  let accountId = $state("");
-  let connecting = $state(false);
-  let info = $state<{ text: string; action?: { label: string; run: () => void } } | null>(null);
-  const account = $derived(accounts.find((a) => a.id === accountId));
-
-  async function loadAccounts() {
-    try {
-      accounts = await api.cloudAccounts();
-      if (!accounts.some((a) => a.id === accountId)) accountId = accounts.find((a) => a.connected)?.id ?? accounts[0]?.id ?? "";
-    } catch {
-      accounts = [];
-    }
-  }
-
+  let hasCloud = $state(false);
   onMount(() => {
-    void loadAccounts();
-    const off = onTalkLogin((r) => {
-      if (r.id !== accountId) return;
-      connecting = false;
-      if (r.ok) void loadAccounts();
-      else if (r.error) notice = r.error;
-    });
-    return () => void off.then((f) => f());
+    api
+      .cloudAccounts()
+      .then((list) => (hasCloud = list.length > 0))
+      .catch(() => {});
   });
-
-  async function connectCloud() {
-    if (!account) return;
-    notice = "";
-    connecting = true;
-    try {
-      await api.cloudLogin(account.id);
-    } catch (err) {
-      connecting = false;
-      notice = errorMessage(err);
-    }
-  }
-
-  function cancelConnect() {
-    connecting = false;
-    if (account) void api.cloudLoginCancel(account.id);
-  }
-
-  async function disconnectCloud() {
-    if (!account) return;
-    try {
-      await api.cloudLogout(account.id);
-      await loadAccounts();
-    } catch (err) {
-      notice = errorMessage(err);
-    }
-  }
 
   /** Na camada, aparece só com a lista já lida: a troca com a tela de
    *  baixo (igual) não pisca. */
@@ -113,121 +67,64 @@
 
 <div class="page">
   <div class="head">
-    <div>
-      <h1>{t("Documentos")}</h1>
-      <p class="sub">{t("Planilhas do Excel e documentos do Word editados no próprio Papeo, sem perder o resto do arquivo, e PDFs no leitor do Papeo.")}</p>
-      <!-- Também na interface: as duas versões da tela ficam iguais (a camada
-           aparece por cima depois de montar). -->
-      <p class="hint">{t("Arraste um arquivo .xlsx, .csv, .docx ou .pdf para esta tela para abri-lo.")}</p>
-    </div>
+    <h1>{t("Documentos")}</h1>
+    <p class="sub">{t("Planilhas, documentos do Word e PDFs no próprio Papeo.")}</p>
   </div>
 
-  <div class="actions">
-    <button class="action card" onclick={() => call(sheetApi.newSheet())}>
-      <FilePlus2 size={22} />
-      <span>
-        <strong>{t("Nova planilha")}</strong>
-        <small>{t("Pasta em branco com uma aba")}</small>
-      </span>
-    </button>
-    <button class="action card" onclick={() => call(sheetApi.openSheet())}>
-      <FolderOpen size={22} />
-      <span>
-        <strong>{t("Abrir planilha…")}</strong>
-        <small>{t("Arquivo .xlsx ou .csv do computador")}</small>
-      </span>
-    </button>
-    <button class="action card" onclick={() => call(sheetApi.newDoc())}>
-      <FilePen size={22} />
-      <span>
-        <strong>{t("Novo documento")}</strong>
-        <small>{t("Documento de texto em branco, em A4")}</small>
-      </span>
-    </button>
-    <button class="action card" onclick={() => call(sheetApi.openDoc())}>
-      <FolderOpen size={22} />
-      <span>
-        <strong>{t("Abrir documento…")}</strong>
-        <small>{t("Arquivo .docx do computador")}</small>
-      </span>
-    </button>
-    <button class="action card" onclick={() => call(sheetApi.openPdf())}>
-      <FileText size={22} />
-      <span>
-        <strong>{t("Abrir PDF…")}</strong>
-        <small>{t("Ler, buscar e imprimir no Papeo")}</small>
-      </span>
-    </button>
-    <button class="action card" onclick={() => call(mergeWithPasswords())}>
-      <FileStack size={22} />
-      <span>
-        <strong>{t("Juntar PDFs…")}</strong>
-        <small>{t("Vários arquivos num PDF novo, para ordenar e salvar")}</small>
-      </span>
-    </button>
-    {#if accounts.length}
-      <button class="action card" onclick={() => (cloudOpen = !cloudOpen)} aria-expanded={cloudOpen}>
-        <Cloud size={22} />
+  <!-- Também na interface: as duas versões da tela ficam iguais (a camada
+       aparece por cima depois de montar). -->
+  <section class="group" aria-labelledby="docs-create">
+    <h2 class="group-title" id="docs-create">{t("Criar")}</h2>
+    <div class="row two">
+      <button class="action card" onclick={() => call(sheetApi.newSheet())}>
+        <FilePlus2 size={20} />
         <span>
-          <strong>{t("Abrir do Nextcloud")}</strong>
-          <small>{t("Planilhas, documentos e PDFs da sua nuvem")}</small>
+          <strong>{t("Nova planilha")}</strong>
+          <small>{t("Pasta em branco com uma aba")}</small>
         </span>
       </button>
-    {/if}
-  </div>
+      <button class="action card" onclick={() => call(sheetApi.newDoc())}>
+        <FilePen size={20} />
+        <span>
+          <strong>{t("Novo documento")}</strong>
+          <small>{t("Texto em branco, em A4")}</small>
+        </span>
+      </button>
+    </div>
+  </section>
 
-  {#if cloudOpen && accounts.length}
-    <section class="card block cloud" aria-labelledby="cloud-title">
-      <div class="block-head">
-        <h2 id="cloud-title">{t("Nextcloud")}</h2>
-        {#if accounts.length > 1}
-          <select bind:value={accountId} aria-label={t("Conta do Nextcloud")}>
-            {#each accounts as a (a.id)}<option value={a.id}>{a.name}</option>{/each}
-          </select>
-        {/if}
-        <button class="icon-btn ghost" onclick={() => (cloudOpen = false)} aria-label={t("Fechar")}><X size={16} /></button>
-      </div>
-      {#if account && !account.connected}
-        <div class="connect">
-          <p>{t("Conecte {nome} para ver os arquivos. O Talk continua abrindo pelo site.", { nome: account.name })}</p>
-          {#if connecting}
-            <p class="muted"><LoaderCircle size={14} class="spin" /> {t("Aprove o acesso do Papeo na página que abriu no navegador…")}</p>
-            <button class="btn" onclick={cancelConnect}>{t("Cancelar")}</button>
-          {:else}
-            <button class="btn btn-primary" onclick={connectCloud}>{t("Conectar ao Nextcloud")}</button>
-          {/if}
-          <p class="muted small-text">{t("O login acontece no navegador (com a verificação em duas etapas, se houver). O Papeo recebe uma senha de app que pode ser revogada nas configurações do Nextcloud.")}</p>
-        </div>
-      {:else if account}
-        {#if info}
-          <p class="info" role="status">
-            {info.text}
-            {#if info.action}<button class="link-btn" onclick={info.action.run}>{info.action.label}</button>{/if}
-          </p>
-        {/if}
-        <div class="cloud-frame">
-          {#key account.id}
-            <CloudBrowser
-              id={account.id}
-              onnotice={(text, action) => (info = { text, action })}
-            />
-          {/key}
-        </div>
-        <div class="cloud-links">
-          <!-- Senha de app recusada ou revogada no servidor (R3). -->
-          {#if connecting}
-            <span class="muted"><LoaderCircle size={14} class="spin" /> {t("Aprove o acesso do Papeo na página que abriu no navegador…")}</span>
-            <button class="link-btn" onclick={cancelConnect}>{t("Cancelar")}</button>
-          {:else}
-            <button class="link-btn" onclick={connectCloud}>{t("Conectar de novo")}</button>
-          {/if}
-          {#if account.site}
-            <button class="link-btn" onclick={disconnectCloud}>{t("Desconectar os arquivos")}</button>
-          {/if}
-        </div>
+  <section class="group" aria-labelledby="docs-open">
+    <h2 class="group-title" id="docs-open">{t("Abrir")}</h2>
+    <div class="row open" class:solo={!hasCloud}>
+      <button class="action card main" onclick={() => call(sheetApi.openAny())}>
+        <FolderOpen size={26} />
+        <span>
+          <strong>{t("Abrir do computador…")}</strong>
+          <small>{t("O Papeo escolhe o editor certo")}</small>
+          <span class="chips" aria-hidden="true">
+            <span class="chip">.xlsx</span><span class="chip">.csv</span><span class="chip">.docx</span><span class="chip">.pdf</span>
+          </span>
+        </span>
+      </button>
+      {#if hasCloud}
+        <button class="action card" onclick={() => void emit(SHOW_FILES)}>
+          <Cloud size={20} />
+          <span>
+            <strong>{t("Abrir do Nextcloud")}</strong>
+            <small>{t("Vai para Arquivos")}</small>
+          </span>
+        </button>
       {/if}
-    </section>
-  {/if}
+      <button class="action card" onclick={() => call(mergeWithPasswords())}>
+        <FileStack size={20} />
+        <span>
+          <strong>{t("Juntar PDFs…")}</strong>
+          <small>{t("Vários PDFs num só, para ordenar e salvar")}</small>
+        </span>
+      </button>
+    </div>
+    <p class="dropzone"><Upload size={16} /> {t("ou arraste um arquivo .xlsx, .csv, .docx ou .pdf para esta tela")}</p>
+  </section>
 
   <!-- Na camada, o pedido de senha do "Juntar PDFs…" (spec 46 R20); na
        interface, o do App. -->
@@ -289,12 +186,6 @@
     font-size: 16px;
   }
 
-  .hint {
-    margin: 6px 0 0;
-    color: var(--text-faint);
-    font-size: 13px;
-  }
-
   .drop {
     position: fixed;
     inset: 12px;
@@ -316,17 +207,48 @@
     pointer-events: none;
   }
 
-  .actions {
+  .group {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .group-title {
+    margin: 4px 0 0;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+  }
+
+  .row {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
     gap: 12px;
+  }
+
+  .row.two {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  /* O botão principal ocupa as duas linhas da esquerda. */
+  .row.open {
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  }
+
+  .row.open .main {
+    grid-row: span 2;
+  }
+
+  .row.open.solo .main {
+    grid-row: auto;
   }
 
   .action {
     display: flex;
     align-items: center;
     gap: 14px;
-    padding: 16px 18px;
+    padding: 14px 18px;
     color: inherit;
     font: inherit;
     text-align: left;
@@ -342,15 +264,74 @@
     outline-offset: 2px;
   }
 
-  .action span {
+  .action > span {
     display: flex;
     flex-direction: column;
     gap: 2px;
+    min-width: 0;
   }
 
   .action small {
     color: var(--text-muted);
     font-size: 13px;
+  }
+
+  .action.main {
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 12px;
+    padding: 20px 22px;
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  }
+
+  .action.main :global(svg) {
+    color: var(--accent);
+  }
+
+  .action.main strong {
+    font-size: 17px;
+  }
+
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+  }
+
+  .chip {
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    font-size: 11.5px;
+  }
+
+  .dropzone {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    margin: 0;
+    padding: 12px;
+    border: 1.5px dashed var(--border);
+    border-radius: var(--radius);
+    color: var(--text-muted);
+    font-size: 13px;
+    text-align: center;
+  }
+
+  @media (max-width: 640px) {
+    .row.two,
+    .row.open {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .row.open .main {
+      grid-row: auto;
+    }
   }
 
   .notice {
@@ -382,90 +363,6 @@
   .empty {
     margin: 4px 0 8px;
     color: var(--text-muted);
-  }
-
-  .cloud .block-head {
-    justify-content: flex-start;
-  }
-
-  .cloud .block-head h2 {
-    margin-right: auto;
-  }
-
-  .cloud select {
-    height: 30px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border);
-    background: var(--bg);
-    color: var(--text);
-    font: inherit;
-    font-size: 13px;
-  }
-
-  .cloud-frame {
-    height: min(560px, 70vh);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    overflow: hidden;
-  }
-
-  .connect {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 10px;
-    padding: 4px 0 12px;
-  }
-
-  .connect p {
-    margin: 0;
-  }
-
-  .muted {
-    color: var(--text-muted);
-  }
-
-  .small-text {
-    font-size: 12.5px;
-  }
-
-  .info {
-    margin: 0 0 8px;
-    font-size: 13px;
-    color: var(--text-muted);
-  }
-
-  .link-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    border: 0;
-    padding: 2px 4px;
-    background: none;
-    color: var(--accent);
-    font: inherit;
-    font-size: 13px;
-    cursor: pointer;
-  }
-  .link-btn:hover {
-    text-decoration: underline;
-  }
-  .cloud-links {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 14px;
-    margin-top: 8px;
-  }
-
-  .cloud :global(.spin) {
-    animation: spin 1s linear infinite;
-  }
-
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
   }
 
   .btn.small {

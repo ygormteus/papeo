@@ -1,13 +1,14 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "docs",
-  "description": "Camada local da tela Documentos (`docs-<n>`, spec 35 R29): soltar arquivos com o caminho, criar e abrir planilhas e documentos de texto, abrir e juntar PDFs e a lista de recentes. Nada mais da interface.",
+  "description": "Camada local da tela Documentos (`docs-<n>`, spec 35 R29): soltar arquivos com o caminho, criar e abrir planilhas e documentos de texto, abrir e juntar PDFs e a lista de recentes; das contas Nextcloud, só a lista (o cartão \"Abrir do Nextcloud\" leva à tela Arquivos da interface, spec 51 R2). Nada mais da interface.",
   "webviews": [
     "docs-*"
   ],
   "permissions": [
     "core:event:default",
     "allow-docs-recent",
+    "allow-docs-open",
     "allow-docs-forget",
     "allow-docs-clear",
     "allow-docs-reveal",
@@ -18,28 +19,6 @@
     "allow-writer-new",
     "allow-writer-open",
     "allow-pdf-merge",
-    "allow-cloud-accounts",
-    "allow-cloud-login",
-    "allow-cloud-login-cancel",
-    "allow-cloud-logout",
-    "allow-cloud-list",
-    "allow-cloud-favorites",
-    "allow-cloud-shared",
-    "allow-cloud-search",
-    "allow-cloud-thumb",
-    "allow-cloud-open",
-    "allow-cloud-download",
-    "allow-cloud-reveal",
-    "allow-cloud-pick",
-    "allow-cloud-upload",
-    "allow-cloud-transfer-cancel",
-    "allow-cloud-mkdir",
-    "allow-cloud-move",
-    "allow-cloud-delete",
-    "allow-cloud-edit",
-    "allow-cloud-share-policy",
-    "allow-cloud-share-list",
-    "allow-cloud-share-create",
-    "allow-cloud-share-delete"
+    "allow-cloud-accounts"
   ]
 }

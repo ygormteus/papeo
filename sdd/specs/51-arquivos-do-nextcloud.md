@@ -51,9 +51,11 @@ quando não estiver.
   deve dar acesso aos arquivos com a mesma senha de app, sem um segundo
   login. Uma conta Nextcloud sem conexão deve mostrar, nos Arquivos,
   "Conectar ao Nextcloud", com o mesmo fluxo.
-- **R2.** A conta Nextcloud deve ter a aba "Arquivos" ao lado do Talk. A
-  tela Documentos deve ter "Abrir do Nextcloud", que mostra o mesmo
-  navegador de arquivos como seletor (ver Perguntas, P1).
+- **R2.** (alterado em 2026-12-08, P6) Com ao menos uma conta Nextcloud,
+  a barra lateral deve ter o item "Arquivos", logo abaixo de Documentos,
+  que abre o navegador de arquivos ocupando a tela. O leitor do Talk
+  mantém o botão "Arquivos do Nextcloud". Em Documentos, "Abrir do
+  Nextcloud" deve levar a essa tela (ver Perguntas, P1 e P6).
 - **R3.** (alterado) Se o servidor recusar a senha de app (401) ou recusar
   só os arquivos (403, senha de app sem acesso aos arquivos), então o
   Papeo deve explicar o motivo e oferecer "Conectar de novo", que refaz o
@@ -199,6 +201,23 @@ quando não estiver.
 - **R33.** O registro do app (log e diagnóstico, spec 48) não deve
   conter nomes nem caminhos de arquivo, links públicos nem senhas.
 
+### Encontrar e vincular (revisão de 2026-12-08)
+
+- **R34.** Enquanto a conta Nextcloud não tiver os arquivos conectados, a
+  tela Arquivos deve explicar em uma frase o que dá para fazer ali e
+  mostrar o botão "Conectar meus arquivos", com o fluxo de R1.
+- **R35.** O diálogo "Adicionar serviço" deve ter dois passos: primeiro
+  só a escolha do serviço; ao escolher (clique, ou "Continuar"), só o
+  formulário dele, com "Voltar". As setas do teclado trocam a escolha sem
+  avançar. Vale para todos os serviços.
+- **R36.** Ao adicionar uma conta Nextcloud aberta pelo site, o diálogo
+  deve oferecer, já marcada, "Também usar meus arquivos do Nextcloud no
+  Papeo". Marcada, o Papeo deve abrir a tela Arquivos e começar a
+  conexão (R1). Pelo leitor, a conexão do Talk já vale para os arquivos e
+  o diálogo só avisa onde eles ficam.
+- **R37.** As miniaturas do servidor só devem aparecer em imagens (R4);
+  os demais arquivos mostram o ícone do tipo.
+
 ## Perguntas
 
 Todas as propostas aprovadas por Ygor em 2026-12-07.
@@ -225,6 +244,12 @@ Todas as propostas aprovadas por Ygor em 2026-12-07.
   servidor. (implementação, conferir no cliente atual)
 - [x] **P5. Ordem de entrega.** Proposta: uma versão por etapa (1 → 4),
   cada uma com a verificação dela. (Ygor)
+- [x] **P6. Achar os arquivos (2026-12-08).** No app nativo, com o Talk
+  aberto pelo site, os arquivos só apareciam no fim de Documentos e nada
+  dizia que a conta Nextcloud dá acesso a eles. Decisão: item próprio
+  "Arquivos" na barra lateral, tela de boas-vindas para conectar, opção
+  ao adicionar a conta e diálogo de adicionar em dois passos (R2,
+  R34–R36). (Ygor)
 
 ## Design
 
@@ -271,7 +296,9 @@ e Graphify em 2026-12-07).
   ordenação, miniaturas só ao aparecer, última pasta por conta na
   memória). No leitor do Talk, botão de pasta na barra das conversas;
   em Documentos, cartão "Abrir do Nextcloud" com o seletor de conta e
-  "Conectar ao Nextcloud". "Abrir no site" e "Mostrar na pasta" só onde a
+  "Conectar ao Nextcloud" (desde a revisão de 2026-12-08: tela própria
+  Arquivos, `src/lib/files/CloudFiles.svelte`, e a camada `docs` só com
+  `cloud_accounts`). "Abrir no site" e "Mostrar na pasta" só onde a
   capability permite (leitor do Talk).
 
 **Etapa 2, como ficou:**
@@ -441,6 +468,7 @@ e Graphify em 2026-12-07).
 | R8 (P3) | teste `cloud_download_keeps_a_free_margin` | não verificado no app | não verificado no app |
 | R1, R2 (P2) | testes `files_only_connection_keeps_the_talk_on_the_site`, `talk_account_only_on_nextcloud` | não verificado (servidor real) | não verificado (servidor real) |
 | R2, R4–R8, R11, R30–R32 (interface) | navegador com `devMock` (2026-12-07): aba Arquivos no leitor e Documentos > Abrir do Nextcloud com conectar; pastas, caminho, ordenação, busca (resultado com a pasta), Favoritos, Compartilhados comigo, miniaturas, pasta cifrada (aviso + Abrir no site), baixar e `.txt` (aviso de Downloads), troca de aba durante a busca, Tab com foco visível e Enter abrindo pasta; claro e escuro, 1280 e 700 px, sem estouro nem erro de console; capturas em `work/visual/51/` | não verificado (app nativo) | não verificado (app nativo) |
+| R2, R34–R37 (revisão de 2026-12-08) | navegador com `devMock` (`?demo&pt`, 2026-12-08): item Arquivos na barra lateral; tela Arquivos com a conta conectada (navegador ocupando a tela) e sem conexão (boas-vindas com "Conectar meus arquivos"); "Abrir do Nextcloud" em Documentos leva à tela Arquivos; diálogo em dois passos (clique no cartão avança; setas trocam sem avançar; Enter e "Continuar" avançam; "Voltar" devolve o foco ao cartão escolhido); Nextcloud pelo site com "Também usar meus arquivos" abre Arquivos e conecta; pelo leitor, só o aviso; miniatura só em imagens; 1280 px escuro e 700 px claro | não verificado (app nativo) | não verificado (app nativo) |
 | R28, R29, R33 | código e revisões independentes das etapas 1 e 2–4 (2026-12-07) | não verificado (app nativo) | não verificado (app nativo) |
 | R12–R15 (servidor) | testes `cloud_upload_never_overwrites_without_asking`, `cloud_upload_keeps_both_or_replaces_the_seen_version`, `cloud_upload_cancelled_sends_no_whole_file`, `cloud_upload_in_parts_moves_without_overwriting` (inclui o arquivo que aparece durante o envio das partes: sem `MOVE`), `cloud_move_and_mkdir_never_overwrite` (servidor local falso; `cargo test -p papeo --lib cloud_`) | não verificado (servidor real) | ok (teste) |
 | R12, R13, R15–R17 (interface) | navegador com `devMock` (2026-12-07): enviar dois arquivos (fila, progresso), conflito com "Manter os dois" → "Plano 2027 (2).xlsx", nova pasta, renomear para nome existente (erro e outro nome), mover escolhendo a pasta, excluir com confirmação | não verificado (app nativo) | não verificado (app nativo) |

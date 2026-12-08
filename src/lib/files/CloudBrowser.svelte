@@ -16,7 +16,7 @@
   // Navegador dos arquivos do Nextcloud (spec 51): pastas, favoritos,
   // compartilhados comigo, busca, abrir e baixar (etapa 1); enviar, criar
   // pasta, renomear, mover, copiar e excluir (etapa 2). Usado na aba
-  // "Arquivos" do leitor do Nextcloud e em Documentos > Abrir do Nextcloud.
+  // "Arquivos" do leitor do Nextcloud e na tela Arquivos (`CloudFiles`).
   import {
     ArrowLeft,
     Copy,
@@ -253,7 +253,8 @@
   /** Miniatura carregada só quando a linha aparece na tela. */
   function thumb(node: HTMLElement, entry: CloudEntry) {
     const key = `${id}\u0000${entry.fileId}`;
-    if (!entry.hasPreview || !entry.fileId) return;
+    // Só imagens (R37): a prévia de texto ou PDF vira um quadrado branco.
+    if (!entry.hasPreview || !entry.fileId || kindIcon(entry) !== Image) return;
     const hit = thumbs.get(key);
     if (hit) {
       shownThumbs[key] = hit;

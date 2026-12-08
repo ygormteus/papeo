@@ -17,6 +17,7 @@
     "allow-writer-new",
     "allow-writer-open",
     "allow-docs-recent",
+    "allow-docs-open",
     "allow-docs-forget",
     "allow-docs-clear",
     "allow-docs-reveal",

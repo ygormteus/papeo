@@ -1,13 +1,15 @@
 // Catálogo inglês da interface (documentos de texto, spec 50) — ver `index.ts`.
 
 const en: Record<string, string> = {
-  "Planilhas do Excel e documentos do Word editados no próprio Papeo, sem perder o resto do arquivo, e PDFs no leitor do Papeo.":
-    "Excel spreadsheets and Word documents edited right in Papeo without losing the rest of the file, and PDFs in Papeo's reader.",
-  "Arraste um arquivo .xlsx, .csv, .docx ou .pdf para esta tela para abri-lo.": "Drag an .xlsx, .csv, .docx or .pdf file onto this screen to open it.",
+  "Planilhas, documentos do Word e PDFs no próprio Papeo.": "Spreadsheets, Word documents and PDFs in Papeo itself.",
+  "Texto em branco, em A4": "Blank text, A4",
+  "Abrir do computador…": "Open from computer…",
+  "O Papeo escolhe o editor certo": "Papeo picks the right editor",
+  "Vai para Arquivos": "Goes to Files",
+  "Vários PDFs num só, para ordenar e salvar": "Several PDFs in one, to sort and save",
+  "ou arraste um arquivo .xlsx, .csv, .docx ou .pdf para esta tela": "or drag an .xlsx, .csv, .docx or .pdf file onto this screen",
   "Novo documento": "New document",
-  "Documento de texto em branco, em A4": "Blank A4 text document",
   "Abrir documento…": "Open document…",
-  "Arquivo .docx do computador": ".docx file from your computer",
   "O Papeo abre planilhas .xlsx ou .csv, documentos .docx e PDFs.": "Papeo opens .xlsx or .csv spreadsheets, .docx documents and PDFs.",
   "Este arquivo não é um documento .docx.": "This file isn't a .docx document.",
   "Formato antigo do Word: salve como .docx no Word para abrir no Papeo.": "Old Word format: save it as .docx in Word to open it in Papeo.",
