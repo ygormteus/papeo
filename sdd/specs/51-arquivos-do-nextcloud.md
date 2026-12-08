@@ -299,7 +299,12 @@ e Graphify em 2026-12-07).
   "Conectar ao Nextcloud" (desde a revisão de 2026-12-08: tela própria
   Arquivos, `src/lib/files/CloudFiles.svelte`, e a camada `docs` só com
   `cloud_accounts`; a `ui` avisa por `papeo://cloud-accounts` quando uma
-  conta entra ou sai, e o cartão aparece ou some sem recriar a camada). "Abrir no site" e "Mostrar na pasta" só onde a
+  conta entra ou sai, e o cartão aparece ou some sem recriar a camada).
+  "Conectar de novo" na tela Arquivos só aparece quando o servidor recusa
+  a senha de app (R3): `cloud_list`, `cloud_favorites`, `cloud_shared` e
+  `cloud_search` marcam o 401/403 com `papeo-auth:` (`auth_mark`), o
+  `CloudBrowser` avisa por `onauth` e `errorMessage` tira a marca; com a
+  conexão refeita, o navegador recomeça e lista de novo. "Abrir no site" e "Mostrar na pasta" só onde a
   capability permite (leitor do Talk).
 
 **Etapa 2, como ficou:**
@@ -470,6 +475,7 @@ e Graphify em 2026-12-07).
 | R1, R2 (P2) | testes `files_only_connection_keeps_the_talk_on_the_site`, `talk_account_only_on_nextcloud` | não verificado (servidor real) | não verificado (servidor real) |
 | R2, R4–R8, R11, R30–R32 (interface) | navegador com `devMock` (2026-12-07): aba Arquivos no leitor e Documentos > Abrir do Nextcloud com conectar; pastas, caminho, ordenação, busca (resultado com a pasta), Favoritos, Compartilhados comigo, miniaturas, pasta cifrada (aviso + Abrir no site), baixar e `.txt` (aviso de Downloads), troca de aba durante a busca, Tab com foco visível e Enter abrindo pasta; claro e escuro, 1280 e 700 px, sem estouro nem erro de console; capturas em `work/visual/51/` | não verificado (app nativo) | não verificado (app nativo) |
 | R2, R34–R37 (revisão de 2026-12-08) | navegador com `devMock` (`?demo&pt`, 2026-12-08): item Arquivos na barra lateral; tela Arquivos com a conta conectada (navegador ocupando a tela) e sem conexão (boas-vindas com "Conectar meus arquivos"); "Abrir do Nextcloud" em Documentos leva à tela Arquivos; diálogo em dois passos (clique no cartão avança; setas trocam sem avançar; Enter e "Continuar" avançam; "Voltar" devolve o foco ao cartão escolhido); Nextcloud pelo site com "Também usar meus arquivos" abre Arquivos e conecta; pelo leitor, só o aviso; miniatura só em imagens; 1280 px escuro e 700 px claro | não verificado (app nativo) | ok (app nativo, 2026-12-08, conferido pelo Ygor na conta real, pasta de teste: item Arquivos, conectar, Documentos > "Abrir do computador…") |
+| R3 ("Conectar de novo" só na recusa) | teste `cloud_auth_refusal_is_marked_only_for_401_and_403`; navegador com `devMock` (`?demo&pt&nuvem=recusado`, 2026-12-08): aviso com "Conectar de novo" acima da lista; ao reconectar, o aviso some e a lista volta; conta funcionando sem o link | não verificado (app nativo) | não verificado (app nativo) |
 | R28, R29, R33 | código e revisões independentes das etapas 1 e 2–4 (2026-12-07) | não verificado (app nativo) | não verificado (app nativo) |
 | R12–R15 (servidor) | testes `cloud_upload_never_overwrites_without_asking`, `cloud_upload_keeps_both_or_replaces_the_seen_version`, `cloud_upload_cancelled_sends_no_whole_file`, `cloud_upload_in_parts_moves_without_overwriting` (inclui o arquivo que aparece durante o envio das partes: sem `MOVE`), `cloud_move_and_mkdir_never_overwrite` (servidor local falso; `cargo test -p papeo --lib cloud_`) | não verificado (servidor real) | ok (teste) |
 | R12, R13, R15–R17 (interface) | navegador com `devMock` (2026-12-07): enviar dois arquivos (fila, progresso), conflito com "Manter os dois" → "Plano 2027 (2).xlsx", nova pasta, renomear para nome existente (erro e outro nome), mover escolhendo a pasta, excluir com confirmação | não verificado (app nativo) | não verificado (app nativo) |

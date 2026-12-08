@@ -526,6 +526,7 @@ export function installDevMock() {
   });
   const parentOf = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
   let workState: string | null = null;
+  let cloudRefused = new URLSearchParams(location.search).get("nuvem") === "recusado";
   const cloudMock = (cmd: string, args: Record<string, unknown>) => {
     const id = String(args.id ?? "");
     const svc = services.find((s) => s.id === id);
@@ -559,6 +560,7 @@ export function installDevMock() {
       case "cloud_login":
         // O backend espera a aprovação no navegador; aqui, um instante.
         setTimeout(() => {
+          cloudRefused = false;
           if (svc && !svc.talk) svc.talk = { server: "https://casa.exemplo.com.br", user: "voce", uid: "voce", site: true };
           void emit("papeo://talk-login", { id, ok: true, error: null });
         }, 800);
@@ -569,6 +571,8 @@ export function installDevMock() {
         if (svc) svc.talk = null;
         return undefined;
       case "cloud_list": {
+        // `?nuvem=recusado`: senha de app revogada no servidor (R3).
+        if (cloudRefused) throw "papeo-auth:O Nextcloud recusou o acesso. Conecte de novo.";
         const path = String(args.path ?? "");
         if (path && !byPath(path)?.dir) throw "Este item não existe mais no Nextcloud.";
         return {

@@ -16,6 +16,7 @@ const en: Record<string, string> = {
   "Seus arquivos do Nextcloud no Papeo": "Your Nextcloud files in Papeo",
   "Conecte {nome} para abrir, enviar, organizar e compartilhar arquivos sem sair do Papeo. Planilhas, documentos e PDFs abrem no próprio Papeo e voltam salvos para a nuvem.": "Connect {nome} to open, upload, organize and share files without leaving Papeo. Spreadsheets, documents and PDFs open in Papeo itself and are saved back to the cloud.",
   "Conectar meus arquivos": "Connect my files",
+  "O Nextcloud recusou o acesso desta conta. Conecte de novo para voltar a ver os arquivos.": "Nextcloud refused access for this account. Connect again to see the files.",
   "Também usar meus arquivos do Nextcloud no Papeo": "Also use my Nextcloud files in Papeo",
   "(você aprova o acesso no navegador; os arquivos ficam em Arquivos, na barra lateral)": "(you approve access in the browser; the files are in Files, in the sidebar)",
   "Os arquivos desta conta também ficam em Arquivos, na barra lateral.": "This account's files are also in Files, in the sidebar.",

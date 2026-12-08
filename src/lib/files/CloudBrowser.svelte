@@ -49,6 +49,7 @@
   import {
     api,
     errorMessage,
+    isCloudAuthError,
     isMac,
     onCloudTransfer,
     type CloudConflict,
@@ -73,6 +74,7 @@
     openUrl,
     revealSaved,
     onpick,
+    onauth,
   }: {
     id: string;
     /** Endereço do Nextcloud: oferece "Abrir no site" (R30). */
@@ -84,6 +86,8 @@
     onopened?: (how: CloudOpened, entry: CloudEntry) => void;
     /** Aviso curto para a pessoa (salvo, erro de uma ação). */
     onnotice: (text: string, action?: { label: string; run: () => void }) => void;
+    /** O servidor recusou a conexão (`true`) ou voltou a listar (`false`). */
+    onauth?: (refused: boolean) => void;
     /** Abre um endereço no navegador (sem ele, nada de "Abrir no site"). */
     openUrl?: (url: string) => void;
     /** Mostra um arquivo salvo em Downloads na pasta dele. */
@@ -140,9 +144,11 @@
       entries = list;
       synced = isSynced;
       truncated = isTruncated;
+      onauth?.(false);
     } catch (err) {
       // Sem rede (R31): a lista que estava na tela fica.
       if (n === seq) error = errorMessage(err);
+      if (n === seq && isCloudAuthError(err)) onauth?.(true);
     } finally {
       if (n === seq) loading = false;
     }
