@@ -62,9 +62,14 @@ pub async fn add_service(
         {
             inner.mail_setup.insert(service.id.clone());
         }
+        // WhatsApp no leitor (spec 52, R7): começa por vincular.
+        if reader == Some(true) && service.kind == ServiceKind::Whatsapp {
+            service.whatsapp_reader = true;
+        }
         inner.config.services.push(service);
         Ok(())
     })?;
+    crate::whatsapp::sync(&app);
     activate(&app, Some(id))
 }
 
@@ -75,6 +80,8 @@ pub async fn remove_service(app: AppHandle, state: State<'_, AppState>, id: Stri
     hibernate(&app, &id);
     // Talk: revoga a senha de app no servidor (antes de esquecer a conta).
     crate::talk::forget_remote(&app, &id);
+    // WhatsApp no leitor: desvincula o aparelho (spec 52, R17).
+    crate::whatsapp::forget_remote(&app, &id);
     crate::cloud::cancel_transfers(&app, Some(&id));
     crate::cloud_work::cancel_account(&app, Some(&id));
     let removed = state.update(|inner| {
@@ -106,6 +113,7 @@ pub async fn remove_service(app: AppHandle, state: State<'_, AppState>, id: Stri
     crate::usage::forget_logged(&app, &id);
     crate::mail::sync(&app);
     crate::talk::sync(&app);
+    crate::whatsapp::sync(&app);
     apply_layout(&app);
     Ok(publish(&app))
 }
@@ -663,8 +671,9 @@ pub async fn hide_popover(app: AppHandle) {
 #[tauri::command]
 pub async fn open_chat(app: AppHandle, id: String, query: String, exact: bool) -> CmdResult {
     ensure_unlocked(&app)?;
-    // Abrir pela lista (nome exato ou `talk:<token>`) conta como ler.
-    if exact && query.starts_with(crate::talk::OPEN_PREFIX) {
+    // Abrir pela lista (nome exato, `talk:<token>` ou `wa:<jid>`) conta
+    // como ler.
+    if exact && crate::state::is_api_key(&query) {
         app.state::<AppState>().lock().mark_read_key(&id, &query);
     } else if exact {
         state_mark_read(&app, &id, &query);
@@ -1315,6 +1324,7 @@ pub async fn import_config(app: AppHandle, state: State<'_, AppState>, path: Str
     }
     crate::mail::sync(&app);
     crate::talk::sync(&app);
+    crate::whatsapp::sync(&app);
     crate::sync::mark_dirty(&app);
     crate::organizer::publish_organizer(&app);
     activate(&app, None)
@@ -1332,6 +1342,8 @@ pub async fn clear_service_data(
     crate::detach::attach_quiet(&app, &id);
     hibernate(&app, &id);
     crate::talk::forget_remote(&app, &id);
+    // WhatsApp no leitor: desvincula; a sessão nova começa por vincular.
+    crate::whatsapp::forget_remote(&app, &id);
     crate::cloud::cancel_transfers(&app, Some(&id));
     crate::cloud_work::cancel_account(&app, Some(&id));
     let (old, was_active) = state.update(|inner| {
@@ -1359,6 +1371,7 @@ pub async fn clear_service_data(
     let forgotten = forgotten.and(crate::usage::forget(&app, &id));
     crate::mail::sync(&app);
     crate::talk::sync(&app);
+    crate::whatsapp::sync(&app);
     let result = if was_active {
         // Reabre já na tela de login da sessão nova.
         activate(&app, Some(id))
@@ -2249,4 +2262,70 @@ pub async fn talk_file(
 pub async fn talk_upload(app: AppHandle, id: String, token: String, path: String) -> CmdResult<()> {
     ensure_unlocked(&app)?;
     crate::talk::upload(app, id, token, path).await
+}
+
+// ---------------------------------------------------------------------------
+// WhatsApp pelo leitor do Papeo (spec 52)
+
+#[tauri::command]
+pub async fn wa_state(app: AppHandle, id: String) -> CmdResult<crate::whatsapp::LinkState> {
+    crate::whatsapp::link_state(&app, &id)
+}
+
+#[tauri::command]
+pub async fn wa_link(app: AppHandle, id: String, phone: Option<String>) -> CmdResult<()> {
+    crate::whatsapp::link(&app, &id, phone)
+}
+
+#[tauri::command]
+pub async fn wa_link_cancel(app: AppHandle, id: String) -> CmdResult<()> {
+    crate::whatsapp::link_cancel(&app, &id)
+}
+
+#[tauri::command]
+pub async fn wa_unlink(app: AppHandle, id: String) -> CmdResult {
+    crate::whatsapp::unlink(&app, &id).await?;
+    Ok(publish(&app))
+}
+
+/// Volta a conta ao site de vez (a sessão nativa para; as chaves ficam).
+#[tauri::command]
+pub async fn wa_use_site(app: AppHandle, id: String) -> CmdResult {
+    ensure_unlocked(&app)?;
+    crate::webviews::whatsapp_use_site(&app, &id)
+}
+
+#[tauri::command]
+pub async fn wa_chats(app: AppHandle, id: String) -> CmdResult<Vec<papeo_whatsapp::ChatView>> {
+    crate::whatsapp::chats(&app, &id)
+}
+
+#[tauri::command]
+pub async fn wa_messages(
+    app: AppHandle,
+    id: String,
+    chat: String,
+    before: Option<String>,
+) -> CmdResult<Vec<papeo_whatsapp::Msg>> {
+    crate::whatsapp::messages(&app, &id, &chat, before.as_deref())
+}
+
+#[tauri::command]
+pub async fn wa_open(app: AppHandle, id: String, chat: Option<String>) -> CmdResult<()> {
+    crate::whatsapp::set_open(&app, &id, chat)
+}
+
+#[tauri::command]
+pub async fn wa_read(app: AppHandle, id: String, chat: String) -> CmdResult<()> {
+    crate::whatsapp::read(&app, &id, &chat).await
+}
+
+#[tauri::command]
+pub async fn wa_send(
+    app: AppHandle,
+    id: String,
+    chat: String,
+    text: String,
+) -> CmdResult<papeo_whatsapp::Msg> {
+    crate::whatsapp::send(&app, &id, &chat, &text).await
 }

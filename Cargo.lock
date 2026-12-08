@@ -3787,6 +3787,7 @@ dependencies = [
  "papeo-core",
  "papeo-office",
  "papeo-pdf",
+ "papeo-whatsapp",
  "rcgen",
  "reqwest",
  "rustls",
@@ -3866,11 +3867,13 @@ dependencies = [
 name = "papeo-whatsapp"
 version = "0.25.1"
 dependencies = [
+ "base64 0.21.7",
  "futures-util",
  "qrcodegen",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sysinfo",
  "tokio",
  "whatsapp-rust",

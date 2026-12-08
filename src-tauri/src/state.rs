@@ -476,6 +476,8 @@ pub struct Inner {
     pub mail: HashMap<String, MailLive>,
     /// Vigia do Talk pela API (spec 29): situação e não lidas, como no IMAP.
     pub talk: HashMap<String, MailLive>,
+    /// WhatsApp pelo leitor (spec 52): situação da conexão e não lidas.
+    pub wa: HashMap<String, MailLive>,
     /// Contas de e-mail com o leitor que o usuário pediu para ver no site
     /// (até voltar ao leitor).
     pub site_view: HashSet<String>,
@@ -571,7 +573,7 @@ impl Inner {
             && (self.mail_setup.contains(id)
                 || self
                     .service(id)
-                    .is_ok_and(|s| s.mail.is_some() || s.talk_reader()))
+                    .is_ok_and(|s| s.mail.is_some() || s.talk_reader() || s.wa_reader()))
     }
 
     pub fn new(config: Config) -> Self {
@@ -623,6 +625,7 @@ impl Inner {
             mode_override: None,
             mail: HashMap::new(),
             talk: HashMap::new(),
+            wa: HashMap::new(),
             site_view: HashSet::new(),
             mail_setup: HashSet::new(),
         }
@@ -941,6 +944,10 @@ impl Inner {
         let Ok(service) = self.service(id) else {
             return false;
         };
+        // WhatsApp no leitor (spec 52, R15): pela conexão nativa, conectada.
+        if service.wa_reader() {
+            return self.wa.get(id).is_some_and(|w| w.status == MailStatus::Ok);
+        }
         if service.kind.replies_by_api() {
             return service.talk_reader()
                 && self
@@ -1057,6 +1064,12 @@ impl AppState {
         self.write(staged)?;
         Ok(out)
     }
+}
+
+/// Chave de conversa que só a própria conexão do serviço conhece (Talk pela
+/// API, WhatsApp no leitor): `talk:<token>` ou `wa:<jid>`.
+pub fn is_api_key(key: &str) -> bool {
+    key.starts_with(crate::talk::OPEN_PREFIX) || key.starts_with(crate::whatsapp::OPEN_PREFIX)
 }
 
 pub fn now_secs() -> u64 {
@@ -1185,6 +1198,10 @@ pub struct ServiceView {
     pub signature_rich: bool,
     /// Abre no leitor de e-mail do Papeo (o site só quando pedido).
     pub reader: bool,
+    /// WhatsApp no leitor do Papeo (spec 52), mesmo com o site aberto por
+    /// cima agora.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub whatsapp_reader: bool,
     /// Aberta numa janela separada (spec 32).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub detached: bool,
@@ -1298,7 +1315,12 @@ pub fn snapshot(app: &AppHandle) -> Snapshot {
                 loaded,
                 // Com o IMAP conectado, vale o número do servidor (o site
                 // pode estar hibernado).
-                unread: match inner.mail.get(&s.id).or_else(|| inner.talk.get(&s.id)) {
+                unread: match inner
+                    .mail
+                    .get(&s.id)
+                    .or_else(|| inner.talk.get(&s.id))
+                    .or_else(|| inner.wa.get(&s.id).filter(|_| s.wa_reader()))
+                {
                     Some(m) if m.status == MailStatus::Ok => m.unread,
                     // Site hibernado e IMAP reconectando: o último número dele.
                     Some(m)
@@ -1338,10 +1360,18 @@ pub fn snapshot(app: &AppHandle) -> Snapshot {
                             .get(&s.id)
                             .map_or(MailStatus::Connecting, |m| m.status.clone()),
                     )
+                } else if s.wa_reader() {
+                    Some(
+                        inner
+                            .wa
+                            .get(&s.id)
+                            .map_or(MailStatus::Connecting, |m| m.status.clone()),
+                    )
                 } else {
                     None
                 },
                 reader: inner.reader(&s.id),
+                whatsapp_reader: s.wa_reader(),
                 detached: inner.detached.contains(&s.id),
                 mail_smtp: s.mail.as_ref().map(|m| {
                     let smtp = m.smtp();

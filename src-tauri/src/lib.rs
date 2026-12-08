@@ -57,6 +57,7 @@ mod vault_key;
 #[cfg(target_os = "macos")]
 mod webcrypto;
 mod webviews;
+mod whatsapp;
 mod writer;
 
 use state::{publish, status_of, AppState, Inner, MAIN_WINDOW, UI_WEBVIEW};
@@ -608,6 +609,7 @@ pub fn run() {
                 );
                 usage::init(handle, app.path().app_local_data_dir()?.join("usage.json"));
                 talk::init(handle);
+                whatsapp::init(handle);
                 cloud::init(handle);
                 cloud_work::init(handle);
                 notifications::init(handle);
@@ -662,6 +664,16 @@ pub fn run() {
             commands::talk_preview,
             commands::talk_file,
             commands::talk_upload,
+            commands::wa_state,
+            commands::wa_link,
+            commands::wa_link_cancel,
+            commands::wa_unlink,
+            commands::wa_use_site,
+            commands::wa_chats,
+            commands::wa_messages,
+            commands::wa_open,
+            commands::wa_read,
+            commands::wa_send,
             cloud::cloud_accounts,
             cloud::cloud_login,
             cloud::cloud_login_cancel,
@@ -900,6 +912,7 @@ pub fn run() {
         }
         if let tauri::RunEvent::Exit = _event {
             usage::save(_app);
+            whatsapp::flush_all(_app);
         }
         // Aberto por duplo clique ou "Abrir com" (R28): o arquivo vem nos
         // argumentos (Windows) ou no evento `Opened` (macOS).

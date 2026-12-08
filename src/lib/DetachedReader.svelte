@@ -4,6 +4,7 @@
   import { onMount } from "svelte";
   import MailReader from "./MailReader.svelte";
   import TalkReader from "./TalkReader.svelte";
+  import WhatsAppReader from "./WhatsAppReader.svelte";
   import { setLang, t } from "./i18n.svelte";
   import {
     api,
@@ -13,6 +14,7 @@
     onMailReveal,
     onState,
     onTalkReveal,
+    onWaReveal,
     type Snapshot,
   } from "./api";
 
@@ -32,6 +34,7 @@
 
   let mailReveal = $state<{ id: string; query: string; uid?: number | null; validity?: number | null; folder?: string | null; n: number } | null>(null);
   let talkReveal = $state<{ id: string; token: string; n: number } | null>(null);
+  let waReveal = $state<{ id: string; chat: string; n: number } | null>(null);
 
   type Toast = { text: string; action?: { label: string; run: () => void } };
   let toast = $state<Toast | null>(null);
@@ -73,6 +76,9 @@
       onTalkReveal((r) => {
         if (r.id === id) talkReveal = { ...r, n: (talkReveal?.n ?? 0) + 1 };
       }),
+      onWaReveal((r) => {
+        if (r.id === id) waReveal = { ...r, n: (waReveal?.n ?? 0) + 1 };
+      }),
     ];
     return () => {
       systemDark.removeEventListener("change", onScheme);
@@ -93,6 +99,13 @@
           <TalkReader
             {service}
             reveal={talkReveal}
+            onsite={() => void run(api.mailShowSite(id, true))}
+            ontoast={(text, action) => showToast({ text, action }, action ? 8000 : 4000)}
+          />
+        {:else if service.kind === "whatsapp"}
+          <WhatsAppReader
+            {service}
+            reveal={waReveal}
             onsite={() => void run(api.mailShowSite(id, true))}
             ontoast={(text, action) => showToast({ text, action }, action ? 8000 : 4000)}
           />

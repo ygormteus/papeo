@@ -134,8 +134,8 @@ explícita, com aviso, e o site continua o padrão.
     `reqwest`), `content.rs` (texto e resumo de cada tipo de mensagem,
     citação, reação, apagada, editada), `event.rs` (eventos do Papeo),
     `qr.rs` (SVG), `store.rs` (conversas e mensagens guardadas, com teto,
-    gravação atômica), `jid.rs` (chave estável da conversa: LID e número
-    viram a mesma conversa quando o WhatsApp informa os dois).
+    gravação atômica; chave estável da conversa: LID e número viram a
+    mesma conversa quando o WhatsApp informa os dois).
   - `papeo-core/src/service.rs`: `Service.whatsapp_reader: bool`
     (`serde(default)`, só no tipo WhatsApp), `Service::wa_reader()`.
   - `src-tauri/src/whatsapp.rs`: uma sessão por conta no runtime do Tauri,
@@ -144,16 +144,26 @@ explícita, com aviso, e o site continua o padrão.
   - `src-tauri/src/state.rs`: `reader()` inclui `wa_reader()`; o contador e
     a situação reusam `MailLive`.
   - `src/lib/WhatsAppReader.svelte` (lista, conversa, editor, vincular),
-    `App.svelte` escolhe o leitor pelo tipo; `AddServiceDialog.svelte`
-    ganha "Abrir como" para o WhatsApp; `Topbar.svelte` troca site/leitor.
+    `src/lib/whatsapp/format.ts` (nome da conversa e resumos, os mesmos
+    do `whatsapp::summary`), `src/lib/whatsapp/mock.ts` (`pnpm dev`);
+    `App.svelte` e `DetachedReader.svelte` escolhem o leitor pelo tipo;
+    `AddServiceDialog.svelte` ganha "Abrir como" para o WhatsApp (Site
+    marcado); `Topbar.svelte` troca site/leitor
+    (`ServiceView.whatsappReader` separa "Abrir no leitor" de "Voltar ao
+    leitor").
 - **Dados persistidos:** `services.json` ganha `whatsapp_reader` (ausente =
-  site; arquivo antigo lê igual; entra no backup e na sincronização, sem
-  as chaves). Pasta `app_data_dir/whatsapp/<session>/` com `wa.db` (chaves
-  e estado do protocolo, da biblioteca) e `chats.json` + `msgs/<hash>.json`
-  (conversas e mensagens do Papeo). Fora do backup e da sincronização.
-  Remoção da pasta pela mesma fila de `sessions::remove_later`.
-- **Comandos e permissões:** `wa_link`, `wa_link_cancel`, `wa_unlink`,
-  `wa_chats`, `wa_messages`, `wa_send`, `wa_read`, `wa_react`,
+  site; `false` não é gravado; arquivo antigo lê igual; entra no backup,
+  sem as chaves). Pasta `sessions/<session>/papeo-whatsapp/` (dentro da
+  pasta da sessão da conta, também no macOS) com `wa.db` (chaves e estado
+  do protocolo, da biblioteca), `linked` (marca de conta vinculada) e
+  `chats.json` + `msgs/<hash>.json` (conversas e mensagens do Papeo). Fora
+  do backup e da sincronização. Sai junto com a pasta da sessão
+  (`sessions::remove_later`: remover a conta, apagar os dados, "Esqueci o
+  PIN") e ao desvincular.
+- **Comandos e permissões:** `wa_state`, `wa_link`, `wa_link_cancel`,
+  `wa_unlink`, `wa_use_site` (volta ao site de vez, as chaves ficam),
+  `wa_chats`, `wa_messages`, `wa_open` (conversa à vista, para não contar
+  como não lida), `wa_send`, `wa_read`, `wa_react`,
   `wa_media`, `wa_upload`, `wa_avatar` (capability `default`; `api.ts`,
   `devMock.ts`). Eventos `papeo://wa-state` (situação e QR),
   `papeo://wa-chats` (lista mudou), `papeo://wa-message` (mensagem nova
@@ -177,7 +187,7 @@ explícita, com aviso, e o site continua o padrão.
 
 1. [x] Etapa 1: crate `papeo-whatsapp` (sessão, HTTP, conteúdo, eventos,
    QR), testes do conteúdo e do QR, exemplo `medir` (R1–R6).
-2. [ ] Etapa 2: conta no leitor, vincular, lista, conversa, texto, avisos,
+2. [x] Etapa 2: conta no leitor, vincular, lista, conversa, texto, avisos,
    contador, resposta rápida, desvincular e remoção (R7–R18).
 3. [ ] Etapa 3: mídia, envio de arquivo, citação, reações, grupos,
    apagadas/editadas, fotos (R19–R25).
@@ -189,5 +199,9 @@ explícita, com aviso, e o site continua o padrão.
 | R1, R4, R5 | testes `content::*`, `event::*`, `qr::*`, `session::*` (13) | clippy cruzado ok | ok (teste) |
 | R2, R3 | `session.rs` (presença manual, `with_os("Papeo")`), `http.rs`; `cargo tree` sem `ureq`/`aws-lc` | não verificado (conta real) | não verificado (conta real) |
 | R6 | `medir` (debug) conectou ao WhatsApp e mostrou o QR; sem vincular: 39 MB | — | parcial (sem conta vinculada) |
-| R7–R18 | não verificado | — | — |
+| R7, R8, R9, R11, R12 | mock no navegador (`pnpm dev`, Chromium sem janela, 48 conferências: lista, busca, conversa, anteriores, citação, envio com Enter/Shift+Enter, aviso, QR, código pelo número, "Usar o site", "Abrir como"), claro/escuro, 1280 e 390 px, teclado; capturas em `work/visual/wa/` | clippy cruzado | não verificado (conta real) |
+| R10, R13, R14, R15 | `whatsapp.rs` (`handle`, `on_message`, `read`, `quick_reply`), `reply.rs`, `state.rs` (`can_reply`, contador); teste `whatsapp::tests` | clippy cruzado | não verificado (conta real) |
+| R16 | testes `store::*` (teto, LID→número, não lidas, apagada/editada, gravação) | clippy cruzado | ok (teste) |
+| R17 | `unlink`, `forget_remote`, `LoggedOut` (`stop_quiet` com `wipe`); pasta na da sessão | clippy cruzado | não verificado (conta real) |
+| R18 | `ensure_reader` recusa bloqueado; `wa-message` só desbloqueado; aviso pelo `notify::deliver` (prévia escondida no bloqueio) | clippy cruzado | não verificado (app) |
 | R19–R25 | não verificado | — | — |

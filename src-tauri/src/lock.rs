@@ -371,6 +371,7 @@ pub async fn forget_pin(app: &AppHandle) -> Result<(), String> {
     let (old, revoke) = result?;
     crate::sessions::remove_later(app, old);
     crate::talk::revoke_all(revoke);
+    crate::whatsapp::sync(app);
     crate::organizer::publish_organizer(app);
     crate::state::publish(app);
     Ok(())
@@ -403,6 +404,11 @@ fn wipe_integrations(app: &AppHandle, ids: &[String]) -> Result<(), String> {
     crate::mail::sync(app);
     crate::talk::sync(app);
     crate::talk::forget_memory(app);
+    // WhatsApp no leitor (spec 52): as sessões param; as chaves e conversas
+    // somem com as pastas das sessões antigas (o aparelho fica na lista do
+    // celular até a pessoa ou o WhatsApp tirar: desvincular aqui antes de
+    // a limpeza dar certo deixaria a conta sem volta se ela falhar).
+    crate::whatsapp::stop_all(app, false);
     let mut first_err = None;
     let mut note = |r: Result<(), String>| {
         if let Err(e) = r {
@@ -546,6 +552,7 @@ fn recover_local(app: &AppHandle) -> Result<(Vec<String>, Vec<crate::talk::Revok
     let mut inner = state.lock();
     inner.mail.clear();
     inner.talk.clear();
+    inner.wa.clear();
     inner.site_view.clear();
     inner.mail_setup.clear();
     inner.pin_retry_at = None;
@@ -642,6 +649,7 @@ fn restore_integrations(app: &AppHandle, ids: &[String], integrations: Vec<Servi
     restore_accounts(&mut state.lock().config, ids, integrations);
     crate::mail::sync(app);
     crate::talk::sync(app);
+    crate::whatsapp::sync(app);
 }
 
 #[cfg(test)]

@@ -10,7 +10,9 @@ pub mod event;
 pub mod http;
 pub mod qr;
 pub mod session;
+pub mod store;
 
 pub use content::{Body, Kind, Parsed, Quote};
 pub use event::{History, HistoryChat, Incoming, WaEvent};
 pub use session::{chat_jid, phone_digits, Options, Session, Sink};
+pub use store::{Change, ChatView, Msg, Store};

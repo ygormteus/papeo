@@ -197,6 +197,37 @@ impl Session {
         Ok(sent.message_id.to_string())
     }
 
+    /// Confirma a leitura de mensagens de outras pessoas (`(id, quem
+    /// enviou)`; quem enviou só em grupo). O WhatsApp aplica a configuração
+    /// de confirmação de leitura da conta.
+    pub async fn mark_read(&self, chat: &str, ids: &[(String, String)]) -> Result<(), String> {
+        let jid = chat_jid(chat)?;
+        // Em grupo, uma confirmação por participante.
+        let mut by_sender: Vec<(Option<Jid>, Vec<&str>)> = Vec::new();
+        for (id, sender) in ids {
+            let who = if sender.is_empty() {
+                None
+            } else {
+                Some(
+                    sender
+                        .parse::<Jid>()
+                        .map_err(|_| "remetente inválido".to_owned())?,
+                )
+            };
+            match by_sender.iter_mut().find(|(s, _)| *s == who) {
+                Some((_, list)) => list.push(id),
+                None => by_sender.push((who, vec![id])),
+            }
+        }
+        for (who, list) in by_sender {
+            self.client
+                .mark_as_read(&jid, who.as_ref(), &list)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     /// Desvincula no WhatsApp (melhor esforço) e encerra.
     pub async fn logout(&self) {
         let _ = self.client.logout().await;

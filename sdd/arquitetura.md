@@ -161,6 +161,7 @@ voz do WhatsApp).
 | `sheets.rs` | Planilhas (spec 35): janela `sheet-<n>` por documento; o `Workbook` (`papeo-office`) vive numa thread própria por documento, que executa as tarefas dos comandos em ordem; registro com lock próprio; desfazer/refazer (conteúdo anterior ou reconstrução a partir da última gravação), copiar/colar, salvar por temporário e troca, pergunta ao fechar ou sair, janelas escondidas no bloqueio; `.csv` aberto pela conversão do crate e gravado pela extensão do caminho: `sheet_save(sheet, csvOk, force?)`/`sheet_save_as(sheet)` recebem a aba ativa e, num `.csv` ainda não confirmado na janela, falham com `csvConfirm` guardando o caminho para o salvar confirmado (R26); arquivo mudado no disco desde a abertura ou a última gravação falha com `changedOnDisk` (repetir com `force`), e nome completado que já existe, com `exists` |
 | `writer.rs` | Documentos de texto (spec 50): janela `writer-<n>` por documento, registro `rótulo → sessão` com lock próprio (nunca junto do `AppState::lock()` nem durante criar janela); a sessão guarda o `Document` aberto (imutável), a última edição aceita (`writer_apply` valida gravando na memória), as imagens inseridas (`new:<n>`), caminho, data de modificação no disco (R17) e se é anexo em modo leitura (R19); abrir, salvar e gravar por temporário e troca fora da thread principal; pergunta ao fechar ou sair pelo mesmo fluxo das planilhas (`sheets::all_documents`/`continue_quit`); esconde as janelas no bloqueio; no Windows, o `.docx` de um anexo sem visualização abre aqui só para leitura e a janela fica com o temporário; exportar e imprimir em PDF (R18) gravam o `.docx` atual na memória, reabrem e paginam no crate, e imprimir abre o PDF no leitor por `pdf::open_generated` |
 | `selftest.rs` | Autoteste no app de verdade (só com `--features selftest`) |
+| `whatsapp.rs` | WhatsApp pelo leitor do Papeo (spec 52): registro das contas (`Whatsapps`, lock próprio; ordem registro → guarda, nunca com o `AppState::lock()`), uma `Session` por conta vinculada no runtime do Tauri, eventos tratados em ordem num thread por sessão (`run_events`, geração como o IMAP), situação e contador em `Inner.wa` (`MailLive`), avisos por `notify::deliver` com `open = "wa:<jid>"`, comandos `wa_*`, resposta rápida (`quick_reply`) e desvincular |
 | `pdf.rs`, `pdf_worker.rs`, `pdf_positions.rs`, `pdf_signatures.rs` | Leitor de PDF (spec 36): posição de leitura por arquivo em `pdf_positions.rs`; assinaturas guardadas do editor (spec 37 R18), cifradas com chave do cofre, em `pdf_signatures.rs`; janela `pdf-<n>` por documento, cada uma com um processo `papeo --pdf-worker` (o mesmo executável, sai antes do `Builder`) que recebe os bytes do PDF e responde por stdin/stdout em quadros `u32 cabeçalho | u32 carga | JSON | bytes` com tetos; um pedido por vez, prazo por pedido, teto de memória (Job Object no Windows, vigia por `sysinfo` no macOS); queda, prazo ou memória encerram o processo e emitem `pdf-worker-failed` à janela. Pedidos: abrir, metadados (com `signed` e `form`), anotações da página, campos de formulário da página, trechos de texto da página (sobre o original com as operações guardadas da última edição; fundo lido da imagem da página mostrada), PNG, texto, busca por faixa (corta o lote acima de 2 000 resultados), sumário, links, edição (spec 37: a lista inteira de operações em JSON, montada sobre o original pelo `papeo-pdf::edit`; o editado passa a ser o mostrado; com operações de páginas o arquivo é reescrito por inteiro), documentos de origem para `insertPages` (`AddSource`, apagados ao abrir outro), páginas extraídas num PDF novo, os documentos de origem juntados num PDF só, bytes do documento mostrado e o mostrado com o formulário achatado (sem mudá-lo), esses três com a proteção escolhida (spec 46); `Unlock { password }` para o PDF cifrado guardado na abertura; respostas grandes vão em JSON no payload. PDF com senha (spec 46): a senha vai no cabeçalho JSON do quadro (buffers zerados, `Debug` redigido), fica só em memória no trabalhador e na `Entry` da janela (para refazer o trabalhador caído) e nunca vai a disco, log, argumento ou variável de ambiente; o `/P` vale por operação no `papeo-pdf` (e na impressão), a cópia só na interface; gravar mantém o algoritmo, as senhas e as permissões do arquivo; inserir e juntar exigem que a fonte permita copiar e montar páginas (ou a senha de dono). Edição por janela (spec 37) com lock próprio, tomado antes do registro e do trabalhador e nunca na thread principal: lista de operações, cursor do desfazer, ponto salvo, bytes originais e os PDFs inseridos (para refazer o trabalhador caído com as operações; inseridos até 256 MB por janela) e tamanho/data do arquivo; "Juntar PDFs…" junta num trabalhador próprio e abre o resultado numa janela nova sem arquivo, marcada como não salva; o registro guarda uma cópia de "modificado" para fechar, sair e atualizar. Salvar grava por temporário e troca e põe de novo a marca de arquivo vindo da internet. Imagens das páginas pelo esquema `papeo-pdf` (`<base>/<rótulo>/<página>/<escala>.png`, escalas 0,25–4, só para a própria webview, `no-store`, 503 com mais de 12 na fila); registro com lock próprio; janelas escondidas no bloqueio |
 
 ### 4.1 Núcleo (`crates/papeo-core/src`)
@@ -280,11 +281,12 @@ continuar notificando).
 
 | Arquivo | Papel |
 |---|---|
-| `session.rs` | `Session::start` (pasta da conta, SQLite `wa.db` com as chaves, WebSocket rustls/ring, HTTP próprio, QR ou código pelo número), `send_text`, `logout`, `stop`; `chat_jid` confere o destino |
+| `session.rs` | `Session::start` (pasta da conta, SQLite `wa.db` com as chaves, WebSocket rustls/ring, HTTP próprio, QR ou código pelo número), `send_text`, `mark_read` (por remetente em grupo), `logout`, `stop`; `chat_jid` confere o destino |
 | `http.rs` | `HttpClient` da biblioteca sobre o `reqwest` do Papeo (TLS do sistema, só `https:`, sem redirecionar, teto de 32 MB lido inteiro, download em fluxo) |
 | `content.rs` | `parse`: texto de qualquer formato, tipo de mídia, citação, reação, apagada, editada |
 | `event.rs` | `WaEvent` (QR, vinculado, conectado, mensagem, histórico…) sem tipos da biblioteca; histórico com teto por conversa |
 | `qr.rs` | QR em SVG (tela) e em texto (exemplo `medir`) |
+| `store.rs` | Conversas e mensagens guardadas (`chats.json` e `msgs/<hash>.json`, gravação atômica): teto de 500 conversas e 500 mensagens por conversa, LID e número viram a mesma conversa (`learn`, `canonical`), não lidas, silenciadas, reações, apagadas e editadas; a mídia cifrada (chaves para baixar) nunca vai à tela (`Msg::for_ui`) |
 
 Sem frases da interface no crate: o app monta os resumos no idioma da
 pessoa. `examples/medir.rs` vincula pelo terminal e mostra a memória.
@@ -317,7 +319,9 @@ blocos mudados são redesenhados e o corpo vai ao backend como edição
 `ContextMenu`, `ConfirmDialog`) e o atalho de teclado global. Leitores,
 Configurações, Tarefas, Documentos e os diálogos maiores vêm por
 `lazy()` (`lazy.svelte.ts`): carregam na primeira vez que aparecem ou com
-o app ocioso. `MailReader` se divide em `src/lib/mail/` e `Settings` em
+o app ocioso. O leitor do WhatsApp (spec 52) é `WhatsAppReader.svelte`,
+com os textos em `whatsapp/format.ts` e o mock de `pnpm dev` em
+`whatsapp/mock.ts`. `MailReader` se divide em `src/lib/mail/` e `Settings` em
 `src/lib/settings/` (uma seção por arquivo). Também há
 módulos TypeScript puros (`when.ts`, `tasks.ts`, `quickReplies.ts`,
 `notes.ts`, `settingsIndex.ts`, `globalSearch.ts` da busca global da
@@ -356,7 +360,10 @@ parâmetros `?demo`, `?modos`, `?alertas`, `?semhello`, `?update`,
 `user_agent`, `context` (trabalho, pessoal ou os dois), `talk`
 (`TalkAccount`, só Nextcloud: `server`, `user`, `uid` e `site`, spec 51
 P2: `true` = conectada só para os arquivos, o Talk segue pelo site, sem
-leitor nem vigia; ausente lê `false`; `Service::talk_reader`) e `mail`
+leitor nem vigia; ausente lê `false`; `Service::talk_reader`),
+`whatsapp_reader` (spec 52: WhatsApp pelo leitor do Papeo, só no tipo
+WhatsApp; ausente lê `false` e `false` não é gravado; `Service::wa_reader`,
+`ServiceView.whatsapp_reader`) e `mail`
 (`MailAccount`, opcional, com a `signature` do leitor, até 2000
 caracteres, e a `signature_html` formatada, até 600 KB com as imagens,
 spec 22; a formatada não vai no `Snapshot`: `ServiceView.signature_rich`
@@ -417,6 +424,7 @@ Todos ficam na pasta de dados do app (`app_config_dir`/`app_data_dir`).
 | `services.json` | `store.rs` | `version` 2, lido campo a campo (`store::lenient`). Versão mais nova, ou serviço/configurações que não desserializam (tipo de serviço desconhecido, valor fora da faixa): mostra o que entende e a sessão grava em `services.sessao.json` (o original fica). Serviço que desserializa mas não passa na validação: descartado sozinho, com cópia do original. Ilegível: vai para `.corrompido` e entram os padrões. Sem permissão de gravação: a sessão grava em `services.sessao.json`. Campos só locais: `pending_removal`, `open`, `lock_pin` |
 | `organizer.json` | `organizer.rs` | `version` 1. Versão mais nova bloqueia a gravação. Inválido: renomeado para `.corrompido-<s>` e começa vazio |
 | `sessions/<session>/` | `sessions.rs` | Dados do site (Windows). No macOS, `WKWebsiteDataStore` pelo identificador da sessão |
+| `sessions/<session>/papeo-whatsapp/` | `whatsapp.rs`, `papeo-whatsapp` | WhatsApp pelo leitor (spec 52), também no macOS: `wa.db` (SQLite da biblioteca: chaves e estado do protocolo, sem cifra, como o IndexedDB do WhatsApp Web), `linked` (marca de conta vinculada), `chats.json` (`chats`, `lidPn`, `names`) e `msgs/<sha256 do jid, 12 bytes em hex>.json` (até 500 mensagens). Grava no máximo a cada 2 s e ao sair. Sai junto com a pasta da sessão (remover a conta, apagar os dados, "Esqueci o PIN") e ao desvincular; desvinculado pelo celular, apaga chaves e conversas. Fora do backup e da sincronização |
 | `mail-secrets.json` | `secrets.rs` | Só macOS. Senha presa a host, porta e usuário, modo 0600. No Windows, Gerenciador de Credenciais. Também guarda a senha de app do Talk (spec 29): `host` = servidor, `port` 0, `user` = login. Ilegível: vai para `.corrompido` antes de gravar; existindo sem abrir, nada é gravado por cima. "Esqueci o PIN" apaga o arquivo e as cópias |
 | `sync.json` | `sync.rs` | Token do Google, chave derivada e base da junção, modo 0600. Inválido: `.corrompido` e padrões; existindo sem abrir: nada é gravado nesta sessão |
 | `webcrypto-master.key` | `webcrypto.rs` | macOS 15+, 16 bytes, 0600 |
@@ -446,13 +454,13 @@ removido se a gravação falhar.
 
 ### 7.1 Comandos e ACL
 
-Os 230 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
+Os 270 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
 `generate_handler!` (`lib.rs`). As duas listas são mantidas à mão. Cada
 janela só chama o que sua capability libera:
 
 | Capability | Webviews | Comandos |
 |---|---|---|
-| `default` | `ui`, `rd-*` (leitor em janela separada, spec 32), `mc-*` (editor de e-mail em janela, spec 38: `mail_compose_start`, `mail_compose_dirty` e `mail_compose_close` agem só na janela que chama) | quase todos os da interface; `diagnostic_report` e `diagnostic_save` (spec 48) só aqui, recusados com o app bloqueado; `mail_search_global` (spec 47: `UID SEARCH` na Caixa de Entrada e nos Enviados, até 5 por pasta, no máximo 2 ao mesmo tempo, só com o vigia da conta conectado, sem gravar lista nem endereços) e `mail_reveal` (abre o leitor na mensagem achada: emite `papeo://mail-reveal` com a pasta) |
+| `default` | `ui`, `rd-*` (leitor em janela separada, spec 32), `mc-*` (editor de e-mail em janela, spec 38: `mail_compose_start`, `mail_compose_dirty` e `mail_compose_close` agem só na janela que chama) | quase todos os da interface; `diagnostic_report` e `diagnostic_save` (spec 48) só aqui, recusados com o app bloqueado; `mail_search_global` (spec 47: `UID SEARCH` na Caixa de Entrada e nos Enviados, até 5 por pasta, no máximo 2 ao mesmo tempo, só com o vigia da conta conectado, sem gravar lista nem endereços) e `mail_reveal` (abre o leitor na mensagem achada: emite `papeo://mail-reveal` com a pasta); WhatsApp pelo leitor (spec 52): `wa_state`, `wa_link` (QR ou, com `phone`, código de 8 letras), `wa_link_cancel`, `wa_unlink`, `wa_use_site`, `wa_chats`, `wa_messages` (50 por pedido, `before` = id), `wa_open` (conversa à vista), `wa_read`, `wa_send`; todos recusados com o app bloqueado e em conta fora do leitor |
 | `popover` | `popover` | `get_state`, `send_reply`, `show_app`, `hide_popover`, `set_dnd`, `lock_now`, `get_organizer`, `set_task_done`, `show_task`, `reply_later` |
 | `services` | `svc-*` (remoto `http(s)://*`) | **só** `service_notify` e `service_status` |
 | `preview` | `preview-bar` | `preview_state`, `preview_open_browser`, `preview_close` |
@@ -488,6 +496,10 @@ certa, em `api.ts` e em `devMock.ts`.
 | `papeo://cloud-unsent` | só para a janela do editor: fechar com a última gravação fora do Nextcloud (R21) |
 | `papeo://talk-reveal` | abrir uma conversa do Talk no leitor a partir de um aviso (`{id, token}`) |
 | `papeo://talk-rooms` | lista de conversas de cada consulta do vigia do Talk (`{id, rooms}`), só para a `ui` e o leitor separado da conta e só desbloqueado; a tela não consulta por conta própria |
+| `papeo://wa-state` | situação da vinculação do WhatsApp no leitor (`{id, link}`: fase, QR em SVG, código, expirado, desvinculado pelo celular, erro) |
+| `papeo://wa-chats` | a lista de conversas do WhatsApp mudou (`{id}`): a tela relê `wa_chats` |
+| `papeo://wa-message` | mensagem nova ou alterada numa conversa (`{id, chat, msg}`), só desbloqueado |
+| `papeo://wa-reveal` | abrir uma conversa do WhatsApp no leitor a partir de um aviso ou das recentes (`{id, chat}`) |
 | `papeo://preview`, `papeo://attachment` | estado das janelas de prévia e anexo |
 | `sheet-ask-close` | pede à janela de planilha a pergunta Salvar/Descartar/Cancelar (fechar ou sair com mudanças; spec 35 R15) |
 | `writer-ask-close` | o mesmo para a janela de documento de texto (spec 50 R16) |
@@ -765,6 +777,30 @@ desligado até medir os seletores em conta real
   `http:` é recusado); downloads lidos aos pedaços com teto (2 MB imagem,
   200 MB arquivo), mesmo sem `Content-Length`.
 
+### 8.5.4 WhatsApp pelo leitor (spec 52)
+
+- **Escolha:** `Service.whatsapp_reader` (ao adicionar, "Abrir como";
+  depois pelo botão da barra: `mail_show_site(id, false)` grava o campo,
+  `wa_use_site` volta ao site de vez, mantendo as chaves). `whatsapp::sync`
+  liga a sessão de cada conta vinculada e para as que saíram do leitor.
+- **Vincular:** a tela mostra o aviso de cliente não oficial; `wa_link`
+  apaga chaves de tentativa anterior e abre a sessão, que entrega o QR
+  (SVG feito no Rust) ou o código. `Paired` grava a marca `linked`; os QR
+  acabarem volta a `unlinked` com `expired`.
+- **Mensagens:** cada evento da biblioteca vira `WaEvent`, tratado em
+  ordem no thread da sessão: guarda (`Store::apply`), `papeo://wa-message`,
+  contador (soma das não lidas, sem as silenciadas) e aviso. Não avisa
+  mensagem própria, alteração, mais velha que 15 min, conversa silenciada
+  nem com o site aberto por cima. Conversa aberta (`wa_open`), conta à
+  vista e janela principal em foco: já lida, com o "lido" ao WhatsApp.
+- **Resposta rápida:** `reply::send` usa `whatsapp::quick_reply` quando
+  `Service::replies_by_api()`; sem conexão falha com `wa_down` (nada
+  saiu); sem resposta em 40 s, "confira antes de mandar de novo".
+- **Desvincular:** `wa_unlink` pede o logout (até 15 s) e apaga a pasta;
+  remover a conta pede o logout em segundo plano (`forget_remote`) e a
+  pasta sai com a da sessão. "Esqueci o PIN" só para as sessões: o
+  aparelho fica na lista do celular até a pessoa tirar.
+
 ### 8.5.3 Arquivos do Nextcloud (spec 51)
 
 - **Conexão:** a mesma `TalkAccount` e senha de app do leitor do Talk. Na
@@ -968,6 +1004,12 @@ qualquer domínio: a tela de visitante (`#body-login`) marca
   (`Service::talk_reader`, `Inner::reader`, `can_reply`, `talk::sync`,
   `diag.rs`, `webviews::show_site`, `Topbar.svelte`, `App.svelte`,
   `devMock.ts`); mudar o sentido exige mudar todos.
+- WhatsApp pelo leitor: `Service.whatsapp_reader` decide leitor, sessão
+  e resposta pela conexão nativa (`Service::wa_reader`/`replies_by_api`,
+  `Inner::reader`, `can_reply`, `whatsapp::sync`, `webviews::show_site`,
+  `Topbar.svelte`, `App.svelte`, `devMock.ts`); o formato de
+  `papeo_whatsapp::store` é o arquivo guardado (mudar campo exige
+  `serde(default)`).
 - Cópias de trabalho do Nextcloud: `cloud_work::saved`, `closed`,
   `unsent` e `is_work` são chamados pelos `save_to`, `on_event`
   (`CloseRequested`/`Destroyed`) e `close_attachments` de `sheets.rs`,
@@ -980,7 +1022,8 @@ qualquer domínio: a tela de visitante (`#body-login`) marca
 - Script injetado: `notification_shim.js` (e os testes
   `tests/*-shim.test.mjs`).
 - Recentes e resposta rápida: `RecentView` (`open` = `talk:<token>` no
-  Talk, spec 43), comando `send_reply(id, chat, text, open?)`,
+  Talk, spec 43; `wa:<jid>` no WhatsApp pelo leitor, spec 52;
+  `state::is_api_key`), comando `send_reply(id, chat, text, open?)`,
   `ServiceKind::supports_chat`/`replies_by_api`/`can_chat` (lista única) e
   `SLACK_TEAMS_MEASURED` ↔ `SITE_REPLY_READY` do shim (mudam juntos).
 - Geração das ações do e-mail: parâmetro `validity` dos comandos `mail_*`

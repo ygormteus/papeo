@@ -73,6 +73,8 @@ export interface ServiceView {
   mailStatus?: MailStatus;
   /** Leitor do Talk pela API (spec 29): servidor e usuário; a senha de app nunca vem. */
   talk?: { server: string; user: string; uid: string; site?: boolean } | null;
+  /** WhatsApp pelo leitor do Papeo (spec 52), em vez do site. */
+  whatsappReader?: boolean;
   /** Abre no leitor de e-mail do Papeo (o site só quando pedido). */
   reader?: boolean;
   /** Servidor de envio (SMTP) usado pelo leitor, `host:porta`. */
@@ -727,6 +729,19 @@ export const api = {
   mailSignature: (id: string) => invoke<{ text: string; html: string }>("mail_signature", { id }),
   /** Conta com o leitor: mostra o site (`true`) ou volta ao leitor. */
   mailShowSite: (id: string, site: boolean) => invoke<Snapshot>("mail_show_site", { id, site }),
+  // ---- WhatsApp pelo leitor do Papeo (spec 52)
+  waState: (id: string) => invoke<WaLink>("wa_state", { id }),
+  /** Começa a vincular: QR (ou o código, com `phone`) chega por `onWaState`. */
+  waLink: (id: string, phone?: string) => invoke<void>("wa_link", { id, phone: phone ?? null }),
+  waLinkCancel: (id: string) => invoke<void>("wa_link_cancel", { id }),
+  waUnlink: (id: string) => invoke<Snapshot>("wa_unlink", { id }),
+  waUseSite: (id: string) => invoke<Snapshot>("wa_use_site", { id }),
+  waChats: (id: string) => invoke<WaChat[]>("wa_chats", { id }),
+  waMessages: (id: string, chat: string, before?: string) =>
+    invoke<WaMsg[]>("wa_messages", { id, chat, before: before ?? null }),
+  waOpen: (id: string, chat: string | null) => invoke<void>("wa_open", { id, chat }),
+  waRead: (id: string, chat: string) => invoke<void>("wa_read", { id, chat }),
+  waSend: (id: string, chat: string, text: string) => invoke<WaMsg>("wa_send", { id, chat, text }),
   // ---- Leitor do Nextcloud Talk (spec 29)
   /** Abre a aprovação no navegador; o resultado chega por `onTalkLogin`. */
   talkLogin: (id: string) => invoke<void>("talk_login", { id }),
@@ -1451,6 +1466,91 @@ export function onCloudAccounts(cb: () => void): Promise<UnlistenFn> {
 /** Clique num aviso do Talk com o leitor: abre a conversa. */
 export function onTalkReveal(cb: (r: { id: string; token: string }) => void): Promise<UnlistenFn> {
   return listen<{ id: string; token: string }>("papeo://talk-reveal", (e) => cb(e.payload));
+}
+
+/** Situação da vinculação do WhatsApp no leitor (spec 52). */
+export function onWaState(cb: (r: { id: string; link: WaLink }) => void): Promise<UnlistenFn> {
+  return listen<{ id: string; link: WaLink }>("papeo://wa-state", (e) => cb(e.payload));
+}
+
+/** A lista de conversas do WhatsApp mudou (pedir `waChats`). */
+export function onWaChats(cb: (r: { id: string }) => void): Promise<UnlistenFn> {
+  return listen<{ id: string }>("papeo://wa-chats", (e) => cb(e.payload));
+}
+
+/** Mensagem nova ou alterada (reação, edição, apagada) numa conversa. */
+export function onWaMessage(cb: (r: { id: string; chat: string; msg: WaMsg }) => void): Promise<UnlistenFn> {
+  return listen<{ id: string; chat: string; msg: WaMsg }>("papeo://wa-message", (e) => cb(e.payload));
+}
+
+/** Clique num aviso do WhatsApp no leitor: abre a conversa. */
+export function onWaReveal(cb: (r: { id: string; chat: string }) => void): Promise<UnlistenFn> {
+  return listen<{ id: string; chat: string }>("papeo://wa-reveal", (e) => cb(e.payload));
+}
+
+export interface WaLink {
+  phase: "unlinked" | "linking" | "connecting" | "connected" | "offline";
+  /** QR em SVG enquanto vincula. */
+  qr?: string | null;
+  /** Código de 8 letras (vincular pelo número). */
+  code?: string | null;
+  expired: boolean;
+  loggedOut: boolean;
+  error?: string | null;
+}
+
+export type WaKind =
+  | "text"
+  | "image"
+  | "video"
+  | "audio"
+  | "voice"
+  | "document"
+  | "sticker"
+  | "location"
+  | "contact"
+  | "poll"
+  | "other";
+
+export interface WaPreview {
+  kind: WaKind;
+  text: string;
+  fromMe: boolean;
+  senderName?: string;
+  fileName?: string;
+  revoked?: boolean;
+}
+
+export interface WaChat {
+  id: string;
+  name?: string | null;
+  phone?: string | null;
+  group: boolean;
+  ts: number;
+  unread: number;
+  muted: boolean;
+  last?: WaPreview | null;
+}
+
+export interface WaMsg {
+  id: string;
+  fromMe: boolean;
+  sender?: string;
+  senderName?: string;
+  ts: number;
+  kind: WaKind;
+  text?: string;
+  fileName?: string;
+  mime?: string;
+  size?: number;
+  seconds?: number;
+  /** Miniatura JPEG em base64. */
+  thumb?: string;
+  quote?: { id: string; sender?: string; text: string; kind: WaKind } | null;
+  reactions?: { sender: string; emoji: string }[];
+  edited?: boolean;
+  revoked?: boolean;
+  hasMedia?: boolean;
 }
 
 export interface TalkRoom {

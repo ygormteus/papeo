@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wa-unlink"
+description = "Enables the wa_unlink command without any pre-configured scope."
+commands.allow = ["wa_unlink"]
+
+[[permission]]
+identifier = "deny-wa-unlink"
+description = "Denies the wa_unlink command without any pre-configured scope."
+commands.deny = ["wa_unlink"]

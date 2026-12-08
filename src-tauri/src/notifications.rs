@@ -206,8 +206,9 @@ fn later(id: &str) {
         }
         // Talk (spec 43): o aviso leva o token; a tarefa fica com o nome da
         // sala (abrir pela tarefa acha o token de novo nas recentes).
-        let chat = match chat.strip_prefix(crate::talk::OPEN_PREFIX) {
-            Some(_) => app
+        // WhatsApp no leitor (spec 52): o mesmo, com `wa:<jid>`.
+        let chat = match crate::state::is_api_key(&chat).then_some(()) {
+            Some(()) => app
                 .state::<crate::state::AppState>()
                 .lock()
                 .recent_title(&target.service_id, &chat)

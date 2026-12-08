@@ -10,6 +10,7 @@ import settings from "./settings";
 import sheet from "./sheet";
 import shell from "./shell";
 import tasks from "./tasks";
+import whatsapp from "./whatsapp";
 import writer from "./writer";
 
-export const en: Record<string, string> = Object.assign({}, files, home, mail, pdf, settings, sheet, shell, tasks, writer);
+export const en: Record<string, string> = Object.assign({}, files, home, mail, pdf, settings, sheet, shell, tasks, whatsapp, writer);
