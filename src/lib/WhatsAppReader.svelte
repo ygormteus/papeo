@@ -92,6 +92,7 @@
   import {
     api,
     errorMessage,
+    holdUpdate,
     onWaChats,
     onWaCleared,
     onWaGroup,
@@ -2352,6 +2353,19 @@
     return parts.filter(Boolean).join(" · ");
   }
 
+
+  // Texto, arquivo ou gravação por enviar, ou um diálogo com texto digitado
+  // (enquete, grupo novo, perfil): o Papeo não se atualiza sozinho no meio
+  // (spec 10, R11). A limpeza solta a chave ao trocar de conta e ao fechar.
+  const unsent = $derived(
+    !!draft.trim() || pending.length > 0 || uploading || sending || !!recording || !!editing || pollOpen || groupOpen || profileOpen,
+  );
+  const holdKey = $derived(`wa:${service.id}`);
+  $effect(() => {
+    const key = holdKey;
+    holdUpdate(key, unsent);
+    return () => holdUpdate(key, false);
+  });
 </script>
 
 <svelte:document

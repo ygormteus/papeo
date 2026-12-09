@@ -754,6 +754,16 @@ pub fn cancel(app: &AppHandle, hold_id: &str) -> Result<Option<Draft>, String> {
 }
 
 /// Envios da conta ainda na espera (o "Desfazer" em qualquer janela).
+/// Há e-mail na espera do "desfazer" ou saindo agora, em qualquer conta:
+/// reiniciar o app no meio deixaria o envio por fazer (spec 10, R11).
+pub fn in_flight(app: &AppHandle) -> bool {
+    let Ok(outbox) = outbox(app) else {
+        return false;
+    };
+    let queue = outbox.queue.lock().unwrap_or_else(|e| e.into_inner());
+    !queue.waiting.is_empty() || !queue.sending.is_empty()
+}
+
 pub fn waiting(app: &AppHandle, id: &str) -> Result<Vec<WaitingView>, String> {
     let outbox = outbox(app)?;
     let now = std::time::Instant::now();

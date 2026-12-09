@@ -44,10 +44,7 @@ const en: Record<string, string> = {
   "Restaurar backup?": "Restore backup?",
   "Restaurar": "Restore",
   "Configuração restaurada.": "Configuration restored.",
-  "Verificar atualizações?": "Check for updates?",
   "O Papeo não pôde gravar a configuração no lugar de sempre (arquivo de uma versão mais nova, em uso ou com itens ilegíveis). O que você mudar agora não fica salvo. Atualize o Papeo; se continuar, confira o services.json na pasta de configuração.": "Papeo couldn't save its settings in the usual place (file from a newer version, in use, or with unreadable items). What you change now won't be saved. Update Papeo; if it keeps happening, check services.json in the settings folder.",
-  "A cada 2 horas, o Papeo consulta o GitHub para saber se há versão nova. O GitHub vê o seu endereço IP; nada mais é enviado. A instalação só acontece quando você clica em Atualizar. Dá para mudar em Configurações → Sistema.": "Every 2 hours, Papeo asks GitHub whether there is a new version. GitHub sees your IP address; nothing else is sent. Installation only happens when you click Update. You can change this in Settings → System.",
-  "Manter ligada": "Keep on",
   "Desligar": "Turn off",
   "Bom dia": "Good morning",
   "Boa tarde": "Good afternoon",
@@ -188,6 +185,14 @@ const en: Record<string, string> = {
   "Subir": "Move up",
   "Descer": "Move down",
   "Restaurar padrão": "Restore default",
+  "Atualizações do Papeo": "Papeo updates",
+  "Atualizar sozinho?": "Update automatically?",
+  "A cada 2 horas, o Papeo consulta o GitHub para saber se há versão nova. O GitHub vê o seu endereço IP; nada mais é enviado.": "Every 2 hours, Papeo asks GitHub whether there is a new version. GitHub sees your IP address; nothing else is sent.",
+  "Com \"Atualizar sozinho\", a versão nova é baixada e instalada sem você clicar: um dia depois de aparecer e só com o computador parado, sem chamada e sem nada por enviar ou salvar. O Papeo reabre em seguida.": "With \"Update automatically\", the new version is downloaded and installed without a click: one day after it shows up and only while the computer is idle, with no call and nothing left to send or save. Papeo reopens right after.",
+  "Dá para mudar em Configurações → Sistema.": "You can change this in Settings → System.",
+  "Não verificar": "Don't check",
+  "Só avisar": "Just notify me",
+  "Continuar só avisando": "Keep just notifying me",
 };
 
 export default en;

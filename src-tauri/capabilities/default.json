@@ -231,6 +231,7 @@
     "allow-check-update",
     "allow-install-update",
     "allow-set-updates",
+    "allow-set-update-hold",
     "allow-get-organizer",
     "allow-save-task",
     "allow-set-task-done",

@@ -32,6 +32,7 @@
   import {
     api,
     errorMessage,
+    holdUpdate,
     onTalkLogin,
     onTalkRooms,
     type CloudEntry,
@@ -473,6 +474,15 @@
   // Colar e arrastar (R18–R20): os arquivos esperam na prévia até a pessoa
   // confirmar; trocar de conversa esvazia a espera.
   let pending = $state<File[]>([]);
+  // Texto ou arquivo por enviar: o Papeo não se atualiza sozinho no meio
+  // (spec 10, R11).
+  const unsent = $derived(!!draft.trim() || pending.length > 0 || uploading || sending);
+  const holdKey = $derived(`talk:${service.id}`);
+  $effect(() => {
+    const key = holdKey;
+    holdUpdate(key, unsent);
+    return () => holdUpdate(key, false);
+  });
   function queueFiles(files: File[]) {
     if (!token || !files.length || room?.readOnly) return;
     const r = addPending(pending, files);

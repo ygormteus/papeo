@@ -202,6 +202,9 @@ pub async fn service_status(
     logged_out: bool,
     // Opcional: páginas abertas antes da atualização não enviam.
     media: Option<bool>,
+    // Há texto escrito e não enviado no campo em foco (spec 10, R11). Também
+    // opcional, pelo mesmo motivo.
+    draft: Option<bool>,
     // Conversa aberta no site (nome no cabeçalho); vazio = nenhuma.
     chat: Option<String>,
     // Lista de conversas do site: (nome, não lidas) de cada linha visível.
@@ -256,6 +259,10 @@ pub async fn service_status(
         // Vale mesmo fora do site do serviço: só evita recarregar.
         if media == Some(true) {
             health.media_at = health.last_beat;
+        }
+        // Idem: só atrasa a instalação sozinha de uma versão nova.
+        if draft == Some(true) {
+            health.draft_at = health.last_beat;
         }
         // Conversa aberta (painel do contato). Só do próprio site.
         let mut chat_changed = false;

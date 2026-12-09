@@ -123,6 +123,25 @@ docListeners.visibilitychange();
 const after = calls.filter(([c]) => c === "service_status").length;
 check(after === 3, `sinal de vida ao voltar a ficar visível: ${after}`);
 
+// Texto por enviar no campo em foco: o Papeo não se atualiza sozinho (spec
+// 10, R11). Só o sim ou não sai da página.
+const lastDraft = () => calls.filter(([c]) => c === "service_status").at(-1)[1].draft;
+check(lastDraft() === false, "sem campo em foco, nada por enviar");
+document.activeElement = { isContentEditable: true, textContent: " \u200B\uFEFF \n" };
+timers[0]();
+check(lastDraft() === false, "campo em foco vazio não segura");
+document.activeElement = { isContentEditable: true, textContent: "Oi, tudo" };
+timers[0]();
+check(lastDraft() === true, "mensagem escrita no campo em foco segura");
+check(!JSON.stringify(calls.at(-1)).includes("Oi, tudo"), "o texto escrito não sai da página");
+document.activeElement = { tagName: "TEXTAREA", value: "rascunho" };
+timers[0]();
+check(lastDraft() === true, "texto num textarea em foco segura");
+document.activeElement = { tagName: "INPUT", value: "busca" };
+timers[0]();
+check(lastDraft() === false, "campo de busca não conta");
+document.activeElement = undefined;
+
 // Mídia em uso: o Papeo não recarrega o serviço
 const lastMedia = () => calls.filter(([c]) => c === "service_status").at(-1)[1].media;
 const firstMic = await navigator.mediaDevices.getUserMedia({ audio: true });

@@ -13,6 +13,13 @@ pub fn display_asleep() -> bool {
     imp::display_asleep()
 }
 
+/// Outro programa em tela cheia ou em modo de apresentação (filme, jogo,
+/// slides): o teclado está parado, mas há gente olhando para a tela. Só o
+/// Windows informa; nos outros sistemas, `false`.
+pub fn presenting() -> bool {
+    imp::presenting()
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
     use std::time::Duration;
@@ -41,6 +48,10 @@ mod imp {
         };
         (secs.is_finite() && secs >= 0.0).then(|| Duration::from_secs_f64(secs))
     }
+
+    pub fn presenting() -> bool {
+        false
+    }
 }
 
 #[cfg(windows)]
@@ -67,6 +78,19 @@ mod imp {
     pub fn display_asleep() -> bool {
         false
     }
+
+    pub fn presenting() -> bool {
+        use windows::Win32::UI::Shell::{
+            SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE,
+            QUNS_RUNNING_D3D_FULL_SCREEN,
+        };
+        // SAFETY: chamada sem ponteiros nossos; devolve só o estado.
+        unsafe { SHQueryUserNotificationState() }.is_ok_and(|state| {
+            state == QUNS_BUSY
+                || state == QUNS_RUNNING_D3D_FULL_SCREEN
+                || state == QUNS_PRESENTATION_MODE
+        })
+    }
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
@@ -76,6 +100,10 @@ mod imp {
     }
 
     pub fn display_asleep() -> bool {
+        false
+    }
+
+    pub fn presenting() -> bool {
         false
     }
 }

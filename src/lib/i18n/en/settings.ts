@@ -145,7 +145,6 @@ const en: Record<string, string> = {
   "Não foi possível copiar. Use “Salvar em arquivo…”.": "Couldn't copy. Use “Save to file…”.",
   "Atualizações": "Updates",
   "Verificar atualizações": "Check for updates",
-  "A cada 2 horas, o Papeo consulta o GitHub (que vê o seu endereço IP). A instalação só acontece quando você clica.": "Every 2 hours, Papeo checks GitHub (which sees your IP address). Installation only happens when you click.",
   "Ver o que mudou e as versões anteriores": "See what changed and previous versions",
   "Histórico de versões": "Version history",
   "Verificar agora": "Check now",
@@ -230,6 +229,13 @@ const en: Record<string, string> = {
   "Escolha os cartões da tela inicial e a ordem deles.": "Choose the Home cards and their order.",
   "Buscar e-mails no servidor pela busca global": "Search emails on the server in global search",
   "Com 3 letras ou mais, a busca global (Ctrl/Cmd+Shift+F) pergunta à Caixa de Entrada e aos Enviados de cada conta. O texto vai só ao servidor da própria conta. Desligado, ela procura só nas listas guardadas neste computador.": "With 3 letters or more, global search (Ctrl/Cmd+Shift+F) asks each account's Inbox and Sent folders. The text goes only to that account's own server. When off, it searches only the lists saved on this computer.",
+  "A cada 2 horas, o Papeo consulta o GitHub (que vê o seu endereço IP).": "Every 2 hours, Papeo checks GitHub (which sees your IP address).",
+  "Atualizar sozinho": "Update automatically",
+  "Baixa e instala a versão nova sem você clicar: um dia depois de aparecer e só com o computador parado, sem chamada e sem nada por enviar ou salvar. O Papeo reabre em seguida. Desligado, a instalação só acontece quando você clica.": "Downloads and installs the new version without a click: one day after it shows up and only while the computer is idle, with no call and nothing left to send or save. Papeo reopens right after. When off, installing only happens when you click.",
+  "A instalação sozinha falhou e será tentada de novo mais tarde: {erro}": "The automatic install failed and will be tried again later: {erro}",
+  "Não foi possível guardar quando esta versão apareceu: instale pelo botão.": "Papeo couldn't record when this version showed up: install it with the button.",
+  "Será instalada sozinha a partir de {quando}, com o computador parado.": "It will install automatically from {quando} on, while the computer is idle.",
+  "Será instalada sozinha quando o computador estiver parado e não houver nada por enviar ou salvar. Para não esperar, use o botão.": "It will install automatically when the computer is idle and there is nothing left to send or save. To skip the wait, use the button.",
 };
 
 export default en;

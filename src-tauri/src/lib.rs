@@ -530,8 +530,11 @@ pub fn run() {
             if !writable {
                 store_path = config_dir.join(state::FALLBACK_STORE);
             }
-            let started_hidden =
-                config.settings.start_hidden && std::env::args().any(|a| a == HIDDEN_ARG);
+            // Reaberto por uma instalação sozinha feita com a janela
+            // escondida: volta escondido (spec 10, R13).
+            let returned_hidden = updater::take_hidden_mark(&config_dir);
+            let started_hidden = returned_hidden
+                || (config.settings.start_hidden && std::env::args().any(|a| a == HIDDEN_ARG));
             let protected = config.settings.protect_screen;
             let appearance = config.settings.appearance;
             lang::apply(config.settings.language);
@@ -836,6 +839,7 @@ pub fn run() {
             commands::check_update,
             commands::install_update,
             commands::set_updates,
+            commands::set_update_hold,
             organizer::get_organizer,
             organizer::save_task,
             organizer::set_task_done,

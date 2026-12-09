@@ -3,6 +3,7 @@ import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { Component } from "svelte";
 import { locale, t, tk } from "./i18n.svelte";
 import { setTranslator } from "./tasks";
+import { createUpdateHold } from "./updateHold";
 import type { SplitDir, SplitSide } from "./splitLayout";
 import type { BlockIn, DocOut, PickedImage, WriterMeta } from "./writer/types";
 export type { SplitDir, SplitSide } from "./splitLayout";
@@ -331,7 +332,9 @@ export interface Settings {
   lock: { enabled: boolean; afterMinutes: number };
   appearance: Appearance;
   /** `noticeSeen` falso: o aviso da verificação ainda não foi mostrado. */
-  updates: { check: boolean; noticeSeen: boolean };
+  /** `auto`: instala sozinho (spec 10, R8); `autoAsked`: a pessoa já
+   * respondeu se quer isso. */
+  updates: { check: boolean; noticeSeen: boolean; auto: boolean; autoAsked: boolean };
   /** Recarrega serviço em segundo plano acima deste uso (MB); 0 = desligado. */
   reloadAboveMb: number;
   /** Links que os sites abrem fora: navegador padrão ou prévia do Papeo. */
@@ -407,7 +410,16 @@ export type VoiceCapture = "instant" | "enhanced" | "clean";
 
 export type UpdateStatus =
   | { state: "idle" | "checking" | "upToDate" }
-  | { state: "available"; version: string; notes?: string | null; notesEn?: string | null }
+  | {
+      state: "available";
+      version: string;
+      notes?: string | null;
+      notesEn?: string | null;
+      /** Publicação da versão (segundos Unix): a instalação sozinha espera um dia. */
+      seen?: number | null;
+      /** Por que a última instalação sozinha falhou. */
+      autoError?: string | null;
+    }
   | { state: "installing"; percent?: number | null }
   | { state: "failed"; message: string };
 
@@ -543,7 +555,7 @@ export const EMPTY_SNAPSHOT: Snapshot = {
     protectScreen: false,
     lock: { enabled: false, afterMinutes: 5 },
     appearance: "system",
-    updates: { check: true, noticeSeen: false },
+    updates: { check: true, noticeSeen: false, auto: false, autoAsked: false },
     reloadAboveMb: 2048,
     openLinks: "browser",
     attachments: "save",
@@ -1089,7 +1101,10 @@ export const api = {
   /** Baixa, instala e reinicia o app. */
   installUpdate: () => invoke<Snapshot>("install_update"),
   /** Liga/desliga a verificação automática e marca o aviso como visto. */
-  setUpdates: (check: boolean) => invoke<Snapshot>("set_updates", { check }),
+  /** `auto` ausente mantém a escolha da instalação sozinha. */
+  setUpdates: (check: boolean, auto?: boolean) => invoke<Snapshot>("set_updates", { check, auto: auto ?? null }),
+  /** Esta janela tem (ou deixou de ter) algo por enviar (spec 10, R11). */
+  setUpdateHold: (hold: boolean) => invoke<void>("set_update_hold", { hold }),
   getOrganizer: () => invoke<Organizer>("get_organizer"),
   /** Cria (`id` nulo) ou altera uma tarefa. */
   saveTask: (id: string | null, task: TaskFields) => invoke<Organizer>("save_task", { id, task }),
@@ -2231,6 +2246,26 @@ export function updateLabel(update: UpdateStatus): string {
       return "";
   }
 }
+
+/** Um dia: a espera da instalação sozinha depois de a versão aparecer. */
+const AUTO_AFTER_SECS = 24 * 60 * 60;
+
+/** O que a instalação sozinha fará com a versão disponível (spec 10, R16);
+ * vazio quando ela está desligada ou não há versão. */
+export function autoUpdateLabel(update: UpdateStatus, auto: boolean, nowSecs: number): string {
+  if (!auto || update.state !== "available") return "";
+  if (update.autoError) return t("A instalação sozinha falhou e será tentada de novo mais tarde: {erro}", { erro: update.autoError });
+  if (update.seen == null) return t("Não foi possível guardar quando esta versão apareceu: instale pelo botão.");
+  const due = update.seen + AUTO_AFTER_SECS;
+  if (nowSecs < due) {
+    const when = new Date(due * 1000).toLocaleString(locale(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    return t("Será instalada sozinha a partir de {quando}, com o computador parado.", { quando: when });
+  }
+  return t("Será instalada sozinha quando o computador estiver parado e não houver nada por enviar ou salvar. Para não esperar, use o botão.");
+}
+
+/** "Há algo por enviar" desta janela (spec 10, R11). */
+export const holdUpdate = createUpdateHold((hold) => api.setUpdateHold(hold), { reset: true });
 
 export const isMac = navigator.userAgent.includes("Mac");
 export const isWindows = navigator.userAgent.includes("Windows");

@@ -97,6 +97,10 @@ export function installDevMock() {
       services[4].context = "work";
     }
     settings.updates.noticeSeen = true;
+    // `?perguntar-auto`: quem já usava o Papeo ainda não respondeu se quer a
+    // instalação sozinha (spec 10, R9); `?auto`: já ligada.
+    settings.updates.autoAsked = !new URLSearchParams(location.search).has("perguntar-auto");
+    settings.updates.auto = new URLSearchParams(location.search).has("auto");
     // `?diagnostico`: o campo de texto do WhatsApp sumiu (modo ligado).
     if (new URLSearchParams(location.search).has("diagnostico")) {
       settings.diagnostics = true;
@@ -1501,16 +1505,27 @@ export function installDevMock() {
       case "open_signin_settings":
         return null;
       case "check_update":
-        update = { state: "available", version: nextVersion, notes: notes020 };
+        // Vista há dois dias: com "atualizar sozinho", já venceu a espera.
+        update = { state: "available", version: nextVersion, notes: notes020, seen: Math.floor(Date.now() / 1000) - 2 * 86400 };
         return snap();
       case "install_update":
         if (locked) throw "Desbloqueie o Papeo primeiro.";
         update = { state: "installing", percent: 40 };
         return snap();
-      case "set_updates":
+      case "set_update_hold":
+        return undefined;
+      case "set_updates": {
         if (locked) throw "Desbloqueie o Papeo primeiro.";
-        settings.updates = { check: Boolean(args.check), noticeSeen: true };
+        const check = Boolean(args.check);
+        const old = settings.updates;
+        settings.updates = {
+          check,
+          noticeSeen: true,
+          auto: check && (typeof args.auto === "boolean" ? args.auto : old.auto),
+          autoAsked: old.autoAsked || typeof args.auto === "boolean",
+        };
         return snap();
+      }
       case "preview_backup":
         return { services: services.map((s) => s.name), tasks: org.tasks.filter((t) => !t.done).length, notes: 1 };
       case "sync_status":

@@ -1595,18 +1595,42 @@ pub async fn install_update(app: AppHandle) -> CmdResult {
     Ok(snapshot(&app))
 }
 
-/// Liga/desliga a verificação automática; também registra que o aviso foi visto.
+/// Liga/desliga a verificação automática e, com `auto`, a instalação
+/// sozinha (spec 10, R8); também registra que o aviso foi visto. Sem
+/// `auto`, a escolha anterior continua. Sem a verificação, nada instala
+/// sozinho.
 #[tauri::command]
-pub async fn set_updates(app: AppHandle, state: State<'_, AppState>, check: bool) -> CmdResult {
+pub async fn set_updates(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    check: bool,
+    auto: Option<bool>,
+) -> CmdResult {
     ensure_unlocked(&app)?;
     state.update(|inner| {
-        inner.config.settings.updates = papeo_core::UpdatePrefs {
-            check,
-            notice_seen: true,
-        };
+        inner.config.settings.updates = inner.config.settings.updates.chosen(check, auto);
         Ok(())
     })?;
     Ok(publish(&app))
+}
+
+/// A interface desta webview tem algo escrito ou anexado ainda não enviado
+/// (`hold`), ou deixou de ter: enquanto houver, nada instala sozinho (spec
+/// 10, R11). Vale por webview; a que fecha sai da conta sozinha.
+#[tauri::command]
+pub async fn set_update_hold(
+    webview: tauri::Webview,
+    state: State<'_, AppState>,
+    hold: bool,
+) -> CmdResult<()> {
+    let label = webview.label().to_owned();
+    let mut inner = state.lock();
+    if hold {
+        inner.update_holds.insert(label);
+    } else {
+        inner.update_holds.remove(&label);
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

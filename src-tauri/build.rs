@@ -219,6 +219,7 @@ const COMMANDS: &[&str] = &[
     "check_update",
     "install_update",
     "set_updates",
+    "set_update_hold",
     "get_organizer",
     "save_task",
     "set_task_done",

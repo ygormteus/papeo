@@ -219,6 +219,7 @@ pub struct ConfigFacts {
     pub lock_enabled: bool,
     pub appearance: &'static str,
     pub update_check: bool,
+    pub update_auto: bool,
     pub reload_above_mb: u32,
     pub open_links: &'static str,
     pub attachments: &'static str,
@@ -255,6 +256,7 @@ impl ConfigFacts {
                 Appearance::Oled => "oled",
             },
             update_check: s.updates.check,
+            update_auto: s.updates.auto_install(),
             reload_above_mb: s.reload_above_mb,
             open_links: match s.open_links {
                 LinkTarget::Browser => "browser",
@@ -525,6 +527,7 @@ fn build_with(input: &ReportInput, shown: usize) -> String {
     o.line("bloqueio", yes(c.lock_enabled));
     o.line("aparencia", c.appearance);
     o.line("verificar_atualizacoes", yes(c.update_check));
+    o.line("atualizar_sozinho", yes(c.update_auto));
     o.line("limite_memoria_mb", c.reload_above_mb);
     o.line("links", c.open_links);
     o.line("anexos", c.attachments);
@@ -643,6 +646,7 @@ const VOCAB: &[&str] = &[
     "proteger_tela",
     "bloqueio",
     "verificar_atualizacoes",
+    "atualizar_sozinho",
     "limite_memoria_mb",
     "links",
     "anexos",

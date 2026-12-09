@@ -28,6 +28,7 @@
   import { groupOf } from "./lib/tasks";
   import { minuteTick } from "./lib/when";
   import ConfirmDialog from "./lib/ConfirmDialog.svelte";
+  import UpdateNotice from "./lib/UpdateNotice.svelte";
   import ContextMenu from "./lib/ContextMenu.svelte";
   import Home from "./lib/Home.svelte";
   import LockScreen from "./lib/LockScreen.svelte";
@@ -524,6 +525,16 @@
   // Aviso único de que a verificação de atualizações consulta o GitHub;
   // até a resposta, nada é consultado automaticamente.
   const updateNotice = $derived(ready && !snap.locked && !snap.settings.updates.noticeSeen);
+  // Para quem já usava o Papeo: uma vez só, a pergunta da instalação
+  // sozinha (spec 10, R9), depois do "o que mudou" e sem nada mais aberto.
+  const autoAsk = $derived(
+    ready &&
+      !snap.locked &&
+      snap.settings.updates.noticeSeen &&
+      snap.settings.updates.check &&
+      !snap.settings.updates.autoAsked,
+  );
+  const autoAskOpen = $derived(autoAsk && !whatsNew);
   const modalOpen = $derived(
     addOpen ||
       paletteOpen ||
@@ -534,7 +545,8 @@
       !!mailing ||
       !!restoring ||
       (!!whatsNew && !snap.locked) ||
-      updateNotice,
+      updateNotice ||
+      autoAskOpen,
   );
 
   $effect(() => {
@@ -1499,16 +1511,10 @@
   />
 {/if}
 
-{#if updateNotice && !addOpen && !paletteOpen && !confirmRemove && !confirmClear && !customizing && !mailing && !restoring}
-  <ConfirmDialog
-    title={t("Verificar atualizações?")}
-    message={t("A cada 2 horas, o Papeo consulta o GitHub para saber se há versão nova. O GitHub vê o seu endereço IP; nada mais é enviado. A instalação só acontece quando você clica em Atualizar. Dá para mudar em Configurações → Sistema.")}
-    confirmLabel={t("Manter ligada")}
-    cancelLabel={t("Desligar")}
-    danger={false}
-    onclose={() => run(api.setUpdates(true))}
-    oncancel={() => run(api.setUpdates(false))}
-    onconfirm={() => run(api.setUpdates(true))}
+{#if (updateNotice || autoAskOpen) && !addOpen && !paletteOpen && !confirmRemove && !confirmClear && !customizing && !mailing && !restoring}
+  <UpdateNotice
+    first={updateNotice}
+    onchoose={(check: boolean, auto: boolean) => run(api.setUpdates(check, auto))}
   />
 {/if}
 

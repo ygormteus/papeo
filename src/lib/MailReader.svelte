@@ -20,6 +20,7 @@
   import {
     api,
     errorMessage,
+    holdUpdate,
     isStaleMail,
     isOfflineMail,
     type MailCache,
@@ -159,6 +160,15 @@
   type Draft = { key: number; start: ComposeStart; subject: string; token: string };
   const MAX_DRAFTS = 6;
   let drafts = $state<Draft[]>([]);
+  // E-mail em edição (aba ou painel): o Papeo não se atualiza sozinho no
+  // meio (spec 10, R11). O editor em janela própria segura pelo backend.
+  const editingMail = $derived(drafts.length > 0);
+  const holdKey = $derived(`mail:${service.id}`);
+  $effect(() => {
+    const key = holdKey;
+    holdUpdate(key, editingMail);
+    return () => holdUpdate(key, false);
+  });
   let shown = $state<number | null>(null);
   let draftSeq = 0;
   /** Um editor à vista: os atalhos do leitor ficam quietos. */

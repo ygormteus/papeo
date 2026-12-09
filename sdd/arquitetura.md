@@ -154,7 +154,7 @@ voz do WhatsApp).
 | `secrets.rs` | Senhas IMAP: arquivo 0600 (macOS) ou Gerenciador de Credenciais (Windows); `read_checked` separa "não existe" de "não deu para ler" |
 | `vault_key.rs` | Chave aleatória de 32 bytes no cofre para cifrar arquivos locais (e-mails guardados sem rede, spec 42; fila agendada, spec 41; envios em espera, spec 16): só cria a chave quando o cofre diz que ela não existe; erro do cofre não troca a chave nem apaga nada |
 | `sync.rs`, `organizer.rs` | Sincronização das tarefas pelo Drive; tarefas, lembretes e anotações |
-| `updater.rs` | Consulta e instalação de versões (`tauri-plugin-updater`) |
+| `updater.rs` | Consulta e instalação de versões (`tauri-plugin-updater`). Instalação por clique ou sozinha (spec 10, R8–R16): `tick` mede o momento (`facts` → `papeo_core::update::auto_ready`: versão vista há um dia (`update-seen`), computador parado, sem outro programa em tela cheia no Windows, nada por salvar ou enviar no Papeo nem no campo em foco de um site, sem chamada, sem download) e `auto_install` baixa, confere de novo e instala; marca `update-hidden` para reabrir escondido |
 | `diag.rs` | Copiar diagnóstico (spec 48): erros recentes só na memória (área, código fixo e horário; 30 no máximo, recomeça ao abrir), resultado da última consulta de atualização, `diagnostic_report` (copia campos do estado sob o lock, solta antes de medir memória, tema e versão do WebView; monta e varre em `papeo_core::diagnostic`) e `diagnostic_save` (varre de novo e grava `.txt` escolhido no diálogo). Pontos de registro: `updater.rs`, `mail.rs`, `talk.rs`, `pdf.rs`, `sync.rs`. Mutex próprio, nunca junto de outro lock |
 | `webcrypto.rs` | Chave mestra do WebCrypto do WebKit em arquivo (macOS 15+), sem pedir senha a cada versão |
 | `docs.rs` | Documentos recentes (spec 35 R30, R31): `recent-docs.json`, comandos `docs_*`, evento `papeo://docs`; camada `docs-<n>` sobre a área de conteúdo na tela Documentos, com o soltar de arquivos nativo (posicionada por `apply_layout`) |
@@ -390,7 +390,11 @@ este só com o login da Microsoft.
 
 `Settings` (`settings.rs`, `serde(default)`): não perturbe e horário
 silencioso, pasta de downloads, bandeja e início escondido, prévia das
-notificações, proteção de tela, bloqueio, aparência, atualizações, recarga
+notificações, proteção de tela, bloqueio, aparência, atualizações
+(`updates`: `check`, `noticeSeen`, `auto` e `autoAsked`; os dois últimos são
+da spec 10 R8–R9 e leem `false` em arquivo antigo; gravados por
+`set_updates(check, auto?)`; `set_update_hold(hold)` só guarda na memória
+que a webview da interface tem algo por enviar, R11), recarga
 por memória, links, anexos, captura de voz, respostas prontas, modo e
 expediente, hibernar fora do modo, moldura da conta, modo de diagnóstico e
 espera para desfazer o envio de e-mail (`mail_undo_secs`: 0, 5, 10 ou 20),
@@ -430,6 +434,8 @@ Todos ficam na pasta de dados do app (`app_config_dir`/`app_data_dir`).
 |---|---|---|
 | `services.json` | `store.rs` | `version` 2, lido campo a campo (`store::lenient`). Versão mais nova, ou serviço/configurações que não desserializam (tipo de serviço desconhecido, valor fora da faixa): mostra o que entende e a sessão grava em `services.sessao.json` (o original fica). Serviço que desserializa mas não passa na validação: descartado sozinho, com cópia do original. Ilegível: vai para `.corrompido` e entram os padrões. Sem permissão de gravação: a sessão grava em `services.sessao.json`. Campos só locais: `pending_removal`, `open`, `lock_pin` |
 | `organizer.json` | `organizer.rs` | `version` 1. Versão mais nova bloqueia a gravação. Inválido: renomeado para `.corrompido-<s>` e começa vazio |
+| `update-hidden` | `updater.rs` | Marca de uma linha (segundos Unix) gravada antes de uma instalação sozinha feita com a janela escondida; lida e apagada ao abrir, vale 10 min (spec 10, R13). Fora do backup e da sincronização |
+| `update-seen` | `updater.rs` | Duas linhas: a versão disponível e quando este Papeo a viu pela primeira vez (segundos Unix); a instalação sozinha espera 24 h a partir daí (spec 10, R10). Outra versão ou hora inválida recomeçam. Fora do backup e da sincronização |
 | `sessions/<session>/` | `sessions.rs` | Dados do site (Windows). No macOS, `WKWebsiteDataStore` pelo identificador da sessão |
 | `sessions/<session>/papeo-whatsapp/` | `whatsapp.rs`, `papeo-whatsapp` | WhatsApp pelo leitor (spec 52), também no macOS: `wa.db` (SQLite da biblioteca: chaves e estado do protocolo, sem cifra, como o IndexedDB do WhatsApp Web), `linked` (marca de conta vinculada), `chats.json` (`chats` com arquivada, fixada, trancada, marcada como não lida, o lembrete local e quando ele voltou, o prazo das temporárias, o tamanho do grupo e `keepMore`, guardar até 10.000 mensagens, spec 54, ausente quando desligado; `lidPn`, `names`, `keepArchived`, ausente até o WhatsApp informar = manter; `contacts`: a agenda que o celular sincroniza, número, LID e nome, até 10.000), `status.json` (status das últimas 24 h, até 500: os dos contatos com "visto", os meus com quem viu, até 5000, e, nos publicados pelo Papeo, para quem foram, em LID, para poder apagar; a mensagem codificada para a mídia nunca vai à tela) e `msgs/<sha256 do jid, 12 bytes em hex>.json` (até 500 mensagens, ou 10.000 com `keepMore`, com a situação das minhas, linhas de chamada da spec 53 — id `call:<código>`, `kind: other` e `call` com vídeo, grupo, resultado e segundos, também na prévia da conversa; `kind` desconhecido vira `other` —, menções, prévia de link, localização, contatos, enquete com votos e o segredo dela, que nunca vai à tela; visualização única sem conteúdo; em grupo de até 256 outros, quem recebeu e quem leu as minhas 20 últimas até todos, nunca na tela) e `media/<sha256 da conversa e do id, 16 bytes em hex>` (mídia já baixada, decifrada, até 500 MB; as menos usadas saem primeiro; arquivo acima de 64 MB não entra). Grava no máximo a cada 2 s e ao sair. Sai junto com a pasta da sessão (remover a conta, apagar os dados, "Esqueci o PIN") e ao desvincular; desvinculado pelo celular, apaga chaves e conversas. Fora do backup e da sincronização |
 | `mail-secrets.json` | `secrets.rs` | Só macOS. Senha presa a host, porta e usuário, modo 0600. No Windows, Gerenciador de Credenciais. Também guarda a senha de app do Talk (spec 29): `host` = servidor, `port` 0, `user` = login. Ilegível: vai para `.corrompido` antes de gravar; existindo sem abrir, nada é gravado por cima. "Esqueci o PIN" apaga o arquivo e as cópias |
@@ -532,13 +538,15 @@ O shim substitui `window.Notification`, `permissions.query`,
 (spec 12, R8). Ele envia:
 
 - `service_notify {title, body, silent}`, um por notificação do site;
-- `service_status {loggedOut, media, chat, list, unread, probes, focus}`: sinal de
+- `service_status {loggedOut, media, draft, chat, list, unread, probes, focus}`: sinal de
   vida a cada 20 s, mudança conferida a cada 5 s, troca de conversa com
   espera de 400 ms, e também ao carregar e ao ficar visível. `probes` é o
   diagnóstico dos sites (spec 14): presença (`true`/`false`/`null`) de cada
   ponto de apoio, a partir de 30 s depois da carga e fora da tela de login.
   `focus: true` (só com `loggedOut`) vai quando a página ganha foco: na
   tela dividida, essa metade fica em foco (spec 30).
+  `draft` diz só se há texto no campo em foco (nunca o texto): segura a
+  instalação sozinha de uma versão nova (spec 10, R11).
 
 As tabelas de seletores dos mensageiros são indexadas por
 `messengerHost()` (domínio do WhatsApp/Telegram, ou `slack`/`teams` quando
@@ -1066,7 +1074,7 @@ oculta).
 | Credenciais de e-mail | Arquivo 0600 (macOS) ou Gerenciador de Credenciais (Windows); `Debug` sem o segredo. Escolha consciente: as Chaves do macOS pediriam senha a cada versão (sem ID de equipe da Apple) |
 | Acesso ao Talk | Senha de app do Login Flow v2 (nunca a senha da pessoa), só para o servidor `https:` informado, conferido no login; no mesmo cofre; revogada ao desconectar ou remover a conta. Token de conversa e caminho de arquivo validados antes de virar URL; mensagens mostradas como texto |
 | Sincronização | Cifra de ponta a ponta (Argon2id + XChaCha20-Poly1305) com frase-senha; o Google só vê blobs cifrados |
-| Atualização adulterada | Pacotes assinados e conferidos pelo plugin; instalação só com clique; Actions fixadas por SHA; atestação de origem |
+| Atualização adulterada | Pacotes assinados e conferidos pelo plugin; instalação com clique ou, só com o sim da pessoa, sozinha um dia depois de o app ver a versão, contado no próprio computador (tempo de trocar uma versão ruim antes de ela chegar a todos); Actions fixadas por SHA; atestação de origem |
 | Login OAuth interceptado | PKCE S256 + `state`, retorno só em `localhost` |
 | Diagnóstico colado em suporte vazando dados (spec 48) | Lista fechada de campos (`ReportInput`), erros só como códigos fixos e varredura final (identidade, endereços, caminhos); pré-visualização antes de copiar; nada vai ao disco sem "Salvar em arquivo…"; só a capability `default` |
 | PDF malformado ou hostil | Lido e desenhado num processo separado sem webview nem comandos, com teto de memória e prazo; queda fecha só aquele leitor com aviso; sem JavaScript nem rede; imagens só para a janela dona e sem cache em disco; links só `http`/`https`/`mailto` |
@@ -1182,7 +1190,7 @@ Resumo; os detalhes e o histórico ficam nas especificações.
 | Sem IMAP no Gmail por API | Escopo de leitura do Gmail é "restrito" (auditoria paga) | Gmail API |
 | Segredos fora das Chaves do macOS | Sem ID de equipe, cada versão pediria senha | Keychain |
 | Sincronização pelo `appDataFolder` do Drive com cifra própria | Sem servidor próprio; escopo não restrito | Servidor do Papeo |
-| Atualização só com clique | A pessoa escolhe a hora de reiniciar | Atualização silenciosa |
+| Atualização com clique por padrão; sozinha só com o sim da pessoa (spec 10, R8) | A pessoa escolhe a hora de reiniciar; quem esquece de atualizar pode deixar por conta do Papeo, que só instala quando nada se perde | Atualização silenciosa para todos |
 | NSIS só (sem MSI) no Windows | O atualizador não mistura formatos | MSI + NSIS |
 | Arquivos do Nextcloud sem sincronização própria | O cliente oficial já sincroniza com arquivos sob demanda (Cloud Files API/File Provider); um motor próprio arriscaria perder dados | Pasta sob demanda feita pelo Papeo |
 | `papeo-core` sem Tauri | Testes rodam em qualquer máquina | Tudo no crate do app |

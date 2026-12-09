@@ -14,7 +14,7 @@ Como escrever e o ciclo de cada uma: [`../README.md`](../README.md). Modelo:
 | 07 | [Tarefas, lembretes e anotações](07-tarefas-lembretes-anotacoes.md) | entregue, retroativa |
 | 08 | [Sincronização das tarefas](08-sincronizacao.md) | em espera |
 | 09 | [E-mail](09-email.md) | entregue, retroativa; R19–R21 (responder a todos) implementados, conferência no app nativo pendente |
-| 10 | [Atualizações](10-atualizacoes.md) | entregue, retroativa |
+| 10 | [Atualizações](10-atualizacoes.md) | entregue, retroativa; R8–R16 (atualizar sozinho) implementados, conferência com atualização real pendente |
 | 11 | [Backup e persistência](11-backup-e-persistencia.md) | entregue, retroativa |
 | 12 | [Memória, hibernação e volta do repouso](12-memoria-hibernacao-repouso.md) | entregue, retroativa |
 | 13 | [Mensagens de voz](13-mensagens-de-voz.md) | entregue, retroativa |
