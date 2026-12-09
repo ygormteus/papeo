@@ -174,22 +174,28 @@
 
   <div class="spacer" data-tauri-drag-region></div>
 
-  {#if active?.mail || active?.kind === "nextcloud"}
-    <!-- E-mail por IMAP ou Talk pela API: leitor do Papeo ou o site. -->
+  {#if active?.mail || active?.kind === "nextcloud" || active?.kind === "whatsapp"}
+    <!-- E-mail por IMAP, Talk pela API ou WhatsApp pela conexão nativa:
+         leitor do Papeo ou o site. -->
     <button
       class="btn view-toggle"
       onclick={() => onsite(!!active.reader)}
       title={active.reader
         ? active.kind === "nextcloud"
           ? t("Abrir o site do Nextcloud (carrega a página)")
-          : t("Abrir o site do e-mail (carrega a página)")
+          : active.kind === "whatsapp"
+            ? t("Abrir o site do WhatsApp (carrega a página)")
+            : t("Abrir o site do e-mail (carrega a página)")
         : active.kind === "nextcloud" && (!active.talk || active.talk.site)
           ? t("Usar o leitor do Papeo para o Talk (libera a memória do site)")
-          : t("Voltar ao leitor do Papeo (libera a memória do site)")}
+          : active.kind === "whatsapp" && !active.whatsappReader
+            ? t("Usar o leitor do Papeo para o WhatsApp (experimental; libera a memória do site)")
+            : t("Voltar ao leitor do Papeo (libera a memória do site)")}
     >
       {#if active.reader}<Globe size={15} />
         {t("Abrir no site")}{:else if active.kind === "nextcloud"}<MessageCircle size={15} />
-        {active.talk && !active.talk.site ? t("Voltar ao leitor") : t("Abrir no leitor")}{:else}<Mail size={15} /> {t("Voltar ao leitor")}{/if}
+        {active.talk && !active.talk.site ? t("Voltar ao leitor") : t("Abrir no leitor")}{:else if active.kind === "whatsapp"}<MessageCircle size={15} />
+        {active.whatsappReader ? t("Voltar ao leitor") : t("Abrir no leitor")}{:else}<Mail size={15} /> {t("Voltar ao leitor")}{/if}
     </button>
   {/if}
   {#if active}

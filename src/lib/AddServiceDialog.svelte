@@ -56,10 +56,14 @@
   let error = $state("");
   let busy = $state(false);
   /** E-mail: abrir pelo site ou pelo leitor do Papeo (a pessoa escolhe). */
-  let openAs = $state<"site" | "reader" | null>(null);
+  /** WhatsApp começa no site (o leitor é experimental, spec 52 R7); os
+   *  outros esperam a escolha. */
+  const openAsFor = (k: ServiceKind): "site" | null => (k === "whatsapp" ? "site" : null);
+  let openAs = $state<"site" | "reader" | null>(openAsFor("whatsapp"));
   const isMail = $derived(kind === "gmail" || kind === "outlook" || kind === "email");
-  /** Pode abrir no leitor do Papeo (e-mail por IMAP, Talk pela API). */
-  const offersReader = $derived(isMail || kind === "nextcloud");
+  /** Pode abrir no leitor do Papeo (e-mail por IMAP, Talk pela API,
+   *  WhatsApp pela conexão nativa). */
+  const offersReader = $derived(isMail || kind === "nextcloud" || kind === "whatsapp");
   /** Nextcloud pelo site: conectar também os arquivos (spec 51, R36). */
   let files = $state(true);
 
@@ -172,7 +176,7 @@
           class:selected={kind === k}
           onclick={(e) => {
             if (e.detail === 0) return;
-            if (kind !== k) openAs = null;
+            if (kind !== k) openAs = openAsFor(k);
             kind = k;
             void next();
           }}
@@ -184,7 +188,7 @@
             value={k}
             bind:group={kind}
             onchange={() => {
-              openAs = null;
+              openAs = openAsFor(k);
               error = "";
             }}
             class="sr-only"
@@ -312,7 +316,9 @@
             <span class="muted">
               {kind === "nextcloud"
                 ? t("(só o Talk, mais leve; você aprova o acesso no navegador)")
-                : t("(IMAP: mais leve; pede servidor e senha, no Gmail uma senha de app)")}
+                : kind === "whatsapp"
+                  ? t("(experimental: só as conversas, mais leve; vincula como aparelho conectado)")
+                  : t("(IMAP: mais leve; pede servidor e senha, no Gmail uma senha de app)")}
             </span>
           </span>
         </label>
@@ -329,6 +335,8 @@
           {:else if openAs === "reader"}
             <p class="note">{t("Os arquivos desta conta também ficam em Arquivos, na barra lateral.")}</p>
           {/if}
+        {:else if kind === "whatsapp"}
+          <p class="note">{t("O leitor não é oficial do WhatsApp; o aviso completo aparece antes de vincular. Dá para trocar depois pelo botão da barra.")}</p>
         {:else}
           <p class="note">{t("Dá para trocar depois: botão direito na conta → \"E-mail por IMAP…\" ou \"Abrir no site\" no leitor.")}</p>
         {/if}

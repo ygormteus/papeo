@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wa-block"
+description = "Enables the wa_block command without any pre-configured scope."
+commands.allow = ["wa_block"]
+
+[[permission]]
+identifier = "deny-wa-block"
+description = "Denies the wa_block command without any pre-configured scope."
+commands.deny = ["wa_block"]

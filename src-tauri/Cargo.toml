@@ -36,6 +36,8 @@ serde_json = { version = "1", features = ["raw_value"] }
 papeo-core = { path = "../crates/papeo-core" }
 papeo-office = { path = "../crates/papeo-office" }
 papeo-pdf = { path = "../crates/papeo-pdf" }
+# WhatsApp pelo leitor do Papeo (spec 52).
+papeo-whatsapp = { path = "../crates/papeo-whatsapp" }
 # Senha de PDF (spec 46) zerada nos buffers do quadro do trabalhador; a mesma
 # versão que o papeo-pdf e outros crates já usam.
 zeroize = "1.9"
@@ -47,7 +49,7 @@ base64 = "0.21"
 # Corpo do envio de arquivo do Talk sem cópia a cada nova tentativa (já vem com o reqwest).
 bytes = "1"
 # Envio de arquivo do Talk lido do disco aos pedaços (já vêm com o reqwest/Tauri).
-tokio = { version = "1", default-features = false, features = ["fs", "io-util"] }
+tokio = { version = "1", default-features = false, features = ["fs", "io-util", "time"] }
 futures-util = { version = "0.3", default-features = false }
 url = "2"
 # Avisos de e-mail por IMAP (o mesmo TLS do sistema que o reqwest usa).

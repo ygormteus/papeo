@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wa-use-site"
+description = "Enables the wa_use_site command without any pre-configured scope."
+commands.allow = ["wa_use_site"]
+
+[[permission]]
+identifier = "deny-wa-use-site"
+description = "Denies the wa_use_site command without any pre-configured scope."
+commands.deny = ["wa_use_site"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wa-upload-bytes"
+description = "Enables the wa_upload_bytes command without any pre-configured scope."
+commands.allow = ["wa_upload_bytes"]
+
+[[permission]]
+identifier = "deny-wa-upload-bytes"
+description = "Denies the wa_upload_bytes command without any pre-configured scope."
+commands.deny = ["wa_upload_bytes"]

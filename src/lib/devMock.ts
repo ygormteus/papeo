@@ -21,6 +21,7 @@ import { addDays, dateKey, groupOf, startOfDay } from "./tasks";
 import { createSheetMock } from "./sheet/mock";
 import { createPdfMock } from "./pdf/mock";
 import { createWriterMock } from "./writer/mock";
+import { createWaMock } from "./whatsapp/mock";
 import { SPLIT_MAX_PANES, equalRatios, fitRatios, isCollapsed, sideDir, type SplitDir, type SplitSide } from "./splitLayout";
 
 const DEFAULT_URL: Record<string, string> = {
@@ -79,6 +80,12 @@ export function installDevMock() {
       }),
       // Nextcloud com o Talk pelo site e os arquivos ainda sem conexão (spec 51, P2).
       Object.assign(mk("svc-g", "nextcloud", "Nuvem pessoal", "https://casa.exemplo.com.br/apps/spreed", false, 0), {
+        context: undefined,
+      }),
+      // WhatsApp pelo leitor do Papeo, já vinculado (spec 52).
+      Object.assign(mk("svc-h", "whatsapp", "WhatsApp leve", DEFAULT_URL.whatsapp, false, 3), {
+        whatsappReader: true,
+        mailStatus: { state: "ok" },
         context: undefined,
       }),
     );
@@ -362,7 +369,7 @@ export function installDevMock() {
     const list = structuredClone(services).map((s) => ({
       ...s,
       inMode: inMode(s, mode),
-      reader: (!!s.mail || (!!s.talk && !s.talk.site) || mailSetup.has(s.id)) && !siteView.has(s.id),
+      reader: (!!s.mail || (!!s.talk && !s.talk.site) || !!s.whatsappReader || mailSetup.has(s.id)) && !siteView.has(s.id),
     }));
     const hidden = new Set(list.filter((s) => !s.inMode).map((s) => s.id));
     return {
@@ -467,6 +474,16 @@ export function installDevMock() {
   const sheetMock = createSheetMock();
   const pdfMock = createPdfMock();
   const writerMock = createWriterMock();
+  // WhatsApp no leitor (spec 52): a situação da conexão vira o `mailStatus`.
+  const waMock = createWaMock(
+    (id, state) => {
+      const s = services.find((x) => x.id === id);
+      if (!s) return;
+      s.mailStatus = { state } as ServiceView["mailStatus"];
+      void emit("papeo://state", snap());
+    },
+    () => ({ method: pin !== null ? "pin" : systemAuth ? "system" : "none", pin, locked }),
+  );
   let recentDocs: import("./api").RecentDoc[] = [
     { path: "C:\Users\Ana\Documents\Orçamento 2026.xlsx", name: "Orçamento 2026.xlsx", dir: "C:\Users\Ana\Documents", at: Math.floor(Date.now() / 1000) - 600, exists: true, kind: "sheet" },
     { path: "C:\Users\Ana\Documents\Contrato.pdf", name: "Contrato.pdf", dir: "C:\Users\Ana\Documents", at: Math.floor(Date.now() / 1000) - 3600, exists: true, kind: "pdf" },
@@ -715,6 +732,7 @@ export function installDevMock() {
     if (cmd.startsWith("sheet_")) return sheetMock(cmd, args);
     if (cmd.startsWith("pdf_")) return pdfMock(cmd, args);
     if (cmd.startsWith("writer_")) return writerMock(cmd);
+    if (cmd.startsWith("wa_") && cmd !== "wa_use_site") return waMock(cmd, payload instanceof Uint8Array ? payload : args);
     if (cmd === "docs_recent") return recentDocs;
     if (cmd.startsWith("cloud_")) return cloudMock(cmd, args);
     if (cmd === "docs_forget") {
@@ -850,6 +868,8 @@ export function installDevMock() {
         for (let n = 2; !args.name && services.some((s) => s.name === name); n++) name = `${base} ${n}`;
         services.push(mk(id, kind, name, (args.url as string) || DEFAULT_URL[kind] || "", true, 0));
         if (args.reader && (kind === "gmail" || kind === "email" || kind === "outlook")) mailSetup.add(id);
+        if (args.reader && kind === "whatsapp")
+          Object.assign(services.at(-1)!, { whatsappReader: true, loaded: false, mailStatus: { state: "noPassword" } });
         active = id;
         return snap();
       }
@@ -1223,10 +1243,25 @@ export function installDevMock() {
         if (!s.mail) throw "Esta conta não tem o e-mail por IMAP configurado.";
         return { text: s.mail.signature ?? "", html: signatureHtml.get(s.id) ?? "" };
       }
+      case "wa_use_site": {
+        const s = find();
+        s.whatsappReader = false;
+        s.mailStatus = undefined;
+        siteView.delete(s.id);
+        active = s.id;
+        s.loaded = true;
+        // Como o `publish` do backend: o leitor que pediu não aplica a resposta.
+        const out = snap();
+        void emit("papeo://state", out);
+        return out;
+      }
       case "mail_show_site": {
         const s = find();
         if (args.site) siteView.add(s.id);
         else siteView.delete(s.id);
+        // WhatsApp pelo site passando ao leitor (spec 52, R7).
+        if (!args.site && s.kind === "whatsapp" && !s.whatsappReader)
+          Object.assign(s, { whatsappReader: true, mailStatus: { state: "noPassword" } });
         active = s.id;
         s.loaded = Boolean(args.site);
         return snap();

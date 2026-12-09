@@ -57,6 +57,7 @@ mod vault_key;
 #[cfg(target_os = "macos")]
 mod webcrypto;
 mod webviews;
+mod whatsapp;
 mod writer;
 
 use state::{publish, status_of, AppState, Inner, MAIN_WINDOW, UI_WEBVIEW};
@@ -608,6 +609,7 @@ pub fn run() {
                 );
                 usage::init(handle, app.path().app_local_data_dir()?.join("usage.json"));
                 talk::init(handle);
+                whatsapp::init(handle);
                 cloud::init(handle);
                 cloud_work::init(handle);
                 notifications::init(handle);
@@ -662,6 +664,60 @@ pub fn run() {
             commands::talk_preview,
             commands::talk_file,
             commands::talk_upload,
+            commands::wa_state,
+            commands::wa_link,
+            commands::wa_link_cancel,
+            commands::wa_unlink,
+            commands::wa_use_site,
+            commands::wa_chats,
+            commands::wa_messages,
+            commands::wa_open,
+            commands::wa_read,
+            commands::wa_send,
+            commands::wa_media,
+            commands::wa_upload,
+            commands::wa_react,
+            commands::wa_chat_action,
+            commands::wa_msg_action,
+            commands::wa_forward,
+            commands::wa_new_chat,
+            commands::wa_locked,
+            commands::wa_locked_open,
+            commands::wa_upload_bytes,
+            commands::wa_typing,
+            commands::wa_active,
+            commands::wa_poll_vote,
+            commands::wa_search,
+            commands::wa_chat_info,
+            commands::wa_block,
+            commands::wa_leave_group,
+            commands::wa_poll_create,
+            commands::wa_profile,
+            commands::wa_profile_set,
+            commands::wa_photo_bytes,
+            commands::wa_chat_set,
+            commands::wa_group_create,
+            commands::wa_group_members,
+            commands::wa_group_invite,
+            commands::wa_group_requests,
+            commands::wa_group_join,
+            commands::wa_avatar,
+            commands::wa_statuses,
+            commands::wa_status_seen,
+            commands::wa_status_media,
+            commands::wa_status_audience,
+            commands::wa_status_post,
+            commands::wa_status_delete,
+            commands::wa_channels,
+            commands::wa_channel_messages,
+            commands::wa_channel_watch,
+            commands::wa_channel_act,
+            commands::wa_channel_preview,
+            commands::wa_channel_media,
+            commands::wa_channel_picture,
+            commands::wa_communities,
+            commands::wa_community_groups,
+            commands::wa_community_join,
             cloud::cloud_accounts,
             cloud::cloud_login,
             cloud::cloud_login_cancel,
@@ -900,6 +956,7 @@ pub fn run() {
         }
         if let tauri::RunEvent::Exit = _event {
             usage::save(_app);
+            whatsapp::flush_all(_app);
         }
         // Aberto por duplo clique ou "Abrir com" (R28): o arquivo vem nos
         // argumentos (Windows) ou no evento `Opened` (macOS).

@@ -107,6 +107,7 @@ jobs:
       - run: cargo test -p papeo-core
       - run: cargo test -p papeo-office
       - run: cargo test -p papeo-pdf
+      - run: cargo test -p papeo-whatsapp
       # macOS: certificado autoassinado próprio, sem conta Apple Developer.
       # Com a mesma identidade em todas as versões, o macOS mantém as
       # permissões (microfone, câmera) depois de atualizar; com a assinatura

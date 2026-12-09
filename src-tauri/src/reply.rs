@@ -70,6 +70,8 @@ fn failure(code: &str) -> String {
         // Talk pela API (spec 43, R8): senha de app recusada ou ausente.
         "talk_auth" => tr("Reconecte o Talk para responder."),
         "talk_down" => tr("Sem conexão com o Nextcloud; a mensagem não foi enviada."),
+        // WhatsApp no leitor (spec 52, R15): sem conexão nativa ou sem vínculo.
+        "wa_down" => tr("Sem conexão com o WhatsApp; a mensagem não foi enviada."),
         // Slack/Teams (spec 43, R12): o campo achado é de um fio (thread).
         "thread" => tr("Esse campo é de um fio, não da conversa."),
         _ => tr("A mensagem não foi enviada. Abra a conversa para conferir."),
@@ -158,12 +160,15 @@ pub fn send(
         return Err(tr("Conversa inválida.").into());
     }
     let text = clean_text(text)?;
-    let by_api = app
-        .state::<AppState>()
-        .lock()
-        .service(id)?
-        .kind
-        .replies_by_api();
+    let (by_api, wa) = {
+        let state = app.state::<AppState>();
+        let inner = state.lock();
+        let service = inner.service(id)?;
+        (service.kind.replies_by_api(), service.wa_reader())
+    };
+    if wa {
+        return send_wa(app, id, &chat, &text, open);
+    }
     if by_api {
         return send_talk(app, id, &chat, &text, open);
     }
@@ -240,6 +245,83 @@ pub fn send(
             },
         );
     }
+    Ok(publish(app))
+}
+
+/// Qual conversa do WhatsApp no leitor responder (spec 52, R15): a chave
+/// (`wa:<jid>`) pedida ou, pelo nome, a única recente com ele; sempre das
+/// recentes que o próprio leitor preencheu.
+fn wa_key(inner: &Inner, id: &str, chat: &str, open: Option<&str>) -> Result<String, String> {
+    let prefix = crate::whatsapp::OPEN_PREFIX;
+    let wanted = open
+        .filter(|o| o.starts_with(prefix))
+        .or_else(|| chat.starts_with(prefix).then_some(chat));
+    let key = match wanted {
+        Some(key) => key.to_owned(),
+        None => match inner.recent_key(id, chat).filter(|k| k.starts_with(prefix)) {
+            Some(key) => key,
+            None => {
+                let same = inner
+                    .recent
+                    .iter()
+                    .filter(|c| c.service_id == id && c.title == chat)
+                    .count();
+                return Err(failure(if same > 1 { "ambiguous" } else { "chat" }));
+            }
+        },
+    };
+    if !inner.has_recent_key(id, &key) {
+        return Err(failure("chat"));
+    }
+    Ok(key)
+}
+
+/// Resposta rápida pelo WhatsApp no leitor: sem página, pela conexão
+/// nativa; o lock só para ler a conta e a conversa, nunca durante a rede.
+fn send_wa(
+    app: &AppHandle,
+    id: &str,
+    chat: &str,
+    text: &str,
+    open: Option<&str>,
+) -> Result<Snapshot, String> {
+    let (key, title) = {
+        let state = app.state::<AppState>();
+        let inner = state.lock();
+        if inner.locked {
+            return Err(tr("Desbloqueie o Papeo primeiro.").into());
+        }
+        if !inner.can_reply(id) {
+            return Err(failure("wa_down"));
+        }
+        let key = wa_key(&inner, id, chat, open)?;
+        let title = inner
+            .recent_title(id, &key)
+            .unwrap_or_else(|| chat.to_owned());
+        (key, title)
+    };
+    let jid = key
+        .strip_prefix(crate::whatsapp::OPEN_PREFIX)
+        .unwrap_or_default()
+        .to_owned();
+    let sent = tauri::async_runtime::block_on(crate::whatsapp::quick_reply(app, id, &jid, text));
+    if let Err(fail) = sent {
+        return Err(failure(match fail {
+            crate::whatsapp::QuickFail::Down => "wa_down",
+            crate::whatsapp::QuickFail::Refused => "chat",
+            crate::whatsapp::QuickFail::Unsure => "unsure",
+        }));
+    }
+    app.state::<AppState>().lock().push_recent_keyed(
+        id,
+        &title,
+        Some(&key),
+        ChatMessage {
+            body: papeo_core::clip(text, 240),
+            at: now_secs(),
+            mine: true,
+        },
+    );
     Ok(publish(app))
 }
 

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wa-profile"
+description = "Enables the wa_profile command without any pre-configured scope."
+commands.allow = ["wa_profile"]
+
+[[permission]]
+identifier = "deny-wa-profile"
+description = "Denies the wa_profile command without any pre-configured scope."
+commands.deny = ["wa_profile"]

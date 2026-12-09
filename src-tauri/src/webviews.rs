@@ -646,6 +646,34 @@ pub fn open_chat(app: &AppHandle, id: &str, query: &str, exact: bool) -> Result<
     if query.is_empty() {
         return Ok(snap);
     }
+    // WhatsApp no leitor (spec 52): o aviso traz o JID da conversa; pelo
+    // nome (tarefa "Responder depois"), a chave vem das recentes.
+    let wa = app
+        .state::<AppState>()
+        .lock()
+        .service(id)
+        .is_ok_and(|s| s.wa_reader());
+    if wa {
+        let key = match query.strip_prefix(crate::whatsapp::OPEN_PREFIX) {
+            Some(_) => Some(query.clone()),
+            None => app
+                .state::<AppState>()
+                .lock()
+                .recent_key(id, &query)
+                .filter(|k| k.starts_with(crate::whatsapp::OPEN_PREFIX)),
+        };
+        let reader = app.state::<AppState>().lock().reader(id);
+        if let Some(chat) = key
+            .as_deref()
+            .and_then(|k| k.strip_prefix(crate::whatsapp::OPEN_PREFIX))
+            .filter(|_| reader)
+        {
+            crate::whatsapp::reveal(app, id, chat);
+        }
+        if key.is_some() || reader {
+            return Ok(snap);
+        }
+    }
     // Leitor do Talk (spec 29): o aviso traz o token da conversa.
     let nextcloud = app
         .state::<AppState>()
@@ -727,7 +755,7 @@ pub fn run_open_chat(webview: &Webview, query: &str, exact: bool) {
 pub fn show_site(app: &AppHandle, id: &str, site: bool) -> Result<Snapshot, String> {
     // Trocar entre site e leitor numa janela separada: volta à principal.
     crate::detach::attach_quiet(app, id);
-    {
+    let whatsapp_to_reader = {
         let state = app.state::<AppState>();
         let mut inner = state.lock();
         let service = inner.service(id)?;
@@ -735,6 +763,8 @@ pub fn show_site(app: &AppHandle, id: &str, site: bool) -> Result<Snapshot, Stri
         // "Conectar ao Talk" (spec 29).
         let talk_setup =
             service.kind == papeo_core::ServiceKind::Nextcloud && service.talk.is_none();
+        // WhatsApp pelo site passando ao leitor (spec 52, R7): fica gravado.
+        let whatsapp = service.kind == papeo_core::ServiceKind::Whatsapp && !service.wa_reader();
         if site {
             inner.site_view.insert(id.to_owned());
             inner.mail_setup.remove(id);
@@ -744,6 +774,14 @@ pub fn show_site(app: &AppHandle, id: &str, site: bool) -> Result<Snapshot, Stri
                 inner.mail_setup.insert(id.to_owned());
             }
         }
+        whatsapp
+    };
+    if !site && whatsapp_to_reader {
+        app.state::<AppState>().update(|inner| {
+            inner.service_mut(id)?.whatsapp_reader = true;
+            Ok(())
+        })?;
+        crate::whatsapp::sync(app);
     }
     if !site {
         // Conectada só para os arquivos (spec 51, P2): passar ao leitor
@@ -764,6 +802,23 @@ pub fn show_site(app: &AppHandle, id: &str, site: bool) -> Result<Snapshot, Stri
         }
         hibernate(app, id);
     }
+    activate(app, Some(id.to_owned()))
+}
+
+/// WhatsApp de volta ao site de vez (spec 52, R7): a sessão nativa para (as
+/// chaves ficam, para voltar ao leitor sem vincular de novo).
+pub fn whatsapp_use_site(app: &AppHandle, id: &str) -> Result<Snapshot, String> {
+    crate::detach::attach_quiet(app, id);
+    app.state::<AppState>().update(|inner| {
+        let service = inner.service_mut(id)?;
+        if service.kind != papeo_core::ServiceKind::Whatsapp {
+            return Err(tr("Serviço não encontrado.").into());
+        }
+        service.whatsapp_reader = false;
+        inner.site_view.remove(id);
+        Ok(())
+    })?;
+    crate::whatsapp::sync(app);
     activate(app, Some(id.to_owned()))
 }
 

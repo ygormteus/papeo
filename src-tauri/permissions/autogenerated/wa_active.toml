@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wa-active"
+description = "Enables the wa_active command without any pre-configured scope."
+commands.allow = ["wa_active"]
+
+[[permission]]
+identifier = "deny-wa-active"
+description = "Denies the wa_active command without any pre-configured scope."
+commands.deny = ["wa_active"]

@@ -60,6 +60,7 @@
   const mailDialog = lazy(() => import("./lib/MailDialog.svelte"));
   const mailReader = lazy(() => import("./lib/MailReader.svelte"));
   const talkReader = lazy(() => import("./lib/TalkReader.svelte"));
+  const whatsappReader = lazy(() => import("./lib/WhatsAppReader.svelte"));
   const settingsPage = lazy(() => import("./lib/Settings.svelte"));
   const whatsNewDialog = lazy(() => import("./lib/WhatsNew.svelte"));
   const diagnosticDialog = lazy(() => import("./lib/DiagnosticDialog.svelte"));
@@ -80,6 +81,7 @@
     onDownload,
     onMailReveal,
     onTalkReveal,
+    onWaReveal,
     onShowFiles,
     notifyCloudAccounts,
     onMailSend,
@@ -178,6 +180,7 @@
   // Clique num aviso de e-mail de conta com o leitor: assunto a procurar.
   let mailReveal = $state<{ id: string; query: string; uid?: number | null; validity?: number | null; folder?: string | null; n: number } | null>(null);
   let talkReveal = $state<{ id: string; token: string; n: number } | null>(null);
+  let waReveal = $state<{ id: string; chat: string; n: number } | null>(null);
   const mailing = $derived(snap.services.find((s) => s.id === mailingId) ?? null);
   let restoring = $state<{
     path: string;
@@ -1007,6 +1010,9 @@
       onTalkReveal((r) => {
         if (!snap.services.find((s) => s.id === r.id)?.detached) talkReveal = { ...r, n: (talkReveal?.n ?? 0) + 1 };
       }),
+      onWaReveal((r) => {
+        if (!snap.services.find((s) => s.id === r.id)?.detached) waReveal = { ...r, n: (waReveal?.n ?? 0) + 1 };
+      }),
       // Envio em espera que falhou: o e-mail fica guardado e volta ao editor
       // quando o leitor da conta estiver livre (aviso mesmo se ele já estiver
       // escrevendo outra mensagem).
@@ -1180,6 +1186,13 @@
         <talkReader.component
           {service}
           reveal={talkReveal?.id === service.id ? talkReveal : null}
+          onsite={() => run(api.mailShowSite(service.id, true))}
+          ontoast={(text, action) => showToast({ text, action }, action ? 8000 : 4000)}
+        />
+        {:else if service.kind === "whatsapp"}
+        <whatsappReader.component
+          {service}
+          reveal={waReveal?.id === service.id ? waReveal : null}
           onsite={() => run(api.mailShowSite(service.id, true))}
           ontoast={(text, action) => showToast({ text, action }, action ? 8000 : 4000)}
         />

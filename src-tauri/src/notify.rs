@@ -63,8 +63,9 @@ pub fn deliver(
     let id = id.to_owned();
     // Talk pela API (spec 43, R3/R6): a sala vem só de quem chamou (`open`
     // do vigia do Talk), nunca do título, que um site pode escolher.
+    // WhatsApp no leitor (spec 52): `wa:<jid>`, do próprio leitor.
     let api_open = open
-        .filter(|o| o.starts_with(crate::talk::OPEN_PREFIX))
+        .filter(|o| crate::state::is_api_key(o))
         .map(|o| papeo_core::clip(o, 80));
     // Lido antes do lock: `is_focused` espera a thread principal, que também
     // pega o lock (callback de título) — segurá-lo aqui causaria deadlock.
@@ -114,7 +115,7 @@ pub fn deliver(
             return Ok(());
         }
         let name = service.name.clone();
-        let service_kind = service.kind;
+        let by_api = service.replies_by_api();
         let chat = papeo_core::clip(title, 80);
         let open = open
             .map(|o| papeo_core::clip(o, 80))
@@ -128,9 +129,7 @@ pub fn deliver(
             service_id: id.clone(),
             // Conta que responde pela API (Talk): só o aviso do vigia, com a
             // sala certa; aviso do site não escolhe sala (spec 43, R3).
-            reply: inner.can_reply(&id)
-                && shows_chat
-                && (!service_kind.replies_by_api() || api_open.is_some()),
+            reply: inner.can_reply(&id) && shows_chat && (!by_api || api_open.is_some()),
             // "Lembrar em 1 h": conversa de mensageiro ou assunto de e-mail.
             later: (service.kind.can_chat() || service.kind.is_email()) && shows_chat,
             chat: (!open.is_empty()).then_some(open),
@@ -152,7 +151,7 @@ pub fn deliver(
         }
         // Talk pela API (spec 43, R3/R6): a sala fica nas recentes pelo
         // token, não pelo nome (duas salas podem ter o mesmo).
-        let key = api_open.filter(|_| service_kind.replies_by_api());
+        let key = api_open.filter(|_| by_api);
         // Barra de menus e busca (só na memória; a prévia é aplicada ao exibir).
         inner.push_recent_keyed(
             &id,

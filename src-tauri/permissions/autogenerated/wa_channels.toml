@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wa-channels"
+description = "Enables the wa_channels command without any pre-configured scope."
+commands.allow = ["wa_channels"]
+
+[[permission]]
+identifier = "deny-wa-channels"
+description = "Denies the wa_channels command without any pre-configured scope."
+commands.deny = ["wa_channels"]

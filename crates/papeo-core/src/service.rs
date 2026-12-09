@@ -184,6 +184,14 @@ pub struct Service {
     /// fora daqui.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub talk: Option<crate::talk::TalkAccount>,
+    /// WhatsApp pelo leitor do Papeo (spec 52; só WhatsApp): cliente nativo
+    /// em vez do site. As chaves ficam na pasta da sessão, fora daqui.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub whatsapp_reader: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 fn enabled() -> bool {
@@ -199,6 +207,17 @@ impl Service {
     /// arquivos, spec 51 P2).
     pub fn talk_reader(&self) -> bool {
         self.talk.as_ref().is_some_and(|t| !t.site)
+    }
+
+    /// O WhatsApp abre pelo leitor do Papeo (spec 52).
+    pub fn wa_reader(&self) -> bool {
+        self.kind == ServiceKind::Whatsapp && self.whatsapp_reader
+    }
+
+    /// Responde pela conexão do próprio serviço, sem a página: Talk (spec
+    /// 43) ou WhatsApp no leitor (spec 52).
+    pub fn replies_by_api(&self) -> bool {
+        self.kind.replies_by_api() || self.wa_reader()
     }
 
     pub fn new(
@@ -239,6 +258,7 @@ impl Service {
             context: None,
             mail: None,
             talk: None,
+            whatsapp_reader: false,
         })
     }
 
@@ -319,6 +339,8 @@ impl Service {
             .talk
             .filter(|_| self.kind == ServiceKind::Nextcloud)
             .and_then(|t| t.sanitized());
+        // Leitor do WhatsApp só no WhatsApp.
+        self.whatsapp_reader &= self.kind == ServiceKind::Whatsapp;
         Ok(self)
     }
 }
@@ -494,6 +516,25 @@ mod tests {
         let mut plain = nc.clone();
         plain.talk.as_mut().unwrap().server = "http://nuvem.x.com".into();
         assert!(plain.sanitized().unwrap().talk.is_none());
+    }
+
+    #[test]
+    fn whatsapp_reader_only_on_whatsapp() {
+        let mut wa = Service::new(ServiceKind::Whatsapp, None, None).unwrap();
+        // Arquivo antigo (sem o campo) lê como site, e o site não grava o campo.
+        let json = serde_json::to_value(&wa).unwrap();
+        assert!(json.get("whatsappReader").is_none());
+        assert!(!wa.wa_reader() && !wa.replies_by_api());
+        wa.whatsapp_reader = true;
+        let json = serde_json::to_value(&wa).unwrap();
+        assert_eq!(json["whatsappReader"], true);
+        let back: Service = serde_json::from_value(json).unwrap();
+        let back = back.sanitized().unwrap();
+        assert!(back.wa_reader() && back.replies_by_api());
+        // Em outro tipo (arquivo editado à mão), o campo cai.
+        let mut tg = Service::new(ServiceKind::Telegram, None, None).unwrap();
+        tg.whatsapp_reader = true;
+        assert!(!tg.sanitized().unwrap().whatsapp_reader);
     }
 
     #[test]

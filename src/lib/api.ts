@@ -73,6 +73,8 @@ export interface ServiceView {
   mailStatus?: MailStatus;
   /** Leitor do Talk pela API (spec 29): servidor e usuário; a senha de app nunca vem. */
   talk?: { server: string; user: string; uid: string; site?: boolean } | null;
+  /** WhatsApp pelo leitor do Papeo (spec 52), em vez do site. */
+  whatsappReader?: boolean;
   /** Abre no leitor de e-mail do Papeo (o site só quando pedido). */
   reader?: boolean;
   /** Servidor de envio (SMTP) usado pelo leitor, `host:porta`. */
@@ -727,6 +729,139 @@ export const api = {
   mailSignature: (id: string) => invoke<{ text: string; html: string }>("mail_signature", { id }),
   /** Conta com o leitor: mostra o site (`true`) ou volta ao leitor. */
   mailShowSite: (id: string, site: boolean) => invoke<Snapshot>("mail_show_site", { id, site }),
+  // ---- WhatsApp pelo leitor do Papeo (spec 52)
+  waState: (id: string) => invoke<WaLink>("wa_state", { id }),
+  /** Começa a vincular: QR (ou o código, com `phone`) chega por `onWaState`. */
+  waLink: (id: string, phone?: string) => invoke<void>("wa_link", { id, phone: phone ?? null }),
+  waLinkCancel: (id: string) => invoke<void>("wa_link_cancel", { id }),
+  waUnlink: (id: string) => invoke<Snapshot>("wa_unlink", { id }),
+  waUseSite: (id: string) => invoke<Snapshot>("wa_use_site", { id }),
+  waChats: (id: string) => invoke<WaChat[]>("wa_chats", { id }),
+  waMessages: (id: string, chat: string, before?: string) =>
+    invoke<WaMsg[]>("wa_messages", { id, chat, before: before ?? null }),
+  waOpen: (id: string, chat: string | null) => invoke<void>("wa_open", { id, chat }),
+  waRead: (id: string, chat: string) => invoke<void>("wa_read", { id, chat }),
+  /** Envia texto (citando `quote`), com as pessoas citadas com "@" (R43). */
+  waSend: (id: string, chat: string, text: string, quote?: string | null, mentions?: string[]) =>
+    invoke<WaMsg>("wa_send", { id, chat, text, quote: quote ?? null, mentions: mentions ?? [] }),
+  /** Envia bytes (arrastado, colado ou gravado, R47 e R48): foto pelo nome,
+   * documento, ou mensagem de voz (`voice`: WebM/Opus do microfone). */
+  waUploadBytes: (
+    id: string,
+    chat: string,
+    name: string,
+    data: Uint8Array,
+    opts: { caption?: string | null; quote?: string | null; voice?: boolean } = {},
+  ) =>
+    invoke<WaMsg>(
+      "wa_upload_bytes",
+      packUpload({ id, chat, name, caption: opts.caption ?? null, quote: opts.quote ?? null, voice: !!opts.voice }, data),
+    ),
+  /** Avisa ao outro lado que está digitando, gravando ou parou (R42). */
+  waTyping: (id: string, chat: string, state: "typing" | "recording" | "idle") =>
+    invoke<void>("wa_typing", { id, chat, state }),
+  /** Conversa aberta e à vista no leitor: aparece disponível (R2, R42). */
+  waActive: (id: string, active: boolean) => invoke<void>("wa_active", { id, active }),
+  /** Vota ou troca o voto (sem opções tira) numa enquete (R44). */
+  waPollVote: (id: string, chat: string, msg: string, options: string[]) =>
+    invoke<WaMsg>("wa_poll_vote", { id, chat, msg, options }),
+  /** Busca nas mensagens guardadas da conversa (R46). */
+  waSearch: (id: string, chat: string, query: string) => invoke<WaFound[]>("wa_search", { id, chat, query }),
+  /** Dados da conversa (R49): recado, participantes, mídia, documentos e links. */
+  waChatInfo: (id: string, chat: string) => invoke<WaChatInfo>("wa_chat_info", { id, chat }),
+  waBlock: (id: string, chat: string, on: boolean) => invoke<void>("wa_block", { id, chat, on }),
+  waLeaveGroup: (id: string, chat: string) => invoke<void>("wa_leave_group", { id, chat }),
+  /** Cria uma enquete (R51): pergunta, 2 a 12 opções, várias respostas ou uma. */
+  waPollCreate: (id: string, chat: string, question: string, options: string[], multi: boolean) =>
+    invoke<WaMsg>("wa_poll_create", { id, chat, question, options, multi }),
+  /** Meu perfil (R53): nome, recado, número e foto (`data:`). */
+  waProfile: (id: string) => invoke<WaProfile>("wa_profile", { id }),
+  waProfileSet: (id: string, change: WaProfileChange) => invoke<void>("wa_profile_set", { id, change }),
+  /** Troca a foto do perfil (`chat` nulo) ou do grupo (R53, R55): JPEG já recortado. */
+  waPhotoBytes: (id: string, chat: string | null, jpeg: Uint8Array) =>
+    invoke<void>("wa_photo_bytes", packUpload({ id, chat }, jpeg)),
+  /** Muda os dados ou as temporárias da conversa (R55). */
+  waChatSet: (id: string, chat: string, change: WaChatChange) => invoke<void>("wa_chat_set", { id, chat, change }),
+  /** Cria um grupo (R54): participantes como JID ou `+número`. */
+  waGroupCreate: (id: string, name: string, members: string[]) =>
+    invoke<WaGroupCreated>("wa_group_create", { id, name, members }),
+  /** Adiciona, remove, promove, rebaixa, aprova ou recusa (R56, R58); devolve quem falhou. */
+  waGroupMembers: (id: string, chat: string, action: WaMemberAction, members: string[]) =>
+    invoke<WaMemberFailure[]>("wa_group_members", { id, chat, action, members }),
+  /** Link de convite (R57); `reset` troca o código. */
+  waGroupInvite: (id: string, chat: string, reset: boolean) => invoke<string>("wa_group_invite", { id, chat, reset }),
+  /** Pedidos para entrar (R58). */
+  waGroupRequests: (id: string, chat: string) => invoke<WaJoinRequest[]>("wa_group_requests", { id, chat }),
+  /** Prévia do grupo pelo link (`confirm` falso) ou entrar nele (R57). */
+  waGroupJoin: (id: string, link: string, confirm: boolean) =>
+    invoke<WaJoinResult>("wa_group_join", { id, link, confirm }),
+  /** Status dos contatos e os meus (R60, R62). */
+  waStatuses: (id: string) => invoke<WaStatusFeed>("wa_statuses", { id }),
+  /** Vi um status (R60): avisa quem postou. */
+  waStatusSeen: (id: string, author: string, status: string) =>
+    invoke<void>("wa_status_seen", { id, author, status }),
+  /** Foto ou vídeo de um status como `data:` (R60). */
+  waStatusMedia: (id: string, status: string) => invoke<string>("wa_status_media", { id, status }),
+  /** Para quem vai o próximo status (R61). */
+  waStatusAudience: (id: string) => invoke<WaStatusAudience>("wa_status_audience", { id }),
+  /** Publica um status (R61): foto e vídeo com os bytes e a miniatura JPEG. */
+  waStatusPost: (id: string, post: WaStatusPost, media?: Uint8Array | null, thumb?: Uint8Array | null) => {
+    const t = thumb ?? new Uint8Array();
+    const m = media ?? new Uint8Array();
+    const data = new Uint8Array(t.length + m.length);
+    data.set(t, 0);
+    data.set(m, t.length);
+    return invoke<WaStatusItem>("wa_status_post", packUpload({ id, post, thumb: t.length }, data));
+  },
+  /** Apaga um status meu publicado pelo Papeo (R62). */
+  waStatusDelete: (id: string, status: string) => invoke<void>("wa_status_delete", { id, status }),
+  /** Canais que sigo (R63). */
+  waChannels: (id: string) => invoke<WaChannel[]>("wa_channels", { id }),
+  /** Publicações do canal, as 30 antes de `before` (`serverId`) ou as mais novas. */
+  waChannelMessages: (id: string, channel: string, before?: number | null) =>
+    invoke<WaChannelPost[]>("wa_channel_messages", { id, channel, before: before ?? null }),
+  /** Canal aberto (`on`, recebe novidades ao vivo) ou fechado na tela; fechar só vale para esse canal. */
+  waChannelWatch: (id: string, channel: string, on: boolean) => invoke<void>("wa_channel_watch", { id, channel, on }),
+  /** Reagir, votar, seguir, deixar de seguir ou silenciar (R64, R65). */
+  waChannelAct: (id: string, channel: string, action: WaChannelAction) =>
+    invoke<void>("wa_channel_act", { id, channel, action }),
+  /** Prévia do canal pelo link (R65). */
+  waChannelPreview: (id: string, link: string) => invoke<WaChannelPreview>("wa_channel_preview", { id, link }),
+  /** Foto ou vídeo de uma publicação de canal como `data:` (R63). */
+  waChannelMedia: (id: string, channel: string, serverId: number) =>
+    invoke<string>("wa_channel_media", { id, channel, serverId }),
+  /** Foto do canal como `data:`, ou nada (R63). */
+  waChannelPicture: (id: string, channel: string) => invoke<string | null>("wa_channel_picture", { id, channel }),
+  /** Comunidades de que participo (R66). */
+  waCommunities: (id: string) => invoke<WaCommunity[]>("wa_communities", { id }),
+  /** Grupos de uma comunidade (R66). */
+  waCommunityGroups: (id: string, community: string) =>
+    invoke<WaCommunityGroup[]>("wa_community_groups", { id, community }),
+  /** Entra num grupo da comunidade (R66): a conversa, ou nada se ficou esperando aprovação. */
+  waCommunityJoin: (id: string, community: string, group: string) =>
+    invoke<string | null>("wa_community_join", { id, community, group }),
+  /** Mídia de uma mensagem: `view` abre (ou salva, sem visualização; devolve
+   * o caminho salvo ou ""), `save` salva em Downloads, `data` devolve `data:`. */
+  waMedia: (id: string, chat: string, msg: string, mode: "view" | "save" | "data") =>
+    invoke<string>("wa_media", { id, chat, msg, mode }),
+  waUpload: (id: string, chat: string, path: string, caption?: string | null, quote?: string | null) =>
+    invoke<WaMsg>("wa_upload", { id, chat, path, caption: caption ?? null, quote: quote ?? null }),
+  /** Reage (`emoji` vazio tira a reação). */
+  waReact: (id: string, chat: string, msg: string, emoji: string) => invoke<WaMsg>("wa_react", { id, chat, msg, emoji }),
+  waAvatar: (id: string, chat: string) => invoke<string | null>("wa_avatar", { id, chat }),
+  /** Organizar (arquivar, fixar, trancar, lida, silenciar, apagar, limpar) e lembrar depois. */
+  waChatAction: (id: string, chat: string, action: WaChatAction) => invoke<void>("wa_chat_action", { id, chat, action }),
+  /** Editar, apagar (para todos ou para mim) e favoritar; `null` quando a mensagem saiu. */
+  waMsgAction: (id: string, chat: string, msg: string, action: WaMsgAction) =>
+    invoke<WaMsg | null>("wa_msg_action", { id, chat, msg, action }),
+  /** Encaminha para 1 a 5 conversas; devolve quantas receberam. */
+  waForward: (id: string, chat: string, msg: string, to: string[]) => invoke<number>("wa_forward", { id, chat, msg, to }),
+  /** Conversa nova pelo número; devolve o endereço dela. */
+  waNewChat: (id: string, phone: string) => invoke<string>("wa_new_chat", { id, phone }),
+  waLocked: (id: string) => invoke<WaLocked>("wa_locked", { id }),
+  /** Abre "Trancadas" (PIN do Papeo ou autenticação do sistema) ou fecha. */
+  waLockedOpen: (id: string, open: boolean, pin?: string | null) =>
+    invoke<void>("wa_locked_open", { id, open, pin: pin ?? null }),
   // ---- Leitor do Nextcloud Talk (spec 29)
   /** Abre a aprovação no navegador; o resultado chega por `onTalkLogin`. */
   talkLogin: (id: string) => invoke<void>("talk_login", { id }),
@@ -1451,6 +1586,451 @@ export function onCloudAccounts(cb: () => void): Promise<UnlistenFn> {
 /** Clique num aviso do Talk com o leitor: abre a conversa. */
 export function onTalkReveal(cb: (r: { id: string; token: string }) => void): Promise<UnlistenFn> {
   return listen<{ id: string; token: string }>("papeo://talk-reveal", (e) => cb(e.payload));
+}
+
+/** Situação da vinculação do WhatsApp no leitor (spec 52). */
+export function onWaState(cb: (r: { id: string; link: WaLink }) => void): Promise<UnlistenFn> {
+  return listen<{ id: string; link: WaLink }>("papeo://wa-state", (e) => cb(e.payload));
+}
+
+/** A lista de conversas do WhatsApp mudou (pedir `waChats`). */
+export function onWaChats(cb: (r: { id: string }) => void): Promise<UnlistenFn> {
+  return listen<{ id: string }>("papeo://wa-chats", (e) => cb(e.payload));
+}
+
+/** Mensagem nova ou alterada (reação, edição, apagada) numa conversa. */
+export function onWaMessage(cb: (r: { id: string; chat: string; msg: WaMsg }) => void): Promise<UnlistenFn> {
+  return listen<{ id: string; chat: string; msg: WaMsg }>("papeo://wa-message", (e) => cb(e.payload));
+}
+
+/** Clique num aviso do WhatsApp no leitor: abre a conversa. */
+export function onWaReveal(cb: (r: { id: string; chat: string }) => void): Promise<UnlistenFn> {
+  return listen<{ id: string; chat: string }>("papeo://wa-reveal", (e) => cb(e.payload));
+}
+
+/** Mensagem apagada só aqui (R33). */
+export function onWaRemoved(cb: (r: { id: string; chat: string; msg: string }) => void): Promise<UnlistenFn> {
+  return listen<{ id: string; chat: string; msg: string }>("papeo://wa-removed", (e) => cb(e.payload));
+}
+
+/** Digitando, gravando, online e visto por último (R42). */
+export function onWaPresence(cb: (r: WaPresence) => void): Promise<UnlistenFn> {
+  return listen<WaPresence>("papeo://wa-presence", (e) => cb(e.payload));
+}
+
+/** Grupo mudou por outra pessoa (R59): recarregar os dados abertos. */
+export function onWaGroup(cb: (r: { id: string; chat: string }) => void): Promise<UnlistenFn> {
+  return listen<{ id: string; chat: string }>("papeo://wa-group", (e) => cb(e.payload));
+}
+
+/** Status mudaram (R60–R62): pedir `waStatuses`. */
+export function onWaStatus(cb: (r: { id: string }) => void): Promise<UnlistenFn> {
+  return listen<{ id: string }>("papeo://wa-status", (e) => cb(e.payload));
+}
+
+/** Canal aberto (R63): publicação nova ou contagens novas. */
+export function onWaChannel(cb: (r: WaChannelEvent) => void): Promise<UnlistenFn> {
+  return listen<WaChannelEvent>("papeo://wa-channel", (e) => cb(e.payload));
+}
+
+/** Corpo de `wa_upload_bytes`: tamanho do cabeçalho (4 bytes), o cabeçalho
+ * em JSON e os bytes do arquivo. */
+function packUpload(meta: Record<string, unknown>, data: Uint8Array): Uint8Array {
+  const head = new TextEncoder().encode(JSON.stringify(meta));
+  const out = new Uint8Array(4 + head.length + data.length);
+  new DataView(out.buffer).setUint32(0, head.length, true);
+  out.set(head, 4);
+  out.set(data, 4 + head.length);
+  return out;
+}
+
+/** Conversa limpa noutro aparelho (R31). */
+export function onWaCleared(cb: (r: { id: string; chat: string }) => void): Promise<UnlistenFn> {
+  return listen<{ id: string; chat: string }>("papeo://wa-cleared", (e) => cb(e.payload));
+}
+
+export interface WaLink {
+  phase: "unlinked" | "linking" | "connecting" | "connected" | "offline";
+  /** QR enquanto vincula: `data:image/svg+xml;base64,…` (para um `<img>`). */
+  qr?: string | null;
+  /** Código de 8 letras (vincular pelo número). */
+  code?: string | null;
+  expired: boolean;
+  loggedOut: boolean;
+  error?: string | null;
+}
+
+export type WaKind =
+  | "text"
+  | "image"
+  | "video"
+  | "audio"
+  | "voice"
+  | "document"
+  | "sticker"
+  | "location"
+  | "contact"
+  | "poll"
+  | "other";
+
+export interface WaPreview {
+  kind: WaKind;
+  text: string;
+  fromMe: boolean;
+  senderName?: string;
+  fileName?: string;
+  revoked?: boolean;
+}
+
+export interface WaChat {
+  id: string;
+  name?: string | null;
+  phone?: string | null;
+  group: boolean;
+  ts: number;
+  unread: number;
+  muted: boolean;
+  last?: WaPreview | null;
+  archived: boolean;
+  /** Fixada desde (segundos). */
+  pinned?: number | null;
+  locked: boolean;
+  markedUnread: boolean;
+  /** Lembrar depois (segundos), só neste computador. */
+  remindAt?: number | null;
+  /** Prazo das mensagens temporárias (segundos), se ligadas (R50). */
+  ephemeral?: number | null;
+}
+
+export type WaChatAction =
+  | { op: "archive"; on: boolean }
+  | { op: "pin"; on: boolean }
+  | { op: "lock"; on: boolean }
+  | { op: "read"; read: boolean }
+  | { op: "mute"; hours: number | null }
+  | { op: "unmute" }
+  | { op: "delete" }
+  | { op: "clear" }
+  | { op: "remind"; at: number | null };
+
+export type WaMsgAction =
+  | { op: "edit"; text: string }
+  | { op: "revoke" }
+  | { op: "delete" }
+  | { op: "star"; on: boolean };
+
+export interface WaLocked {
+  count: number;
+  /** Não lidas somadas, sem dizer de quais. */
+  unread: number;
+  open: boolean;
+  /** Segundos até "Trancadas" fechar sozinha (aberta). */
+  openSecs?: number | null;
+  /** Como abrir: PIN do Papeo, autenticação do sistema ou nenhum (criar PIN). */
+  method: "pin" | "system" | "none";
+}
+
+export interface WaMsg {
+  id: string;
+  fromMe: boolean;
+  sender?: string;
+  senderName?: string;
+  ts: number;
+  kind: WaKind;
+  text?: string;
+  fileName?: string;
+  mime?: string;
+  size?: number;
+  seconds?: number;
+  /** Miniatura JPEG em base64. */
+  thumb?: string;
+  /** Largura e altura (foto, vídeo, figurinha), para reservar o espaço. */
+  width?: number;
+  height?: number;
+  quote?: { id: string; sender?: string; text: string; kind: WaKind } | null;
+  /** `sender` vazio: a própria reação. */
+  reactions?: { sender: string; emoji: string }[];
+  edited?: boolean;
+  revoked?: boolean;
+  starred?: boolean;
+  forwarded?: boolean;
+  hasMedia?: boolean;
+  /** Minhas: enviada, entregue, lida, ouvida (R41). */
+  status?: WaStatus;
+  /** Só na tela: enviando. */
+  pending?: boolean;
+  /** Pessoas citadas com "@" (R43). */
+  mentions?: { jid: string; name?: string | null }[];
+  link?: WaLinkPreview;
+  geo?: WaGeo;
+  cards?: WaCard[];
+  poll?: WaPoll;
+  /** Visualização única (R50): só abre no celular. */
+  viewOnce?: boolean;
+}
+
+export type WaStatus = "sent" | "delivered" | "read" | "played";
+
+export interface WaLinkPreview {
+  url: string;
+  title?: string | null;
+  description?: string | null;
+  /** Miniatura JPEG em base64. */
+  thumb?: string | null;
+}
+
+export interface WaGeo {
+  lat: number;
+  lng: number;
+  name?: string | null;
+  address?: string | null;
+}
+
+export interface WaCard {
+  name: string;
+  /** `wa`: só os dígitos, quando o número tem WhatsApp. */
+  phones?: { number: string; wa?: string | null }[];
+}
+
+export interface WaPoll {
+  options: string[];
+  /** Quantas opções cada pessoa marca (0 = quantas quiser). */
+  selectable: number;
+  /** `voter` vazio: o meu voto. */
+  votes?: { voter: string; options: string[] }[];
+}
+
+/** Resultado da busca (R46) ou link guardado (R49, `text` = o link). */
+export interface WaFound {
+  id: string;
+  ts: number;
+  fromMe: boolean;
+  senderName?: string | null;
+  kind: WaKind;
+  text: string;
+}
+
+export interface WaParticipant {
+  jid: string;
+  /** Número com `+`. */
+  phone?: string | null;
+  name?: string | null;
+  admin: boolean;
+  /** Criou o grupo. */
+  owner?: boolean;
+  /** A própria conta. */
+  me?: boolean;
+}
+
+/** Configurações do grupo (R55). */
+export interface WaGroupSettings {
+  announce: boolean;
+  locked: boolean;
+  approval: boolean;
+  /** A própria conta é administradora. */
+  admin: boolean;
+  /** Participantes, com a própria conta. */
+  size: number;
+  ephemeral: number;
+}
+
+export interface WaProfile {
+  name: string;
+  about?: string | null;
+  phone?: string | null;
+  photo?: string | null;
+}
+
+export type WaProfileChange = { op: "name"; text: string } | { op: "about"; text: string } | { op: "removePhoto" };
+
+export type WaChatChange =
+  | { op: "subject"; text: string }
+  | { op: "description"; text: string }
+  | { op: "announce"; on: boolean }
+  | { op: "locked"; on: boolean }
+  | { op: "approval"; on: boolean }
+  | { op: "ephemeral"; seconds: number }
+  | { op: "removePhoto" };
+
+export type WaMemberAction = "add" | "remove" | "promote" | "demote" | "approve" | "reject";
+
+/** Quem não pôde entrar, sair ou mudar: `code` do WhatsApp (`403` privacidade, `409` já participa…). */
+export interface WaMemberFailure {
+  jid: string;
+  name?: string | null;
+  phone?: string | null;
+  code: string;
+}
+
+export interface WaGroupCreated {
+  chat: string;
+  failed: WaMemberFailure[];
+}
+
+export interface WaJoinRequest {
+  jid: string;
+  name?: string | null;
+  phone?: string | null;
+  at?: number | null;
+}
+
+export interface WaGroupPreview {
+  name: string;
+  description?: string | null;
+  size?: number | null;
+  approval: boolean;
+}
+
+/** Prévia (`preview`) ou o grupo em que entrou (`chat`; `pending`: espera aprovação). */
+export interface WaJoinResult {
+  preview?: WaGroupPreview | null;
+  chat?: string | null;
+  pending: boolean;
+}
+
+/** Dados da conversa (R49). `partial`: sem conexão, só o que está guardado. */
+export interface WaChatInfo {
+  about?: string | null;
+  participants: WaParticipant[];
+  /** Contato bloqueado (conversa individual). */
+  blocked?: boolean | null;
+  /** Ainda participa (grupo). */
+  member?: boolean | null;
+  media: WaMsg[];
+  docs: WaMsg[];
+  links: WaFound[];
+  /** Configurações do grupo (R55). */
+  group?: WaGroupSettings | null;
+  /** Prazo das temporárias em segundos (R55). */
+  ephemeral?: number | null;
+  partial: boolean;
+}
+
+/** Presença numa conversa (R42): `typing` com quem (`sender`, em grupo) ou
+ * `online`/`lastSeen` do contato. */
+/** Cores de fundo do status de texto (R61), na ordem do seletor. */
+export const WA_STATUS_COLORS = ["#1e6e4f", "#7e57c2", "#c2185b", "#00838f", "#ef6c00", "#5d4037", "#283593", "#455a64"];
+
+/** Um status (R60–R62): a mensagem (texto, foto ou vídeo com legenda). */
+export interface WaStatusItem extends WaMsg {
+  /** Fundo do status de texto (`#rrggbb`). */
+  background?: string | null;
+  /** Já vi (dos outros). */
+  seen: boolean;
+  /** Meus: quem viu e quando (segundos). */
+  viewers?: { jid: string; name?: string | null; at: number }[];
+  /** Meus: publicado pelo Papeo (dá para apagar). */
+  deletable?: boolean;
+}
+
+/** Contato com status das últimas 24 h (R60), do mais antigo ao mais novo. */
+export interface WaStatusAuthor {
+  jid: string;
+  name?: string | null;
+  phone?: string | null;
+  items: WaStatusItem[];
+  /** Quantos ainda não vi. */
+  unseen: number;
+  /** Hora do mais novo (segundos). */
+  last: number;
+}
+
+export interface WaStatusFeed {
+  authors: WaStatusAuthor[];
+  mine: WaStatusItem[];
+}
+
+/** Para quem vai o status (R61), pela privacidade do celular. */
+export interface WaStatusAudience {
+  mode: "contacts" | "except" | "only" | "closeFriends" | "custom" | null;
+  /** Quantas pessoas recebem, quando dá para publicar. */
+  count?: number | null;
+  /** Por que não dá para publicar (frase pronta), ou nada. */
+  problem?: string | null;
+}
+
+/** Status a publicar (R61). Foto e vídeo levam os bytes e a miniatura JPEG. */
+export type WaStatusPost =
+  | { kind: "text"; text: string; background: string }
+  | { kind: "image"; caption?: string | null }
+  | { kind: "video"; caption?: string | null; seconds: number };
+
+/** Canal que sigo (R63). */
+export interface WaChannel {
+  jid: string;
+  name: string;
+  description?: string | null;
+  subscribers: number;
+  verified: boolean;
+  muted: boolean;
+  /** `owner`, `admin`, `subscriber` ou `guest`. */
+  role?: string | null;
+}
+
+/** Publicação de canal (R63, R64): a mensagem e as contagens. `poll.votes`
+ * traz só o meu voto (`voter` vazio). */
+export interface WaChannelPost extends WaMsg {
+  serverId: number;
+  /** Reações contadas, da mais usada para a menos. */
+  counts: { emoji: string; count: number }[];
+  /** A minha reação, se houver. */
+  myReaction?: string | null;
+  /** Votos por opção, na ordem de `poll.options`. */
+  pollCounts?: number[] | null;
+}
+
+/** Evento do canal aberto: publicação nova ou contagens de uma. */
+export type WaChannelEvent =
+  | { id: string; channel: string; kind: "post"; post: WaChannelPost }
+  | {
+      id: string;
+      channel: string;
+      kind: "counts";
+      serverId: number;
+      counts: { emoji: string; count: number }[];
+      pollCounts?: number[] | null;
+    };
+
+/** Prévia do canal pelo link (R65); `following` = já sigo. */
+export interface WaChannelPreview extends WaChannel {
+  following: boolean;
+}
+
+/** Ação num canal (R64, R65). */
+export type WaChannelAction =
+  | { op: "react"; serverId: number; emoji: string }
+  | { op: "vote"; serverId: number; options: string[] }
+  | { op: "follow" }
+  | { op: "unfollow" }
+  | { op: "mute"; on: boolean };
+
+/** Comunidade de que participo (R66). */
+export interface WaCommunity {
+  jid: string;
+  name: string;
+  /** Grupos dela de que participo. */
+  joined: number;
+}
+
+/** Grupo de uma comunidade (R66). */
+export interface WaCommunityGroup {
+  jid: string;
+  name: string;
+  size?: number | null;
+  /** Avisos da comunidade. */
+  announcement: boolean;
+  /** Participo: abre a conversa. */
+  member: boolean;
+}
+
+export interface WaPresence {
+  id: string;
+  chat: string;
+  typing?: "typing" | "recording" | "idle" | null;
+  sender?: string | null;
+  senderName?: string | null;
+  online?: boolean | null;
+  lastSeen?: number | null;
 }
 
 export interface TalkRoom {

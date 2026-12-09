@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wa-leave-group"
+description = "Enables the wa_leave_group command without any pre-configured scope."
+commands.allow = ["wa_leave_group"]
+
+[[permission]]
+identifier = "deny-wa-leave-group"
+description = "Denies the wa_leave_group command without any pre-configured scope."
+commands.deny = ["wa_leave_group"]

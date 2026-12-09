@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wa-forward"
+description = "Enables the wa_forward command without any pre-configured scope."
+commands.allow = ["wa_forward"]
+
+[[permission]]
+identifier = "deny-wa-forward"
+description = "Denies the wa_forward command without any pre-configured scope."
+commands.deny = ["wa_forward"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wa-typing"
+description = "Enables the wa_typing command without any pre-configured scope."
+commands.allow = ["wa_typing"]
+
+[[permission]]
+identifier = "deny-wa-typing"
+description = "Denies the wa_typing command without any pre-configured scope."
+commands.deny = ["wa_typing"]

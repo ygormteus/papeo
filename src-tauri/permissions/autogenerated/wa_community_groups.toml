@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wa-community-groups"
+description = "Enables the wa_community_groups command without any pre-configured scope."
+commands.allow = ["wa_community_groups"]
+
+[[permission]]
+identifier = "deny-wa-community-groups"
+description = "Denies the wa_community_groups command without any pre-configured scope."
+commands.deny = ["wa_community_groups"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wa-status-audience"
+description = "Enables the wa_status_audience command without any pre-configured scope."
+commands.allow = ["wa_status_audience"]
+
+[[permission]]
+identifier = "deny-wa-status-audience"
+description = "Denies the wa_status_audience command without any pre-configured scope."
+commands.deny = ["wa_status_audience"]
