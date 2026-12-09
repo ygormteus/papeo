@@ -24,6 +24,25 @@ qrcodegen = "1.8"
 # Nome dos arquivos das conversas e miniaturas guardadas (os mesmos do app).
 sha2 = "0.10"
 base64 = "0.21"
+# Só com o recurso `chamadas` (exemplo `chamar`): microfone e alto-falante
+# e os canais de áudio da chamada.
+cpal = { version = "0.16", optional = true }
+async-channel = { version = "2", optional = true }
+
+[features]
+# Teste de chamada de voz nativa (spec 53, ideia B): só o exemplo `chamar`
+# usa; o app não liga este recurso. Codec MLOW (Rust puro, sem libopus) e
+# transporte UDP nativo da biblioteca.
+chamadas = [
+    "whatsapp-rust/voip-mlow",
+    "whatsapp-rust/voip-relay-native",
+    "dep:cpal",
+    "dep:async-channel",
+]
+
+[[example]]
+name = "chamar"
+required-features = ["chamadas"]
 
 [dev-dependencies]
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "time", "signal"] }
