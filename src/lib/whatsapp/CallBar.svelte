@@ -137,7 +137,7 @@
       }
       const el = document.activeElement;
       if (!focusInside || (el && el !== document.body && el.isConnected)) return;
-      (toggle ?? root.querySelector<HTMLButtonElement>("button"))?.focus();
+      (toggle ?? root.querySelector<HTMLButtonElement>("button:not(:disabled)"))?.focus();
     });
   });
 

@@ -409,8 +409,16 @@ pub fn calls(app: &AppHandle) -> CallsView {
             });
         }
     }
-    out.ringing.sort_by_key(|r| std::cmp::Reverse(r.ts));
+    newest_first(&mut out.ringing);
     out
+}
+
+/// Da mais nova para a mais antiga. No mesmo segundo, a que chegou depois
+/// vem antes (cada conta lista da mais antiga para a mais nova): a tela
+/// mostra a mais antiga, e uma nova não toma o lugar dela.
+fn newest_first(ringing: &mut [RingView]) {
+    ringing.reverse();
+    ringing.sort_by_key(|r| std::cmp::Reverse(r.ts));
 }
 
 /// Só a janela principal leva o som da chamada.
@@ -708,6 +716,27 @@ pub fn call_mic(app: &AppHandle, webview: &tauri::Webview, body: &[u8]) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ringing_is_newest_first_even_in_the_same_second() {
+        let ring = |call: &str, ts: i64| RingView {
+            id: "svc-a".into(),
+            account: String::new(),
+            call: call.into(),
+            chat: String::new(),
+            name: None,
+            locked: false,
+            video: false,
+            group: false,
+            answerable: true,
+            ts,
+        };
+        // Como a sessão lista: da mais antiga para a mais nova.
+        let mut list = vec![ring("A", 100), ring("B", 100), ring("C", 101)];
+        newest_first(&mut list);
+        let order: Vec<&str> = list.iter().map(|r| r.call.as_str()).collect();
+        assert_eq!(order, ["C", "B", "A"]);
+    }
 
     #[test]
     fn errors_from_the_session_are_readable() {

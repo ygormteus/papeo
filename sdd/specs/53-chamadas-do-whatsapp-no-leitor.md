@@ -194,14 +194,17 @@ ao terminar, desvincular no celular e apagar a pasta.
   - Faixa e barra numa linha só, dentro da barra do app (até y = 56):
     abaixo dela fica a webview nativa do site, por cima da interface (R2).
     À vista fica a chamada em curso ou, sem ela, a mais antiga que toca
-    (uma nova não troca os botões sob o ponteiro); as outras ficam num
+    (uma nova não troca os botões sob o ponteiro; `wa_calls` lista da mais
+    nova para a mais antiga e, no mesmo segundo, a que chegou depois
+    primeiro); as outras ficam num
     botão "+N" (`aria-expanded`) cuja lista, aberta, chama
     `set_overlay(true)` como os modais e fecha com Esc (o foco volta ao
     "+N"; com um site na tela, `set_overlay(false)` devolve o teclado ao
     site, como depois de um modal), com um clique fora ou com **Atender
     pelo site**. Se o botão com o foco some (atendida, recusada, outra na
     frente), o foco fica na faixa. As escondidas são anunciadas ao chegar
-    por uma região `alert` só para o leitor de tela, cada uma uma vez.
+    por uma região `alert` só para o leitor de tela, sem reler as outras
+    (a que passa a ser a principal é anunciada de novo, com os botões).
     Com problema na chamada, a linha do problema toma o lugar do estado.
     Estreita (até 600 px), os botões ficam só com o ícone, com o nome para
     o leitor de tela. Atender, Recusar e Desligar têm cores fixas (branco
