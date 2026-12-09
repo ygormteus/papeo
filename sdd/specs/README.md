@@ -57,6 +57,7 @@ Como escrever e o ciclo de cada uma: [`../README.md`](../README.md). Modelo:
 | 50 | [Documentos de texto (.docx)](50-documentos-de-texto.md) | implementada (0.25.0; conferência no app nativo pendente) |
 | 51 | [Arquivos do Nextcloud](51-arquivos-do-nextcloud.md) | em andamento (etapa 1 implementada; conferência no navegador e no app nativo pendente) |
 | 52 | [WhatsApp pelo leitor do Papeo](52-whatsapp-pelo-leitor.md) | em andamento (etapa 1) |
+| 55 | [E-mail em janela própria e impressão](55-email-em-janela-e-impressao.md) | implementada (conferência no app nativo pendente) |
 
 Nas tabelas de verificação, "não verificado" é dívida conhecida: o
 requisito existe no código, mas ninguém o viu funcionar naquela

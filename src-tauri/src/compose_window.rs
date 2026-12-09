@@ -228,16 +228,20 @@ fn on_event(app: &AppHandle, label: &str, event: &WindowEvent) {
             crate::sheets::continue_quit_if_quitting(app);
         }
         // Escrever é usar o Papeo: o bloqueio automático não conta.
-        WindowEvent::Focused(focused) => {
-            let state = app.state::<AppState>();
-            let mut inner = state.lock();
-            if *focused {
-                inner.unfocused_since = None;
-            } else if !inner.window_focused && inner.unfocused_since.is_none() {
-                inner.unfocused_since = Some(Instant::now());
-            }
-        }
+        WindowEvent::Focused(focused) => focus_changed(app, *focused),
         _ => {}
+    }
+}
+
+/// Uma janela de e-mail (editor ou mensagem, spec 55) ganhou ou perdeu o
+/// foco: com ela em foco, o Papeo está em uso.
+pub(crate) fn focus_changed(app: &AppHandle, focused: bool) {
+    let state = app.state::<AppState>();
+    let mut inner = state.lock();
+    if focused {
+        inner.unfocused_since = None;
+    } else if !inner.window_focused && inner.unfocused_since.is_none() {
+        inner.unfocused_since = Some(Instant::now());
     }
 }
 

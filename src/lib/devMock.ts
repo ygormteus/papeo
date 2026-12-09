@@ -1151,6 +1151,20 @@ export function installDevMock() {
       }
       case "mail_compose_dirty":
         return undefined;
+      case "mail_view_window":
+        // No navegador, a janela da mensagem é `#mailview` numa aba nova.
+        if (locked) throw "O Papeo está bloqueado.";
+        localStorage.setItem("papeo.mailview", JSON.stringify({ ...(args.opening as object), id: args.id }));
+        window.open(`${location.pathname}${location.search}#mailview`, "_blank");
+        return undefined;
+      case "mail_view_start": {
+        const saved = localStorage.getItem("papeo.mailview");
+        if (!saved) throw "Não deu para abrir a mensagem.";
+        return JSON.parse(saved);
+      }
+      case "mail_view_print":
+        window.print();
+        return undefined;
       case "mail_compose_close":
         window.close();
         return undefined;

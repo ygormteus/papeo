@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Interface do Papeo (webview local `ui`, leitores separados `rd-*` e editores de e-mail em janela `mc-*`). As webviews dos serviços não entram aqui.",
-  "webviews": ["ui", "rd-*", "mc-*"],
+  "description": "Interface do Papeo (webview local `ui`, leitores separados `rd-*`, editores de e-mail em janela `mc-*` e mensagens de e-mail em janela `mv-*`). As webviews dos serviços não entram aqui.",
+  "webviews": ["ui", "rd-*", "mc-*", "mv-*"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",
@@ -162,6 +162,9 @@
     "allow-mail-compose-start",
     "allow-mail-compose-close",
     "allow-mail-compose-dirty",
+    "allow-mail-view-window",
+    "allow-mail-view-start",
+    "allow-mail-view-print",
     "allow-mail-discard-draft",
     "allow-mail-open-draft",
     "allow-mail-send-later",

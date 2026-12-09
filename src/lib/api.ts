@@ -707,6 +707,13 @@ export const api = {
   mailComposeStart: () => invoke<{ id: string; start: object }>("mail_compose_start"),
   /** Na janela do editor: terminou (fecha a janela). */
   mailComposeClose: () => invoke<void>("mail_compose_close"),
+  /** Abre a mensagem numa janela própria (spec 55, R1); com `print`, a
+   * janela já abre o diálogo de impressão (R4). */
+  mailViewWindow: (id: string, opening: Omit<MailViewOpening, "id">) => invoke<void>("mail_view_window", { id, opening }),
+  /** O que a janela que chama deve mostrar (uma vez). */
+  mailViewStart: () => invoke<MailViewOpening>("mail_view_start"),
+  /** Imprime a janela da mensagem (macOS; no Windows imprime-se o quadro). */
+  mailViewPrint: () => invoke<void>("mail_view_print"),
   /** Na janela do editor: há texto ainda não salvo (fechar não força).
    * `stopQuit`: o "Fechar" pedido pela saída do app falhou; a saída para. */
   mailComposeDirty: (dirty: boolean, stopQuit = false) =>
@@ -1343,6 +1350,19 @@ export interface MailMessage {
   offline?: boolean;
   /** Quando a cópia foi guardada (segundos Unix). */
   savedAt?: number | null;
+}
+
+/** O que a janela de uma mensagem recebe do leitor (spec 55). */
+export interface MailViewOpening {
+  /** Conta (posta pelo backend). */
+  id: string;
+  folder: string;
+  /** Geração da lista de onde a mensagem foi aberta (anexos, resposta). */
+  gen: MailValidity;
+  message: MailMessage;
+  showImages: boolean;
+  /** Abrir já imprimindo. */
+  print: boolean;
 }
 
 /** UIDs guardados para ler sem rede de uma pasta, numa geração (spec 42). */

@@ -12,7 +12,9 @@
     LoaderCircle,
     MailOpen,
     MailX,
+    Maximize2,
     Paperclip,
+    Printer,
     HardDriveDownload,
     RefreshCw,
     WifiOff,
@@ -25,6 +27,7 @@
   import { api, type MailAddr, type MailMessage, type MailRole } from "../api";
   import { addr } from "./compose";
   import { pieces, size, who } from "./format";
+  import { mailCsp } from "./print";
 
   let {
     message,
@@ -57,6 +60,9 @@
     onshortcut,
     offline = false,
     onretry = () => {},
+    windowed = false,
+    onwindow = () => {},
+    onprint = () => {},
   }: {
     message: MailMessage;
     /** Papel da pasta aberta. */
@@ -97,6 +103,12 @@
     offline?: boolean;
     /** "Tentar de novo" do aviso da cópia guardada. */
     onretry?: () => void;
+    /** Mensagem em janela própria (spec 55): só responder e imprimir; o
+     * que muda a caixa fica no leitor. */
+    windowed?: boolean;
+    /** "Abrir em outra janela" (só no leitor). */
+    onwindow?: () => void;
+    onprint?: () => void;
   } = $props();
 
   const noNet = $derived(offline || !!message.offline);
@@ -119,8 +131,7 @@
   // fundo e o estilo do `<body>` do e-mail (spec 38).
   const srcdoc = $derived.by(() => {
     if (!message.html) return "";
-    const img = showImages ? "data: https: http:" : "data:";
-    const csp = `default-src 'none'; img-src ${img}; style-src 'unsafe-inline'${showImages ? " https:" : ""}; font-src data:${showImages ? " https:" : ""}`;
+    const csp = mailCsp(showImages);
     return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank"><style>html,body{margin:0;background:#fff;color:#1f2328;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;overflow-wrap:break-word}html{height:100%}body{padding:16px;min-height:100%;box-sizing:border-box}body:has(>.papeo-body){padding:0}.papeo-body{padding:16px;min-height:100%;box-sizing:border-box}img{max-width:100%;height:auto}table{max-width:100%}pre{white-space:pre-wrap}</style></head><body>${message.html}</body></html>`;
   });
 
@@ -158,13 +169,18 @@
 </script>
 
 <div class="toolbar">
-  <button class="icon-btn ghost back" onclick={onclose} aria-label={t("Voltar à lista")}><ArrowLeft size={17} /></button>
+  {#if !windowed}<button class="icon-btn ghost back" onclick={onclose} aria-label={t("Voltar à lista")}><ArrowLeft size={17} /></button>{/if}
   <button class="btn" onclick={() => onreply(false)}><Reply size={15} /> {t("Responder")}</button>
   <button class="icon-btn" onclick={() => onreply(true)} title={t("Responder a todos")} aria-label={t("Responder a todos")}><ReplyAll size={16} /></button>
+  {#if !windowed}
   <button class="icon-btn" onclick={() => onforward()} disabled={forwarding} aria-busy={forwarding} title={t("Encaminhar")} aria-label={t("Encaminhar")}>
     {#if forwarding}<LoaderCircle size={16} class="spin" />{:else}<Forward size={16} />{/if}
   </button>
+  {/if}
   <span class="sep"></span>
+  <button class="icon-btn" onclick={() => onprint()} title={t("Imprimir")} aria-label={t("Imprimir")}><Printer size={16} /></button>
+  {#if !windowed}
+  <button class="icon-btn" onclick={() => onwindow()} title={t("Abrir em outra janela")} aria-label={t("Abrir em outra janela")}><Maximize2 size={16} /></button>
   {#if hasArchive && role !== "archive" && role !== "all"}
     <button class="icon-btn" disabled={noNet} onclick={() => onmove(m.uid, "role:archive", t("Arquivada."))} title={tip(t("Arquivar"))} aria-label={t("Arquivar")}><Archive size={16} /></button>
   {/if}
@@ -197,13 +213,14 @@
   >
     <Flag size={16} />
   </button>
+  {/if}
 </div>
 <div class="scroll">
   {#if m.offline}
     <div class="offline" role="status">
       <WifiOff size={15} />
       <span>{t("Sem conexão — mostrando a cópia guardada em {data}", { data: savedAt })}</span>
-      <button class="link-btn" onclick={() => onretry()}><RefreshCw size={13} /> {t("Tentar de novo")}</button>
+      {#if !windowed}<button class="link-btn" onclick={() => onretry()}><RefreshCw size={13} /> {t("Tentar de novo")}</button>{/if}
     </div>
   {/if}
   <header class="head">
@@ -216,7 +233,7 @@
       </span>
       <span class="date">{m.date ? new Date(m.date * 1000).toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" }) : ""}</span>
     </div>
-    {#if m.unsubscribe}
+    {#if m.unsubscribe && !windowed}
       {@const byMail = /^mailto:/i.test(m.unsubscribe)}
       <button class="link-btn unsubscribe" disabled={noNet && byMail} onclick={() => onunsubscribe(m.unsubscribe!)} title={noNet && byMail ? why : m.unsubscribe}>
         <MailX size={13} /> {t("Descadastrar desta lista")}
@@ -266,11 +283,11 @@
       <div class="images">
         <Image size={15} /> {t("Imagens de fora bloqueadas (protegem você de rastreamento).")}
         <button class="link-btn" disabled={noNet} title={noNet ? why : undefined} onclick={() => (showImages = true)}>{t("Mostrar imagens")}</button>
-        {#if sender}
+        {#if sender && !windowed}
           <button class="link-btn" onclick={() => ontrust(sender, true)}>{t("Sempre mostrar de {endereco}", { endereco: sender })}</button>
         {/if}
       </div>
-    {:else if m.hasRemote && sender && trusted(sender)}
+    {:else if m.hasRemote && sender && !windowed && trusted(sender)}
       <div class="images">
         <Image size={15} /> {t("Imagens de {endereco} sempre aparecem.", { endereco: sender })}
         <button class="link-btn" onclick={() => ontrust(sender, false)}>{t("Parar de mostrar")}</button>

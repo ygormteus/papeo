@@ -985,8 +985,12 @@ pub async fn set_preferences(
             .chain(crate::pdf::windows(&app))
             .chain(crate::writer::windows(&app))
             .chain(crate::compose_window::windows(&app))
+            .chain(crate::mail_view::windows(&app))
         {
             let _ = window.set_content_protected(v);
+        }
+        if v {
+            crate::mail_view::hide_subjects(&app);
         }
     }
     if prefs.open_links == Some(papeo_core::LinkTarget::Browser) {
@@ -1574,6 +1578,7 @@ pub async fn set_appearance(
         .chain(crate::pdf::windows(&app))
         .chain(crate::writer::windows(&app))
         .chain(crate::compose_window::windows(&app))
+        .chain(crate::mail_view::windows(&app))
     {
         let _ = window.set_theme(crate::window_theme(appearance));
     }

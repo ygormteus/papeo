@@ -21,6 +21,7 @@ mod lock;
 mod mail;
 mod mail_cache;
 mod mail_offline;
+mod mail_view;
 mod mailbox;
 mod memory;
 #[cfg(target_os = "macos")]
@@ -773,6 +774,9 @@ pub fn run() {
             compose_window::mail_compose_start,
             compose_window::mail_compose_close,
             compose_window::mail_compose_dirty,
+            mail_view::mail_view_window,
+            mail_view::mail_view_start,
+            mail_view::mail_view_print,
             commands::mail_discard_draft,
             commands::mail_open_draft,
             commands::mail_send_later,
