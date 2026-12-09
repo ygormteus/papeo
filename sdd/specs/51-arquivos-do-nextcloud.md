@@ -1,7 +1,7 @@
 # 51 — Arquivos do Nextcloud
 
 - **Estado:** implementada (aprovada por Ygor, 2026-12-07; etapas 1 a 4 conferidas no navegador com `devMock`; servidor real validado pelos testes ignorados; no Windows, app nativo conferido pelo Ygor em 2026-12-08 na conta real, pasta de teste; macOS pendente)
-- **Versão:** —
+- **Versão:** 0.26.0
 - **Relacionadas:** 05 (bloqueio), 06 e 21 (arquivos e anexos), 09 e 24
   (e-mail e anexos), 20 (idioma), 26 e 29 (Nextcloud Talk e o login),
   35, 36, 37 e 50 (planilhas, PDF e documentos)
