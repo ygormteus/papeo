@@ -31,6 +31,8 @@
   import ContextMenu from "./lib/ContextMenu.svelte";
   import Home from "./lib/Home.svelte";
   import LockScreen from "./lib/LockScreen.svelte";
+  import CallBar from "./lib/whatsapp/CallBar.svelte";
+  import { isMicError, startCall } from "./lib/whatsapp/calls.svelte";
   import Sidebar from "./lib/Sidebar.svelte";
   import Topbar from "./lib/Topbar.svelte";
   import HomeStats from "./lib/HomeStats.svelte";
@@ -565,7 +567,9 @@
   // Com a barra recolhida, o menu de contexto não cabe à esquerda da
   // webview do serviço, que é nativa e ficaria por cima dele.
   const menuCovers = $derived(!!menu && collapsed);
-  const overlay = $derived(modalOpen || menuCovers || !!splitPicker || !!draggingId);
+  /** A lista das chamadas do WhatsApp que tocam, aberta (spec 53). */
+  let callsCover = $state(false);
+  const overlay = $derived(modalOpen || menuCovers || !!splitPicker || !!draggingId || callsCover);
 
   $effect(() => {
     // A webview do serviço fica por cima da interface; some enquanto há um modal aberto.
@@ -579,6 +583,17 @@
   }
 
   const showError = (err: unknown) => showToast({ text: errorMessage(err) });
+  /** Ligação de voz pelo leitor do WhatsApp (spec 53). */
+  async function waCall(id: string, chat: string) {
+    try {
+      await startCall(id, chat);
+    } catch (e) {
+      if (isMicError(e)) showToast({ text: t("Sem acesso ao microfone.") });
+      // Uma chamada por vez (R11).
+      else if (e instanceof Error && e.message === "busy") showToast({ text: t("Já há uma chamada em andamento.") });
+      else showError(e);
+    }
+  }
 
   // Configuração que não grava no lugar: avisa uma vez por abertura, com a
   // janela à vista (aberta escondida no início do sistema, espera aparecer).
@@ -1194,6 +1209,7 @@
           {service}
           reveal={waReveal?.id === service.id ? waReveal : null}
           onsite={() => run(api.mailShowSite(service.id, true))}
+          oncall={(chat: string) => void waCall(service.id, chat)}
           ontoast={(text, action) => showToast({ text, action }, action ? 8000 : 4000)}
         />
         {:else}
@@ -1514,6 +1530,13 @@
   />
   {/key}
 {/if}
+
+<CallBar
+  locked={snap.locked}
+  onsite={(id) => run(api.mailShowSite(id, true))}
+  ontoast={(text) => showToast({ text }, 6000)}
+  oncover={(open) => (callsCover = open)}
+/>
 
 {#if snap.locked}
   <LockScreen

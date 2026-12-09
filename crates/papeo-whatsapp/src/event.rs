@@ -206,6 +206,19 @@ pub enum WaEvent {
         channel: String,
         updates: Vec<crate::session::ChannelCounts>,
     },
+    /// Chamada recebida (spec 53): tocando, ou da fila de quando o leitor
+    /// estava desconectado (`offline`, só vira perdida).
+    CallRing(crate::session::CallOffer),
+    /// Chamada recebida que parou de tocar sem ser atendida aqui.
+    CallGone {
+        offer: crate::session::CallOffer,
+        outcome: crate::session::CallOutcome,
+    },
+    /// Situação da chamada em curso pelo leitor.
+    CallState {
+        id: String,
+        state: crate::session::CallState,
+    },
 }
 
 /// O que a pessoa está fazendo na conversa (R42).

@@ -12,7 +12,9 @@ publish = false
 # Protocolo (MIT). Sem os recursos padrão: o HTTP é o `reqwest` do Papeo
 # (TLS do sistema; o `ureq` traria o `aws-lc`), sem `signal` (o app cuida
 # do encerramento). Fica o WebSocket com rustls/ring e o SQLite embutido.
-whatsapp-rust = { version = "0.8", default-features = false, features = ["sqlite-storage-bundled", "tokio-transport", "tokio-runtime", "tokio-native"] }
+# Chamadas de voz (spec 53): codec MLOW (Rust puro, sem libopus) e o
+# transporte UDP nativo até os servidores de mídia (DTLS/SCTP com ring).
+whatsapp-rust = { version = "0.8", default-features = false, features = ["sqlite-storage-bundled", "tokio-transport", "tokio-runtime", "tokio-native", "voip-mlow", "voip-relay-native"] }
 # O mesmo reqwest do app (TLS do sistema).
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy", "stream"] }
 tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"] }
@@ -24,6 +26,20 @@ qrcodegen = "1.8"
 # Nome dos arquivos das conversas e miniaturas guardadas (os mesmos do app).
 sha2 = "0.10"
 base64 = "0.21"
+# Canais de áudio da chamada (os mesmos tipos da biblioteca).
+async-channel = "2"
+# Só com o recurso `chamadas` (exemplo `chamar`): microfone e alto-falante
+# pelo sistema. O app leva o áudio pela janela (cancelamento de eco).
+cpal = { version = "0.16", optional = true }
+
+[features]
+# Exemplo `chamar` (spec 53): liga e atende pelo terminal com o microfone e
+# o alto-falante padrão; o app não liga este recurso.
+chamadas = ["dep:cpal"]
+
+[[example]]
+name = "chamar"
+required-features = ["chamadas"]
 
 [dev-dependencies]
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "time", "signal"] }

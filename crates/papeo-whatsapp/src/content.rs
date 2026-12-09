@@ -27,7 +27,9 @@ pub enum Kind {
     Location,
     Contact,
     Poll,
-    /// Tipo que o leitor não mostra (pagamento, botões, evento…).
+    /// Tipo que o leitor não mostra (pagamento, botões, evento…) e tipo
+    /// de uma versão mais nova.
+    #[serde(other)]
     Other,
 }
 

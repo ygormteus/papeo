@@ -38,6 +38,8 @@ papeo-office = { path = "../crates/papeo-office" }
 papeo-pdf = { path = "../crates/papeo-pdf" }
 # WhatsApp pelo leitor do Papeo (spec 52).
 papeo-whatsapp = { path = "../crates/papeo-whatsapp" }
+# Canais de áudio das chamadas do WhatsApp (os mesmos tipos do crate).
+async-channel = "2"
 # Senha de PDF (spec 46) zerada nos buffers do quadro do trabalhador; a mesma
 # versão que o papeo-pdf e outros crates já usam.
 zeroize = "1.9"

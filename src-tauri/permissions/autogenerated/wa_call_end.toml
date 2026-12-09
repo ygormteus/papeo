@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wa-call-end"
+description = "Enables the wa_call_end command without any pre-configured scope."
+commands.allow = ["wa_call_end"]
+
+[[permission]]
+identifier = "deny-wa-call-end"
+description = "Denies the wa_call_end command without any pre-configured scope."
+commands.deny = ["wa_call_end"]

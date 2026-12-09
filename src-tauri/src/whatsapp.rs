@@ -28,7 +28,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
+mod calls;
 mod social;
+pub use calls::*;
 pub use social::*;
 
 /// Situação da vinculação e da conexão (`{ id, link }`).
@@ -188,6 +190,8 @@ pub struct Whatsapps {
     /// uma sessão nova esperam a anterior (desvincular e vincular de novo
     /// logo em seguida não apaga a vinculação nova).
     dirs: Mutex<HashMap<PathBuf, Arc<DirGate>>>,
+    /// A chamada em curso (spec 53; uma por vez no app).
+    call: CallSlot,
 }
 
 /// Vez na pasta de uma conta.
@@ -241,8 +245,10 @@ async fn hold_for_start(gate: &DirGate) -> tokio::sync::OwnedMutexGuard<()> {
     }
 }
 
-/// Para a sessão sem esperar para sempre (a pasta fica presa enquanto isso).
+/// Para a sessão sem esperar para sempre (a pasta fica presa enquanto isso);
+/// a chamada em curso desliga antes.
 async fn stop_session(s: &Session) {
+    let _ = tokio::time::timeout(Duration::from_secs(5), s.call_end()).await;
     let _ = tokio::time::timeout(Duration::from_secs(10), s.stop()).await;
 }
 
@@ -412,6 +418,7 @@ pub fn sync(app: &AppHandle) {
         .map(|s| (s.id.clone(), s.session.clone()))
         .collect();
     let mut stopped = Vec::new();
+    let mut gone = Vec::new();
     let mut start = Vec::new();
     let mut statuses = Vec::new();
     {
@@ -419,6 +426,7 @@ pub fn sync(app: &AppHandle) {
         accounts.retain(|id, acc| {
             let keep = wanted.get(id).is_some_and(|s| *s == acc.session_key);
             if !keep {
+                gone.push(id.clone());
                 if let Some(s) = acc.session.take() {
                     stopped.push((s, Cleanup::new(dir_gate(&w, &acc.dir))));
                 }
@@ -494,6 +502,10 @@ pub fn sync(app: &AppHandle) {
             );
         }
     }
+    // A chamada da conta que saiu acaba (os eventos dela não chegam mais).
+    for id in &gone {
+        calls::drop_call_of(app, &w, id);
+    }
     for (s, cleanup) in stopped {
         tauri::async_runtime::spawn(async move {
             let dir = cleanup.hold().await;
@@ -515,22 +527,28 @@ pub fn stop_all(app: &AppHandle, logout: bool) {
     let Some(w) = registry(app) else {
         return;
     };
-    let sessions: Vec<Arc<Session>> = {
+    let (ids, sessions): (Vec<String>, Vec<Arc<Session>>) = {
         let mut accounts = lock_accounts(&w);
-        accounts
+        let ids = accounts.keys().cloned().collect();
+        let sessions = accounts
             .drain()
             .filter_map(|(_, mut a)| {
                 let _ = lock_store(&a.store).flush();
                 a.session.take()
             })
-            .collect()
+            .collect();
+        (ids, sessions)
     };
+    for id in &ids {
+        calls::drop_call_of(app, &w, id);
+    }
     for s in sessions {
         tauri::async_runtime::spawn(async move {
             if logout {
+                let _ = tokio::time::timeout(Duration::from_secs(5), s.call_end()).await;
                 let _ = tokio::time::timeout(Duration::from_secs(15), s.logout()).await;
             } else {
-                s.stop().await;
+                stop_session(&s).await;
             }
         });
     }
@@ -581,6 +599,10 @@ fn start_session(app: &AppHandle, id: &str, phone: Option<String>) {
             dir_gate(&w, &acc.dir),
         )
     };
+    // A sessão velha para (com a chamada dela): os eventos dela não chegam.
+    if old.is_some() {
+        calls::drop_call_of(app, &w, id);
+    }
     set_live(
         app,
         id,
@@ -1061,6 +1083,9 @@ fn handle(
         WaEvent::ChannelCounts { channel, updates } => {
             social::on_channel_counts(app, id, &channel, updates);
         }
+        WaEvent::CallRing(offer) => calls::on_ring(app, id, store, offer),
+        WaEvent::CallGone { offer, outcome } => calls::on_gone(app, id, store, offer, outcome),
+        WaEvent::CallState { id: call, state } => calls::on_state(app, id, store, &call, state),
     }
 }
 
@@ -1095,6 +1120,8 @@ fn stop_quiet(app: &AppHandle, id: &str, generation: u64, wipe: bool) {
             dir_gate(&w, &acc.dir),
         )
     };
+    // A chamada da conta acaba já (a vaga tem lock próprio, pego sozinho).
+    calls::drop_call_of(app, &w, id);
     // Na ordem: um "vincular" pedido depois disto espera a limpeza.
     let cleanup = Cleanup::new(lock);
     if wipe {
@@ -1633,11 +1660,16 @@ pub async fn unlink(app: &AppHandle, id: &str) -> Result<(), String> {
             cleanup,
         )
     };
+    // A chamada da conta acaba (os eventos da geração velha não chegam).
+    if let Some(w) = registry(app) {
+        calls::drop_call_of(app, &w, id);
+    }
     emit_link(app, id, &link);
     set_live(app, id, Some(MailStatus::NoPassword), Some(0));
     emit_chats(app, id);
     let held = cleanup.hold().await;
     if let Some(s) = session {
+        let _ = tokio::time::timeout(Duration::from_secs(5), s.call_end()).await;
         let _ = tokio::time::timeout(Duration::from_secs(15), s.logout()).await;
     }
     let wipe = dir.clone();
@@ -1661,8 +1693,10 @@ pub fn forget_remote(app: &AppHandle, id: &str) {
         })
     };
     app.state::<AppState>().lock().wa.remove(id);
+    calls::drop_call_of(app, &w, id);
     if let Some(s) = session {
         tauri::async_runtime::spawn(async move {
+            let _ = tokio::time::timeout(Duration::from_secs(5), s.call_end()).await;
             let _ = tokio::time::timeout(Duration::from_secs(15), s.logout()).await;
         });
     }

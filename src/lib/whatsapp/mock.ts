@@ -3,6 +3,10 @@
 // alguns segundos) e eventos como os do backend. Nunca entra no app.
 import { emit } from "@tauri-apps/api/event";
 import type {
+  WaCallLine,
+  WaCallState,
+  WaLiveCall,
+  WaRing,
   WaChannel,
   WaChannelAction,
   WaChannelPost,
@@ -402,7 +406,132 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
     return a.community;
   };
 
+  // ---- Chamadas (spec 53): uma por vez; `?chamada` (ou `?chamada=video`)
+  // faz a Ana ligar 2 s depois da primeira leitura da conta conectada;
+  // `?chamada=duas`, também o Marcos 1 s depois.
+  const calls: { ringing: WaRing[]; live: (WaLiveCall & { at: number; talkedAt: number | null }) | null } = { ringing: [], live: null };
+  const callTimers: ReturnType<typeof setTimeout>[] = [];
+  let rang = false;
+  let micFrames = 0;
+  // `?chamada=viva`: a janela "recarregou" com uma chamada em curso (o som
+  // dela ficou na página anterior).
+  if (new URLSearchParams(location.search).get("chamada") === "viva") {
+    rang = true;
+    const ana = "5511987654321@s.whatsapp.net";
+    calls.live = { id: "svc-h", call: "VIVA", chat: ana, name: "Ana Souza", fromMe: false, muted: false, state: { state: "active" }, talkedSecs: 5, at: Date.now() - 5000, talkedAt: Date.now() - 5000 };
+  }
+  const callChanged = (id: string, state?: WaCallState) => void emit("papeo://wa-call", state ? { id, state } : { id });
+  const callLine = (id: string, chat: string, callId: string, line: WaCallLine, fromMe: boolean) => {
+    const a = get(id);
+    const msg: WaMsg = { id: `call:${callId}`, fromMe, ts: now(), kind: "other", text: "", call: line };
+    a.msgs.set(chat, [...(a.msgs.get(chat) ?? []), msg]);
+    const c = a.chats.find((x) => x.id === chat);
+    if (c) {
+      Object.assign(c, { ts: msg.ts, last: { kind: "other", text: "", fromMe, call: line } });
+      if (line.outcome === "missed" && !fromMe) c.unread += 1;
+    }
+    void emit("papeo://wa-message", { id, chat, msg: structuredClone(msg) });
+    void emit("papeo://wa-chats", { id });
+  };
+  const ring = (id: string, video: boolean, chat = "5511987654321@s.whatsapp.net", name = "Ana Souza") => {
+    const call: WaRing = { id, account: "WhatsApp", call: `R${Date.now()}`, chat, name, locked: false, video, group: false, answerable: !video, ts: now() };
+    calls.ringing.push(call);
+    callChanged(id);
+    // Ninguém atende em 60 s: perdida.
+    callTimers.push(
+      setTimeout(() => {
+        if (!calls.ringing.some((r) => r.call === call.call)) return;
+        calls.ringing = calls.ringing.filter((r) => r.call !== call.call);
+        callLine(id, chat, call.call, { outcome: "missed", video }, false);
+        callChanged(id);
+      }, 60_000),
+    );
+  };
+  const goLive = (state: WaCallState) => {
+    const l = calls.live;
+    if (!l) return;
+    l.state = state;
+    if (state.state === "active" && l.talkedAt === null) l.talkedAt = Date.now();
+    callChanged(l.id, state);
+  };
+  const liveView = (): WaLiveCall | null => {
+    const l = calls.live;
+    if (!l) return null;
+    const { at: _at, talkedAt, ...view } = l;
+    return { ...view, talkedSecs: talkedAt === null ? null : Math.floor((Date.now() - talkedAt) / 1000) };
+  };
+  const callCmd = (cmd: string, args: Record<string, unknown>): unknown => {
+    switch (cmd) {
+      case "wa_calls": {
+        // Bloqueado: só o bastante para desligar (como o backend).
+        const live = liveView();
+        // Como o backend: a mais nova primeiro.
+        if (!lock().locked) return { ringing: structuredClone(calls.ringing).reverse(), live };
+        return { ringing: [], live: live && { ...live, name: null, chat: "" } };
+      }
+      case "wa_call_accept": {
+        const r = calls.ringing.find((x) => x.id === args.id && x.call === args.call);
+        if (!r) throw "A chamada já parou de tocar.";
+        if (!r.answerable) throw "Atenda chamada de vídeo ou em grupo pelo site ou pelo celular.";
+        if (calls.live) throw "Já há uma chamada em andamento.";
+        calls.ringing = calls.ringing.filter((x) => x !== r);
+        calls.live = { id: r.id, call: r.call, chat: r.chat, name: r.name, fromMe: false, muted: false, state: { state: "connecting" }, talkedSecs: null, at: Date.now(), talkedAt: null };
+        callTimers.push(setTimeout(() => goLive({ state: "active" }), 700));
+        callChanged(r.id);
+        return liveView();
+      }
+      case "wa_call_start": {
+        const chat = String(args.chat);
+        if (calls.live) throw "Já há uma chamada em andamento.";
+        if (chat.endsWith("@g.us")) throw "Só dá para ligar para uma pessoa.";
+        const a = get(String(args.id));
+        const c = a.chats.find((x) => x.id === chat);
+        const callId = `O${Date.now()}`;
+        calls.live = { id: String(args.id), call: callId, chat, name: c?.name ?? c?.phone ?? null, fromMe: true, muted: false, state: { state: "calling" }, talkedSecs: null, at: Date.now(), talkedAt: null };
+        callTimers.push(setTimeout(() => goLive({ state: "ringing" }), 800));
+        callTimers.push(setTimeout(() => goLive({ state: "active" }), 2500));
+        callChanged(String(args.id));
+        return liveView();
+      }
+      case "wa_call_reject": {
+        const r = calls.ringing.find((x) => x.id === args.id && x.call === args.call);
+        if (!r) throw "A chamada já parou de tocar.";
+        calls.ringing = calls.ringing.filter((x) => x !== r);
+        callLine(r.id, r.chat, r.call, { outcome: "rejected", video: r.video }, false);
+        callChanged(r.id);
+        return undefined;
+      }
+      case "wa_call_end": {
+        const l = calls.live;
+        if (!l) return undefined;
+        calls.live = null;
+        const secs = l.talkedAt === null ? undefined : Math.max(1, Math.round((Date.now() - l.talkedAt) / 1000));
+        const outcome = secs ? "talked" : l.fromMe ? "unanswered" : "missed";
+        callLine(l.id, l.chat, l.call, { outcome, secs }, l.fromMe);
+        callChanged(l.id, { state: "ended", talked: !!secs });
+        return undefined;
+      }
+      case "wa_call_mute":
+        if (!calls.live) throw "A chamada terminou.";
+        calls.live.muted = !!args.muted;
+        callChanged(calls.live.id);
+        return undefined;
+      default:
+        throw `wa mock: comando desconhecido ${cmd}`;
+    }
+  };
+  // Para a conferência no navegador: blocos do microfone recebidos.
+  (globalThis as { __waMicFrames?: () => number }).__waMicFrames = () => micFrames;
+
   return (cmd: string, raw: unknown): unknown => {
+    if (cmd === "wa_call_mic") {
+      // Corpo cru: blocos de 960 amostras `i16` (1920 bytes cada).
+      const n = raw instanceof Uint8Array ? raw.byteLength : 0;
+      if (!n || n % 1920 !== 0) throw "Áudio inválido.";
+      if (calls.live) micFrames += n / 1920;
+      return undefined;
+    }
+    if (cmd === "wa_calls" || cmd.startsWith("wa_call_")) return callCmd(cmd, (raw ?? {}) as Record<string, unknown>);
     // `wa_upload_bytes`: cabeçalho em JSON e os bytes (como o backend).
     let args = raw as Record<string, unknown>;
     let bytes: Uint8Array | null = null;
@@ -415,8 +544,15 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
     const a = get(id);
     const chat = String(args.chat ?? "");
     switch (cmd) {
-      case "wa_state":
+      case "wa_state": {
+        const call = new URLSearchParams(location.search).get("chamada");
+        if (call !== null && !rang && a.link.phase === "connected") {
+          rang = true;
+          callTimers.push(setTimeout(() => ring(id, call === "video"), 2000));
+          if (call === "duas") callTimers.push(setTimeout(() => ring(id, false, "5511955554444@s.whatsapp.net", "Marcos Lima"), 3000));
+        }
         return a.link;
+      }
       case "wa_link": {
         clearTimeout(a.timer);
         a.link = args.phone

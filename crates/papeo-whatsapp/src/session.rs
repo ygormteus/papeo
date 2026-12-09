@@ -32,7 +32,9 @@ use whatsapp_rust::{
     SendRequest, UploadOptions,
 };
 
+mod call;
 mod social;
+pub use call::{CallAudio, CallOffer, CallOutcome, CallProblem, CallState, CALL_FRAME, RING_SECS};
 use social::is_status;
 pub use social::{
     channel_code, channel_jid_ok, poll_counts, ChannelCounts, ChannelInfo, ChannelPost,
@@ -129,6 +131,9 @@ pub struct Session {
     client: Arc<Client>,
     http: ReqwestHttp,
     handle: Mutex<Option<BotHandle>>,
+    /// Chamadas tocando e a em curso (spec 53).
+    calls: call::Calls,
+    sink: Sink,
 }
 
 /// Mensagem citada numa resposta (R21).
@@ -698,6 +703,8 @@ impl Session {
         let store = SqliteStore::open(db).await.map_err(|e| e.to_string())?;
         let per_chat = opts.history_per_chat;
         let events = sink.clone();
+        let calls = call::Calls::default();
+        let book = calls.clone();
         let http = ReqwestHttp::new()?;
         let mut builder = Bot::builder()
             .with_backend(store)
@@ -713,7 +720,9 @@ impl Session {
             // Nunca "disponível" sozinho: o celular continua notificando.
             .with_presence_policy(PresencePolicy::Manual)
             .on_event(move |event, _client| {
-                translate(&event, per_chat, &events);
+                if !call::on_call(&event, &book, &events) {
+                    translate(&event, per_chat, &events);
+                }
                 async {}
             });
         if let Some(phone) = opts.pair_phone {
@@ -729,6 +738,8 @@ impl Session {
             client,
             http,
             handle: Mutex::new(Some(handle)),
+            calls,
+            sink,
         }))
     }
 
