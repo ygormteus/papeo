@@ -50,6 +50,8 @@ pub struct HistoryChat {
     pub marked_unread: bool,
     /// Prazo das mensagens temporárias (segundos), se ligadas (R50).
     pub ephemeral: Option<u32>,
+    /// O celular avisou que não tem nada mais antigo (spec 54, R4).
+    pub no_more: bool,
     pub messages: Vec<Incoming>,
 }
 
@@ -70,6 +72,9 @@ pub fn mute_until(muted: bool, end: Option<i64>) -> Option<i64> {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct History {
     pub chats: Vec<HistoryChat>,
+    /// Resposta a um pedido de mensagens antigas (spec 54): só acrescenta
+    /// mensagens, sem mexer nas conversas.
+    pub on_demand: bool,
     /// Nomes de exibição: (JID, nome).
     pub push_names: Vec<(String, String)>,
     /// Pares (LID, número).
@@ -301,7 +306,10 @@ pub(crate) fn from_web(
 /// Lote do histórico no formato do Papeo; `per_chat` limita as mensagens
 /// guardadas de cada conversa (as mais recentes).
 pub(crate) fn history(sync: &wa::HistorySync, per_chat: usize) -> History {
-    let mut out = History::default();
+    let mut out = History {
+        on_demand: sync.sync_type == wa::history_sync::HistorySyncType::ON_DEMAND,
+        ..History::default()
+    };
     for c in &sync.conversations {
         let id = c.id.clone();
         if id.is_empty() || id.ends_with("@broadcast") || id.ends_with("@newsletter") {
@@ -349,6 +357,8 @@ pub(crate) fn history(sync: &wa::HistorySync, per_chat: usize) -> History {
             locked: c.locked == Some(true),
             marked_unread: c.marked_as_unread == Some(true),
             ephemeral: c.ephemeral_expiration.filter(|s| *s > 0),
+            no_more: c.end_of_history_transfer_type
+                == Some(wa::conversation::EndOfHistoryTransferType::COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY),
             messages,
         });
     }
@@ -454,5 +464,26 @@ mod tests {
         let raw = media_of(&img, &content::parse(&img)).unwrap();
         let back = wa::Message::decode_from_slice(&raw).unwrap();
         assert!(back.image_message.is_set());
+    }
+
+    #[test]
+    fn on_demand_history_is_marked_and_says_when_nothing_is_left() {
+        let mut c = wa::Conversation::default();
+        c.id = "5511999@s.whatsapp.net".into();
+        c.messages = vec![web("a", 10, "antiga", false)];
+        c.end_of_history_transfer_type =
+            Some(wa::conversation::EndOfHistoryTransferType::COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY);
+        let mut sync = wa::HistorySync::default();
+        sync.sync_type = wa::history_sync::HistorySyncType::ON_DEMAND;
+        sync.conversations = vec![c];
+        let h = history(&sync, 50);
+        assert!(h.on_demand);
+        assert!(h.chats[0].no_more);
+        assert_eq!(h.chats[0].messages.len(), 1);
+        // O histórico comum não é sob demanda.
+        sync.sync_type = wa::history_sync::HistorySyncType::RECENT;
+        sync.conversations[0].end_of_history_transfer_type = None;
+        let h = history(&sync, 50);
+        assert!(!h.on_demand && !h.chats[0].no_more);
     }
 }

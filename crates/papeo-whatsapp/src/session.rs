@@ -1602,6 +1602,24 @@ impl Session {
         done.map_err(|e| e.to_string())
     }
 
+    /// Pede ao celular as `count` mensagens anteriores a `before` (spec 54,
+    /// R1). A resposta chega depois, como histórico sob demanda
+    /// (`History.on_demand`); celular desligado não responde.
+    pub async fn fetch_older(&self, before: &MsgKey<'_>, count: i32) -> Result<(), String> {
+        let jid = chat_jid(before.chat)?;
+        self.client
+            .fetch_message_history(
+                &jid,
+                before.id,
+                before.from_me,
+                before.ts.saturating_mul(1000),
+                count,
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
     /// Encaminha (R34): a mídia guardada vai do mesmo arquivo do servidor,
     /// sem enviar de novo; texto vai como texto. Marca "Encaminhada".
     pub async fn forward(

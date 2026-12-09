@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wa-keep-more"
+description = "Enables the wa_keep_more command without any pre-configured scope."
+commands.allow = ["wa_keep_more"]
+
+[[permission]]
+identifier = "deny-wa-keep-more"
+description = "Denies the wa_keep_more command without any pre-configured scope."
+commands.deny = ["wa_keep_more"]

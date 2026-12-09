@@ -2311,6 +2311,16 @@ pub async fn wa_messages(
 }
 
 #[tauri::command]
+pub async fn wa_older(app: AppHandle, id: String, chat: String) -> CmdResult<()> {
+    crate::whatsapp::older(&app, &id, &chat).await
+}
+
+#[tauri::command]
+pub async fn wa_keep_more(app: AppHandle, id: String, chat: String, on: bool) -> CmdResult<()> {
+    crate::whatsapp::keep_more(&app, &id, &chat, on)
+}
+
+#[tauri::command]
 pub async fn wa_open(app: AppHandle, id: String, chat: Option<String>) -> CmdResult<()> {
     crate::whatsapp::set_open(&app, &id, chat)
 }

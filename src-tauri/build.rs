@@ -51,6 +51,8 @@ const COMMANDS: &[&str] = &[
     "wa_use_site",
     "wa_chats",
     "wa_messages",
+    "wa_older",
+    "wa_keep_more",
     "wa_open",
     "wa_read",
     "wa_send",

@@ -48,6 +48,7 @@
     onmembers,
     oninvite,
     onrequests,
+    onkeepmore,
   }: {
     chat: WaChat;
     avatar?: string;
@@ -67,6 +68,8 @@
     onmembers: (action: WaMemberAction, members: string[]) => void;
     oninvite: (reset: boolean) => Promise<string>;
     onrequests: () => Promise<WaJoinRequest[]>;
+    /** Guardar até 10.000 mensagens neste computador (spec 54, R7, R8). */
+    onkeepmore: (on: boolean) => void;
   } = $props();
 
   const MAX_ROWS = 200;
@@ -396,6 +399,26 @@
         {/if}
       </section>
     {/if}
+
+    <section class="block">
+      <h3>{t("Neste computador")}</h3>
+      <label class="switch">
+        <span>{t("Guardar até 10.000 mensagens neste computador")}</span>
+        <!-- Volta ao estado real até a escolha valer (desligar pergunta antes). -->
+        <input
+          type="checkbox"
+          role="switch"
+          checked={!!chat.keepMore}
+          disabled={busy}
+          onchange={(e) => {
+            const on = e.currentTarget.checked;
+            e.currentTarget.checked = !!chat.keepMore;
+            onkeepmore(on);
+          }}
+        />
+      </label>
+      <p class="about">{t("Desligado, ficam as 500 mais recentes; as mais antigas continuam no celular e voltam quando você rolar até o começo.")}</p>
+    </section>
 
     {#if chat.group && info && participants.length}
       <section class="block">
