@@ -104,10 +104,9 @@ jobs:
       - if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: pnpm install --frozen-lockfile
-      - run: cargo test -p papeo-core
-      - run: cargo test -p papeo-office
-      - run: cargo test -p papeo-pdf
-      - run: cargo test -p papeo-whatsapp
+      # Sem `cargo test` aqui: o Autoteste, que roda junto e barra o
+      # rascunho, já testa os crates e o app nas duas plataformas (o build
+      # do Mac é o caminho mais longo da versão).
       # macOS: certificado autoassinado próprio, sem conta Apple Developer.
       # Com a mesma identidade em todas as versões, o macOS mantém as
       # permissões (microfone, câmera) depois de atualizar; com a assinatura
