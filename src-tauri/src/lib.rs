@@ -671,6 +671,8 @@ pub fn run() {
             commands::wa_use_site,
             commands::wa_chats,
             commands::wa_messages,
+            commands::wa_older,
+            commands::wa_keep_more,
             commands::wa_open,
             commands::wa_read,
             commands::wa_send,

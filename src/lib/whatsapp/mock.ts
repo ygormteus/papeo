@@ -406,6 +406,12 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
     return a.community;
   };
 
+  // ---- Mensagens antigas do celular (spec 54): cada conversa tem mais 120
+  // no "celular", em lotes de até 50 (uma foto a cada 10); `?celular=mudo`
+  // não responde.
+  const OLDER_ON_PHONE = 120;
+  const olderSent = new Map<string, number>();
+
   // ---- Chamadas (spec 53): uma por vez; `?chamada` (ou `?chamada=video`)
   // faz a Ana ligar 2 s depois da primeira leitura da conta conectada;
   // `?chamada=duas`, também o Marcos 1 s depois.
@@ -591,6 +597,45 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
         const list = a.msgs.get(chat) ?? [];
         const end = args.before ? list.findIndex((m) => m.id === args.before) : list.length;
         return structuredClone(list.slice(Math.max(0, end - 50), Math.max(0, end)));
+      }
+      case "wa_older": {
+        guard(a, chat);
+        if (a.link.phase !== "connected") throw "Sem conexão com o WhatsApp. Tente de novo em instantes.";
+        if (new URLSearchParams(location.search).get("celular") === "mudo") return undefined;
+        setTimeout(() => {
+          const list = a.msgs.get(chat) ?? [];
+          const done = olderSent.get(`${id}:${chat}`) ?? 0;
+          const n = Math.min(50, Math.max(0, OLDER_ON_PHONE - done));
+          const first = list[0]?.ts ?? now();
+          const group = chat.endsWith("@g.us");
+          // Da mais antiga para a mais nova; número 1 = a mais nova do lote.
+          const batch: WaMsg[] = Array.from({ length: n }, (_, k) => {
+            const num = done + n - k;
+            const photo = num % 10 === 0;
+            const mine = num % 3 === 0;
+            return {
+              id: `OLD-${chat.slice(0, 6)}-${num}`,
+              fromMe: mine,
+              ...(group && !mine ? { sender: "5511900000002@s.whatsapp.net", senderName: "Pedro" } : {}),
+              ts: first - (n - k) * 3600,
+              kind: photo ? "image" : "text",
+              text: photo ? `Foto antiga ${num}` : `Mensagem antiga nº ${num}`,
+              ...(photo ? { hasMedia: true, mime: "image/jpeg", size: 120000, width: 800, height: 600 } : {}),
+            } as WaMsg;
+          });
+          a.msgs.set(chat, [...batch, ...list]);
+          olderSent.set(`${id}:${chat}`, done + n);
+          void emit("papeo://wa-older", { id, chat, added: n, received: n, noMore: done + n >= OLDER_ON_PHONE });
+        }, 1000);
+        return undefined;
+      }
+      case "wa_keep_more": {
+        guard(a, chat);
+        const c = a.chats.find((x) => x.id === chat);
+        if (!c) throw "Conversa não encontrada.";
+        c.keepMore = Boolean(args.on) || undefined;
+        void emit("papeo://wa-chats", { id });
+        return undefined;
       }
       case "wa_open": {
         // Presença do contato aberto (R42): Ana estava online há 10 min.
@@ -909,6 +954,10 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
       case "wa_media": {
         const m = a.msgs.get(chat)?.find((x) => x.id === args.msg);
         if (!m?.hasMedia) throw "Esta mensagem não tem arquivo para baixar.";
+        // Visualizador de fotos (spec 54): `?foto=lenta` demora, `?foto=falha` falha.
+        const foto = new URLSearchParams(location.search).get("foto");
+        if (args.mode === "data" && m.kind === "image" && foto === "falha") return Promise.reject("Não foi possível baixar o arquivo.");
+        if (args.mode === "data" && m.kind === "image" && foto === "lenta") return new Promise((r) => setTimeout(() => r(photoSvg(m.id)), 2500));
         if (args.mode === "data") return m.kind === "voice" || m.kind === "audio" ? silentWav() : photoSvg(m.id);
         // "Abriu" na visualização (só imagem e PDF); o resto vai a Downloads.
         if (args.mode === "view" && (m.kind === "image" || m.mime === "application/pdf")) return "";

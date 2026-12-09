@@ -39,6 +39,13 @@ pub const STATE_EVENT: &str = "papeo://wa-state";
 pub const CHATS_EVENT: &str = "papeo://wa-chats";
 /// Mensagem nova ou alterada (`{ id, chat, msg }`), só desbloqueado.
 pub const MESSAGE_EVENT: &str = "papeo://wa-message";
+/// Mensagens antigas pedidas ao celular chegaram (`{ id, chat, added,
+/// received, noMore }`, spec 54): `received` conta o lote todo, `added` só
+/// as novas. Só desbloqueado e nunca de conversa trancada com "Trancadas"
+/// fechada.
+pub const OLDER_EVENT: &str = "papeo://wa-older";
+/// Quantas mensagens antigas pedir ao celular por vez (spec 54, R1).
+const OLDER_PAGE: i32 = 50;
 /// Clique num aviso: abre a conversa no leitor (`{ id, chat }`).
 pub const REVEAL_EVENT: &str = "papeo://wa-reveal";
 /// Mensagem apagada só aqui (`{ id, chat, msg }`, R33).
@@ -847,6 +854,7 @@ fn handle(
             emit_chats(app, id);
         }
         WaEvent::Message(inc) => on_message(app, id, store, &inc),
+        WaEvent::History(h) if h.on_demand => on_older(app, id, store, &h),
         WaEvent::History(h) => {
             lock_store(store).apply_history(&h);
             set_live(app, id, None, Some(unread_now(store)));
@@ -1722,6 +1730,78 @@ pub fn messages(
     ensure_unlocked(app, id, &store, chat)?;
     let list = lock_store(&store).messages(chat, before, PAGE);
     Ok(list)
+}
+
+/// Pede ao celular as mensagens anteriores às guardadas (spec 54, R1, R6):
+/// a resposta chega depois como histórico sob demanda (`on_older`).
+pub async fn older(app: &AppHandle, id: &str, chat: &str) -> Result<(), String> {
+    ensure_reader(app, id)?;
+    let store = store_of(app, id)?;
+    ensure_unlocked(app, id, &store, chat)?;
+    let anchor = lock_store(&store).oldest(chat);
+    let Some((msg_id, from_me, ts)) = anchor else {
+        return Err(tr("Ainda não há mensagens nesta conversa para buscar as anteriores.").into());
+    };
+    let session = session_of(app, id)?;
+    let key = MsgKey {
+        chat,
+        id: &msg_id,
+        sender: "",
+        from_me,
+        ts,
+    };
+    session.fetch_older(&key, OLDER_PAGE).await
+}
+
+/// Mensagens antigas que o celular mandou (spec 54, R5, R6): entram sem
+/// mexer nas conversas; a tela da conversa à vista recebe quantas vieram.
+fn on_older(app: &AppHandle, id: &str, store: &Mutex<Store>, h: &papeo_whatsapp::History) {
+    let got: Vec<(String, usize, usize, bool, bool)> = {
+        let mut s = lock_store(store);
+        h.chats
+            .iter()
+            .filter_map(|hc| {
+                let (chat, added) = s.apply_older(hc)?;
+                let locked = s.is_locked(&chat);
+                Some((chat, added, hc.messages.len(), hc.no_more, locked))
+            })
+            .collect()
+    };
+    if app.state::<AppState>().lock().locked {
+        return;
+    }
+    let open = locked_open(app, id);
+    for (chat, added, received, no_more, locked) in got {
+        if locked && !open {
+            continue;
+        }
+        emit_ui(
+            app,
+            id,
+            OLDER_EVENT,
+            &serde_json::json!({
+                "id": id,
+                "chat": chat,
+                "added": added,
+                "received": received,
+                "noMore": no_more,
+            }),
+        );
+    }
+}
+
+/// "Guardar até 10.000 mensagens" na conversa (spec 54, R7, R8).
+pub fn keep_more(app: &AppHandle, id: &str, chat: &str, on: bool) -> Result<(), String> {
+    ensure_reader(app, id)?;
+    let store = store_of(app, id)?;
+    if !lock_store(&store).has_chat(chat) {
+        return Err(tr("Conversa não encontrada.").into());
+    }
+    ensure_unlocked(app, id, &store, chat)?;
+    if lock_store(&store).set_keep_more(chat, on) {
+        emit_chats(app, id);
+    }
+    Ok(())
 }
 
 /// Conversa aberta no leitor (ou nenhuma).

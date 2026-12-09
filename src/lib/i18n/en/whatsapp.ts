@@ -52,7 +52,6 @@ const en: Record<string, string> = {
   "Desvincular o WhatsApp": "Unlink WhatsApp",
   "Desvincular tira o Papeo dos aparelhos conectados do celular e apaga as conversas guardadas neste computador.": "Unlinking removes Papeo from your phone's linked devices and deletes the chats saved on this computer.",
   "Desvincular": "Unlink",
-  "Só as mensagens guardadas neste computador aparecem aqui; as mais antigas ficam no celular.": "Only the messages saved on this computer show here; older ones stay on your phone.",
   "Você apagou esta mensagem": "You deleted this message",
   "Ir para a mensagem citada": "Go to the quoted message",
   "Este áudio não toca aqui.": "This audio can't play here.",
@@ -385,6 +384,22 @@ const en: Record<string, string> = {
   "Outras chamadas tocando": "Other calls ringing",
   "Já há uma chamada em andamento.": "There is already a call in progress.",
   "Chamada de vídeo (abre o site do WhatsApp)": "Video call (opens the WhatsApp website)",
+  // Mensagens antigas do celular e fotos (spec 54).
+  "Carregando mensagens do celular…": "Loading messages from the phone…",
+  "O celular não respondeu.": "The phone didn't respond.",
+  "Não há mensagens mais antigas no celular.": "There are no older messages on the phone.",
+  "Buscar mensagens mais antigas no celular": "Load older messages from the phone",
+  "A conversa foi fechada.": "The chat was closed.",
+  "Guardar só as 500 mais recentes?": "Keep only the 500 most recent?",
+  "As mensagens desta conversa além das 500 mais recentes saem deste computador. Elas continuam no celular.": "Messages in this chat beyond the 500 most recent are removed from this computer. They stay on the phone.",
+  "Neste computador": "On this computer",
+  "Guardar até 10.000 mensagens neste computador": "Keep up to 10,000 messages on this computer",
+  "Desligado, ficam as 500 mais recentes; as mais antigas continuam no celular e voltam quando você rolar até o começo.": "When off, the 500 most recent are kept; older ones stay on the phone and come back when you scroll to the beginning.",
+  "Foto de {nome}": "Photo from {nome}",
+  "Abrir no app do sistema": "Open in system app",
+  "Foto anterior": "Previous photo",
+  "Próxima foto": "Next photo",
+  "Carregando a foto…": "Loading photo…",
 };
 
 export default en;

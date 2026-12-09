@@ -7,7 +7,7 @@
 //! memória ao mesmo tempo).
 
 use crate::content::{Card, Geo, Kind, LinkPreview, Parsed, Poll, Quote, Vote};
-use crate::event::{History, Incoming};
+use crate::event::{History, HistoryChat, Incoming};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -19,6 +19,12 @@ pub use stories::{Contact, Story, StoryAuthor, Viewer, CONTACTS_MAX, STATUS_JID,
 
 pub const CHATS_MAX: usize = 500;
 pub const MSGS_MAX: usize = 500;
+/// Limite da conversa com "Guardar até 10.000 mensagens" (spec 54, R7): o
+/// arquivo da conversa é regravado inteiro quando ela muda.
+pub const MSGS_KEEP_MORE: usize = 10_000;
+/// Mensagens antigas vindas do celular além do limite (spec 54, R5): só na
+/// memória, por conversa.
+pub const OLDER_MAX: usize = 5_000;
 /// Recibos por pessoa (R52) só em grupos de até tantos outros participantes
 /// e nas últimas mensagens minhas: o arquivo da conversa não cresce sem
 /// limite.
@@ -148,6 +154,10 @@ pub struct Chat {
     /// Participantes do grupo, com a própria conta (R52).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<u32>,
+    /// Guardar até `MSGS_KEEP_MORE` mensagens (spec 54, R7): só neste
+    /// computador.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keep_more: bool,
 }
 
 impl Chat {
@@ -426,6 +436,8 @@ pub struct ChatView {
     pub marked_unread: bool,
     pub remind_at: Option<i64>,
     pub ephemeral: Option<u32>,
+    /// Guardar até 10.000 mensagens (spec 54, R7).
+    pub keep_more: bool,
 }
 
 /// O que mudou com uma mensagem.
@@ -464,6 +476,9 @@ pub struct Store {
     names: HashMap<String, String>,
     keep_archived: Option<bool>,
     msgs: HashMap<String, Vec<Msg>>,
+    /// Mensagens antigas do celular além do limite da conversa (spec 54,
+    /// R5), mais antigas que todas as de `msgs`; nunca vão ao disco.
+    older: HashMap<String, Vec<Msg>>,
     loaded: VecDeque<String>,
     dirty: HashSet<String>,
     index_dirty: bool,
@@ -526,6 +541,7 @@ impl Store {
             stories_dirty: false,
             contacts_sync: None,
             msgs: HashMap::new(),
+            older: HashMap::new(),
             loaded: VecDeque::new(),
             dirty: HashSet::new(),
             index_dirty: false,
@@ -547,6 +563,7 @@ impl Store {
             stories_dirty: false,
             contacts_sync: None,
             msgs: HashMap::new(),
+            older: HashMap::new(),
             loaded: VecDeque::new(),
             dirty: HashSet::new(),
             index_dirty: false,
@@ -587,8 +604,54 @@ impl Store {
             if self.dirty.remove(&old) {
                 let _ = self.write_msgs(&old);
             }
+            // As antigas só na memória (spec 54) ficam: valem enquanto o
+            // app estiver aberto, não enquanto o disco está carregado.
             self.msgs.remove(&old);
         }
+    }
+
+    /// Corta o disco no limite da conversa. Com antigas na memória (spec
+    /// 54), as cortadas passam a elas: o histórico fica sem buraco.
+    fn trim_to_cap(&mut self, chat: &str) {
+        let cap = self.cap(chat);
+        let Some(list) = self.msgs.get_mut(chat) else {
+            return;
+        };
+        let excess = list.len().saturating_sub(cap);
+        if excess == 0 {
+            return;
+        }
+        let out: Vec<Msg> = list.drain(..excess).collect();
+        if self.has_older(chat) {
+            for m in out {
+                self.put_older(chat, m);
+            }
+        }
+    }
+
+    /// Há antigas só na memória nesta conversa (spec 54).
+    fn has_older(&self, chat: &str) -> bool {
+        self.older.get(chat).is_some_and(|m| !m.is_empty())
+    }
+
+    /// Mensagem na memória, no lugar da hora e sem repetir (até
+    /// `OLDER_MAX`, saem as mais antigas); `false` se já estava lá.
+    fn put_older(&mut self, chat: &str, msg: Msg) -> bool {
+        let mem = self.older.entry(chat.to_owned()).or_default();
+        if mem.iter().any(|m| m.id == msg.id) {
+            return false;
+        }
+        let at = mem.partition_point(|m| m.ts <= msg.ts);
+        mem.insert(at, msg);
+        let extra = mem.len().saturating_sub(OLDER_MAX);
+        mem.drain(..extra);
+        true
+    }
+
+    /// Com antigas na memória, a mensagem que não é mais nova que a
+    /// primeira do disco vai à memória (a memória fica antes do disco).
+    fn goes_to_memory(&mut self, chat: &str, ts: i64) -> bool {
+        self.has_older(chat) && self.msgs_mut(chat).first().is_none_or(|f| ts <= f.ts)
     }
 
     fn write_msgs(&self, chat: &str) -> std::io::Result<()> {
@@ -655,6 +718,8 @@ impl Store {
         };
         let mut moved = std::mem::take(self.msgs_mut(from));
         self.msgs.remove(from);
+        self.older.remove(from);
+        self.older.remove(to);
         self.loaded.retain(|c| c != from);
         self.dirty.remove(from);
         let _ = std::fs::remove_file(self.msgs_path(from));
@@ -663,7 +728,13 @@ impl Store {
         moved.retain(|m| !seen.contains(&m.id));
         list.append(&mut moved);
         list.sort_by_key(|m| m.ts);
-        let excess = list.len().saturating_sub(MSGS_MAX);
+        let cap = if old.keep_more || self.chats.get(to).is_some_and(|c| c.keep_more) {
+            MSGS_KEEP_MORE
+        } else {
+            MSGS_MAX
+        };
+        let list = self.msgs_mut(to);
+        let excess = list.len().saturating_sub(cap);
         list.drain(..excess);
         let created = self.chats.get(to).is_none_or(Chat::is_stub);
         let chat = self.chats.entry(to.to_owned()).or_insert_with(|| Chat {
@@ -675,6 +746,7 @@ impl Store {
         // nova.
         chat.locked |= old.locked;
         chat.marked_unread |= old.marked_unread;
+        chat.keep_more |= old.keep_more;
         chat.pinned = chat.pinned.or(old.pinned);
         chat.remind_at = chat.remind_at.or(old.remind_at);
         if created {
@@ -901,6 +973,7 @@ impl Store {
             };
             self.chats.remove(&oldest);
             self.msgs.remove(&oldest);
+            self.older.remove(&oldest);
             self.loaded.retain(|c| c != &oldest);
             self.dirty.remove(&oldest);
             let _ = std::fs::remove_file(self.msgs_path(&oldest));
@@ -923,15 +996,24 @@ impl Store {
             Parsed::Body(body) => {
                 self.ensure_chat(&chat, inc.is_group, inc.ts);
                 let msg = self.msg_of(inc, body);
-                let list = self.msgs_mut(&chat);
-                if list.iter().any(|m| m.id == msg.id) {
+                // Repetida no disco ou na memória (spec 54): nada a fazer.
+                self.msgs_mut(&chat);
+                let known =
+                    |l: Option<&Vec<Msg>>| l.is_some_and(|l| l.iter().any(|m| m.id == msg.id));
+                if known(self.msgs.get(&chat)) || known(self.older.get(&chat)) {
                     return None;
                 }
+                if self.goes_to_memory(&chat, msg.ts) {
+                    // Antiga (histórico comum) numa conversa com antigas na
+                    // memória: entra ali, sem mexer na conversa.
+                    self.put_older(&chat, msg);
+                    return None;
+                }
+                let list = self.msgs_mut(&chat);
                 // Quase sempre no fim; fora de ordem, no lugar certo.
                 let pos = list.partition_point(|m| m.ts <= msg.ts);
                 list.insert(pos, msg.clone());
-                let excess = list.len().saturating_sub(MSGS_MAX);
-                list.drain(..excess);
+                self.trim_to_cap(&chat);
                 self.dirty.insert(chat.clone());
                 let c = self.chats.get_mut(&chat)?;
                 if msg.ts >= c.ts {
@@ -1261,6 +1343,21 @@ impl Store {
         if !self.chats.contains_key(chat) {
             return None;
         }
+        if !self.msgs_mut(chat).iter().any(|m| m.id == target) {
+            // Antiga só na memória (spec 54): muda ali, sem gravar.
+            let msg = self
+                .older
+                .get_mut(chat)?
+                .iter_mut()
+                .find(|m| m.id == target)?;
+            if !f(msg) {
+                return None;
+            }
+            return Some(Change::Updated {
+                chat: chat.to_owned(),
+                msg: msg.clone(),
+            });
+        }
         let list = self.msgs_mut(chat);
         let msg = list.iter_mut().find(|m| m.id == target)?;
         if !f(msg) {
@@ -1309,8 +1406,7 @@ impl Store {
             return None;
         }
         list.push(msg.clone());
-        let excess = list.len().saturating_sub(MSGS_MAX);
-        list.drain(..excess);
+        self.trim_to_cap(chat);
         self.dirty.insert(chat.to_owned());
         let c = self.chats.get_mut(chat)?;
         c.ts = c.ts.max(msg.ts);
@@ -1347,18 +1443,23 @@ impl Store {
         };
         let group = chat.ends_with("@g.us");
         self.ensure_chat(chat, group, ts);
+        let cap = self.cap(chat);
+        if self.goes_to_memory(chat, ts) {
+            // Mais velha que o disco com antigas na memória: fica de fora,
+            // como na conversa cheia.
+            return None;
+        }
         let list = self.msgs_mut(chat);
         if list.iter().any(|m| m.id == msg.id) {
             return None;
         }
         let at = list.partition_point(|m| m.ts <= ts);
         // Mais velha que tudo na conversa cheia: sairia no mesmo instante.
-        if at == 0 && list.len() >= MSGS_MAX {
+        if at == 0 && list.len() >= cap {
             return None;
         }
         list.insert(at, msg.clone());
-        let excess = list.len().saturating_sub(MSGS_MAX);
-        list.drain(..excess);
+        self.trim_to_cap(chat);
         self.dirty.insert(chat.to_owned());
         let c = self.chats.get_mut(chat)?;
         if ts >= c.ts {
@@ -1476,6 +1577,7 @@ impl Store {
             marked_unread: c.marked_unread,
             remind_at: c.remind_at,
             ephemeral: c.ephemeral,
+            keep_more: c.keep_more,
         }
     }
 
@@ -1503,16 +1605,20 @@ impl Store {
         if !self.chats.contains_key(chat) {
             return Vec::new();
         }
-        let list = self.msgs_mut(chat);
+        self.msgs_mut(chat);
+        // As antigas só na memória (spec 54, R5) vêm antes das do disco.
+        let older = self.older.get(chat).map(Vec::as_slice).unwrap_or_default();
+        let disk = self.msgs.get(chat).map(Vec::as_slice).unwrap_or_default();
+        let all: Vec<&Msg> = older.iter().chain(disk).collect();
         let end = match before {
-            Some(id) => match list.iter().position(|m| m.id == id) {
+            Some(id) => match all.iter().position(|m| m.id == id) {
                 Some(pos) => pos,
                 None => return Vec::new(),
             },
-            None => list.len(),
+            None => all.len(),
         };
         let start = end.saturating_sub(limit);
-        let page: Vec<Msg> = list[start..end].iter().map(Msg::for_ui).collect();
+        let page: Vec<Msg> = all[start..end].iter().map(|m| m.for_ui()).collect();
         page.into_iter().map(|m| self.named(m)).collect()
     }
 
@@ -1529,6 +1635,14 @@ impl Store {
                 m.media = Some(encoded);
                 self.dirty.insert(chat.to_owned());
             }
+        } else if let Some(m) = self
+            .older
+            .get_mut(chat)
+            .and_then(|l| l.iter_mut().find(|m| m.id == id))
+        {
+            if m.media.is_some() {
+                m.media = Some(encoded);
+            }
         }
     }
 
@@ -1538,10 +1652,133 @@ impl Store {
         if !self.chats.contains_key(chat) {
             return None;
         }
-        self.msgs_mut(chat)
+        let found = self
+            .msgs_mut(chat)
             .iter()
             .find(|m| m.id == id && m.call.is_none())
-            .cloned()
+            .cloned();
+        found.or_else(|| {
+            self.older
+                .get(chat)?
+                .iter()
+                .find(|m| m.id == id && m.call.is_none())
+                .cloned()
+        })
+    }
+
+    /// Limite de mensagens da conversa no disco (spec 54, R7).
+    fn cap(&self, chat: &str) -> usize {
+        if self.chats.get(chat).is_some_and(|c| c.keep_more) {
+            MSGS_KEEP_MORE
+        } else {
+            MSGS_MAX
+        }
+    }
+
+    /// A mensagem mais antiga da conversa que o celular conhece (id, minha,
+    /// hora), para pedir as anteriores (spec 54, R1). Linhas de chamada não
+    /// servem: só existem aqui.
+    pub fn oldest(&mut self, chat: &str) -> Option<(String, bool, i64)> {
+        if !self.chats.contains_key(chat) {
+            return None;
+        }
+        self.msgs_mut(chat);
+        let older = self.older.get(chat).map(Vec::as_slice).unwrap_or_default();
+        let disk = self.msgs.get(chat).map(Vec::as_slice).unwrap_or_default();
+        older
+            .iter()
+            .chain(disk)
+            .find(|m| m.call.is_none())
+            .map(|m| (m.id.clone(), m.from_me, m.ts))
+    }
+
+    /// Lote de mensagens antigas pedido ao celular (spec 54, R5, R6): só
+    /// acrescenta, sem mexer em não lidas, ordem, prévia, nome ou silêncio.
+    /// Até o limite da conversa vão ao disco; além dele, à memória. Devolve
+    /// a conversa e quantas mensagens novas entraram (`None`: conversa
+    /// desconhecida).
+    pub fn apply_older(&mut self, hc: &HistoryChat) -> Option<(String, usize)> {
+        let alt = if is_lid(&hc.id) {
+            hc.pn.as_deref()
+        } else {
+            hc.lid.as_deref()
+        };
+        let chat = self.canonical(&hc.id, alt);
+        let before = self.chats.get(&chat)?.clone();
+        let cap = self.cap(&chat);
+        let mut added = 0;
+        for inc in &hc.messages {
+            let mut inc = inc.clone();
+            inc.chat = chat.clone();
+            inc.chat_alt = None;
+            let body = match &inc.parsed {
+                Parsed::Body(b) => b.clone(),
+                _ => {
+                    // Reação, edição ou voto numa mensagem antiga: como
+                    // sempre, sem o nome de antes trocar o de agora (R6).
+                    inc.push_name.clear();
+                    self.apply(&inc, false);
+                    continue;
+                }
+            };
+            let msg = self.msg_of(&inc, &body);
+            self.msgs_mut(&chat);
+            let known =
+                |list: Option<&Vec<Msg>>| list.is_some_and(|l| l.iter().any(|m| m.id == msg.id));
+            if known(self.msgs.get(&chat)) || known(self.older.get(&chat)) {
+                continue;
+            }
+            added += 1;
+            let in_memory = self.has_older(&chat);
+            let list = self.msgs.entry(chat.clone()).or_default();
+            // Mais antiga que o disco vai à memória quando o disco está
+            // cheio ou já há antigas lá (a memória fica antes do disco).
+            let before_disk = list.first().is_none_or(|f| msg.ts <= f.ts);
+            if before_disk && (in_memory || list.len() >= cap) {
+                self.put_older(&chat, msg);
+            } else {
+                let at = list.partition_point(|m| m.ts <= msg.ts);
+                list.insert(at, msg);
+                let excess = list.len().saturating_sub(cap);
+                // As que saem do disco são as mais novas da memória.
+                let out: Vec<Msg> = list.drain(..excess).collect();
+                for m in out {
+                    self.put_older(&chat, m);
+                }
+                self.dirty.insert(chat.clone());
+            }
+        }
+        // Nada da conversa muda com mensagens antigas (R6).
+        if let Some(c) = self.chats.get_mut(&chat) {
+            *c = before;
+        }
+        Some((chat, added))
+    }
+
+    /// Liga ou desliga "Guardar até 10.000 mensagens" (spec 54, R7, R8).
+    /// Ligar passa ao disco as que estavam só na memória (até o limite);
+    /// desligar tira do disco as além das 500 mais recentes (ficam na
+    /// memória até o app fechar).
+    pub fn set_keep_more(&mut self, chat: &str, on: bool) -> bool {
+        match self.chats.get_mut(chat) {
+            Some(c) if c.keep_more != on => c.keep_more = on,
+            _ => return false,
+        }
+        let cap = self.cap(chat);
+        self.msgs_mut(chat);
+        let mut all = self.older.remove(chat).unwrap_or_default();
+        all.append(self.msgs.entry(chat.to_owned()).or_default());
+        let split = all.len().saturating_sub(cap);
+        let disk = all.split_off(split);
+        let excess = all.len().saturating_sub(OLDER_MAX);
+        all.drain(..excess);
+        if !all.is_empty() {
+            self.older.insert(chat.to_owned(), all);
+        }
+        self.msgs.insert(chat.to_owned(), disk);
+        self.dirty.insert(chat.to_owned());
+        self.index_dirty = true;
+        true
     }
 
     /// A linha de uma chamada (spec 53).
@@ -1739,6 +1976,7 @@ impl Store {
             return false;
         }
         self.msgs.remove(chat);
+        self.older.remove(chat);
         self.loaded.retain(|c| c != chat);
         self.dirty.remove(chat);
         let _ = std::fs::remove_file(self.msgs_path(chat));
@@ -1752,6 +1990,7 @@ impl Store {
             return false;
         }
         self.msgs_mut(chat).retain(|m| m.starred);
+        self.older.remove(chat);
         let last = self.msgs_mut(chat).last().map(Msg::preview);
         if let Some(c) = self.chats.get_mut(chat) {
             c.last = last;
@@ -1768,6 +2007,13 @@ impl Store {
     pub fn delete_message(&mut self, chat: &str, id: &str) -> bool {
         if !self.chats.contains_key(chat) {
             return false;
+        }
+        if let Some(mem) = self.older.get_mut(chat) {
+            let before = mem.len();
+            mem.retain(|m| m.id != id);
+            if mem.len() != before {
+                return true;
+            }
         }
         let list = self.msgs_mut(chat);
         let before = list.len();
@@ -2588,6 +2834,7 @@ mod tests {
             }],
             push_names: vec![],
             lid_pn: vec![],
+            ..History::default()
         };
         s.apply_history(&h);
         let v = s.chats(0);
@@ -2738,6 +2985,303 @@ mod tests {
             .is_some_and(|m| m.call == Some(missed)));
         let read: Vec<String> = s.mark_read(ANA).into_iter().map(|(id, _)| id).collect();
         assert_eq!(read, ["b", "a"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Lote de mensagens antigas do celular (spec 54) para a conversa.
+    fn older_batch(chat: &str, from: i64, n: i64) -> HistoryChat {
+        HistoryChat {
+            id: chat.into(),
+            messages: (0..n)
+                .map(|i| {
+                    inc(
+                        chat,
+                        &format!("old{}", from + i),
+                        from + i,
+                        "antiga",
+                        i % 2 == 0,
+                    )
+                })
+                .collect(),
+            ..HistoryChat::default()
+        }
+    }
+
+    #[test]
+    fn older_messages_come_in_without_touching_the_chat() {
+        let dir = tmp();
+        let mut s = Store::open(&dir);
+        s.apply(&inc(ANA, "a", 1_000, "oi", false), true);
+        s.apply(&inc(ANA, "b", 1_001, "tudo bem?", false), true);
+        let before = s.chats(2_000)[0].clone();
+        assert_eq!(s.oldest(ANA), Some(("a".into(), false, 1_000)));
+        // Mensagens minhas antigas não zeram as não lidas (R6).
+        assert_eq!(
+            s.apply_older(&older_batch(ANA, 10, 3)),
+            Some((ANA.into(), 3))
+        );
+        let ids: Vec<String> = s
+            .messages(ANA, None, 100)
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(ids, ["old10", "old11", "old12", "a", "b"]);
+        assert_eq!(
+            s.chats(2_000)[0],
+            before,
+            "conversa igual: não lidas, hora, prévia"
+        );
+        assert_eq!(s.oldest(ANA).map(|o| o.0), Some("old10".into()));
+        // De novo: nada entra em dobro.
+        assert_eq!(
+            s.apply_older(&older_batch(ANA, 10, 3)),
+            Some((ANA.into(), 0))
+        );
+        // Conversa desconhecida: nada.
+        assert_eq!(
+            s.apply_older(&older_batch("5511000@s.whatsapp.net", 1, 2)),
+            None
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn older_messages_past_the_cap_stay_in_memory() {
+        let dir = tmp();
+        let mut s = Store::open(&dir);
+        for i in 0..MSGS_MAX {
+            s.apply(
+                &inc(ANA, &format!("m{i}"), 10_000 + i as i64, "x", false),
+                false,
+            );
+        }
+        assert_eq!(
+            s.apply_older(&older_batch(ANA, 100, 7)),
+            Some((ANA.into(), 7))
+        );
+        let all = s.messages(ANA, None, 100_000);
+        assert_eq!(all.len(), MSGS_MAX + 7);
+        assert_eq!(all[0].id, "old100");
+        // Página antes da primeira do disco: as da memória.
+        let page: Vec<String> = s
+            .messages(ANA, Some("m0"), 3)
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(page, ["old104", "old105", "old106"]);
+        assert!(
+            s.find(ANA, "old103").is_some(),
+            "da memória também se cita e baixa"
+        );
+        s.flush().unwrap();
+        // Ao reabrir, só o disco: 500.
+        let mut again = Store::open(&dir);
+        assert_eq!(again.messages(ANA, None, 100_000).len(), MSGS_MAX);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn keep_more_moves_memory_to_disk_and_back() {
+        let dir = tmp();
+        let mut s = Store::open(&dir);
+        for i in 0..MSGS_MAX {
+            s.apply(
+                &inc(ANA, &format!("m{i}"), 10_000 + i as i64, "x", false),
+                false,
+            );
+        }
+        s.apply_older(&older_batch(ANA, 100, 20));
+        assert!(s.set_keep_more(ANA, true));
+        assert!(!s.set_keep_more(ANA, true), "já ligada");
+        assert!(s.chats(0)[0].keep_more);
+        s.flush().unwrap();
+        let index = std::fs::read_to_string(dir.join("chats.json")).unwrap();
+        assert!(index.contains("\"keepMore\":true"));
+        let mut again = Store::open(&dir);
+        assert_eq!(
+            again.messages(ANA, None, 100_000).len(),
+            MSGS_MAX + 20,
+            "ligada: as antigas no disco"
+        );
+        // Ligada, a conversa cresce além de 500 e o lote novo vai ao disco.
+        assert_eq!(
+            again.apply_older(&older_batch(ANA, 50, 5)).map(|r| r.1),
+            Some(5)
+        );
+        assert!(again.set_keep_more(ANA, false));
+        assert_eq!(
+            again.messages(ANA, None, 100_000).len(),
+            MSGS_MAX + 25,
+            "desligada: o resto fica na memória"
+        );
+        again.flush().unwrap();
+        let index = std::fs::read_to_string(dir.join("chats.json")).unwrap();
+        assert!(!index.contains("keepMore"), "desligada não grava o campo");
+        let mut last = Store::open(&dir);
+        let kept = last.messages(ANA, None, 100_000);
+        assert_eq!(
+            kept.len(),
+            MSGS_MAX,
+            "desligada: só as 500 mais recentes no disco"
+        );
+        assert_eq!(kept[0].id, "m0");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn oldest_skips_call_lines() {
+        let dir = tmp();
+        let mut s = Store::open(&dir);
+        s.apply(&inc(ANA, "a", 1_000, "oi", true), false);
+        let line = CallLine {
+            video: false,
+            group: false,
+            outcome: crate::CallOutcome::Missed,
+            secs: None,
+        };
+        s.add_call(ANA, "C1", false, 900, line, false);
+        assert_eq!(s.oldest(ANA), Some(("a".into(), true, 1_000)));
+        assert_eq!(s.oldest(BIA), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Conversa cheia (500 no disco) com 7 antigas na memória.
+    fn full_with_memory(dir: &Path) -> Store {
+        let mut s = Store::open(dir);
+        for i in 0..MSGS_MAX {
+            s.apply(
+                &inc(ANA, &format!("m{i}"), 10_000 + i as i64, "x", false),
+                false,
+            );
+        }
+        s.apply_older(&older_batch(ANA, 100, 7));
+        s
+    }
+
+    fn ids(s: &mut Store, chat: &str) -> Vec<String> {
+        s.messages(chat, None, 100_000)
+            .into_iter()
+            .map(|m| m.id)
+            .collect()
+    }
+
+    #[test]
+    fn clearing_or_deleting_the_chat_drops_memory_messages() {
+        let dir = tmp();
+        let mut s = full_with_memory(&dir);
+        assert!(s.clear_chat(ANA));
+        assert!(ids(&mut s, ANA).is_empty(), "limpar tira as da memória");
+        let mut s = full_with_memory(&dir);
+        assert!(s.delete_chat(ANA));
+        s.apply(&inc(ANA, "nova", 30_000, "oi", false), true);
+        assert_eq!(ids(&mut s, ANA), ["nova"], "apagada não volta da memória");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn trimming_the_disk_with_memory_leaves_no_gap() {
+        let dir = tmp();
+        let mut s = full_with_memory(&dir);
+        s.apply(&inc(ANA, "m500", 20_000, "nova", false), false);
+        s.push_sent(
+            ANA,
+            Msg {
+                id: "eu".into(),
+                from_me: true,
+                ts: 20_001,
+                ..Msg::default()
+            },
+        );
+        let all = s.messages(ANA, None, 100_000);
+        assert_eq!(all.len(), 7 + MSGS_MAX + 2);
+        assert!(all.windows(2).all(|w| w[0].ts <= w[1].ts), "em ordem");
+        let at = all.iter().position(|m| m.id == "m0").expect("m0 ficou");
+        assert_eq!(all[at - 1].id, "old106");
+        assert_eq!(all[at + 1].id, "m1");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn memory_messages_can_be_revoked_starred_and_deleted() {
+        let dir = tmp();
+        let mut s = full_with_memory(&dir);
+        let mut e = inc(ANA, "r1", 30_000, "", false);
+        e.parsed = Parsed::Revoke {
+            target: "old103".into(),
+        };
+        let Some(Change::Updated { msg, .. }) = s.apply(&e, true) else {
+            panic!("apagar para todos uma antiga da memória");
+        };
+        assert!(msg.revoked && msg.text.is_empty());
+        assert!(s
+            .set_starred(ANA, "old105", true)
+            .is_some_and(|m| m.starred));
+        assert!(s.delete_message(ANA, "old104"));
+        assert!(!ids(&mut s, ANA).contains(&"old104".to_string()));
+        assert_eq!(s.chat(ANA).unwrap().unread, 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn memory_messages_outlive_eviction_and_stay_before_the_disk() {
+        let dir = tmp();
+        let mut s = full_with_memory(&dir);
+        // Mais conversas que `LOADED_MAX`: a de Ana sai do cache do disco.
+        for i in 0..LOADED_MAX + 2 {
+            let chat = format!("55119000001{i:02}@s.whatsapp.net");
+            s.apply(&inc(&chat, &format!("o{i}"), 40_000, "oi", false), false);
+        }
+        assert!(s.find(ANA, "old103").is_some(), "a memória sobrevive");
+        // Disco abaixo do limite e antigas na memória: mais antigas ainda
+        // vão à memória, antes do disco.
+        assert!(s.delete_message(ANA, "m5"));
+        s.apply_older(&older_batch(ANA, 50, 3));
+        let all = s.messages(ANA, None, 100_000);
+        assert!(all.windows(2).all(|w| w[0].ts <= w[1].ts), "em ordem");
+        assert_eq!(all[0].id, "old50");
+        assert_eq!(s.oldest(ANA).map(|o| o.0), Some("old50".into()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn old_history_after_memory_stays_in_order_without_repeats() {
+        let dir = tmp();
+        let mut s = full_with_memory(&dir);
+        // Histórico comum (não sob demanda) com uma antiga e uma repetida.
+        s.apply(&inc(ANA, "h", 103, "antiga", false), false);
+        s.apply(&inc(ANA, "old102", 102, "antiga", true), false);
+        let all = s.messages(ANA, None, 100_000);
+        assert!(all.windows(2).all(|w| w[0].ts <= w[1].ts), "em ordem");
+        let ids: Vec<&str> = all.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids.iter().filter(|i| **i == "old102").count(), 1);
+        assert!(ids.contains(&"h"));
+        assert_eq!(all.len(), 7 + MSGS_MAX + 1);
+        // A primeira do disco de novo (mesma hora): não vira repetida.
+        s.apply(&inc(ANA, "m0", 10_000, "x", false), false);
+        let again = s.messages(ANA, None, 100_000);
+        assert_eq!(again.iter().filter(|m| m.id == "m0").count(), 1);
+        // Depois de apagar uma do disco, a antiga ainda vai à memória.
+        assert!(s.delete_message(ANA, "m9"));
+        s.apply(&inc(ANA, "h2", 99, "antiga", false), false);
+        assert_eq!(s.oldest(ANA).map(|o| o.0), Some("h2".into()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn older_reactions_do_not_rename_the_contact() {
+        let dir = tmp();
+        let mut s = Store::open(&dir);
+        s.apply(&inc(ANA, "a", 1_000, "oi", false), false);
+        let mut batch = older_batch(ANA, 100, 1);
+        let mut r = inc(ANA, "re", 101, "", false);
+        r.push_name = "Nome de antes".into();
+        r.parsed = Parsed::Reaction {
+            target: "old100".into(),
+            emoji: "👍".into(),
+        };
+        batch.messages.push(r);
+        s.apply_older(&batch);
+        assert_eq!(s.name_of(ANA).as_deref(), Some("Ana"));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

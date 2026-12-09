@@ -68,6 +68,8 @@
     "allow-wa-use-site",
     "allow-wa-chats",
     "allow-wa-messages",
+    "allow-wa-older",
+    "allow-wa-keep-more",
     "allow-wa-open",
     "allow-wa-read",
     "allow-wa-send",

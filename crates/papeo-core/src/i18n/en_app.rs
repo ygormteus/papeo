@@ -177,6 +177,7 @@ pub(super) fn get(pt: &str) -> Option<&'static str> {
             "Concluir" => "Complete",
             "Responder…" => "Reply…",
             "Conversa não encontrada." => "Chat not found.",
+            "Ainda não há mensagens nesta conversa para buscar as anteriores." => "There are no messages in this chat yet to fetch older ones from.",
             "Escolha um horário no futuro." => "Choose a time in the future.",
             "Escolha a conversa." => "Choose the chat.",
             "Lembretes" => "Reminders",

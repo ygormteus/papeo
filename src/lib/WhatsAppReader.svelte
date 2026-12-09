@@ -1,3 +1,9 @@
+<script lang="ts" module>
+  /** Conversas em que o celular já disse que não há mais antigas (spec 54,
+   *  R4): não pergunta de novo enquanto o app estiver aberto. */
+  const phoneExhausted = new Set<string>();
+</script>
+
 <script lang="ts">
   import {
     AlarmClock,
@@ -69,6 +75,7 @@
   import EmojiPicker from "./whatsapp/EmojiPicker.svelte";
   import JoinGroup from "./whatsapp/JoinGroup.svelte";
   import NewGroup from "./whatsapp/NewGroup.svelte";
+  import PhotoViewer from "./whatsapp/PhotoViewer.svelte";
   import PollCreate from "./whatsapp/PollCreate.svelte";
   import Profile from "./whatsapp/Profile.svelte";
   import StatusPanel from "./whatsapp/StatusPanel.svelte";
@@ -87,6 +94,7 @@
     onWaCleared,
     onWaGroup,
     onWaMessage,
+    onWaOlder,
     onWaPresence,
     onWaRemoved,
     onWaState,
@@ -360,6 +368,11 @@
         if (r.id === id) onPresence(r);
       }),
     );
+    keep(
+      onWaOlder((r) => {
+        if (r.id === id) phoneAnswered(r);
+      }),
+    );
     // Outra pessoa mudou o grupo aberto (R59): os dados abertos recarregam.
     keep(
       onWaGroup((r) => {
@@ -434,6 +447,14 @@
   let chatSeq = 0;
   let scroller: HTMLDivElement | undefined = $state();
 
+  // Mensagens antigas do celular (spec 54, R1 a R4), acima das guardadas.
+  const PHONE_WAIT = 30_000;
+  let phoneAsk = $state<"idle" | "asking" | "silent" | "none" | "error">("idle");
+  let phoneError = $state("");
+  let phoneTimer: ReturnType<typeof setTimeout> | undefined;
+  // Foto aberta por cima da conversa (R10 a R13); `from` recebe o foco ao fechar.
+  let viewing = $state<{ photos: WaMsg[]; start: number; from: string } | null>(null);
+
   function closeChat() {
     clearTimeout(readTimer);
     stopComposing();
@@ -462,6 +483,10 @@
     clearTimeout(typingTimer);
     closeSearch();
     closeInfo();
+    clearTimeout(phoneTimer);
+    phoneAsk = chatId && phoneExhausted.has(phoneKey(chatId)) ? "none" : "idle";
+    phoneError = "";
+    viewing = null;
     emojiOpen = false;
     mentionQuery = null;
     picked = [];
@@ -563,6 +588,66 @@
     return { destroy: () => observer.disconnect() };
   }
 
+  function phoneKey(chat: string) {
+    return `${service.id}\u0000${chat}`;
+  }
+
+  /** Pede ao celular as 50 anteriores à mais antiga guardada (R1); a
+   *  resposta chega por `onWaOlder`. Sem resposta em 30 s, não repete (R3). */
+  async function askPhone() {
+    const current = chatId;
+    if (!current || phoneAsk === "asking" || more || olderTask || starredOnly || searchOpen || !messages.length) return;
+    if (phoneExhausted.has(phoneKey(current))) return void (phoneAsk = "none");
+    const seq = chatSeq;
+    phoneAsk = "asking";
+    phoneError = "";
+    clearTimeout(phoneTimer);
+    phoneTimer = setTimeout(() => {
+      if (seq === chatSeq && phoneAsk === "asking") phoneAsk = "silent";
+    }, PHONE_WAIT);
+    try {
+      await api.waOlder(service.id, current);
+    } catch (err) {
+      if (seq !== chatSeq) return;
+      clearTimeout(phoneTimer);
+      phoneAsk = "error";
+      phoneError = errorMessage(err);
+    }
+  }
+
+  /** O celular respondeu (R1, R4): as que entraram vêm da loja como as
+   *  guardadas, mantendo o trecho que a pessoa lê. */
+  function phoneAnswered(r: { chat: string; added: number; received: number; noMore: boolean }) {
+    const key = phoneKey(r.chat);
+    // Lote só de repetidas (dois pedidos com a mesma âncora) não é o fim.
+    if (r.noMore || r.received === 0) phoneExhausted.add(key);
+    if (r.chat !== chatId) return;
+    clearTimeout(phoneTimer);
+    const seq = chatSeq;
+    const settle = () => {
+      if (seq === chatSeq) phoneAsk = phoneExhausted.has(key) ? "none" : "idle";
+    };
+    if (r.added > 0 && messages.length) {
+      // O topo segue "carregando" até a página entrar: a troca da área pela
+      // página acontece de uma vez, e `fetchOlder` mantém o trecho lido.
+      phoneAsk = "asking";
+      olderTask ??= fetchOlder(r.chat, messages[0].id).finally(() => (olderTask = null));
+      void olderTask.finally(settle);
+    } else settle();
+  }
+
+  /** Perto do topo, sem mais guardadas: pergunta ao celular (só parado). */
+  function phoneNear(node: HTMLElement) {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting) && phoneAsk === "idle") void askPhone();
+      },
+      { root: node.closest(".messages"), rootMargin: "300px 0px 0px 0px" },
+    );
+    observer.observe(node);
+    return { destroy: () => observer.disconnect() };
+  }
+
   // Clicar na citação leva à mensagem citada, carregando as anteriores até
   // ela (no máximo 10 blocos) quando ainda não está na tela.
   let flashId = $state<string | null>(null);
@@ -611,6 +696,7 @@
   $effect(() => () => {
     clearTimeout(readTimer);
     clearTimeout(flashTimer);
+    clearTimeout(phoneTimer);
     stopComposing();
     stopRecording(false);
     chatSeq++;
@@ -1303,6 +1389,29 @@
       run: () => void runInfo(() => api.waBlock(service.id, current, on)),
     };
   }
+  /** Guardar até 10.000 mensagens (R7); desligar pergunta antes (R8). */
+  function askKeepMore(on: boolean) {
+    const current = chatId;
+    if (!current || !chat) return;
+    const run = async () => {
+      infoBusy = true;
+      try {
+        await api.waKeepMore(service.id, current, on);
+        chats = chats.map((c) => (c.id === current ? { ...c, keepMore: on || undefined } : c));
+      } catch (err) {
+        ontoast(errorMessage(err));
+      } finally {
+        infoBusy = false;
+      }
+    };
+    if (on) return void run();
+    confirming = {
+      title: t("Guardar só as 500 mais recentes?"),
+      message: t("As mensagens desta conversa além das 500 mais recentes saem deste computador. Elas continuam no celular."),
+      label: t("Desligar"),
+      run: () => void run(),
+    };
+  }
   function askLeave() {
     const current = chatId;
     if (!current || !chat) return;
@@ -1430,6 +1539,45 @@
     } finally {
       fileBusy = null;
     }
+  }
+
+  /** Abre a foto por cima da conversa, entre as fotos carregadas (R10, R11). */
+  function viewPhoto(m: WaMsg) {
+    if (!chatId || !m.hasMedia) return;
+    const photos = visible.filter((x) => x.kind === "image" && x.hasMedia && !x.viewOnce && !x.revoked);
+    const start = photos.findIndex((x) => x.id === m.id);
+    if (start >= 0) viewing = { photos, start, from: m.id };
+  }
+  /** Foto em tamanho cheio: a da conversa, se já veio, ou do aparelho. */
+  async function loadPhoto(m: WaMsg): Promise<string> {
+    const current = chatId;
+    if (visuals[m.id]) return visuals[m.id];
+    if (!current) throw t("A conversa foi fechada.");
+    const data = await api.waMedia(service.id, current, m.id, "data");
+    if (current === chatId) {
+      visualAsked.add(m.id);
+      visuals = { ...visuals, [m.id]: data };
+    }
+    return data;
+  }
+  // As fotos do visualizador, sem as apagadas (para todos ou só aqui) desde
+  // que abriu; a mostrada que sai fecha o visualizador.
+  const viewerPhotos = $derived.by(() => {
+    if (!viewing) return [];
+    const live = new Map(messages.map((m) => [m.id, m]));
+    return viewing.photos.filter((p) => {
+      const m = live.get(p.id);
+      return m && !m.revoked;
+    });
+  });
+  /** Ao fechar, o foco volta à foto clicada (R10). */
+  function closePhoto() {
+    const from = viewing?.from;
+    viewing = null;
+    void tick().then(() => {
+      const row = [...(scroller?.querySelectorAll<HTMLElement>("[data-msg]") ?? [])].find((e) => e.dataset.msg === from);
+      row?.querySelector<HTMLElement>("button.photo")?.focus({ preventScroll: true });
+    });
   }
 
   // Áudio e mensagem de voz tocam no leitor (`data:` só desta conversa).
@@ -2527,7 +2675,19 @@
             {:else if more}
               <div class="older" use:nearTop>{#if olderBusy}<LoaderCircle size={15} class="spin" />{/if}</div>
             {:else if messages.length}
-              <p class="history-note">{t("Só as mensagens guardadas neste computador aparecem aqui; as mais antigas ficam no celular.")}</p>
+              <div class="phone-older" use:phoneNear>
+                <p class="history-note" class:idle={phoneAsk === "idle"} role="status">
+                  {#if phoneAsk === "asking"}<LoaderCircle size={13} class="spin" /> {t("Carregando mensagens do celular…")}
+                  {:else if phoneAsk === "silent"}{t("O celular não respondeu.")}
+                  {:else if phoneAsk === "error"}{phoneError}
+                  {:else if phoneAsk === "none"}{t("Não há mensagens mais antigas no celular.")}{/if}
+                </p>
+                {#if phoneAsk === "idle"}
+                  <button class="link-btn" onclick={askPhone}><Smartphone size={13} /> {t("Buscar mensagens mais antigas no celular")}</button>
+                {:else if phoneAsk === "silent" || phoneAsk === "error"}
+                  <button class="link-btn" onclick={askPhone}>{t("Tentar de novo")}</button>
+                {/if}
+              </div>
             {/if}
             {#if chat?.ephemeral && !starredOnly}
               <p class="history-note"><Timer size={12} /> {t("Mensagens temporárias ligadas: as novas somem depois de {prazo}.", { prazo: ephemeralLabel(chat.ephemeral) })}</p>
@@ -2577,7 +2737,7 @@
                         <button
                           class="photo"
                           style:aspect-ratio={ratio(m)}
-                          onclick={() => openMedia(m, "view")}
+                          onclick={() => viewPhoto(m)}
                           disabled={!m.hasMedia || fileBusy === m.id}
                           title={t("Abrir a foto")}
                           use:visualOf={m}
@@ -2854,8 +3014,20 @@
               onmembers={infoMembers}
               oninvite={infoInvite}
               onrequests={infoRequests}
+              onkeepmore={askKeepMore}
             />
           </div>
+        {/if}
+        {#if viewing}
+          <PhotoViewer
+            photos={viewerPhotos}
+            start={viewing.start}
+            who={(m) => (m.fromMe ? t("Você") : m.senderName || (chat ? chatTitle(chat) : ""))}
+            load={loadPhoto}
+            onsave={(m) => void openMedia(m, "save")}
+            onopen={(m) => void openMedia(m, "view")}
+            onclose={closePhoto}
+          />
         {/if}
       {/if}
     </section>
@@ -3868,6 +4040,28 @@
     display: grid;
     place-items: center;
     color: var(--text-muted);
+  }
+  /* Altura fixa: trocar de estado não empurra o trecho lido (o WebKit não
+     tem ancoragem de rolagem). */
+  .phone-older {
+    min-height: 52px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 8px;
+  }
+  .phone-older .history-note {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 2px;
+  }
+  .phone-older .history-note.idle {
+    margin: 0;
+  }
+  .phone-older .link-btn {
+    align-self: center;
   }
   .history-note {
     align-self: center;

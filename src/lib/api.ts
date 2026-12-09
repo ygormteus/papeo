@@ -739,6 +739,11 @@ export const api = {
   waChats: (id: string) => invoke<WaChat[]>("wa_chats", { id }),
   waMessages: (id: string, chat: string, before?: string) =>
     invoke<WaMsg[]>("wa_messages", { id, chat, before: before ?? null }),
+  /** Pede ao celular as mensagens anteriores às guardadas (spec 54); a
+   * resposta chega por `onWaOlder`. */
+  waOlder: (id: string, chat: string) => invoke<void>("wa_older", { id, chat }),
+  /** "Guardar até 10.000 mensagens" na conversa (spec 54, R7). */
+  waKeepMore: (id: string, chat: string, on: boolean) => invoke<void>("wa_keep_more", { id, chat, on }),
   waOpen: (id: string, chat: string | null) => invoke<void>("wa_open", { id, chat }),
   waRead: (id: string, chat: string) => invoke<void>("wa_read", { id, chat }),
   /** Envia texto (citando `quote`), com as pessoas citadas com "@" (R43). */
@@ -1655,6 +1660,13 @@ function packUpload(meta: Record<string, unknown>, data: Uint8Array): Uint8Array
   return out;
 }
 
+/** Mensagens antigas que o celular mandou (spec 54): quantas vieram no
+ * lote, quantas entraram e se acabaram. */
+export type WaOlder = { id: string; chat: string; added: number; received: number; noMore: boolean };
+export function onWaOlder(cb: (r: WaOlder) => void): Promise<UnlistenFn> {
+  return listen<WaOlder>("papeo://wa-older", (e) => cb(e.payload));
+}
+
 /** Conversa limpa noutro aparelho (R31). */
 export function onWaCleared(cb: (r: { id: string; chat: string }) => void): Promise<UnlistenFn> {
   return listen<{ id: string; chat: string }>("papeo://wa-cleared", (e) => cb(e.payload));
@@ -1765,6 +1777,8 @@ export interface WaChat {
   remindAt?: number | null;
   /** Prazo das mensagens temporárias (segundos), se ligadas (R50). */
   ephemeral?: number | null;
+  /** Guardar até 10.000 mensagens neste computador (spec 54, R7). */
+  keepMore?: boolean;
 }
 
 export type WaChatAction =
