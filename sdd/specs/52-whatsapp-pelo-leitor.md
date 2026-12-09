@@ -205,9 +205,16 @@ Do Papeo (o que o WhatsApp não faz):
 - **R46.** Buscar nas mensagens guardadas da conversa (texto, legenda,
   nome do arquivo, título do link e opções de enquete; até 50 resultados,
   das mais novas), com ir para o resultado.
-- **R47.** Enviar arrastando e soltando, colando uma imagem e vários
-  arquivos de uma vez (até 30, cada um até 100 MB; legenda só numa foto
-  sozinha); seletor de emoji no editor.
+- **R47.** (alterado) Enviar arrastando e soltando, colando uma imagem e
+  vários arquivos de uma vez (até 30, cada um até 100 MB; legenda só numa
+  foto sozinha); seletor de emoji no editor. O que é colado ou solto fica
+  numa prévia acima do campo (miniatura, nome, tamanho) e só sai com
+  "Enviar" ou Enter; Esc ou "Cancelar" esvazia; texto que não virou legenda
+  sai como mensagem em seguida; o que falhar continua na prévia; trocar de
+  conversa esvazia. Colar vale também sem campo em foco, quando o último
+  clique foi no leitor (como no Talk, spec 29 R18–R20). Com arquivos na
+  prévia não dá para começar a editar uma mensagem, e editando o colar
+  segue como texto; sem conexão, "Enviar" avisa e mantém a prévia.
 - **R48.** Gravar e enviar mensagem de voz pelo microfone (cancelar antes
   de enviar; até 15 min, quando a gravação pausa e espera enviar ou
   cancelar, sem sair sozinha), onde a janela grava WebM/Opus (o Papeo passa
@@ -655,7 +662,7 @@ Do Papeo (o que o WhatsApp não faz):
 | R44 | testes (opções sem repetidas, segredo fora da tela, votos do histórico por hash, trocar e tirar o voto); voto recebido aberto pela sessão (`open_vote`); mock: votar e trocar | clippy cruzado | não verificado (conta real) |
 | R45 | teste `content::tests::location_contact_and_poll` (vCard com `waid`); mock: "Abrir no mapa" e "Conversar" | clippy cruzado | não verificado (conta real) |
 | R46 | teste (mais novas primeiro, sem diferença de maiúsculas); mock: resultados, ir à mensagem, nada encontrado | clippy cruzado | não verificado (conta real) |
-| R47 | mock: soltar 2 arquivos (área de soltar), colar imagem, emoji no editor, seletor fecha com Esc; `wa_upload_bytes` (cabeçalho com teto que cabe a maior legenda, 100 MB) | clippy cruzado | não verificado (app nativo) |
+| R47 | `tests/pending-files.test.mjs`; mock no navegador: colar imagem e soltar arquivos caem na prévia, Enter envia, Esc esvazia; `wa_upload_bytes` (cabeçalho com teto que cabe a maior legenda, 100 MB) | clippy cruzado | não verificado (app nativo) |
 | R48 | testes `ogg::*` (WebM do MediaRecorder com tamanho desconhecido → Ogg com CRC); mock com microfone falso: gravar, tempo, enviar e cancelar | clippy cruzado | não verificado (app nativo; WKWebView pode não gravar WebM, aí o botão some) |
 | R49 | mock: recado, mídia e links guardados, bloquear com confirmação, participantes com administrador, sair do grupo; sem conexão, `partial` | clippy cruzado | não verificado (conta real) |
 | R50 | testes (prévia de link, temporárias pela mensagem de protocolo e pelo prazo, visualização única sem conteúdo e sem mídia guardada); mock: prévia, aviso das temporárias, "abra no celular" | clippy cruzado | não verificado (conta real) |

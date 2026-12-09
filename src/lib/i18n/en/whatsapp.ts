@@ -400,6 +400,8 @@ const en: Record<string, string> = {
   "Foto anterior": "Previous photo",
   "Próxima foto": "Next photo",
   "Carregando a foto…": "Loading photo…",
+  "Sem conexão com o WhatsApp; os arquivos continuam aqui.": "No connection to WhatsApp; the files are still here.",
+  "Envie ou cancele os arquivos antes de editar uma mensagem.": "Send or cancel the files before editing a message.",
 };
 
 export default en;

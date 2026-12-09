@@ -2,6 +2,7 @@
   import type { Snippet } from "svelte";
   import {
     Archive,
+    AtSign,
     Ban,
     CheckCheck,
     FolderInput,
@@ -53,6 +54,7 @@
     searchInput = $bindable(),
     oncompose,
     onsignature,
+    onaliases,
     onsite,
     onchoosefolder,
     onsearch,
@@ -108,6 +110,7 @@
     searchInput: HTMLInputElement | undefined;
     oncompose: () => void;
     onsignature: () => void;
+    onaliases: () => void;
     onsite: () => void;
     onchoosefolder: (path: string) => void;
     onsearch: (e: SubmitEvent) => void;
@@ -174,6 +177,7 @@
     </select>
     <button class="icon-btn" onclick={() => oncompose()} aria-label={t("Escrever")} title={t("Escrever")}><PenLine size={15} /></button>
     <button class="icon-btn" onclick={onsignature} aria-label={t("Assinatura")} title={t("Assinatura")}><Signature size={15} /></button>
+    <button class="icon-btn" onclick={onaliases} aria-label={t("Meus endereços")} title={t("Meus endereços")}><AtSign size={15} /></button>
     <button class="icon-btn" onclick={onsite} aria-label={t("Abrir no site")} title={t("Abrir no site")}><Globe size={15} /></button>
   </div>
   <form class="search" onsubmit={onsearch} role="search">

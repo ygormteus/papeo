@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-mail-aliases"
+description = "Enables the set_mail_aliases command without any pre-configured scope."
+commands.allow = ["set_mail_aliases"]
+
+[[permission]]
+identifier = "deny-set-mail-aliases"
+description = "Denies the set_mail_aliases command without any pre-configured scope."
+commands.deny = ["set_mail_aliases"]

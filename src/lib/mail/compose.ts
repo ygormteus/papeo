@@ -3,6 +3,7 @@
 import { locale, t } from "../i18n.svelte";
 import type { ComposeStart } from "../MailComposer.svelte";
 import type { MailAddr, MailMessage, MailValidity } from "../api";
+import { replyRecipients } from "./recipients";
 
 export function addr(a: MailAddr) {
   if (!a.name) return a.email;
@@ -28,19 +29,16 @@ export function prefixed(subject: string, prefix: string) {
 }
 
 /** Resposta (ou "responder a todos") a `m`, lida na pasta `folder` e na
- * geração `gen`; `me` é o usuário da conta, `signature` a assinatura. */
+ * geração `gen`; `me` é o usuário da conta, `aliases` os outros endereços
+ * da pessoa, `signature` a assinatura. */
 export function replyStart(
   m: MailMessage,
   all: boolean,
-  o: { me: string; signature: string; folder: string; gen: MailValidity },
+  o: { me: string; aliases?: string[]; signature: string; folder: string; gen: MailValidity },
 ): ComposeStart {
-  const target = m.replyTo.length ? m.replyTo : m.from;
-  const toList = target.map(addr);
-  const ccList = all
-    ? [...m.to, ...m.cc]
-        .filter((a) => a.email.toLowerCase() !== o.me && !target.some((t) => t.email === a.email))
-        .map(addr)
-    : [];
+  const { to, cc } = replyRecipients(m, all, [o.me, ...(o.aliases ?? [])]);
+  const toList = to.map(addr);
+  const ccList = cc.map(addr);
   return {
     to: toList.join(", "),
     cc: ccList.join(", "),

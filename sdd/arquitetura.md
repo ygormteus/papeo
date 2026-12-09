@@ -371,7 +371,10 @@ WhatsApp; ausente lê `false` e `false` não é gravado; `Service::wa_reader`,
 (`MailAccount`, opcional, com a `signature` do leitor, até 2000
 caracteres, e a `signature_html` formatada, até 600 KB com as imagens,
 spec 22; a formatada não vai no `Snapshot`: `ServiceView.signature_rich`
-e o comando `mail_signature`).
+e o comando `mail_signature`; e os `aliases`, outros endereços da pessoa
+naquela conta, até 20, em minúsculas, gravados por `set_mail_aliases` e
+usados só para tirar a pessoa dos destinatários de "Responder a todos",
+spec 09 R20; ausente lê vazio e vazio não é gravado).
 
 O e-mail escrito no leitor (`Draft`, comandos `mail_send`,
 `mail_save_draft`, `mail_send_later`) ganhou `body_html` opcional (spec 31):
@@ -789,6 +792,12 @@ desligado até medir os seletores em conta real
   200 itens e 20 MB). Cliente HTTP só `https:` (redirecionamento para
   `http:` é recusado); downloads lidos aos pedaços com teto (2 MB imagem,
   200 MB arquivo), mesmo sem `Content-Length`.
+- **Enviar arquivo:** `talk_upload` (caminho escolhido no seletor) e
+  `talk_upload_bytes` (colado ou arrastado, spec 29 R18: corpo cru com o
+  cabeçalho `{id, token, name}` e os bytes, no formato de
+  `wa_upload_bytes`) acabam no mesmo envio: os bytes vão antes para um
+  temporário do Papeo (`attachment::transfer_dir`, apagado no fim e ao
+  abrir o app), e o arquivo segue aos pedaços com `Content-Length`.
 
 ### 8.5.4 WhatsApp pelo leitor (spec 52)
 

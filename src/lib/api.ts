@@ -136,6 +136,8 @@ export interface MailAccount {
   auth?: "microsoft";
   /** Assinatura em texto do leitor (ausente = sem assinatura). */
   signature?: string;
+  /** Outros endereços da pessoa: ficam fora de "Responder a todos". */
+  aliases?: string[];
 }
 
 /** Para ligar ou alterar; senha vazia mantém a guardada. */
@@ -725,6 +727,8 @@ export const api = {
    * guarda só o texto. */
   setMailSignature: (id: string, signature: string, html: string | null = null) =>
     invoke<Snapshot>("set_mail_signature", { id, signature, html }),
+  /** Outros endereços da pessoa naquela conta (spec 09, R20). */
+  setMailAliases: (id: string, aliases: string[]) => invoke<Snapshot>("set_mail_aliases", { id, aliases }),
   /** Assinatura para o editor (a formatada não vem no estado). */
   mailSignature: (id: string) => invoke<{ text: string; html: string }>("mail_signature", { id }),
   /** Conta com o leitor: mostra o site (`true`) ou volta ao leitor. */
@@ -902,6 +906,9 @@ export const api = {
   talkFile: (id: string, path: string, name: string, open: boolean) =>
     invoke<string>("talk_file", { id, path, name, open }),
   talkUpload: (id: string, token: string, path: string) => invoke<void>("talk_upload", { id, token, path }),
+  /** Envia bytes colados ou arrastados para a conversa (spec 29, R18). */
+  talkUploadBytes: (id: string, token: string, name: string, data: Uint8Array) =>
+    invoke<void>("talk_upload_bytes", packUpload({ id, token, name }, data)),
   // Arquivos do Nextcloud (spec 51).
   cloudAccounts: () => invoke<CloudAccount[]>("cloud_accounts"),
   /** Conecta só os arquivos (o Talk segue pelo site); resultado em `onTalkLogin`. */
@@ -1649,8 +1656,8 @@ export function onWaChannel(cb: (r: WaChannelEvent) => void): Promise<UnlistenFn
   return listen<WaChannelEvent>("papeo://wa-channel", (e) => cb(e.payload));
 }
 
-/** Corpo de `wa_upload_bytes`: tamanho do cabeçalho (4 bytes), o cabeçalho
- * em JSON e os bytes do arquivo. */
+/** Corpo de `wa_upload_bytes` e `talk_upload_bytes`: tamanho do cabeçalho
+ * (4 bytes), o cabeçalho em JSON e os bytes do arquivo. */
 function packUpload(meta: Record<string, unknown>, data: Uint8Array): Uint8Array {
   const head = new TextEncoder().encode(JSON.stringify(meta));
   const out = new Uint8Array(4 + head.length + data.length);

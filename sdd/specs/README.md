@@ -13,7 +13,7 @@ Como escrever e o ciclo de cada uma: [`../README.md`](../README.md). Modelo:
 | 06 | [Arquivos, anexos e links](06-arquivos-anexos-e-links.md) | entregue, retroativa |
 | 07 | [Tarefas, lembretes e anotações](07-tarefas-lembretes-anotacoes.md) | entregue, retroativa |
 | 08 | [Sincronização das tarefas](08-sincronizacao.md) | em espera |
-| 09 | [E-mail](09-email.md) | entregue, retroativa |
+| 09 | [E-mail](09-email.md) | entregue, retroativa; R19–R21 (responder a todos) implementados, conferência no app nativo pendente |
 | 10 | [Atualizações](10-atualizacoes.md) | entregue, retroativa |
 | 11 | [Backup e persistência](11-backup-e-persistencia.md) | entregue, retroativa |
 | 12 | [Memória, hibernação e volta do repouso](12-memoria-hibernacao-repouso.md) | entregue, retroativa |
@@ -33,7 +33,7 @@ Como escrever e o ciclo de cada uma: [`../README.md`](../README.md). Modelo:
 | 26 | [Nextcloud Talk](26-nextcloud-talk.md) | entregue (0.16.0) |
 | 27 | [Lista do e-mail rápida e rolagem infinita](27-lista-do-email-rapida.md) | implementada (0.17.0) |
 | 28 | [Leitor de e-mail mais rápido e mais completo](28-leitor-de-email-mais-rapido-e-completo.md) | implementada (0.17.0) |
-| 29 | [Leitor do Nextcloud Talk](29-leitor-do-talk.md) | implementada (0.17.0) |
+| 29 | [Leitor do Nextcloud Talk](29-leitor-do-talk.md) | implementada (0.17.0); R18–R20 (colar e arrastar com prévia) implementados, conferência no app nativo pendente |
 | 30 | [Tela dividida](30-tela-dividida.md) | implementada (0.17.0); estendida pela 44 |
 | 31 | [Formatação no editor de e-mail](31-formatacao-no-editor.md) | implementada (0.17.0) |
 | 32 | [Conta em janela separada](32-janela-separada.md) | implementada (0.18.0) |

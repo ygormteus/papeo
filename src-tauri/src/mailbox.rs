@@ -171,6 +171,7 @@ fn same_server(a: &MailAccount, b: &MailAccount) -> bool {
     let strip = |m: &MailAccount| MailAccount {
         signature: String::new(),
         signature_html: Default::default(),
+        aliases: Vec::new(),
         ..m.clone()
     };
     strip(a) == strip(b)
@@ -2036,6 +2037,7 @@ mod tests {
             auth: MailAuth::Password,
             signature: String::new(),
             signature_html: Default::default(),
+            aliases: Vec::new(),
         }
     }
 

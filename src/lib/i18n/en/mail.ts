@@ -355,6 +355,13 @@ const en: Record<string, string> = {
   "{n} mensagens, {mb} MB": "{n} messages, {mb} MB",
   "Clique de novo para apagar": "Click again to delete",
   "Apagar mensagens guardadas": "Delete saved messages",
+  "Meus endereços": "My addresses",
+  "Endereço inválido: {endereco}": "Invalid address: {endereco}",
+  "Meus endereços em {conta}": "My addresses in {conta}",
+  "Meus outros endereços": "My other addresses",
+  "Além de {endereco}, por quais endereços você recebe nesta conta (apelido, endereço antigo)? Eles ficam fora de \"Responder a todos\", para a resposta não voltar para você.": "Besides {endereco}, which addresses deliver to this account (an alias, an old address)? They are left out of \"Reply all\", so the reply doesn't come back to you.",
+  "Um endereço por linha": "One address per line",
+  "Dá para informar até {n} endereços.": "You can list up to {n} addresses.",
 };
 
 export default en;

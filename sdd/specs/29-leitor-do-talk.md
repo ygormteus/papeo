@@ -1,6 +1,6 @@
 # 29 — Leitor do Nextcloud Talk
 
-- **Estado:** implementada
+- **Estado:** implementada; R18–R20 implementados (conferência no app nativo pendente)
 - **Versão:** 0.17.0
 - **Relacionadas:** 09 (leitor de e-mail, mesmo padrão), 26 (Nextcloud
   Talk pelo site), 11 (backup)
@@ -72,8 +72,38 @@ Papeo, como já existe para o e-mail (IMAP).
 - **R15.** Arquivo baixado do Talk vai aos pedaços para um temporário (teto de 200 MB) e só então ao destino. O envio lê o arquivo do disco aos pedaços (sem carregá-lo na memória), com `Content-Length` medido e `If-None-Match: *` (nunca sobrescreve); cada tentativa de nome reabre o arquivo do início. Arquivo que cresce ou encolhe depois de medido interrompe o envio com erro (nada truncado, nada além do limite de 100 MB); o último pedaço só sai depois de conferir o fim do arquivo, então o servidor nunca recebe o corpo completo de um arquivo que cresceu. Download e medida usam disco assíncrono (o executor não para).
 - **R16.** Anexar envia para a conversa de quando a pessoa pediu: trocar de conversa com o seletor aberto cancela. Mensagens que chegam com a janela sem foco são marcadas como lidas quando ela volta ao foco.
 - **R17.** Clicar na citação de uma resposta deve rolar até a mensagem respondida e destacá-la; se ela ainda não está carregada, carregar as anteriores até achá-la (no máximo 20 blocos de 50) e avisar quando não a encontrar.
+- **R18.** (novo) Quando a pessoa colar (Ctrl+V/⌘V) ou soltar arquivos
+  na conversa, o Papeo deve pô-los numa prévia acima do campo da mensagem
+  (miniatura das imagens, nome e tamanho; até 30, cada um até 100 MB), sem
+  enviar; "Enviar" ou Enter envia um depois do outro para a conversa em
+  que estão e, se houver texto escrito, a mensagem em seguida; "Cancelar"
+  ou Esc esvazia a prévia. Imagem colada (sem nome próprio) sai com nome e
+  hora. Texto colado que vem com a imagem do trecho (células de planilha)
+  entra como texto.
+- **R19.** (novo) Colar deve valer com o cursor no campo da mensagem e
+  também sem campo em foco, quando o último clique foi no leitor (a pessoa
+  clicou na conversa, ou voltou do recorte de tela); não vale dentro de
+  outro campo, com um diálogo aberto ou com o leitor fora da tela.
+- **R20.** (novo) Se o envio de um arquivo da prévia falhar, então o Papeo
+  deve avisar e manter na prévia o que não foi (o que falhou e os
+  seguintes) e o que entrou durante o envio; trocar de conversa esvazia a
+  prévia, e uma falha depois da troca diz quantos não foram.
+
+Relato (0.22.1): "quando eu coloco Ctrl+V [um recorte de tela] não vai, no
+WhatsApp e no Talk; aí abro o aplicativo do Talk para mandar".
 
 ## Design
+
+- **Colar e arrastar (R18–R20):** `src/lib/pendingFiles.ts` (teto, nome da
+  imagem colada, de quem é o colar; puro) e `PendingFiles.svelte` (prévia),
+  os mesmos do leitor do WhatsApp (spec 52, R47). Comando
+  `talk_upload_bytes` (capability `default`; `api.ts`, `devMock.ts`): corpo
+  cru com o cabeçalho `{id, token, name}` e os bytes; o backend grava num
+  temporário do Papeo (`attachment::transfer_dir`) e segue pelo envio de
+  arquivo de sempre (R15), apagando o temporário no fim. Nada persistido.
+  Diferente do envio pelo seletor, os bytes colados passam pela memória (a
+  janela e o corpo do pedido), como em `wa_upload_bytes`: até 100 MB por
+  arquivo, um de cada vez.
 
 - **Módulos:**
   - `papeo-core/src/talk.rs`: endereço base, conferência do servidor,
@@ -135,3 +165,4 @@ Papeo, como já existe para o e-mail (IMAP).
 | R15 (envio) | testes `upload_sends_exactly_the_measured_bytes`, `upload_body_goes_with_content_length` (pedido real a servidor local: `Content-Length`, sem `chunked`, corpo idêntico) | ok (teste) | — |
 | R16 | `TalkReader.attach`, foco da janela | não verificado no app | — |
 | R17 | `TalkReader.jumpTo`; navegador com `devMock` (`?demo&abrir=svc-f`): citação fora do bloco carregado busca o anterior, rola e destaca; já carregada rola direto; Enter no foco; temas claro e escuro, 700 e 1280 px | não verificado (servidor real) | — |
+| R18–R20 | `tests/pending-files.test.mjs` (teto, nome da imagem colada, de quem é o colar); mock no navegador (`?demo&abrir=svc-f`) | não verificado no app | não verificado no app |

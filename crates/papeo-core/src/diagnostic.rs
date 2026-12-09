@@ -1120,6 +1120,7 @@ mod tests {
             auth: Default::default(),
             signature: format!("{CANARY} assinatura"),
             signature_html: format!("<b>{CANARY}</b>").into(),
+            aliases: vec![format!("{CANARY}outro@{CANARY}.com")],
         });
         s.talk = Some(TalkAccount {
             server: format!("https://nuvem.{CANARY}.com"),

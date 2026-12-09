@@ -714,6 +714,7 @@ mod tests {
             auth: crate::mail::MailAuth::Password,
             signature: String::new(),
             signature_html: Default::default(),
+            aliases: Vec::new(),
         };
         let mut gmail = Service::new(ServiceKind::Gmail, None, None).unwrap();
         gmail.mail = Some(account.clone());

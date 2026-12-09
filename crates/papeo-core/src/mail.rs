@@ -59,6 +59,34 @@ pub struct MailAccount {
     /// formatada pode ter centenas de KB.
     #[serde(default, skip_serializing_if = "str::is_empty")]
     pub signature_html: std::sync::Arc<str>,
+    /// Outros endereços da mesma pessoa (apelidos, endereço antigo): ficam
+    /// fora dos destinatários de "Responder a todos" (spec 09, R20).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+}
+
+/// Teto de outros endereços por conta.
+pub const ALIASES_MAX: usize = 20;
+
+/// Outros endereços limpos: minúsculos, com "@" e sem espaços, sem o próprio
+/// usuário, sem repetidos, até o teto. O que não parece endereço é
+/// descartado.
+pub fn normalize_aliases(raw: &[String], user: &str) -> Vec<String> {
+    let user = user.trim().to_lowercase();
+    let mut out: Vec<String> = Vec::new();
+    for a in raw {
+        let a = a.trim().to_lowercase();
+        let valid = a.chars().count() <= USER_MAX
+            && !a.chars().any(|c| c.is_control() || c.is_whitespace())
+            && matches!(a.split_once('@'), Some((l, d)) if !l.is_empty() && d.contains('.') && !d.contains('@'));
+        if valid && a != user && !out.contains(&a) {
+            out.push(a);
+        }
+        if out.len() == ALIASES_MAX {
+            break;
+        }
+    }
+    out
 }
 
 /// Teto da assinatura, em caracteres.
@@ -155,6 +183,7 @@ impl MailAccount {
                 .unwrap_or_default()
                 .into()
         };
+        self.aliases = normalize_aliases(&self.aliases, &self.user);
         Ok(self)
     }
 
@@ -1278,6 +1307,41 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
 
     #[test]
+    fn aliases_are_cleaned_and_optional() {
+        let raw: Vec<String> = [
+            " Fiscal@Exemplo.com ",
+            "fiscal@exemplo.com",
+            "ana@exemplo.com",
+            "sem-arroba",
+            "a b@exemplo.com",
+            "x@semponto",
+            "@exemplo.com",
+            "outro@exemplo.com.br",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            normalize_aliases(&raw, "Ana@exemplo.com"),
+            ["fiscal@exemplo.com", "outro@exemplo.com.br"]
+        );
+        let many: Vec<String> = (0..40).map(|i| format!("a{i}@exemplo.com")).collect();
+        assert_eq!(
+            normalize_aliases(&many, "ana@exemplo.com").len(),
+            ALIASES_MAX
+        );
+        // Arquivo antigo lê igual e conta sem apelidos não grava o campo.
+        let old: MailAccount =
+            serde_json::from_str(r#"{"host":"imap.exemplo.com","user":"ana@exemplo.com"}"#)
+                .unwrap();
+        assert!(old.aliases.is_empty());
+        assert!(!serde_json::to_string(&old).unwrap().contains("aliases"));
+        let mut a = old.clone();
+        a.aliases = vec!["ANA@exemplo.com".into(), "Fiscal@exemplo.com".into()];
+        assert_eq!(a.sanitized().unwrap().aliases, ["fiscal@exemplo.com"]);
+    }
+
+    #[test]
     fn signature_is_cleaned_and_optional() {
         // Conta gravada antes da assinatura: lê vazia e não grava o campo.
         let old: MailAccount =
@@ -1307,6 +1371,7 @@ mod tests {
             auth: MailAuth::Password,
             signature: String::new(),
             signature_html: Default::default(),
+            aliases: Vec::new(),
         }
         .sanitized()
         .unwrap();
@@ -1526,6 +1591,7 @@ mod tests {
             auth: MailAuth::Password,
             signature: String::new(),
             signature_html: Default::default(),
+            aliases: Vec::new(),
         };
         let s = account("imap.gmail.com", "a@gmail.com").smtp();
         assert_eq!(

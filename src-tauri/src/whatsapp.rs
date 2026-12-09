@@ -2404,9 +2404,9 @@ struct UploadHead {
 /// (um caractere de controle vira 6 bytes), com o resto do cabeçalho.
 const UPLOAD_HEAD_MAX: usize = 6 * TEXT_MAX + 4096;
 
-/// Separa o corpo de `wa_upload_bytes`: tamanho do cabeçalho (4 bytes, LE),
-/// o cabeçalho em JSON e os bytes do arquivo.
-fn split_upload<T: serde::de::DeserializeOwned>(body: &[u8]) -> Option<(T, &[u8])> {
+/// Separa o corpo de `wa_upload_bytes` (e de `talk_upload_bytes`): tamanho
+/// do cabeçalho (4 bytes, LE), o cabeçalho em JSON e os bytes do arquivo.
+pub(crate) fn split_upload<T: serde::de::DeserializeOwned>(body: &[u8]) -> Option<(T, &[u8])> {
     let len = u32::from_le_bytes(body.get(..4)?.try_into().ok()?) as usize;
     if len > UPLOAD_HEAD_MAX {
         return None;

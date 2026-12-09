@@ -1029,6 +1029,7 @@ export function installDevMock() {
       case "talk_read":
       case "talk_react":
       case "talk_upload":
+      case "talk_upload_bytes":
         return undefined;
       case "talk_logout":
         return snap();
@@ -1237,6 +1238,19 @@ export function installDevMock() {
         else signatureHtml.delete(s.id);
         s.signatureRich = Boolean(html);
         return snap();
+      }
+      case "set_mail_aliases": {
+        const s = find();
+        if (!s.mail) throw "Esta conta não tem o e-mail por IMAP configurado.";
+        const me = s.mail.user.toLowerCase();
+        const list = [...new Set((args.aliases as string[]).map((a) => a.trim().toLowerCase()))]
+          .filter((a) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(a) && a !== me)
+          .slice(0, 20);
+        s.mail = { ...s.mail, aliases: list.length ? list : undefined };
+        // Como o `publish` do backend: quem pediu não aplica a resposta.
+        const out = snap();
+        void emit("papeo://state", out);
+        return out;
       }
       case "mail_signature": {
         const s = find();

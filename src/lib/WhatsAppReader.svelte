@@ -81,6 +81,8 @@
   import StatusPanel from "./whatsapp/StatusPanel.svelte";
   import ContextMenu from "./ContextMenu.svelte";
   import Modal from "./Modal.svelte";
+  import PendingFiles from "./PendingFiles.svelte";
+  import { PENDING_MAX, addPending, filesOf, pasteIsHere, pastedFiles, sendName } from "./pendingFiles";
   import { quickTimes } from "./tasks";
   import { tick, untrack } from "svelte";
   import { open as pickFile } from "@tauri-apps/plugin-dialog";
@@ -470,6 +472,7 @@
   /** Citação, edição, seletor de reação e mídia carregada da conversa anterior. */
   function resetChatExtras() {
     replyTo = null;
+    pending = [];
     editing = null;
     savedDraft = "";
     starredOnly = false;
@@ -746,6 +749,7 @@
 
   async function sendDraft() {
     if (editing) return void saveEdit();
+    if (pending.length) return void sendPending();
     if (!chatId || sending || !draft.trim()) return;
     const text = draft;
     const current = chatId;
@@ -833,6 +837,8 @@
       void sendDraft();
     } else if (e.key === "Escape" && editing) {
       cancelEdit();
+    } else if (e.key === "Escape" && pending.length && !uploading) {
+      pending = [];
     } else if (e.key === "Escape" && replyTo) {
       replyTo = null;
     }
@@ -853,7 +859,7 @@
     // aberto não manda o arquivo para a outra.
     const current = chatId;
     const chosen = await pickFile({ multiple: true, directory: false }).catch(() => null);
-    const paths = (Array.isArray(chosen) ? chosen : typeof chosen === "string" ? [chosen] : []).slice(0, FILES_MAX);
+    const paths = (Array.isArray(chosen) ? chosen : typeof chosen === "string" ? [chosen] : []).slice(0, PENDING_MAX);
     if (!paths.length || current !== chatId || uploading) return;
     // Legenda só numa foto sozinha.
     const photo = paths.length === 1 && /\.(jpe?g|png|webp)$/i.test(paths[0]);
@@ -879,49 +885,85 @@
     }
   }
 
-  /** Arquivos arrastados ou colados (R47), um depois do outro. */
-  const FILES_MAX = 30;
-  const BYTES_MAX = 100 * 1024 * 1024;
-  async function sendFiles(files: File[]) {
-    if (!chatId || uploading || !files.length || link.phase !== "connected") return;
+  /** Arquivos arrastados ou colados (R47): esperam na prévia até a pessoa
+   * confirmar; trocar de conversa esvazia a espera. */
+  let pending = $state<File[]>([]);
+  function queueFiles(files: File[]) {
+    if (!chatId || !files.length || editing || recording || link.phase !== "connected") return;
+    const r = addPending(pending, files);
+    pending = r.kept;
+    if (r.tooBig) ontoast(t("Arquivo grande demais (o limite é 100 MB)."));
+    if (r.overflow) ontoast(t("Dá para enviar até {n} arquivos de uma vez.", { n: PENDING_MAX }));
+    field?.focus();
+  }
+
+  /** Envia os da espera, um depois do outro; devolve os que não foram (o
+   * que falhou e os seguintes), para a pessoa tentar de novo. */
+  async function sendFiles(files: File[]): Promise<File[]> {
+    if (!chatId || !files.length) return files;
+    if (uploading) {
+      ontoast(t("Espere o envio em andamento terminar."));
+      return files;
+    }
+    if (link.phase !== "connected") {
+      ontoast(t("Sem conexão com o WhatsApp; os arquivos continuam aqui."));
+      return files;
+    }
     const current = chatId;
-    const list = files.slice(0, FILES_MAX);
-    const photo = list.length === 1 && /^image\/(jpeg|png|webp)$/.test(list[0].type);
+    const photo = files.length === 1 && /^image\/(jpeg|png|webp)$/.test(files[0].type);
     const caption = photo ? draft.trim() : "";
     const reply = replyTo;
     uploading = true;
+    let done = 0;
     try {
-      let first = true;
-      for (const f of list) {
-        if (f.size > BYTES_MAX) {
-          ontoast(t("Arquivo grande demais (o limite é 100 MB)."));
-          continue;
-        }
-        const ext = f.type === "image/png" ? "png" : f.type === "image/jpeg" ? "jpg" : f.type === "image/webp" ? "webp" : "";
-        const name = f.name || (ext ? `imagem.${ext}` : "arquivo");
+      for (const f of files) {
+        const name = sendName(f, t("Imagem colada"), new Date());
         const bytes = new Uint8Array(await f.arrayBuffer());
         const sent = await api.waUploadBytes(service.id, current, name, bytes, {
-          caption: first ? caption || null : null,
-          quote: first ? (reply?.id ?? null) : null,
+          caption: done === 0 ? caption || null : null,
+          quote: done === 0 ? (reply?.id ?? null) : null,
         });
-        first = false;
+        done++;
         // Trocou de conversa no meio: o resto segue para a conversa onde
-        // os arquivos foram soltos, sem mexer na tela da nova.
+        // os arquivos foram postos, sem mexer na tela da nova.
         if (current !== chatId) continue;
         receive(sent);
         toBottom();
       }
-      if (current !== chatId) return;
+      if (current !== chatId) return [];
       if (caption) {
         draft = "";
         void tick().then(autosize);
       }
       if (replyTo === reply) replyTo = null;
+      return [];
     } catch (err) {
+      const left = files.slice(done);
+      if (current !== chatId) {
+        // A prévia daquela conversa já saiu da tela: diz o que faltou.
+        ontoast(t("{n} arquivos não foram enviados: {erro}", { n: left.length, erro: errorMessage(err) }));
+        return [];
+      }
       ontoast(errorMessage(err));
+      // O primeiro já saiu com a citação: a nova tentativa não repete.
+      if (done > 0 && replyTo === reply) replyTo = null;
+      return left;
     } finally {
       uploading = false;
     }
+  }
+
+  /** "Enviar" da prévia (ou Enter): os arquivos e, se sobrou texto que não
+   * virou legenda, a mensagem escrita em seguida. */
+  async function sendPending() {
+    if (!pending.length || editing) return;
+    const list = pending;
+    const current = chatId;
+    const left = new Set(await sendFiles(list));
+    if (current !== chatId) return;
+    // Só o que saiu deixa a espera: o que entrou durante o envio fica.
+    pending = pending.filter((f) => !list.includes(f) || left.has(f));
+    if (!pending.length && draft.trim()) await sendDraft();
   }
 
   let dropping = $state(false);
@@ -950,13 +992,31 @@
     e.preventDefault();
     dragDepth = 0;
     dropping = false;
-    void sendFiles([...(e.dataTransfer?.files ?? [])]);
+    queueFiles(filesOf(e.dataTransfer));
   }
   function paste(e: ClipboardEvent) {
-    const files = [...(e.clipboardData?.files ?? [])];
-    if (!files.length) return;
+    const files = pastedFiles(e.clipboardData);
+    // Editando uma mensagem, o colar segue como texto (nada de arquivo).
+    if (!files.length || editing) return;
     e.preventDefault();
-    void sendFiles(files);
+    queueFiles(files);
+  }
+  // Colar com a conversa à vista e sem campo em foco (a pessoa clicou na
+  // conversa, ou voltou do recorte de tela): vale como colar na mensagem.
+  let root: HTMLElement | undefined = $state();
+  let lastClickInside = false;
+  function documentPaste(e: ClipboardEvent) {
+    const target = e.target instanceof Element ? e.target : null;
+    const here = pasteIsHere({
+      handled: e.defaultPrevented,
+      target,
+      field,
+      inside: !!target && !!root?.contains(target) && target !== document.body,
+      lastClickInside,
+      dialogOpen: !!document.querySelector("dialog[open]"),
+      visible: !!root && root.getClientRects().length > 0,
+    });
+    if (here) paste(e);
   }
 
   // Emoji no editor (R47).
@@ -2030,6 +2090,11 @@
   let editing = $state<WaMsg | null>(null);
   let savedDraft = "";
   function startEdit(m: WaMsg) {
+    // Com arquivos na prévia, o texto do campo é a legenda deles.
+    if (pending.length) {
+      ontoast(t("Envie ou cancele os arquivos antes de editar uma mensagem."));
+      return;
+    }
     if (!editing) savedDraft = draft;
     editing = m;
     replyTo = null;
@@ -2289,7 +2354,16 @@
 
 </script>
 
-<div class="wa">
+<svelte:document
+  onpaste={documentPaste}
+  onpointerdown={(e) => (lastClickInside = e.target instanceof Node && !!root?.contains(e.target))}
+  onfocusin={(e) => {
+    // Foco levado para fora do leitor (teclado): o colar deixa de ser dele.
+    if (e.target instanceof Node && !root?.contains(e.target)) lastClickInside = false;
+  }}
+/>
+
+<div class="wa" bind:this={root}>
   {#if !linkReady}
     <div class="notice"><LoaderCircle size={22} class="spin" /></div>
   {:else if !paired}
@@ -2911,6 +2985,19 @@
               <button class="icon-btn ghost" onclick={() => (replyTo = null)} aria-label={t("Cancelar a resposta")}><X size={13} /></button>
             </div>
           {/if}
+          {#if pending.length}
+            <PendingFiles
+              files={pending}
+              busy={uploading}
+              note={pending.length === 1 && /^image\/(jpeg|png|webp)$/.test(pending[0].type) ? t("O texto escrito vai como legenda.") : draft.trim() ? t("O texto escrito vai em seguida.") : ""}
+              onremove={(i) => (pending = pending.filter((_, k) => k !== i))}
+              oncancel={() => {
+                pending = [];
+                field?.focus();
+              }}
+              onsend={() => void sendPending()}
+            />
+          {/if}
           {#if recording}
             <div class="write recording" role="group" aria-label={t("Gravando mensagem de voz")}>
               <button class="icon-btn ghost" onclick={() => stopRecording(false)} aria-label={t("Cancelar a gravação")} title={t("Cancelar a gravação")}><Trash2 size={16} /></button>
@@ -2968,7 +3055,7 @@
               onkeydown={keydown}
               onpaste={paste}
             ></textarea>
-            {#if canRecord && !draft.trim() && !editing}
+            {#if canRecord && !draft.trim() && !editing && !pending.length}
               <button
                 class="icon-btn send"
                 onclick={startRecording}
@@ -2980,7 +3067,7 @@
               <button
                 class="icon-btn send"
                 onclick={sendDraft}
-                disabled={sending || !draft.trim()}
+                disabled={sending || uploading || (!draft.trim() && !pending.length)}
                 aria-label={editing ? t("Salvar a edição") : t("Enviar")}
                 title={editing ? t("Salvar a edição") : t("Enviar")}
               >

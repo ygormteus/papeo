@@ -309,6 +309,7 @@ pub(super) fn get(pt: &str) -> Option<&'static str> {
             "Escolha um arquivo." => "Choose a file.",
             "Este arquivo é do próprio Papeo e não pode ser enviado." => "This file belongs to Papeo itself and can't be uploaded.",
             "Arquivo grande demais (até 100 MB)." => "File too large (up to 100 MB).",
+            "Não foi possível enviar o arquivo." => "Couldn't send the file.",
             "O arquivo mudou durante o envio; tente de novo." => "The file changed while sending; try again.",
             "O envio foi cancelado." => "The sending was canceled.",
             "O Papeo foi bloqueado durante o login. Desbloqueie e conecte de novo." => "Papeo was locked during sign-in. Unlock and connect again.",

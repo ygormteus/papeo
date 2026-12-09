@@ -279,6 +279,10 @@ pub async fn set_mail_account(
             .as_ref()
             .map(|m| m.signature_html.clone())
             .unwrap_or_default(),
+        aliases: previous
+            .as_ref()
+            .map(|m| m.aliases.clone())
+            .unwrap_or_default(),
     }
     .sanitized()?;
     let secret = input.password.filter(|p| !p.is_empty());
@@ -415,6 +419,10 @@ pub async fn mail_microsoft_login(
         signature_html: previous
             .as_ref()
             .map(|m| m.signature_html.clone())
+            .unwrap_or_default(),
+        aliases: previous
+            .as_ref()
+            .map(|m| m.aliases.clone())
             .unwrap_or_default(),
     }
     .sanitized()?;
@@ -2079,6 +2087,28 @@ pub async fn set_mail_signature(
     Ok(publish(&app))
 }
 
+/// Outros endereços da pessoa naquela conta (spec 09, R20): ficam fora dos
+/// destinatários de "Responder a todos".
+#[tauri::command]
+pub async fn set_mail_aliases(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    aliases: Vec<String>,
+) -> CmdResult {
+    ensure_unlocked(&app)?;
+    state.update(|inner| {
+        let mail = inner
+            .service_mut(&id)?
+            .mail
+            .as_mut()
+            .ok_or(tr("Esta conta não tem o e-mail por IMAP configurado."))?;
+        mail.aliases = papeo_core::mail::normalize_aliases(&aliases, &mail.user);
+        Ok(())
+    })?;
+    Ok(publish(&app))
+}
+
 /// Assinatura de uma conta para o editor (spec 22): a formatada não vai no
 /// estado publicado.
 #[derive(serde::Serialize)]
@@ -2262,6 +2292,17 @@ pub async fn talk_file(
 pub async fn talk_upload(app: AppHandle, id: String, token: String, path: String) -> CmdResult<()> {
     ensure_unlocked(&app)?;
     crate::talk::upload(app, id, token, path).await
+}
+
+/// Envia bytes colados ou arrastados para a conversa (spec 29, R18): o
+/// corpo cru traz o cabeçalho (conta, conversa, nome) e o arquivo.
+#[tauri::command]
+pub async fn talk_upload_bytes(app: AppHandle, request: tauri::ipc::Request<'_>) -> CmdResult<()> {
+    ensure_unlocked(&app)?;
+    let tauri::ipc::InvokeBody::Raw(body) = request.body() else {
+        return Err(tr("Arquivo não encontrado.").into());
+    };
+    crate::talk::upload_bytes(app, body).await
 }
 
 // ---------------------------------------------------------------------------

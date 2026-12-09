@@ -1213,8 +1213,57 @@ pub(crate) fn file_chunks(
 /// Envia um arquivo do computador: grava na pasta de anexos do Talk da
 /// pessoa e compartilha na conversa.
 pub async fn upload(app: AppHandle, id: String, token: String, path: String) -> Result<(), String> {
-    check_token(&token)?;
     let local = std::path::PathBuf::from(&path);
+    let name = local
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or(tr("Escolha um arquivo."))?;
+    upload_file(app, id, token, local, &name).await
+}
+
+/// Cabeçalho de `talk_upload_bytes`.
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BytesHead {
+    id: String,
+    token: String,
+    name: String,
+}
+
+/// Envia bytes colados ou arrastados (spec 29, R18): vão para um temporário
+/// do Papeo e seguem pelo mesmo envio de um arquivo do computador. O corpo
+/// traz o cabeçalho (conta, conversa, nome) e o arquivo, como em
+/// `wa_upload_bytes`.
+pub async fn upload_bytes(app: AppHandle, body: &[u8]) -> Result<(), String> {
+    let (head, data): (BytesHead, _) =
+        crate::whatsapp::split_upload(body).ok_or(tr("Arquivo não encontrado."))?;
+    check_token(&head.token)?;
+    if data.is_empty() {
+        return Err(tr("Arquivo não encontrado.").into());
+    }
+    if data.len() as u64 > UPLOAD_MAX {
+        return Err(tr("Arquivo grande demais (até 100 MB).").into());
+    }
+    let dir =
+        crate::attachment::transfer_dir(&app).ok_or(tr("Não foi possível enviar o arquivo."))?;
+    let local = dir.join("envio.part");
+    let result = match tokio::fs::write(&local, data).await {
+        Ok(()) => upload_file(app, head.id, head.token, local, &head.name).await,
+        Err(e) => Err(e.to_string()),
+    };
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+    result
+}
+
+/// Envia o arquivo `local` com o nome `name` (limpo aqui).
+async fn upload_file(
+    app: AppHandle,
+    id: String,
+    token: String,
+    local: std::path::PathBuf,
+    name: &str,
+) -> Result<(), String> {
+    check_token(&token)?;
     let meta = tokio::fs::metadata(&local)
         .await
         .map_err(|e| e.to_string())?;
@@ -1224,11 +1273,7 @@ pub async fn upload(app: AppHandle, id: String, token: String, path: String) -> 
     if meta.len() > UPLOAD_MAX {
         return Err(tr("Arquivo grande demais (até 100 MB).").into());
     }
-    let name = local
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .map(|n| papeo_core::safe_file_name(&n))
-        .ok_or(tr("Escolha um arquivo."))?;
+    let name = papeo_core::safe_file_name(name);
     // O arquivo vai do disco aos pedaços (sem carregá-lo na memória); cada
     // tentativa de nome reabre o arquivo e manda exatamente `size` bytes.
     let size = meta.len();

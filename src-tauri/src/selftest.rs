@@ -1919,6 +1919,7 @@ fn recovery_case(app: &AppHandle, id: &str) -> Result<(), String> {
         auth: papeo_core::mail::MailAuth::Password,
         signature: String::new(),
         signature_html: "".into(),
+        aliases: Vec::new(),
     };
     app.state::<AppState>().update(|inner| {
         inner.service_mut(id)?.mail = Some(account.clone());
@@ -2207,6 +2208,7 @@ fn mail_bed(app: &AppHandle) -> Result<MailBed, String> {
         auth: papeo_core::mail::MailAuth::Password,
         signature: String::new(),
         signature_html: "".into(),
+        aliases: Vec::new(),
     };
     app.state::<AppState>().update(|inner| {
         inner.config.services.push(service);

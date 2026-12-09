@@ -3,6 +3,7 @@
   import { locale, t } from "./i18n.svelte";
   import MailComposer, { type ComposeStart } from "./MailComposer.svelte";
   import SignatureDialog from "./SignatureDialog.svelte";
+  import MailAliasesDialog from "./MailAliasesDialog.svelte";
   import ContextMenu from "./ContextMenu.svelte";
   import MailDraftTabs from "./mail/MailDraftTabs.svelte";
   import MailFolderBar from "./mail/MailFolderBar.svelte";
@@ -74,6 +75,7 @@
   const PAGE = 50;
   /** Editor da assinatura aberto (spec 16). */
   let signing = $state(false);
+  let aliasing = $state(false);
   let folders = $state<MailFolder[]>([]);
   let folder = $state("INBOX");
   let messages = $state<MailSummary[]>([]);
@@ -1334,7 +1336,7 @@
 
   function reply(all: boolean) {
     if (!message) return;
-    openEditor(replyStart(message, all, { me, signature, folder, gen: messageGen }));
+    openEditor(replyStart(message, all, { me, aliases: service.mail?.aliases, signature, folder, gen: messageGen }));
   }
 
   let forwarding = $state(false);
@@ -1558,6 +1560,7 @@
       ondragover={dragOver}
       ondrop={drop}
       onsignature={() => (signing = true)}
+      onaliases={() => (aliasing = true)}
       {onsite}
       scheduled={scheduledList.length}
       scheduledOn={showScheduled}
@@ -1602,6 +1605,7 @@
       bind:searchInput
       oncompose={() => compose()}
       onsignature={() => (signing = true)}
+      onaliases={() => (aliasing = true)}
       {onsite}
       onchoosefolder={chooseFolder}
       onsearch={search}
@@ -1738,6 +1742,7 @@
   <ContextMenu x={moveMenu.x} y={moveMenu.y} items={moveMenu.items} maxX={window.innerWidth} onclose={() => (moveMenu = null)} />
 {/if}
 {#if signing}<SignatureDialog {service} onclose={() => (signing = false)} />{/if}
+{#if aliasing}<MailAliasesDialog {service} onclose={() => (aliasing = false)} />{/if}
 <style>
   .reader {
     position: absolute;
