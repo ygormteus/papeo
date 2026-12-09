@@ -457,7 +457,11 @@ pub fn put(
 
 fn put_in(scope: &Scope, folder: &str, validity: u32, view: &MessageView, save: Save) -> Stored {
     let now = now();
-    let stored = StoredMessage::new(&scope.owner, folder, validity, view.uid, now, view.clone());
+    // O pedido de confirmação de leitura não fica guardado (spec 56, R4):
+    // sem rede não há como responder nem saber se já foi respondido.
+    let mut copy = view.clone();
+    copy.receipt_to = None;
+    let stored = StoredMessage::new(&scope.owner, folder, validity, view.uid, now, copy);
     let Ok(plain) = serde_json::to_vec(&stored) else {
         return Stored::Skipped;
     };

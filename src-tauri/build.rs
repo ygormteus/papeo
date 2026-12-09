@@ -155,6 +155,7 @@ const COMMANDS: &[&str] = &[
     "mail_view_print",
     "mail_discard_draft",
     "mail_open_draft",
+    "mail_receipt",
     "mail_send_later",
     "mail_send_cancel",
     "mail_send_waiting",

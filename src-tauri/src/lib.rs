@@ -779,6 +779,7 @@ pub fn run() {
             mail_view::mail_view_print,
             commands::mail_discard_draft,
             commands::mail_open_draft,
+            commands::mail_receipt,
             commands::mail_send_later,
             commands::mail_send_cancel,
             commands::mail_send_waiting,

@@ -602,7 +602,23 @@ pub async fn open(
     blocking(move || {
         let result = with_reader_cached(&app, &id, |r, account, last| {
             r.check_validity(&folder, validity, false)?;
-            let opened = r.open_message(&folder, uid, !peek, size)?;
+            let mut opened = r.open_message(&folder, uid, !peek, size)?;
+            // Pedido de confirmação de leitura (spec 56, R4, R6): só onde
+            // cabe responder e ainda não foi respondido.
+            if let Some(to) = opened.view.receipt_to.clone() {
+                let key: ReceiptKey = (id.clone(), folder.clone(), validity, uid);
+                let applies = !receipts(|map| map.contains_key(&key))
+                    && match receipt_applies(r, account, &folder, &opened.view.from, &to) {
+                        Ok(applies) => applies,
+                        // A conexão ficou sem condição de uso: o erro sobe
+                        // (ela é trocada) em vez de ficar para a ação seguinte.
+                        Err(e @ (ImapError::Io(_) | ImapError::Protocol(_))) => return Err(e),
+                        Err(_) => false,
+                    };
+                if !applies {
+                    opened.view.receipt_to = None;
+                }
+            }
             // Veio aos pedaços (spec 28): o anexo baixa a mensagem inteira.
             if let Some(raw) = opened.raw {
                 *last = Some((folder.clone(), uid, validity, Arc::new(raw)));
@@ -1309,6 +1325,10 @@ pub struct Draft {
     /// Rascunho de outro programa aberto no editor: sai ao salvar ou enviar.
     #[serde(default)]
     pub replaces: Option<DraftRef>,
+    /// Pede confirmação de leitura a quem receber (spec 56). Arquivo de
+    /// antes deste campo (espera do envio, agendado): não pede.
+    #[serde(default)]
+    pub receipt: bool,
 }
 
 /// Mensagem de uma pasta (rascunho de outro programa).
@@ -1359,6 +1379,8 @@ pub struct OpenedDraft {
     pub attachments: Vec<DraftAttachment>,
     pub draft_token: Option<String>,
     pub replaces: Option<DraftRef>,
+    /// O rascunho pede confirmação de leitura (spec 56).
+    pub receipt: bool,
 }
 
 /// Confere o e-mail como o envio conferiria (endereços, tamanhos, anexos),
@@ -1458,6 +1480,25 @@ fn build_as(
             HeaderName::new_from_ascii_str(name),
             core::encode_unparsed(&list),
         ));
+    }
+    // Confirmação de leitura (spec 56): pedida para o endereço da conta.
+    // No rascunho também, para a escolha voltar ao editor. Endereço que
+    // não é simples (fora do ASCII) não vai cru para o cabeçalho.
+    if draft.receipt {
+        use lettre::message::header::{HeaderName, HeaderValue};
+        match core::receipt_address(from.email.as_ref()) {
+            Some(own) => {
+                builder = builder.raw_header(HeaderValue::new(
+                    HeaderName::new_from_ascii_str(core::RECEIPT_HEADER),
+                    own,
+                ));
+            }
+            // No envio, a pessoa fica sabendo; o rascunho salva sem o pedido.
+            None if draft_id.is_none() => {
+                return Err(tr("O endereço desta conta não serve para receber confirmação de leitura. Desligue a opção para enviar.").into());
+            }
+            None => {}
+        }
     }
     let msg_id = |id: &str| -> Option<String> {
         let id = id.trim().trim_start_matches('<').trim_end_matches('>');
@@ -1608,59 +1649,7 @@ pub(crate) fn smtp_of(account: &papeo_core::mail::MailAccount) -> papeo_core::ma
 pub fn send_checked(app: AppHandle, id: String, draft: Draft) -> Result<(), SendFailure> {
     let (account, mut saved) = account_of(&app, &id)?;
     let email = build(&account, &draft)?;
-    let server = smtp_of(&account);
-    let microsoft = account.auth == MailAuth::Microsoft;
-    if microsoft {
-        let slot = {
-            let readers = app.state::<MailReaders>();
-            let mut map = readers.slots.lock().unwrap_or_else(|e| e.into_inner());
-            map.entry(id.clone()).or_default().clone()
-        };
-        let mut access = slot.lock().unwrap_or_else(|e| e.into_inner()).send.clone();
-        let before = access.as_ref().map(|a| a.0.clone());
-        let token = |access: &mut mail::Access, saved: &mut Saved| {
-            mail::microsoft_token(
-                &app,
-                &id,
-                saved,
-                access,
-                &Control::detached(),
-                crate::microsoft::Scope::Send,
-            )
-            .map_err(|e| match e {
-                ImapError::Auth(_) => {
-                    tr("Para enviar, entre de novo com a conta da Microsoft (o login antigo só liberava a leitura).").to_owned()
-                }
-                other => mail::describe(&other),
-            })
-        };
-        let first = token(&mut access, &mut saved)?;
-        // Usou o guardado (não acabou de renovar): só esse pode estar
-        // revogado sem a Microsoft ter avisado.
-        let reused = before.is_some() && access.as_ref().map(|a| &a.0) == before.as_ref();
-        let mut result = smtp_send(&server, &saved.user, &first, true, &email);
-        if matches!(result, Err(SmtpError::AuthRefused(_))) {
-            // Recusado: sai do guardado já, mesmo que renovar falhe
-            // abaixo (o próximo envio não tenta o mesmo de novo).
-            slot.lock().unwrap_or_else(|e| e.into_inner()).send = None;
-            access = None;
-            // Token guardado recusado no AUTH (revogado ou vencido
-            // durante o repouso): renova e tenta uma vez. A recusa do
-            // AUTH vem antes da mensagem, então repetir não duplica.
-            if reused {
-                let fresh = token(&mut access, &mut saved)?;
-                result = smtp_send(&server, &saved.user, &fresh, true, &email);
-                if matches!(result, Err(SmtpError::AuthRefused(_))) {
-                    access = None;
-                }
-            }
-        }
-        slot.lock().unwrap_or_else(|e| e.into_inner()).send = access;
-        result.map_err(SmtpError::failure)?;
-    } else {
-        let secret = account.login_secret(&saved.secret);
-        smtp_send(&server, &saved.user, &secret, false, &email).map_err(SmtpError::failure)?;
-    }
+    submit(&app, &id, &account, &mut saved, &email)?;
     note_recipients(&app, &id, &account.user, &draft);
     let raw = email.formatted();
     // Depois de enviado, o resto é melhor esforço: falhar aqui não
@@ -1682,6 +1671,300 @@ pub fn send_checked(app: AppHandle, id: String, draft: Draft) -> Result<(), Send
         drop_draft(r, draft.draft_token.as_deref(), draft.replaces.as_ref())
     });
     Ok(())
+}
+
+/// Entrega `email` pelo servidor de envio da conta (login por senha ou
+/// pela Microsoft), sem guardar nada.
+fn submit(
+    app: &AppHandle,
+    id: &str,
+    account: &MailAccount,
+    saved: &mut Saved,
+    email: &lettre::Message,
+) -> Result<(), SendFailure> {
+    let server = smtp_of(account);
+    let microsoft = account.auth == MailAuth::Microsoft;
+    if microsoft {
+        let slot = {
+            let readers = app.state::<MailReaders>();
+            let mut map = readers.slots.lock().unwrap_or_else(|e| e.into_inner());
+            map.entry(id.to_owned()).or_default().clone()
+        };
+        let mut access = slot.lock().unwrap_or_else(|e| e.into_inner()).send.clone();
+        let before = access.as_ref().map(|a| a.0.clone());
+        let token = |access: &mut mail::Access, saved: &mut Saved| {
+            mail::microsoft_token(
+                app,
+                id,
+                saved,
+                access,
+                &Control::detached(),
+                crate::microsoft::Scope::Send,
+            )
+            .map_err(|e| match e {
+                ImapError::Auth(_) => {
+                    tr("Para enviar, entre de novo com a conta da Microsoft (o login antigo só liberava a leitura).").to_owned()
+                }
+                other => mail::describe(&other),
+            })
+        };
+        let first = token(&mut access, saved)?;
+        // Usou o guardado (não acabou de renovar): só esse pode estar
+        // revogado sem a Microsoft ter avisado.
+        let reused = before.is_some() && access.as_ref().map(|a| &a.0) == before.as_ref();
+        let mut result = smtp_send(&server, &saved.user, &first, true, email);
+        if matches!(result, Err(SmtpError::AuthRefused(_))) {
+            // Recusado: sai do guardado já, mesmo que renovar falhe
+            // abaixo (o próximo envio não tenta o mesmo de novo).
+            slot.lock().unwrap_or_else(|e| e.into_inner()).send = None;
+            access = None;
+            // Token guardado recusado no AUTH (revogado ou vencido
+            // durante o repouso): renova e tenta uma vez. A recusa do
+            // AUTH vem antes da mensagem, então repetir não duplica.
+            if reused {
+                let fresh = token(&mut access, saved)?;
+                result = smtp_send(&server, &saved.user, &fresh, true, email);
+                if matches!(result, Err(SmtpError::AuthRefused(_))) {
+                    access = None;
+                }
+            }
+        }
+        slot.lock().unwrap_or_else(|e| e.into_inner()).send = access;
+        result.map_err(SmtpError::failure)
+    } else {
+        let secret = account.login_secret(&saved.secret);
+        smtp_send(&server, &saved.user, &secret, false, email).map_err(SmtpError::failure)
+    }
+}
+
+type ReceiptKey = (String, String, Option<u32>, u32);
+
+/// Confirmações de leitura respondidas (`true`) ou sendo respondidas
+/// (`false`) nesta execução, por conta, pasta, geração e UID (spec 56, R6,
+/// R7): dois cliques não enviam duas, e o servidor que não guarda a marca
+/// `$MDNSent` não faz o Papeo perguntar de novo.
+static RECEIPTS: Mutex<Option<HashMap<ReceiptKey, bool>>> = Mutex::new(None);
+
+fn receipts<T>(f: impl FnOnce(&mut HashMap<ReceiptKey, bool>) -> T) -> T {
+    let mut guard = RECEIPTS.lock().unwrap_or_else(|e| e.into_inner());
+    f(guard.get_or_insert_with(HashMap::new))
+}
+
+/// Reserva a resposta de uma mensagem. `None`: reservada agora; senão, já
+/// havia uma, respondida (`true`) ou em curso (`false`).
+fn reserve_receipt(key: &ReceiptKey) -> Option<bool> {
+    receipts(|map| match map.get(key) {
+        Some(done) => Some(*done),
+        None => {
+            map.insert(key.clone(), false);
+            None
+        }
+    })
+}
+
+/// Fecha a reserva: respondida (fica até o Papeo fechar) ou solta (falhou
+/// sem nada ter saído; a pessoa pode tentar de novo).
+fn settle_receipt(key: ReceiptKey, answered: bool) {
+    receipts(|map| {
+        if answered {
+            map.insert(key, true);
+        } else {
+            map.remove(&key);
+        }
+    });
+}
+
+/// O pedido de confirmação de leitura vale nesta pasta, para esta conta
+/// (spec 56, R4)? Não vale em Enviados, Rascunhos e Spam, em mensagem da
+/// própria pessoa, nem quando o endereço da conta não pode ir no
+/// relatório. Erro ao ler as pastas volta a quem chamou.
+fn receipt_applies(
+    r: &mut Reader<Tls>,
+    account: &MailAccount,
+    folder: &str,
+    from: &[core::Addr],
+    to: &str,
+) -> Result<bool, ImapError> {
+    let own = |email: &str| {
+        let email = email.trim();
+        email.eq_ignore_ascii_case(account.user.trim())
+            || account
+                .aliases
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case(email))
+    };
+    if own(to) || from.iter().any(|a| own(&a.email)) {
+        return Ok(false);
+    }
+    if core::receipt_address(account.user.trim()).is_none() {
+        return Ok(false);
+    }
+    for role in [Role::Sent, Role::Drafts, Role::Junk] {
+        if r.role_path(role)?.as_deref() == Some(folder) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// A mensagem da confirmação de leitura (spec 56, R5): de quem leu para o
+/// endereço pedido, com o relatório montado pelo núcleo.
+fn receipt_message(
+    account: &MailAccount,
+    report: &core::ReceiptReport,
+) -> Result<lettre::Message, String> {
+    use lettre::message::header::{ContentTransferEncoding, ContentType, MIME_VERSION_1_0};
+    use lettre::message::{Body, Mailbox};
+    let failed = || tr("Não foi possível montar a confirmação de leitura.").to_owned();
+    let from: Mailbox = account
+        .user
+        .parse()
+        .map_err(|_| tr("O usuário da conta não é um endereço de e-mail.").to_owned())?;
+    let to: Mailbox = report.to.parse().map_err(|_| failed())?;
+    let content_type = ContentType::parse(&report.content_type).map_err(|_| failed())?;
+    // O relatório já vem pronto (7bit) do núcleo; o lettre só aceitaria
+    // como 7bit linhas de até 74 caracteres, e o identificador da mensagem
+    // original pode passar disso. Vale o limite do SMTP, conferido aqui.
+    let seven_bit = report.body.is_ascii()
+        && !report.body.contains('\0')
+        && report
+            .body
+            .split("\r\n")
+            .all(|line| line.len() <= 998 && !line.contains(['\r', '\n']));
+    if !seven_bit {
+        return Err(failed());
+    }
+    let body = Body::dangerous_pre_encoded(
+        report.body.clone().into_bytes(),
+        ContentTransferEncoding::SevenBit,
+    );
+    let subject: String = report.subject.chars().filter(|c| !c.is_control()).collect();
+    let mut builder = lettre::Message::builder()
+        .from(from)
+        .to(to)
+        .subject(subject)
+        .header(MIME_VERSION_1_0)
+        .header(content_type);
+    if let Some(id) = &report.message_id {
+        builder = builder.in_reply_to(id.clone()).references(id.clone());
+    }
+    builder.body(body).map_err(|_| failed())
+}
+
+/// Responde ao pedido de confirmação de leitura de uma mensagem (spec 56):
+/// `send` envia a confirmação; sem ele, só registra que a pessoa não quis.
+/// Vale o que o servidor diz da mensagem agora, não o que a tela mostrava.
+///
+/// `Ok`: o pedido está respondido e o aviso some; com texto, há algo a
+/// dizer à pessoa (já tinha sido respondido, a mensagem não pede, ou o
+/// servidor de envio não respondeu e a confirmação pode ter saído). `Err`:
+/// nada saiu e o aviso continua.
+pub async fn receipt(
+    app: AppHandle,
+    id: String,
+    folder: String,
+    uid: u32,
+    validity: Option<u32>,
+    send: bool,
+) -> Result<Option<String>, String> {
+    blocking(move || {
+        let key: ReceiptKey = (id.clone(), folder.clone(), validity, uid);
+        // Reserva antes de tudo: o segundo pedido da mesma mensagem para aqui.
+        match reserve_receipt(&key) {
+            Some(true) => {
+                return Ok(Some(
+                    tr("Esta confirmação de leitura já foi respondida.").into(),
+                ))
+            }
+            Some(false) => {
+                return Err(tr("Esta confirmação de leitura já está sendo respondida.").into())
+            }
+            None => {}
+        }
+        let mut hold = ReceiptHold(Some(key));
+        let result = receipt_now(&app, &id, &folder, uid, validity, send);
+        if let Some(key) = hold.0.take() {
+            settle_receipt(key, result.is_ok());
+        }
+        result
+    })
+    .await
+}
+
+/// Reserva em curso: se o pedido parar no meio sem fechá-la (pânico), ela
+/// é solta, em vez de ficar "sendo respondida" até o Papeo fechar.
+struct ReceiptHold(Option<ReceiptKey>);
+
+impl Drop for ReceiptHold {
+    fn drop(&mut self) {
+        if let Some(key) = self.0.take() {
+            settle_receipt(key, false);
+        }
+    }
+}
+
+fn receipt_now(
+    app: &AppHandle,
+    id: &str,
+    folder: &str,
+    uid: u32,
+    validity: Option<u32>,
+    send: bool,
+) -> Result<Option<String>, String> {
+    let (account, mut saved) = account_of(app, id)?;
+    let result = with_reader(app, id, |r, account| {
+        r.check_validity(folder, validity, true)?;
+        let (header, done) = r.receipt_header(folder, uid)?;
+        let view = core::message_view(uid, &header);
+        let applies = match view.receipt_to.as_deref() {
+            Some(to) => receipt_applies(r, account, folder, &view.from, to)?,
+            None => false,
+        };
+        Ok((header, done, applies))
+    });
+    let (header, done, applies) = stale_check(app, id, folder, result)?;
+    if done {
+        return Ok(Some(
+            tr("Esta confirmação de leitura já foi respondida.").into(),
+        ));
+    }
+    let Some(report) = applies
+        .then(|| core::receipt_report(&header, &account.user))
+        .flatten()
+    else {
+        return Ok(Some(
+            tr("Esta mensagem não pede confirmação de leitura.").into(),
+        ));
+    };
+    let mut notice = None;
+    if send {
+        let email = receipt_message(&account, &report)?;
+        match submit(app, id, &account, &mut saved, &email) {
+            Ok(()) => {}
+            // Sem resposta do servidor depois de entregue o texto: pode ter
+            // saído. Conta como respondida (um segundo envio duplicaria, e
+            // não há cópia em Enviados para conferir), com o alerta.
+            Err(f) if f.unsure => {
+                notice = Some(trf(
+                    "A confirmação de leitura pode ter sido enviada: {erro}",
+                    &[("erro", &f.text)],
+                ));
+            }
+            Err(f) => {
+                return Err(trf(
+                    "Não foi possível enviar a confirmação de leitura: {erro}",
+                    &[("erro", &f.text)],
+                ));
+            }
+        }
+    }
+    // A marca no servidor é melhor esforço (há servidor que não guarda
+    // palavras-chave): nesta execução, a reserva já responde.
+    let _ = with_reader(app, id, |r, _| {
+        r.check_validity(folder, validity, true)?;
+        r.mark_receipt(folder, uid)
+    });
+    Ok(notice)
 }
 
 /// Destinatários de um e-mail enviado entram nos endereços conhecidos.
@@ -1835,7 +2118,7 @@ pub async fn open_draft(
     blocking(move || {
         let result = with_reader(&app, &id, |r, _| {
             r.check_validity(&folder, validity, false)?;
-            r.fetch_raw(&folder, uid, false).map(|(raw, _, _)| raw)
+            r.fetch_raw(&folder, uid, false).map(|(raw, ..)| raw)
         });
         let raw = stale_check(&app, &id, &folder, result)?;
         let view = core::draft_view(&raw).ok_or(tr("Os anexos deste rascunho passam de 25 MB."))?;
@@ -1865,6 +2148,7 @@ pub async fn open_draft(
                 validity,
             }),
             draft_token: token,
+            receipt: view.receipt,
         })
     })
     .await
@@ -2057,7 +2341,112 @@ mod tests {
             attachments: vec![],
             draft_token: None,
             replaces: None,
+            receipt: false,
         }
+    }
+
+    #[test]
+    fn receipt_is_asked_only_when_chosen() {
+        let acc = account();
+        let mut d = draft();
+        let raw = String::from_utf8(build(&acc, &d).unwrap().formatted()).unwrap();
+        assert!(!raw.contains(core::RECEIPT_HEADER), "{raw}");
+        d.receipt = true;
+        let raw = String::from_utf8(build(&acc, &d).unwrap().formatted()).unwrap();
+        assert!(
+            raw.contains(&format!("{}: {}\r\n", core::RECEIPT_HEADER, acc.user)),
+            "{raw}"
+        );
+        // Conta cujo endereço não pode receber a confirmação: o envio
+        // avisa; o rascunho salva sem o pedido.
+        let mut odd = account();
+        odd.user = "ana@servidor".into();
+        assert!(build(&odd, &d).is_err());
+        let id = draft_message_id(&crate::outbox::new_id()).unwrap();
+        let saved = build_as(&odd, &d, Some(&id)).unwrap().formatted();
+        assert!(!core::draft_view(&saved).unwrap().receipt);
+        // No rascunho também: a escolha volta ao editor.
+        let id = draft_message_id(&crate::outbox::new_id()).unwrap();
+        let saved = build_as(&acc, &d, Some(&id)).unwrap().formatted();
+        assert!(core::draft_view(&saved).unwrap().receipt);
+        d.receipt = false;
+        let saved = build_as(&acc, &d, Some(&id)).unwrap().formatted();
+        assert!(!core::draft_view(&saved).unwrap().receipt);
+        // Arquivo de antes do campo (espera do envio, agendado): não pede.
+        let old: Draft = serde_json::from_value(serde_json::json!({
+            "to": ["a@x.com"], "subject": "s", "body": "b",
+        }))
+        .unwrap();
+        assert!(!old.receipt);
+    }
+
+    #[test]
+    fn receipt_is_answered_once() {
+        let key: ReceiptKey = ("svc-teste-recibo".into(), "INBOX".into(), Some(7), 42);
+        // Reservada: o segundo pedido vê uma resposta em curso.
+        assert_eq!(reserve_receipt(&key), None);
+        assert_eq!(reserve_receipt(&key), Some(false));
+        // Falhou sem nada sair: solta, e dá para tentar de novo.
+        settle_receipt(key.clone(), false);
+        assert_eq!(reserve_receipt(&key), None);
+        // Respondida: fica até o Papeo fechar.
+        settle_receipt(key.clone(), true);
+        assert_eq!(reserve_receipt(&key), Some(true));
+        assert_eq!(reserve_receipt(&key), Some(true));
+        // Pedido que para no meio sem fechar a reserva: ela é solta.
+        settle_receipt(key.clone(), false);
+        assert_eq!(reserve_receipt(&key), None);
+        drop(ReceiptHold(Some(key.clone())));
+        assert_eq!(reserve_receipt(&key), None);
+        settle_receipt(key.clone(), true);
+        // Outra mensagem (ou outra geração da pasta) é outra reserva.
+        let other: ReceiptKey = ("svc-teste-recibo".into(), "INBOX".into(), Some(8), 42);
+        assert_eq!(reserve_receipt(&other), None);
+        settle_receipt(other, false);
+        settle_receipt(key, false);
+    }
+
+    #[test]
+    fn receipt_message_is_a_standard_report() {
+        let acc = account();
+        let header = b"From: Chefe <chefe@x.com>\r\nSubject: Oi\r\nMessage-ID: <abc@x.com>\r\nDisposition-Notification-To: Chefe <chefe@x.com>\r\n\r\n";
+        let report = core::receipt_report(header, &acc.user).unwrap();
+        let email = receipt_message(&acc, &report).unwrap();
+        // Vai só para o endereço pedido, em nome da conta.
+        let to: Vec<String> = email
+            .envelope()
+            .to()
+            .iter()
+            .map(|a| a.to_string())
+            .collect();
+        assert_eq!(to, ["chefe@x.com"]);
+        assert_eq!(
+            email.envelope().from().map(|a| a.to_string()).as_deref(),
+            Some(acc.user.as_str())
+        );
+        let raw = String::from_utf8(email.formatted()).unwrap();
+        let flat = raw.replace("\r\n ", " ");
+        for line in [
+            "To: chefe@x.com\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Transfer-Encoding: 7bit\r\n",
+            "In-Reply-To: <abc@x.com>\r\n",
+            "Content-Type: multipart/report; report-type=disposition-notification; boundary=\"papeo-",
+            "\r\nFinal-Recipient: rfc822;",
+            "\r\nDisposition: manual-action/MDN-sent-manually; displayed\r\n",
+        ] {
+            assert!(flat.contains(line), "{line:?} em {flat}");
+        }
+        // A confirmação não pede confirmação.
+        assert!(!raw.contains(core::RECEIPT_HEADER), "{raw}");
+        // Quem lê o e-mail acha as duas partes.
+        let view = core::message_view(1, raw.as_bytes());
+        assert!(
+            view.text.contains("confirmação de leitura"),
+            "{:?}",
+            view.text
+        );
+        assert_eq!(view.receipt_to, None);
     }
 
     #[test]

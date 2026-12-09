@@ -1981,6 +1981,22 @@ pub async fn mail_open_draft(
     crate::mailbox::open_draft(app, id, folder, uid, validity).await
 }
 
+/// Responde ao pedido de confirmação de leitura de uma mensagem (spec 56):
+/// envia a confirmação (`send`) ou só registra que a pessoa não quis.
+/// Devolve um texto quando o pedido fica respondido com algo a dizer.
+#[tauri::command]
+pub async fn mail_receipt(
+    app: AppHandle,
+    id: String,
+    folder: String,
+    uid: u32,
+    validity: Option<u32>,
+    send: bool,
+) -> CmdResult<Option<String>> {
+    ensure_unlocked(&app)?;
+    crate::mailbox::receipt(app, id, folder, uid, validity, send).await
+}
+
 /// Envio com espera para desfazer (spec 16): confere, guarda e agenda.
 #[tauri::command]
 pub async fn mail_send_later(

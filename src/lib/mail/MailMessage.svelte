@@ -10,6 +10,7 @@
     Image,
     Inbox,
     LoaderCircle,
+    MailCheck,
     MailOpen,
     MailX,
     Maximize2,
@@ -63,6 +64,8 @@
     windowed = false,
     onwindow = () => {},
     onprint = () => {},
+    receiptBusy = false,
+    onreceipt = () => {},
   }: {
     message: MailMessage;
     /** Papel da pasta aberta. */
@@ -109,6 +112,10 @@
     /** "Abrir em outra janela" (só no leitor). */
     onwindow?: () => void;
     onprint?: () => void;
+    /** Respondendo ao pedido de confirmação de leitura (spec 56). */
+    receiptBusy?: boolean;
+    /** Enviar (`true`) ou não a confirmação de leitura. */
+    onreceipt?: (send: boolean) => void;
   } = $props();
 
   const noNet = $derived(offline || !!message.offline);
@@ -244,6 +251,14 @@
       {#if m.cc.length}<AddressList label={t("Cc:")} list={m.cc} oncompose={compose} {oncopied} />{/if}
     {/key}
   </header>
+  {#if m.receiptTo && !windowed && !noNet}
+    <div class="images receipt" role="group" aria-label={t("Confirmação de leitura")} aria-busy={receiptBusy}>
+      <MailCheck size={15} />
+      <span>{t("{quem} pediu confirmação de leitura. Ela vai para {endereco}.", { quem: who(m.from[0]), endereco: m.receiptTo })}</span>
+      <button class="link-btn" disabled={receiptBusy} onclick={() => onreceipt(true)}>{t("Enviar confirmação")}</button>
+      <button class="link-btn" disabled={receiptBusy} onclick={() => onreceipt(false)}>{t("Não enviar")}</button>
+    </div>
+  {/if}
   {#if m.attachments.length > 1}
     <div class="all-attachments">
       <span>{t("{n} anexos", { n: m.attachments.length })}</span>
@@ -463,6 +478,11 @@
     background: var(--bg-subtle);
     color: var(--text-muted);
     font-size: 12.5px;
+  }
+  /* O texto fica ao lado do ícone e os botões descem se não couberem. */
+  .receipt span {
+    flex: 1 1 220px;
+    min-width: 0;
   }
   .body-frame {
     flex: 1;

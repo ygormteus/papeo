@@ -1154,6 +1154,11 @@ pub struct MessageView {
     /// Endereço para sair da lista (`List-Unsubscribe`): `https:` ou
     /// `mailto:` (spec 28).
     pub unsubscribe: Option<String>,
+    /// Quem mandou pede confirmação de leitura, e ela ainda não foi
+    /// respondida: o endereço para onde ela iria (spec 56). Só na resposta;
+    /// a cópia guardada sem rede não leva.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt_to: Option<String>,
     /// Mostrada da cópia guardada, sem rede (spec 42, R7); só na resposta.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub offline: bool,
@@ -1193,6 +1198,7 @@ pub fn message_view(uid: u32, raw: &[u8]) -> MessageView {
     view.references = references;
     view.text = body_text(&message).unwrap_or_default();
     view.unsubscribe = header_field(raw, "List-Unsubscribe").and_then(|v| unsubscribe_target(&v));
+    view.receipt_to = receipt_request(raw);
 
     // Imagens embutidas: `cid:` vira `data:` (só imagem, com teto).
     let mut inline: HashMap<String, String> = HashMap::new();
@@ -1253,6 +1259,202 @@ pub fn message_view(uid: u32, raw: &[u8]) -> MessageView {
     view
 }
 
+/// Cabeçalho do pedido de confirmação de leitura (RFC 8098).
+pub const RECEIPT_HEADER: &str = "Disposition-Notification-To";
+
+/// Marca de "confirmação de leitura já respondida" (RFC 3503).
+const RECEIPT_DONE: &str = "$MDNSent";
+
+/// Endereço simples (`usuario@dominio`), só ASCII: o que pode ir sem
+/// codificação num cabeçalho e no relatório.
+fn plain_address(addr: &str) -> bool {
+    let Some((local, domain)) = addr.rsplit_once('@') else {
+        return false;
+    };
+    let label = |l: &str| {
+        !l.is_empty()
+            && l.len() <= 63
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    };
+    addr.len() <= 254
+        && !local.is_empty()
+        && local.len() <= 64
+        && !local.starts_with('.')
+        && !local.ends_with('.')
+        && !local.contains("..")
+        && local
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~.".contains(&b))
+        && domain.contains('.')
+        && domain.split('.').all(label)
+}
+
+/// Endereço de um pedido de confirmação de leitura (valor do
+/// `Disposition-Notification-To`): só um endereço, `a@b.c` ou
+/// `Nome <a@b.c>`. Lista, grupo ou qualquer outra forma não vale: ninguém é
+/// perguntado e nada é enviado.
+pub fn receipt_address(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.len() > 400 || value.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    let addr = match value.strip_suffix('>') {
+        Some(rest) => {
+            let (name, addr) = rest.rsplit_once('<')?;
+            // Fora das aspas, o nome não tem o que separa endereços.
+            let mut quoted = false;
+            for c in name.chars() {
+                match c {
+                    '"' => quoted = !quoted,
+                    ',' | ';' | ':' | '<' | '>' if !quoted => return None,
+                    _ => {}
+                }
+            }
+            if quoted {
+                return None;
+            }
+            addr
+        }
+        None => value,
+    };
+    plain_address(addr).then(|| addr.to_owned())
+}
+
+/// Valores de todas as ocorrências de um campo do cabeçalho principal
+/// (linhas de continuação juntadas), sem decodificar.
+fn header_fields(raw: &[u8], name: &str) -> Vec<String> {
+    let end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .or_else(|| raw.windows(2).position(|w| w == b"\n\n"))
+        .unwrap_or(raw.len().min(256 * 1024));
+    let header = String::from_utf8_lossy(&raw[..end]);
+    let mut found: Vec<String> = Vec::new();
+    let mut open = false;
+    for line in header.split('\n') {
+        let line = line.trim_end_matches('\r');
+        if line.starts_with([' ', '\t']) {
+            if let (true, Some(v)) = (open, found.last_mut()) {
+                v.push(' ');
+                v.push_str(line.trim());
+            }
+            continue;
+        }
+        open = false;
+        if let Some((key, value)) = line.split_once(':') {
+            if key.trim().eq_ignore_ascii_case(name) {
+                found.push(value.trim().to_owned());
+                open = true;
+            }
+        }
+    }
+    found
+}
+
+/// Para onde a mensagem pede a confirmação de leitura (spec 56, R4): um
+/// cabeçalho só, com um endereço só. Cabeçalho repetido não vale, e uma
+/// confirmação de leitura não pede outra (RFC 8098, §2.1).
+pub fn receipt_request(raw: &[u8]) -> Option<String> {
+    let mut asked = header_fields(raw, RECEIPT_HEADER);
+    if asked.len() != 1 {
+        return None;
+    }
+    let report = header_field(raw, "Content-Type").is_some_and(|ct| {
+        let ct = ct.to_ascii_lowercase();
+        ct.contains("multipart/report") && ct.contains("disposition-notification")
+    });
+    if report {
+        return None;
+    }
+    receipt_address(&asked.pop()?)
+}
+
+/// Confirmação de leitura pronta para enviar (spec 56).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceiptReport {
+    /// Para quem vai: o endereço pedido pela mensagem.
+    pub to: String,
+    pub subject: String,
+    /// `Message-ID` da mensagem lida, com `<>`.
+    pub message_id: Option<String>,
+    /// `Content-Type` do relatório (com o separador das partes).
+    pub content_type: String,
+    /// As partes do relatório, só ASCII com linhas curtas (7bit).
+    pub body: String,
+}
+
+/// Monta a confirmação de leitura (RFC 8098) da mensagem com este
+/// cabeçalho, lida por `reader` (o endereço da conta). `None`: a mensagem
+/// não pede confirmação para um endereço válido, ou `reader` não é um
+/// endereço simples.
+pub fn receipt_report(header: &[u8], reader: &str) -> Option<ReceiptReport> {
+    use base64::Engine;
+    let reader = reader.trim();
+    if !plain_address(reader) {
+        return None;
+    }
+    let to = receipt_request(header)?;
+    let message = MessageParser::default().parse(header);
+    let subject: String = message
+        .as_ref()
+        .map(|m| subject_of(m, header))
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    let subject = crate::clip(&subject, 200);
+    let message_id = message
+        .as_ref()
+        .and_then(|m| m.message_id())
+        .map(|id| id.trim().trim_start_matches('<').trim_end_matches('>'))
+        .filter(|id| {
+            !id.is_empty()
+                && id.len() < 500
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_graphic() && b != b'<' && b != b'>')
+        })
+        .map(|id| format!("<{id}>"));
+    let text = format!(
+        "{}\r\n\r\n{}\r\n",
+        trf(
+            "Esta é uma confirmação de leitura da mensagem \"{assunto}\", enviada para {endereco}.",
+            &[("assunto", &subject), ("endereco", &reader)],
+        ),
+        tr("Ela só diz que a mensagem foi aberta na tela de quem a recebeu; não garante que foi lida ou entendida."),
+    );
+    let boundary = format!("papeo-{}", crate::new_item_id());
+    let mut body = String::new();
+    body.push_str(&format!(
+        "--{boundary}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+    ));
+    let encoded = base64::engine::general_purpose::STANDARD.encode(text);
+    for line in encoded.as_bytes().chunks(76) {
+        body.push_str(&String::from_utf8_lossy(line));
+        body.push_str("\r\n");
+    }
+    body.push_str(&format!(
+        "--{boundary}\r\nContent-Type: message/disposition-notification\r\n\r\nReporting-UA: Papeo\r\nFinal-Recipient: rfc822;{reader}\r\n"
+    ));
+    if let Some(id) = &message_id {
+        body.push_str(&format!("Original-Message-ID: {id}\r\n"));
+    }
+    body.push_str(&format!(
+        "Disposition: manual-action/MDN-sent-manually; displayed\r\n\r\n--{boundary}--\r\n"
+    ));
+    Some(ReceiptReport {
+        to,
+        subject: trf("Lida: {assunto}", &[("assunto", &subject)]),
+        message_id,
+        content_type: format!(
+            "multipart/report; report-type=disposition-notification; boundary=\"{boundary}\""
+        ),
+        body,
+    })
+}
+
 /// Rascunho aberto para continuar no editor (spec 18).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DraftView {
@@ -1268,6 +1470,8 @@ pub struct DraftView {
     pub references: Vec<String>,
     /// (nome, tipo, bytes).
     pub attachments: Vec<(String, String, Vec<u8>)>,
+    /// O rascunho pede confirmação de leitura (spec 56).
+    pub receipt: bool,
 }
 
 /// Cabeçalhos do Papeo com endereços ainda incompletos de um rascunho
@@ -1390,6 +1594,7 @@ pub fn draft_view(raw: &[u8]) -> Option<DraftView> {
             .map(|h| crate::signature::sanitize_body_html(&h))
             .filter(|h| !h.trim().is_empty()),
         attachments: Vec::new(),
+        receipt: header_field(raw, RECEIPT_HEADER).is_some(),
     };
     view.to.extend(unparsed(raw, UNPARSED_TO));
     view.cc.extend(unparsed(raw, UNPARSED_CC));
@@ -2089,10 +2294,13 @@ impl<S: Transport> Reader<S> {
                 return Ok(opened);
             }
         }
-        let (raw, seen, flagged) = self.fetch_raw(path, uid, mark_seen)?;
+        let (raw, seen, flagged, receipt_done) = self.fetch_raw(path, uid, mark_seen)?;
         let mut view = message_view(uid, &raw);
         view.seen = seen || mark_seen;
         view.flagged = flagged;
+        if receipt_done {
+            view.receipt_to = None;
+        }
         Ok(Opened {
             view,
             raw: Some(raw),
@@ -2215,6 +2423,9 @@ impl<S: Transport> Reader<S> {
         let flags = flags.as_ref();
         view.seen = has_flag(flags.as_ref(), "\\Seen") || mark_seen;
         view.flagged = has_flag(flags.as_ref(), "\\Flagged");
+        if has_flag(flags.as_ref(), RECEIPT_DONE) {
+            view.receipt_to = None;
+        }
         Ok(Some(Opened { view, raw: None }))
     }
 
@@ -2239,7 +2450,8 @@ impl<S: Transport> Reader<S> {
         Err(ImapError::Rejected(tr("mensagem não encontrada").into()))
     }
 
-    /// E-mail inteiro (sem marcar como lido) e as marcações dele.
+    /// E-mail inteiro (sem marcar como lido) e as marcações dele: lida,
+    /// com estrela e confirmação de leitura já respondida (`$MDNSent`).
     /// Com `mark_seen`, o próprio servidor marca como lida (sem outro
     /// comando: uma ida e volta a menos).
     pub fn fetch_raw(
@@ -2247,7 +2459,7 @@ impl<S: Transport> Reader<S> {
         path: &str,
         uid: u32,
         mark_seen: bool,
-    ) -> ImapResult<(Vec<u8>, bool, bool)> {
+    ) -> ImapResult<(Vec<u8>, bool, bool, bool)> {
         self.ensure(path)?;
         let body = if mark_seen { "BODY[]" } else { "BODY.PEEK[]" };
         let responses = self.imap.command(vec![Part::Text(format!(
@@ -2269,9 +2481,48 @@ impl<S: Transport> Reader<S> {
                 body.bytes().to_vec(),
                 has_flag(flags, "\\Seen"),
                 has_flag(flags, "\\Flagged"),
+                has_flag(flags, RECEIPT_DONE),
             ));
         }
         Err(ImapError::Rejected(tr("mensagem não encontrada").into()))
+    }
+
+    /// Cabeçalho da mensagem (sem marcar como lida) e se a confirmação de
+    /// leitura dela já foi respondida (`$MDNSent`), como o servidor diz
+    /// agora (spec 56).
+    pub fn receipt_header(&mut self, path: &str, uid: u32) -> ImapResult<(Vec<u8>, bool)> {
+        self.ensure(path)?;
+        let responses = self.imap.command(vec![Part::Text(format!(
+            "UID FETCH {uid} (UID FLAGS BODY.PEEK[HEADER])"
+        ))])?;
+        for r in &responses {
+            let toks = tokens(r);
+            let Some(items) = fetch_items(&toks) else {
+                continue;
+            };
+            if items.get("UID").and_then(|t| t.number()) != Some(uid) {
+                continue;
+            }
+            let Some(header) = items.get("BODY[HEADER") else {
+                continue;
+            };
+            return Ok((
+                header.bytes().to_vec(),
+                has_flag(items.get("FLAGS"), RECEIPT_DONE),
+            ));
+        }
+        Err(ImapError::Rejected(tr("mensagem não encontrada").into()))
+    }
+
+    /// Marca a confirmação de leitura como respondida (`$MDNSent`). O
+    /// servidor que não guarda palavras-chave recusa: quem chama decide o
+    /// que fazer com o erro.
+    pub fn mark_receipt(&mut self, path: &str, uid: u32) -> ImapResult<()> {
+        self.ensure(path)?;
+        self.imap.command(vec![Part::Text(format!(
+            "UID STORE {uid} +FLAGS.SILENT ({RECEIPT_DONE})"
+        ))])?;
+        Ok(())
     }
 
     /// Liga ou desliga marcações (`\Seen`, `\Flagged`, `\Answered`).
@@ -3526,9 +3777,9 @@ mod tests {
             vec![8, 4]
         );
 
-        let (raw, seen, flagged) = reader.fetch_raw("INBOX", 8, false).unwrap();
+        let (raw, seen, flagged, receipt_done) = reader.fetch_raw("INBOX", 8, false).unwrap();
         assert_eq!(raw, b"abcd");
-        assert!(seen && !flagged);
+        assert!(seen && !flagged && !receipt_done);
         drop(reader);
         server.join().unwrap();
     }
@@ -3662,6 +3913,193 @@ mod tests {
         let folded = enc.replace(' ', "\r\n ");
         let raw = format!("From: eu@x.com\r\n{UNPARSED_TO}: {folded}\r\n\r\noi\r\n");
         assert_eq!(draft_view(raw.as_bytes()).unwrap().to, many);
+    }
+
+    #[test]
+    fn receipt_request_is_a_single_plain_address() {
+        assert_eq!(receipt_address("ana@x.com").as_deref(), Some("ana@x.com"));
+        assert_eq!(
+            receipt_address(" Ana Lima <ana.lima+1@mail.x.com> ").as_deref(),
+            Some("ana.lima+1@mail.x.com")
+        );
+        assert_eq!(
+            receipt_address("\"Lima, Ana\" <ana@x.com>").as_deref(),
+            Some("ana@x.com")
+        );
+        // Mais de um endereço, grupo, quebra de linha ou forma estranha:
+        // ninguém é perguntado.
+        for bad in [
+            "",
+            "ana@x.com, bia@x.com",
+            "Ana <ana@x.com>, Bia <bia@x.com>",
+            "Lima, Ana <ana@x.com>",
+            "grupo: ana@x.com;",
+            "ana@x.com\r\nBcc: bia@x.com",
+            "ana@x.com (Ana)",
+            "<ana@x.com> sobra",
+            "\"Ana <ana@x.com>",
+            "ana@localhost",
+            "ana@x..com",
+            "ana lima@x.com",
+            "@x.com",
+            "aná@x.com",
+            "<<ana@x.com>>",
+        ] {
+            assert_eq!(receipt_address(bad), None, "{bad:?}");
+        }
+        // Lido da mensagem (cabeçalho dobrado, maiúsculas à vontade).
+        let v = message_view(
+            1,
+            b"From: a@x.com\r\ndisposition-notification-to: Chefe\r\n <chefe@x.com>\r\n\r\noi",
+        );
+        assert_eq!(v.receipt_to.as_deref(), Some("chefe@x.com"));
+        assert!(message_view(1, b"From: a@x.com\r\n\r\noi")
+            .receipt_to
+            .is_none());
+        // Cabeçalho repetido (dois destinos) e confirmação que pede
+        // confirmação: ninguém é perguntado.
+        let twice = b"From: a@x.com\r\nDisposition-Notification-To: a@x.com\r\nSubject: oi\r\nDisposition-Notification-To:\r\n b@y.com\r\n\r\noi";
+        assert_eq!(receipt_request(twice), None);
+        assert_eq!(message_view(1, twice).receipt_to, None);
+        assert!(receipt_report(twice, "eu@y.com").is_none());
+        let report = b"From: a@x.com\r\nDisposition-Notification-To: a@x.com\r\nContent-Type: Multipart/Report;\r\n report-type=disposition-notification; boundary=b\r\n\r\n--b--";
+        assert_eq!(receipt_request(report), None);
+        // A cópia guardada (JSON) só leva o campo quando ele existe.
+        assert!(!serde_json::to_string(&MessageView::default())
+            .unwrap()
+            .contains("receiptTo"));
+        // Rascunho: a escolha volta ao editor.
+        let draft = b"From: eu@x.com\r\nDisposition-Notification-To: eu@x.com\r\n\r\noi\r\n";
+        assert!(draft_view(draft).unwrap().receipt);
+        assert!(!draft_view(b"From: eu@x.com\r\n\r\noi\r\n").unwrap().receipt);
+    }
+
+    #[test]
+    fn receipt_report_follows_the_standard() {
+        use base64::Engine;
+        let header = "From: Chefe <chefe@x.com>\r\nSubject: =?utf-8?q?Reuni=C3=A3o?=\r\nMessage-ID: <abc@x.com>\r\nDisposition-Notification-To: chefe@x.com\r\n\r\n";
+        let r = receipt_report(header.as_bytes(), " eu@y.com ").unwrap();
+        assert_eq!(r.to, "chefe@x.com");
+        assert_eq!(r.subject, "Lida: Reunião");
+        assert_eq!(r.message_id.as_deref(), Some("<abc@x.com>"));
+        let boundary = r
+            .content_type
+            .strip_prefix("multipart/report; report-type=disposition-notification; boundary=\"")
+            .and_then(|b| b.strip_suffix('"'))
+            .unwrap();
+        let body = r.body.clone();
+        // 7bit: só ASCII, linhas curtas, sempre CRLF.
+        assert!(body.is_ascii());
+        assert!(body
+            .split("\r\n")
+            .all(|l| l.len() <= 76 && !l.contains('\n')));
+        let parts: Vec<&str> = body.split(&format!("--{boundary}")).collect();
+        assert_eq!(parts.len(), 4);
+        assert_eq!(parts[0], "");
+        assert_eq!(parts[3], "--\r\n");
+        let (head, text) = parts[1].split_once("\r\n\r\n").unwrap();
+        assert_eq!(
+            head,
+            "\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64"
+        );
+        let text = base64::engine::general_purpose::STANDARD
+            .decode(text.replace("\r\n", ""))
+            .unwrap();
+        let text = String::from_utf8(text).unwrap();
+        assert!(text.contains("\"Reunião\""), "{text}");
+        assert!(text.contains("eu@y.com"), "{text}");
+        assert_eq!(
+            parts[2],
+            "\r\nContent-Type: message/disposition-notification\r\n\r\nReporting-UA: Papeo\r\nFinal-Recipient: rfc822;eu@y.com\r\nOriginal-Message-ID: <abc@x.com>\r\nDisposition: manual-action/MDN-sent-manually; displayed\r\n\r\n"
+        );
+        // Assunto e identificador hostis não viram linhas do relatório.
+        let header = "From: a@x.com\r\nSubject: =?utf-8?b?b2kNCkRpc3Bvc2l0aW9uOiB4?=\r\nMessage-ID: <a b@x.com>\r\nDisposition-Notification-To: <a@x.com>\r\n\r\n";
+        let r = receipt_report(header.as_bytes(), "eu@y.com").unwrap();
+        assert!(!r.subject.contains(['\r', '\n']), "{:?}", r.subject);
+        assert_eq!(r.message_id, None);
+        let body = r.body;
+        assert!(!body.contains("Original-Message-ID"));
+        assert_eq!(body.matches("Disposition:").count(), 1);
+        // Sem pedido, com pedido inválido ou com a conta fora do padrão: nada.
+        assert!(receipt_report(b"From: a@x.com\r\nSubject: oi\r\n\r\n", "eu@y.com").is_none());
+        assert!(receipt_report(
+            b"From: a@x.com\r\nDisposition-Notification-To: a@x.com, b@x.com\r\n\r\n",
+            "eu@y.com"
+        )
+        .is_none());
+        assert!(receipt_report(
+            b"From: a@x.com\r\nDisposition-Notification-To: a@x.com\r\n\r\n",
+            "eu@y.com\r\nX: 1"
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn receipt_mark_is_read_and_written() {
+        let (stream, server) = fake_server(|r, w| {
+            caps(r, w, "UIDPLUS");
+            let (tag, cmd) = read(r);
+            assert_eq!(cmd, "SELECT \"INBOX\"");
+            w.write_all(format!("* 2 EXISTS\r\n{tag} OK\r\n").as_bytes())
+                .unwrap();
+            let pedido = "From: a@x.com\r\nDisposition-Notification-To: a@x.com\r\n\r\n";
+            // Ainda não respondida.
+            let (tag, cmd) = read(r);
+            assert_eq!(cmd, "UID FETCH 5 (UID FLAGS BODY.PEEK[HEADER])");
+            w.write_all(
+                format!(
+                    "* 1 FETCH (UID 5 FLAGS (\\Seen) BODY[HEADER] {{{}}}\r\n{pedido})\r\n{tag} OK\r\n",
+                    pedido.len()
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+            let (tag, cmd) = read(r);
+            assert_eq!(cmd, "UID STORE 5 +FLAGS.SILENT ($MDNSent)");
+            w.write_all(format!("{tag} OK\r\n").as_bytes()).unwrap();
+            // Respondida: a mensagem abre sem o pedido.
+            let (tag, cmd) = read(r);
+            assert_eq!(cmd, "UID FETCH 5 (UID FLAGS BODY.PEEK[HEADER])");
+            w.write_all(
+                format!(
+                    "* 1 FETCH (UID 5 FLAGS (\\Seen $mdnsent) BODY[HEADER] {{{}}}\r\n{pedido})\r\n{tag} OK\r\n",
+                    pedido.len()
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+            let raw = format!("{pedido}oi");
+            for flags in ["\\Seen", "\\Seen $MDNSent"] {
+                let (tag, cmd) = read(r);
+                assert_eq!(cmd, "UID FETCH 5 (UID FLAGS BODY.PEEK[])");
+                w.write_all(
+                    format!(
+                        "* 1 FETCH (UID 5 FLAGS ({flags}) BODY[] {{{}}}\r\n{raw})\r\n{tag} OK\r\n",
+                        raw.len()
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
+            }
+            // Servidor que não guarda a marca: o erro chega a quem chamou.
+            let (tag, _) = read(r);
+            w.write_all(format!("{tag} NO sem palavras-chave\r\n").as_bytes())
+                .unwrap();
+        });
+        let imap = Imap::connect(stream).unwrap();
+        let mut reader = Reader::new(imap, false).unwrap();
+        let (header, done) = reader.receipt_header("INBOX", 5).unwrap();
+        assert!(!done);
+        assert!(receipt_report(&header, "eu@y.com").is_some());
+        reader.mark_receipt("INBOX", 5).unwrap();
+        assert!(reader.receipt_header("INBOX", 5).unwrap().1);
+        let open = reader.open_message("INBOX", 5, false, Some(10)).unwrap();
+        assert_eq!(open.view.receipt_to.as_deref(), Some("a@x.com"));
+        let open = reader.open_message("INBOX", 5, false, Some(10)).unwrap();
+        assert_eq!(open.view.receipt_to, None);
+        assert!(reader.mark_receipt("INBOX", 5).is_err());
+        drop(reader);
+        server.join().unwrap();
     }
 
     #[test]

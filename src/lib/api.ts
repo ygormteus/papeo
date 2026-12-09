@@ -722,6 +722,12 @@ export const api = {
     invoke<void>("mail_discard_draft", { id, token, replaces: replaces ?? null }),
   mailOpenDraft: (id: string, folder: string, uid: number, validity: MailValidity) =>
     invoke<MailOpenedDraft>("mail_open_draft", { id, folder, uid, validity }),
+  /** Responde ao pedido de confirmação de leitura (spec 56): `send` envia a
+   * confirmação; sem ele, só registra que a pessoa não quis. Sem erro, o
+   * pedido está respondido; o texto, se vier, é para mostrar (já tinha sido
+   * respondido, ou a confirmação pode ter saído sem resposta do servidor). */
+  mailReceipt: (id: string, folder: string, uid: number, validity: MailValidity, send: boolean) =>
+    invoke<string | null>("mail_receipt", { id, folder, uid, validity, send }),
   /** Confere e agenda o envio para o fim da espera (spec 16). */
   mailSendLater: (id: string, draft: MailDraft) => invoke<MailHold>("mail_send_later", { id, draft }),
   /** Desfaz o envio em espera; `null` se ele já saiu. */
@@ -1346,6 +1352,9 @@ export interface MailMessage {
   flagged: boolean;
   /** Sair da lista (`https:` ou `mailto:`), se o e-mail oferece. */
   unsubscribe?: string | null;
+  /** Quem mandou pede confirmação de leitura, ainda não respondida: o
+   * endereço para onde ela iria (spec 56). */
+  receiptTo?: string | null;
   /** Cópia guardada, mostrada sem rede (spec 42, R7). */
   offline?: boolean;
   /** Quando a cópia foi guardada (segundos Unix). */
@@ -1450,6 +1459,8 @@ export interface MailDraft {
   /** Rascunho no servidor (spec 18). */
   draftToken?: string | null;
   replaces?: MailRef | null;
+  /** Pede confirmação de leitura a quem receber (spec 56). */
+  receipt?: boolean;
 }
 
 /** Rascunho da pasta Rascunhos aberto para continuar no editor. */
@@ -1465,6 +1476,7 @@ export interface MailOpenedDraft {
   attachments: { name: string; mime: string; data: string }[];
   draftToken: string | null;
   replaces: MailRef | null;
+  receipt?: boolean;
 }
 
 export interface MailHold {

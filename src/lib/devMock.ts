@@ -963,7 +963,8 @@ export function installDevMock() {
         if (mockOffline) {
           const k = kept.get(keptKey(args.folder, args.uid));
           if (!k || k.validity !== args.validity) throw OFFLINE;
-          return { ...marked(args.folder, k.view), offline: true, savedAt: k.savedAt };
+          // A cópia guardada não leva o pedido de confirmação (spec 56, R4).
+          return { ...marked(args.folder, k.view), receiptTo: null, offline: true, savedAt: k.savedAt };
         }
         checkGen(args);
         const view = mailbox.open(String(args.folder), Number(args.uid));
@@ -1018,6 +1019,19 @@ export function installDevMock() {
         checkGen(args);
         mailbox.flag(String(args.folder), args.uids as number[], String(args.flag), Boolean(args.on));
         return undefined;
+      case "mail_receipt":
+        needNet();
+        checkGen(args);
+        // `?recibofalha`: o servidor de envio recusa a confirmação.
+        if (args.send && new URLSearchParams(location.search).has("recibofalha")) {
+          throw "Não foi possível enviar a confirmação de leitura: o servidor recusou.";
+        }
+        // `?recibotalvez`: o servidor não responde; pode ter saído.
+        if (args.send && new URLSearchParams(location.search).has("recibotalvez")) {
+          mailbox.receipt(String(args.folder), Number(args.uid));
+          return "A confirmação de leitura pode ter sido enviada: o servidor não respondeu.";
+        }
+        return mailbox.receipt(String(args.folder), Number(args.uid));
       case "mail_move":
       case "mail_delete":
         needNet();
@@ -1183,6 +1197,7 @@ export function installDevMock() {
           attachments: [],
           draftToken: null,
           replaces: { folder: String(args.folder), uid: Number(args.uid) },
+          receipt: false,
         };
       case "mail_send_later": {
         const draft = args.draft as import("./api").MailDraft;
@@ -1738,6 +1753,13 @@ function mockMailbox() {
     })),
   );
   const list = (folder: string) => boxes.get(folder) ?? [];
+  // Confirmação de leitura (spec 56): duas mensagens da Caixa de Entrada a
+  // pedem, uma delas para um endereço que não é o de quem escreveu.
+  const receipts = new Map<number, string>([
+    [998, "contato2@exemplo.com"],
+    [996, "controle@outro-exemplo.com"],
+  ]);
+  const answered = new Set<string>();
   return {
     folders,
     messages: list,
@@ -1778,7 +1800,16 @@ function mockMailbox() {
           : [],
         seen: true,
         flagged: m.flagged,
+        receiptTo: folder === "INBOX" && !answered.has(`${folder}/${uid}`) ? (receipts.get(uid) ?? null) : null,
       };
+    },
+    /** Como o backend: `null`, respondida agora; texto, já estava. */
+    receipt(folder: string, uid: number): string | null {
+      const k = `${folder}/${uid}`;
+      if (folder !== "INBOX" || !receipts.has(uid)) return "Esta mensagem não pede confirmação de leitura.";
+      if (answered.has(k)) return "Esta confirmação de leitura já foi respondida.";
+      answered.add(k);
+      return null;
     },
     flag(folder: string, uids: number[], flag: string, on: boolean) {
       for (const m of list(folder)) {

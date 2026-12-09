@@ -93,6 +93,7 @@
       attachments: d.attachments,
       draftToken: d.draftToken ?? null,
       replaces: d.replaces ?? null,
+      receipt: d.receipt ?? false,
       unsaved: true,
       notice: r.notice,
       noticeError: r.error,

@@ -28,6 +28,8 @@
     /** Veio de fora do servidor (desfeito, falha, sobra): conta como não
      * salvo, para fechar guardar nos Rascunhos. */
     unsaved?: boolean;
+    /** Pede confirmação de leitura (spec 56). */
+    receipt?: boolean;
   }
 
   /** Tamanho aproximado do conteúdo em base64. */
@@ -59,7 +61,7 @@
 <script lang="ts">
   import AddressInput from "./AddressInput.svelte";
   import MailEditor from "./MailEditor.svelte";
-  import { CalendarClock, CircleAlert, Cloud, ExternalLink, LoaderCircle, Paperclip, Send, Trash2, X } from "@lucide/svelte";
+  import { CalendarClock, CircleAlert, Cloud, ExternalLink, LoaderCircle, MailCheck, Paperclip, Send, Trash2, X } from "@lucide/svelte";
   import { locale, t, tk } from "./i18n.svelte";
   import { api, errorMessage, type CloudEntry, type MailDraft, type ServiceView } from "./api";
   import ConfirmDialog from "./ConfirmDialog.svelte";
@@ -166,6 +168,9 @@
   );
   // svelte-ignore state_referenced_locally
   let unavailable = $state(start.unavailable ?? []);
+  /** Pedir confirmação de leitura (spec 56): desligado a cada e-mail novo. */
+  // svelte-ignore state_referenced_locally
+  let receipt = $state(start.receipt ?? false);
   let sending = $state(false);
   // svelte-ignore state_referenced_locally
   let error = $state(start.noticeError ? (start.notice ?? "") : "");
@@ -199,7 +204,7 @@
   let replaces = $state(start.replaces ?? null);
   /** Estado do editor como foi salvo (ou como abriu): igual = nada a salvar. */
   const contentKey = () =>
-    JSON.stringify([to, cc, bcc, subject, body, rich ? bodyHtml : "", files.map((f) => [f.name, f.size])]);
+    JSON.stringify([to, cc, bcc, subject, body, rich ? bodyHtml : "", files.map((f) => [f.name, f.size]), receipt]);
   // svelte-ignore state_referenced_locally
   let savedKey = $state(start.unsaved ? "" : contentKey());
   let savedAt = $state<Date | null>(null);
@@ -236,6 +241,7 @@
       attachments: files.map(({ name, mime, data }) => ({ name, mime, data })),
       draftToken: token,
       replaces,
+      receipt,
     };
   }
 
@@ -382,6 +388,7 @@
       draftToken: token,
       replaces,
       unsaved: contentKey() !== savedKey,
+      receipt,
     };
   }
 
@@ -791,6 +798,17 @@
       <Paperclip size={15} /> {t("Anexar")}
     </button>
     <input bind:this={picker} type="file" multiple hidden onchange={(e) => addFiles(e.currentTarget.files)} />
+    <button
+      type="button"
+      class="btn"
+      class:active={receipt}
+      onclick={() => (receipt = !receipt)}
+      disabled={sending}
+      aria-pressed={receipt}
+      title={t("Pedir confirmação de leitura: quem receber decide se confirma que abriu o e-mail.")}
+    >
+      <MailCheck size={15} /> {t("Confirmação de leitura")}
+    </button>
     {#if hasCloud}
       <button type="button" class="btn" bind:this={cloudButton} onclick={() => (cloudPicking = true)} disabled={sending}>
         <Cloud size={15} /> {t("Do Nextcloud")}
@@ -1044,6 +1062,11 @@
   }
   footer .btn.active {
     background: var(--bg-hover);
+  }
+  /* Opção ligada (confirmação de leitura): fica à vista até o envio. */
+  footer .btn[aria-pressed="true"] {
+    border-color: var(--accent);
+    color: var(--accent);
   }
   footer {
     display: flex;

@@ -432,6 +432,7 @@
           attachments: d.attachments,
           draftToken: d.draftToken ?? null,
           replaces: d.replaces ?? null,
+          receipt: d.receipt ?? false,
           unsaved: true,
         });
       }
@@ -617,6 +618,7 @@
       attachments: d.attachments,
       draftToken: d.draftToken ?? null,
       replaces: d.replaces ?? null,
+      receipt: d.receipt ?? false,
       unsaved: true,
       notice: r.notice,
       noticeError: r.error,
@@ -852,6 +854,7 @@
         attachments: d.attachments,
         draftToken: d.draftToken,
         replaces: d.replaces,
+        receipt: d.receipt ?? false,
       });
     } catch (err) {
       if (seq !== openSeq) return;
@@ -1233,6 +1236,36 @@
       // Sem armazenamento: vale só nesta sessão.
     }
     showImages = on;
+  }
+
+  // ---- Confirmação de leitura (spec 56)
+
+  let receiptBusy = $state(false);
+
+  /** Envia (ou não) a confirmação pedida pela mensagem aberta; nos dois
+   * casos o aviso some e o servidor guarda que foi respondido. */
+  async function answerReceipt(send: boolean) {
+    const m = message;
+    if (!m?.receiptTo || receiptBusy) return;
+    const path = folder;
+    const gen = messageGen;
+    const k = keyOf(path, gen, m.uid);
+    receiptBusy = true;
+    try {
+      const notice = await api.mailReceipt(service.id, path, m.uid, gen, send);
+      const kept = cache.get(k);
+      if (kept) cache.set(k, { ...kept, receiptTo: null });
+      if (message?.uid === m.uid && messageGen === gen && folder === path) message = { ...message, receiptTo: null };
+      // Com texto: já estava respondida, ou pode ter saído sem resposta
+      // do servidor. O aviso some nos dois casos.
+      if (notice) ontoast(notice);
+      else if (send) ontoast(t("Confirmação de leitura enviada."));
+    } catch (err) {
+      if (isStaleMail(err)) return invalidate(path, err);
+      ontoast(errorMessage(err));
+    } finally {
+      receiptBusy = false;
+    }
   }
 
   // ---- Descadastrar (List-Unsubscribe, spec 28)
@@ -1780,6 +1813,8 @@
           onshortcut={shortcut}
           onwindow={() => openWindow(false)}
           onprint={() => openWindow(true)}
+          {receiptBusy}
+          onreceipt={answerReceipt}
           {offline}
           onretry={() => {
             const uid = message?.uid;
