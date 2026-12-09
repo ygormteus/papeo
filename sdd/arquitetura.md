@@ -1185,7 +1185,7 @@ Resumo; os detalhes e o histórico ficam nas especificações.
 | Gate | Onde |
 |---|---|
 | `cargo fmt --all -- --check` | local |
-| `cargo test -p papeo-core` (≈ 92 testes) e `cargo test -p papeo --lib` | local, Autoteste, Build |
+| `cargo test -p papeo-core` (≈ 92 testes), `-p papeo-office`, `-p papeo-pdf`, `-p papeo-whatsapp` e `cargo test -p papeo --lib` | local, Autoteste |
 | clippy `-D warnings` macOS | local |
 | clippy `-D warnings` Windows (com e sem `selftest`) | `clippy-windows.yml` (push na `main` e PRs) |
 | `pnpm check`, `pnpm build`, `pnpm test` (scripts Node: shim, voz, e-mail, diagnóstico dos sites, ACL, tarefas, datas, notas, respostas prontas, índice das configurações, cartões do Início, PDF, idioma e conversas do leitor) | local, Autoteste |
