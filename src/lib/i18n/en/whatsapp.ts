@@ -380,6 +380,9 @@ const en: Record<string, string> = {
   "Chamada de voz recebida": "Incoming voice call",
   "Ligar (voz)": "Call (voice)",
   "Desligar a chamada": "Hang up",
+  "+{n}: outra chamada tocando": "+{n}: another call ringing",
+  "+{n}: outras chamadas tocando": "+{n}: other calls ringing",
+  "Outras chamadas tocando": "Other calls ringing",
   "Já há uma chamada em andamento.": "There is already a call in progress.",
   "Chamada de vídeo (abre o site do WhatsApp)": "Video call (opens the WhatsApp website)",
 };

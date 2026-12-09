@@ -182,12 +182,31 @@ ao terminar, desvincular no celular e apagar a pasta.
     (estado e ações), `callAudio.ts` (`getUserMedia` com
     `echoCancellation`, `noiseSuppression`, `autoGainControl`; um
     `AudioContext` interativo) e `callWorklet.js` (`papeo-mic`: mistura os
-    canais e desce para 16 kHz pela média de cada janela, blocos de 960;
-    `papeo-speaker`: sobe para a taxa da placa por interpolação linear, no
-    máximo 400 ms na fila). `WhatsAppReader.svelte` (botões do cabeçalho e
-    linhas de chamada), `format.ts` (`callLabel`, prévia "📞 …"), `api.ts`,
-    `whatsapp/mock.ts` (`?chamada` ou `?chamada=video` faz a Ana ligar 2 s
-    depois de a conta conectar).
+    canais e desce para 16 kHz pela média de cada janela, repetindo a
+    amostra quando a placa é mais lenta, como o fone Bluetooth no viva-voz
+    a 8 kHz; blocos de 960; `papeo-speaker`: sobe para a taxa da placa por
+    interpolação linear, no máximo 400 ms na fila). `WhatsAppReader.svelte`
+    (botões do cabeçalho e linhas de chamada), `format.ts` (`callLabel`,
+    prévia "📞 …"), `api.ts`, `whatsapp/mock.ts` (`?chamada` ou
+    `?chamada=video` faz a Ana ligar 2 s depois de a conta conectar;
+    `?chamada=duas`, também o Marcos; `?chamada=viva` abre com uma chamada
+    em curso sem som, como depois de recarregar).
+  - Faixa e barra numa linha só, dentro da barra do app (até y = 56):
+    abaixo dela fica a webview nativa do site, por cima da interface (R2).
+    À vista fica a chamada em curso ou, sem ela, a mais antiga que toca
+    (uma nova não troca os botões sob o ponteiro); as outras ficam num
+    botão "+N" (`aria-expanded`) cuja lista, aberta, chama
+    `set_overlay(true)` como os modais e fecha com Esc (o foco volta ao
+    "+N"; com um site na tela, `set_overlay(false)` devolve o teclado ao
+    site, como depois de um modal), com um clique fora ou com **Atender
+    pelo site**. Se o botão com o foco some (atendida, recusada, outra na
+    frente), o foco fica na faixa. As escondidas são anunciadas ao chegar
+    por uma região `alert` só para o leitor de tela, cada uma uma vez.
+    Com problema na chamada, a linha do problema toma o lugar do estado.
+    Estreita (até 600 px), os botões ficam só com o ícone, com o nome para
+    o leitor de tela. Atender, Recusar e Desligar têm cores fixas (branco
+    acima de 4,5:1 nos três temas). Bloquear e desbloquear releem `wa_calls`:
+    a que tocou com o app bloqueado aparece ao desbloquear (R14).
 - **Dados persistidos:** a linha da chamada é uma mensagem local em
   `chats.json` com id `call:<código>`, `kind: other` e o campo novo `call`
   (`{ video, group, outcome, secs }`, `serde(default)`, fora quando vazio);
@@ -221,6 +240,9 @@ ao terminar, desvincular no celular e apagar a pasta.
   número: um canal velho não toca nem encerra a chamada nova. O microfone vai por uma fila
   de 4 blocos que descarta o mais velho (o atraso nunca cresce); o som da
   outra pessoa, por uma fila de 16; se a janela não recebe, a chamada acaba.
+  O `Channel` manda por `eval`, que não falha numa página recarregada: por
+  isso a tela, ao carregar, encerra a chamada em curso que não tem som
+  aberto nela (o som ficou na página anterior; R18).
 - **Segurança e privacidade:** nenhum site remoto chama os comandos novos;
   atender, ligar e o microfone exigem a janela principal (`UI_WEBVIEW`);
   atender e ligar exigem o app desbloqueado e a conta no leitor, e ligar,
@@ -259,11 +281,13 @@ ao terminar, desvincular no celular e apagar a pasta.
 | R2, R3, R4 | mock (`?chamada`, Chromium sem janela, `work/visual/wa-calls/`): faixa com nome, tipo e conta, botões Atender, Pelo site, Recusar; some ao atender e ao recusar; teste `session::call::tests` (toca uma vez, livro com teto e prazo, perdida e outro aparelho tiram) | clippy cruzado | não verificado (conta real) |
 | R5, R6 | mock: recusar vira "Chamada de voz recusada"; testes `missed_and_elsewhere_stop_the_ring`, `expired_and_queued_offers_keep_their_kind`, `store::tests::call_lines_count_once_and_old_readers_cope` (ordem, uma por chamada, não lida, leitor antigo, fora do "lido") e `an_old_call_line_on_a_full_chat_is_left_out` | clippy cruzado | não verificado (conta real) |
 | R8, R10 | mock: "Ligar (voz)" e vídeo pelo site na conversa individual; grupo sem ligar pelo leitor; ligar mostra "Chamando…", "Tocando…" e o relógio; linha "Chamada de voz feita" | clippy cruzado | não verificado (conta real) |
-| R9, R12, R13 | mock com microfone falso: atender pelo teclado (Enter), "Conectando…", relógio, blocos do microfone chegando ao backend, mudo (`aria-pressed`) e de volta, desligar fecha o microfone (sem blocos novos) e grava "Chamada de voz recebida · 0:02"; `tests/call-worklet.test.mjs` (48 e 44,1 kHz, blocos de 960, mudo, corte, fila de 400 ms, interpolação) | clippy cruzado; WKWebView não verificado | não verificado (conta real) |
+| R9, R12, R13 | mock com microfone falso: atender pelo teclado (Enter), "Conectando…", relógio, blocos do microfone chegando ao backend, mudo (`aria-pressed`) e de volta, desligar fecha o microfone (sem blocos novos) e grava "Chamada de voz recebida · 0:02"; `tests/call-worklet.test.mjs` (48, 44,1 e 8 kHz, blocos de 960, mudo, corte, fila de 400 ms, interpolação) | clippy cruzado; WKWebView não verificado | não verificado (conta real) |
 | R11 | mock: segunda ligação com uma em curso avisa "Já há uma chamada em andamento."; `claim` do app e da sessão; teste `a_dropped_claim_frees_the_slot` | clippy cruzado | ok (mock e teste) |
 | R14, R15 | `ensure_reader` recusa bloqueado; `ensure_main` em atender, ligar e microfone; só a capability `default`; `calls()` bloqueado sem nome nem conversa (mock igual; não exercitado no navegador) | clippy cruzado | não verificado (app) |
 | R16, R17 | `follow` (problemas de mídia, os terminais encerram); mock sem permissão de microfone: aviso "Sem acesso ao microfone." e a chamada continua tocando | clippy cruzado | ok (mock) |
 | R18 | `drop_call_of` em `sync`, `start_session`, `stop_all`, `stop_quiet`, `unlink` e `forget_remote`; a chamada acaba na biblioteca antes de parar ou desvincular; `plumb` encerra a chamada dos seus canais se a janela não recebe | clippy cruzado | não verificado (app) |
+| R2, R14 (faixa) | mock (`?chamada`, `?chamada=duas`, Chromium sem janela, pt e en, 1280, 601, 600 e 390 px): faixa e barra numa linha de 44 px que termina em y = 50, sem estouro; matriz nos temas claro, escuro e OLED em 1280 e 390 px (tocando, vídeo, lista, em chamada com problema, bloqueado): contraste de texto ≥ 4,5:1 e de ícone ≥ 3:1, foco visível; a mais antiga à vista e "+1" anunciado; Enter abre a lista com `set_overlay(true)`, Tab entra nela, Esc fecha e devolve o foco, clique fora fecha; recusar na lista e atender com outra tocando mantêm o foco na faixa; **Atender pelo site** na lista fecha a lista; problema na mesma linha; chamada que toca com o app bloqueado aparece ao desbloquear | clippy cruzado; WKWebView não verificado | não verificado (app nativo, webview do site por cima) |
+| R18 (recarregar) | mock `?chamada=viva`: a tela que carrega com uma chamada em curso sem som a encerra | clippy cruzado | não verificado (app nativo) |
 | Revisão | revisão crítica independente: 1 alto (vaga presa ao parar a sessão), 4 médios (recibo de leitura com id de chamada, id de conversa trancada na tela, prazo sem cancelar, perdida com tipo errado) e baixos, corrigidos; segunda revisão sobre as correções: 2 médios (desvincular e remover a conta sem soltar a vaga; oferta perdida quando atender ou recusar falha) e 2 baixos (código provisório com o endereço; recibo de leitura redundante, aceito), corrigidos os três primeiros | — | — |
 | Teste `chamar` | `cargo build -p papeo-whatsapp --example chamar --features chamadas` e clippy `-D warnings` (Windows e `aarch64-apple-darwin`) | clippy cruzado | compila; chamada real não verificada |
 | Biblioteca | cópias em `work/libtest`: `wacore` `cargo test --lib --features voip-mlow voip` 967 ok (1 ignorado); `whatsapp-rust` `--features voip-mlow,voip-relay-native,bench-harness voip` 339 ok, `handlers::call` 82 ok | — | ok (teste) |

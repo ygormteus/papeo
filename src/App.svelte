@@ -567,7 +567,9 @@
   // Com a barra recolhida, o menu de contexto não cabe à esquerda da
   // webview do serviço, que é nativa e ficaria por cima dele.
   const menuCovers = $derived(!!menu && collapsed);
-  const overlay = $derived(modalOpen || menuCovers || !!splitPicker || !!draggingId);
+  /** A lista das chamadas do WhatsApp que tocam, aberta (spec 53). */
+  let callsCover = $state(false);
+  const overlay = $derived(modalOpen || menuCovers || !!splitPicker || !!draggingId || callsCover);
 
   $effect(() => {
     // A webview do serviço fica por cima da interface; some enquanto há um modal aberto.
@@ -1533,6 +1535,7 @@
   locked={snap.locked}
   onsite={(id) => run(api.mailShowSite(id, true))}
   ontoast={(text) => showToast({ text }, 6000)}
+  oncover={(open) => (callsCover = open)}
 />
 
 {#if snap.locked}

@@ -129,6 +129,27 @@ const frames = (mic) => mic.port.sent.filter((d) => d instanceof ArrayBuffer).ma
 }
 
 {
+  // 8 kHz (fone Bluetooth no modo viva-voz): a placa manda menos de 16 kHz;
+  // o microfone ainda entrega 16000 amostras por segundo (sem acelerar a voz).
+  const { "papeo-mic": Mic, "papeo-speaker": Speaker } = load(8000);
+  const mic = new Mic();
+  feedMic(mic, 8000, () => 0.5);
+  const total = frames(mic).length * 960 + mic.n;
+  check(Math.abs(total - 16000) <= 1, `8 kHz: 1 s vira ${total} amostras (esperado 16000)`);
+  check(frames(mic).every((f) => f.every((v) => v === 16384)), "8 kHz: valor constante preservado");
+  const muted = new Mic();
+  muted.port.onmessage({ data: { muted: true } });
+  feedMic(muted, 8000, () => 0.5);
+  check(frames(muted).length > 0 && frames(muted).every((f) => f.every((v) => v === 0)), "8 kHz: mudo manda silêncio");
+  // O alto-falante a 8 kHz toca 1 s de som em 1 s (pula uma de cada duas).
+  const sp = new Speaker();
+  sp.port.onmessage({ data: new Int16Array(16000).fill(16384).buffer });
+  const o = [new Float32Array(8000)];
+  sp.process([], [o]);
+  check(Math.abs(o[0][4000] - 0.5) < 1e-6 && sp.queue.length === 0 && sp.head !== null, "8 kHz: alto-falante consome no ritmo");
+}
+
+{
   // 32 kHz: o alto-falante interpola entre as amostras de 16 kHz.
   const { "papeo-speaker": Speaker } = load(32000);
   const sp = new Speaker();

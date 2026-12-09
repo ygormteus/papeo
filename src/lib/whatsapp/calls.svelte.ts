@@ -19,6 +19,8 @@ export const callState = $state<{
 let audio: CallAudio | null = null;
 let troubleTimer: ReturnType<typeof setTimeout> | undefined;
 let seq = 0;
+/** A primeira leitura que valer ainda confere a chamada órfã (R18). */
+let orphanCheck = false;
 
 function closeAudio() {
   audio?.close();
@@ -37,6 +39,13 @@ export async function refreshCalls() {
   if (n !== seq) return;
   callState.view = view;
   if (!view.live && !callState.busy) closeAudio();
+  if (orphanCheck) {
+    orphanCheck = false;
+    // A janela recarregou no meio de uma chamada: o som dela ficou na página
+    // anterior e não volta; a chamada acaba (R18). Na primeira leitura que
+    // vale (uma mais nova pode passar na frente, e a que falha não conta).
+    if (view.live && !audio && !callState.busy) void endCall().catch(() => {});
+  }
 }
 
 /** Escuta as mudanças (a faixa chama no começo; devolve como parar). */
@@ -52,6 +61,7 @@ export async function watchCalls(): Promise<UnlistenFn> {
     }
     void refreshCalls();
   });
+  orphanCheck = true;
   void refreshCalls();
   return () => {
     stop();

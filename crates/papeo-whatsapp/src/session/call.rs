@@ -133,7 +133,6 @@ pub(crate) struct CallBook {
 
 struct Live {
     id: String,
-    chat: String,
     handle: Option<CallHandle>,
     /// Desligada antes de a biblioteca entregar a chamada: encerra ao chegar.
     cancel: bool,
@@ -383,23 +382,14 @@ impl Session {
         b.ringing.iter().map(|r| r.offer.clone()).collect()
     }
 
-    /// Conversa e código da chamada em curso, se há.
-    pub fn call_live(&self) -> Option<(String, String)> {
-        book(&self.calls)
-            .live
-            .as_ref()
-            .map(|l| (l.id.clone(), l.chat.clone()))
-    }
-
     /// Reserva a vaga da chamada (uma por vez); nada se já há outra.
-    fn claim(&self, id: &str, chat: &str) -> Option<Claim<'_>> {
+    fn claim(&self, id: &str) -> Option<Claim<'_>> {
         let mut b = book(&self.calls);
         if b.live.is_some() {
             return None;
         }
         b.live = Some(Live {
             id: id.to_owned(),
-            chat: chat.to_owned(),
             handle: None,
             cancel: false,
             muted: false,
@@ -428,7 +418,6 @@ impl Session {
             let ring = b.take(id).ok_or("gone")?;
             b.live = Some(Live {
                 id: id.to_owned(),
-                chat: ring.offer.chat.clone(),
                 handle: None,
                 cancel: false,
                 muted: false,
@@ -471,7 +460,7 @@ impl Session {
             "start:{}",
             START_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
-        let claim = self.claim(&provisional, chat).ok_or("busy")?;
+        let claim = self.claim(&provisional).ok_or("busy")?;
         let started = self
             .client
             .voip()
@@ -878,7 +867,6 @@ mod tests {
         let claim_for = |id: &str| {
             book(&calls).live = Some(Live {
                 id: id.to_owned(),
-                chat: ANA_PN.to_owned(),
                 handle: None,
                 cancel: false,
                 muted: false,

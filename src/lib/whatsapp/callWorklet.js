@@ -3,8 +3,9 @@
 // Node, com `AudioWorkletProcessor` e `registerProcessor` falsos).
 //
 // - `papeo-mic`: mistura os canais, desce da taxa da placa para 16 kHz pela
-//   média de cada janela e manda blocos de 960 amostras `i16` (60 ms) pela
-//   porta; mudo manda silêncio (o microfone nunca sai).
+//   média de cada janela (placa mais lenta: repete a amostra) e manda blocos
+//   de 960 amostras `i16` (60 ms) pela porta; mudo manda silêncio (o
+//   microfone nunca sai).
 // - `papeo-speaker`: recebe blocos `i16` de 16 kHz pela porta e toca na
 //   taxa da placa por interpolação linear; no máximo 400 ms na fila (o mais
 //   velho sai); sem som na fila, silêncio.
@@ -20,6 +21,7 @@ class PapeoMic extends AudioWorkletProcessor {
     this.pos = 0;
     this.sum = 0;
     this.count = 0;
+    this.last = 0;
     this.frame = new Int16Array(FRAME);
     this.n = 0;
     this.muted = false;
@@ -39,22 +41,32 @@ class PapeoMic extends AudioWorkletProcessor {
       this.sum += v / channels;
       this.count++;
       this.pos += 1;
-      if (this.pos < this.step) continue;
-      this.pos -= this.step;
-      let s = this.muted ? 0 : this.sum / this.count;
-      this.sum = 0;
-      this.count = 0;
-      if (s > 1) s = 1;
-      else if (s < -1) s = -1;
-      this.frame[this.n++] = Math.round(s * 32767);
-      if (this.n === FRAME) {
-        const out = this.frame;
-        this.port.postMessage(out.buffer, [out.buffer]);
-        this.frame = new Int16Array(FRAME);
-        this.n = 0;
+      // Placa abaixo de 16 kHz (fone Bluetooth no viva-voz): mais de uma
+      // amostra por entrada, repetindo a última.
+      while (this.pos >= this.step) {
+        this.pos -= this.step;
+        if (this.count) {
+          this.last = this.sum / this.count;
+          this.sum = 0;
+          this.count = 0;
+        }
+        this.push(this.muted ? 0 : this.last);
       }
     }
     return true;
+  }
+
+  push(value) {
+    let s = value;
+    if (s > 1) s = 1;
+    else if (s < -1) s = -1;
+    this.frame[this.n++] = Math.round(s * 32767);
+    if (this.n === FRAME) {
+      const out = this.frame;
+      this.port.postMessage(out.buffer, [out.buffer]);
+      this.frame = new Int16Array(FRAME);
+      this.n = 0;
+    }
   }
 }
 

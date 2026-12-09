@@ -407,11 +407,19 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
   };
 
   // ---- Chamadas (spec 53): uma por vez; `?chamada` (ou `?chamada=video`)
-  // faz a Ana ligar 2 s depois da primeira leitura da conta conectada.
+  // faz a Ana ligar 2 s depois da primeira leitura da conta conectada;
+  // `?chamada=duas`, também o Marcos 1 s depois.
   const calls: { ringing: WaRing[]; live: (WaLiveCall & { at: number; talkedAt: number | null }) | null } = { ringing: [], live: null };
   const callTimers: ReturnType<typeof setTimeout>[] = [];
   let rang = false;
   let micFrames = 0;
+  // `?chamada=viva`: a janela "recarregou" com uma chamada em curso (o som
+  // dela ficou na página anterior).
+  if (new URLSearchParams(location.search).get("chamada") === "viva") {
+    rang = true;
+    const ana = "5511987654321@s.whatsapp.net";
+    calls.live = { id: "svc-h", call: "VIVA", chat: ana, name: "Ana Souza", fromMe: false, muted: false, state: { state: "active" }, talkedSecs: 5, at: Date.now() - 5000, talkedAt: Date.now() - 5000 };
+  }
   const callChanged = (id: string, state?: WaCallState) => void emit("papeo://wa-call", state ? { id, state } : { id });
   const callLine = (id: string, chat: string, callId: string, line: WaCallLine, fromMe: boolean) => {
     const a = get(id);
@@ -425,9 +433,8 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
     void emit("papeo://wa-message", { id, chat, msg: structuredClone(msg) });
     void emit("papeo://wa-chats", { id });
   };
-  const ring = (id: string, video: boolean) => {
-    const ana = "5511987654321@s.whatsapp.net";
-    const call: WaRing = { id, account: "WhatsApp", call: `R${Date.now()}`, chat: ana, name: "Ana Souza", locked: false, video, group: false, answerable: !video, ts: now() };
+  const ring = (id: string, video: boolean, chat = "5511987654321@s.whatsapp.net", name = "Ana Souza") => {
+    const call: WaRing = { id, account: "WhatsApp", call: `R${Date.now()}`, chat, name, locked: false, video, group: false, answerable: !video, ts: now() };
     calls.ringing.push(call);
     callChanged(id);
     // Ninguém atende em 60 s: perdida.
@@ -435,7 +442,7 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
       setTimeout(() => {
         if (!calls.ringing.some((r) => r.call === call.call)) return;
         calls.ringing = calls.ringing.filter((r) => r.call !== call.call);
-        callLine(id, ana, call.call, { outcome: "missed", video }, false);
+        callLine(id, chat, call.call, { outcome: "missed", video }, false);
         callChanged(id);
       }, 60_000),
     );
@@ -458,7 +465,8 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
       case "wa_calls": {
         // Bloqueado: só o bastante para desligar (como o backend).
         const live = liveView();
-        if (!lock().locked) return { ringing: structuredClone(calls.ringing), live };
+        // Como o backend: a mais nova primeiro.
+        if (!lock().locked) return { ringing: structuredClone(calls.ringing).reverse(), live };
         return { ringing: [], live: live && { ...live, name: null, chat: "" } };
       }
       case "wa_call_accept": {
@@ -541,6 +549,7 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
         if (call !== null && !rang && a.link.phase === "connected") {
           rang = true;
           callTimers.push(setTimeout(() => ring(id, call === "video"), 2000));
+          if (call === "duas") callTimers.push(setTimeout(() => ring(id, false, "5511955554444@s.whatsapp.net", "Marcos Lima"), 3000));
         }
         return a.link;
       }
