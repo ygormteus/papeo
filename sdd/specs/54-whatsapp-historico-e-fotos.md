@@ -3,7 +3,7 @@
 - **Estado:** aprovada (Ygor, 2026-12-09: "Pode seguir com a opção (a),
   deixando ela como padrão e ter a opção [de] o usuário [...] aumentar"; e
   a foto "abrir na tela, estilo como é no WhatsApp web")
-- **Versão:** —
+- **Versão:** 0.28.0
 - **Relacionadas:** 52 (WhatsApp pelo leitor; R12, R16, R19, R28), 05
   (bloqueio)
 
