@@ -2566,6 +2566,58 @@ pub async fn wa_msg_action(
     crate::whatsapp::msg_action(&app, &id, &chat, &msg, action).await
 }
 
+/// Etiquetas em mensagens da conta (spec 57, R3).
+#[tauri::command]
+pub async fn wa_labels(app: AppHandle, id: String) -> CmdResult<Vec<papeo_whatsapp::LabelView>> {
+    crate::whatsapp::labels(&app, &id)
+}
+
+/// Põe ou muda a etiqueta de uma mensagem (spec 57, R1, R2).
+#[tauri::command]
+pub async fn wa_label_set(
+    app: AppHandle,
+    id: String,
+    chat: String,
+    msg: String,
+    name: String,
+    note: String,
+) -> CmdResult<papeo_whatsapp::LabelView> {
+    crate::whatsapp::label_set(&app, &id, &chat, &msg, &name, &note).await
+}
+
+/// Tira a etiqueta de uma mensagem (spec 57, R2).
+#[tauri::command]
+pub async fn wa_label_remove(
+    app: AppHandle,
+    id: String,
+    chat: String,
+    msg: String,
+) -> CmdResult<()> {
+    crate::whatsapp::label_remove(&app, &id, &chat, &msg)
+}
+
+/// Se a mensagem etiquetada ainda está guardada na conversa (spec 57, R4).
+#[tauri::command]
+pub async fn wa_label_stored(
+    app: AppHandle,
+    id: String,
+    chat: String,
+    msg: String,
+) -> CmdResult<bool> {
+    crate::whatsapp::label_stored(&app, &id, &chat, &msg)
+}
+
+/// A cópia do áudio de uma mensagem etiquetada, em `data:` (spec 57, R5).
+#[tauri::command]
+pub async fn wa_label_audio(
+    app: AppHandle,
+    id: String,
+    chat: String,
+    msg: String,
+) -> CmdResult<String> {
+    crate::whatsapp::label_audio(&app, &id, &chat, &msg).await
+}
+
 /// Encaminhar uma mensagem (R34).
 #[tauri::command]
 pub async fn wa_forward(

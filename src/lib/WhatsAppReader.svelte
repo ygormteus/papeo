@@ -54,6 +54,7 @@
     SmilePlus,
     Star,
     StarOff,
+    Tag,
     Timer,
     Trash,
     Trash2,
@@ -74,6 +75,8 @@
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import EmojiPicker from "./whatsapp/EmojiPicker.svelte";
   import JoinGroup from "./whatsapp/JoinGroup.svelte";
+  import LabelDialog from "./whatsapp/LabelDialog.svelte";
+  import LabelsPanel from "./whatsapp/LabelsPanel.svelte";
   import NewGroup from "./whatsapp/NewGroup.svelte";
   import PhotoViewer from "./whatsapp/PhotoViewer.svelte";
   import PollCreate from "./whatsapp/PollCreate.svelte";
@@ -83,6 +86,7 @@
   import Modal from "./Modal.svelte";
   import PendingFiles from "./PendingFiles.svelte";
   import { PENDING_MAX, addPending, filesOf, pasteIsHere, pastedFiles, sendName } from "./pendingFiles";
+  import { canLabel, labelNames, labelsOf } from "./whatsapp/labels";
   import { quickTimes } from "./tasks";
   import { tick, untrack } from "svelte";
   import { open as pickFile } from "@tauri-apps/plugin-dialog";
@@ -96,6 +100,7 @@
     onWaChats,
     onWaCleared,
     onWaGroup,
+    onWaLabels,
     onWaMessage,
     onWaOlder,
     onWaPresence,
@@ -111,6 +116,7 @@
     type WaFound,
     type WaGeo,
     type WaGroupPreview,
+    type WaLabel,
     type WaLink,
     type WaLocked,
     type WaMemberAction,
@@ -367,6 +373,11 @@
       }),
     );
     keep(
+      onWaLabels((r) => {
+        if (r.id === id && paired) reloadLabels();
+      }),
+    );
+    keep(
       onWaPresence((r) => {
         if (r.id === id) onPresence(r);
       }),
@@ -385,6 +396,7 @@
     return () => {
       gone = true;
       clearTimeout(chatsTimer);
+      clearTimeout(labelsTimer);
       offs.forEach((f) => f());
     };
   });
@@ -657,28 +669,29 @@
   let flashId = $state<string | null>(null);
   let flashTimer: ReturnType<typeof setTimeout> | undefined;
   let jumping = false;
-  async function jumpTo(id: string) {
-    if (jumping) return;
+  async function jumpTo(id: string, quiet = false, pages = 10): Promise<boolean> {
+    if (jumping) return false;
     const seq = chatSeq;
     jumping = true;
     try {
-      for (let n = 0; n < 10 && more && !messages.some((m) => m.id === id); n++) {
+      for (let n = 0; n < pages && more && !messages.some((m) => m.id === id); n++) {
         const before = messages.length;
         await loadOlder();
         if (seq !== chatSeq || messages.length === before) break;
       }
-      if (seq !== chatSeq) return;
+      if (seq !== chatSeq) return false;
       await tick();
       await new Promise((r) => requestAnimationFrame(r));
       const el = [...(scroller?.querySelectorAll<HTMLElement>("[data-msg]") ?? [])].find((e) => e.dataset.msg === id);
       if (!el) {
-        ontoast(t("A mensagem citada não está guardada neste computador."));
-        return;
+        if (!quiet) ontoast(t("A mensagem citada não está guardada neste computador."));
+        return false;
       }
       el.scrollIntoView({ block: "center", behavior: "smooth" });
       flashId = id;
       clearTimeout(flashTimer);
       flashTimer = setTimeout(() => (flashId = null), 2500);
+      return true;
     } finally {
       jumping = false;
     }
@@ -2021,11 +2034,159 @@
   }
   const visible = $derived(starredOnly ? messages.filter((m) => m.starred) : messages);
 
+  // Etiquetas em mensagens (spec 57): a lista da conta vem inteira e as
+  // marcas da conversa aberta saem dela.
+  let labels = $state<WaLabel[]>([]);
+  const chatLabels = $derived(labelsOf(labels, chatId));
+  const usedNames = $derived(labelNames(labels));
+  let labelsSeq = 0;
+  let labelsTimer: ReturnType<typeof setTimeout> | undefined;
+  async function loadLabels() {
+    const seq = ++labelsSeq;
+    try {
+      const list = await api.waLabels(service.id);
+      if (seq === labelsSeq) labels = list;
+    } catch {
+      // Bloqueado ou conta fora do leitor: sem etiquetas na tela.
+      if (seq === labelsSeq) labels = [];
+    }
+  }
+  function reloadLabels() {
+    clearTimeout(labelsTimer);
+    labelsTimer = setTimeout(() => void loadLabels(), 150);
+  }
+  // Conta vinculada e "Trancadas" aberta ou fechada (R9) mudam a lista.
+  $effect(() => {
+    void service.id;
+    void locked.open;
+    if (paired) untrack(() => void loadLabels());
+    else {
+      labelsSeq++;
+      labels = [];
+      labelsOpen = false;
+      labelEdit = null;
+    }
+  });
+  // "Trancadas" fechou (R9): as etiquetas das trancadas saem da tela na
+  // hora, sem esperar a lista nova.
+  $effect(() => {
+    if (!locked.open && untrack(() => labels.some((l) => l.locked))) labels = untrack(() => labels.filter((l) => !l.locked));
+  });
+  // A etiqueta em edição saiu da lista (tirada noutra janela, conversa
+  // trancada que fechou) ou a conversa da mensagem fechou: o diálogo fecha.
+  $effect(() => {
+    const e = labelEdit;
+    if (!e || labelBusy) return;
+    const key = e.label?.key;
+    if (key ? !labels.some((l) => l.key === key) : e.chat !== chatId) labelEdit = null;
+  });
+
+  let labelEdit = $state<{ chat: string; msg: WaMsg; label: WaLabel | null } | null>(null);
+  let labelBusy = $state(false);
+  let labelError = $state("");
+  function startLabel(m: WaMsg) {
+    if (!chatId) return;
+    labelError = "";
+    labelEdit = { chat: chatId, msg: m, label: chatLabels.get(m.id) ?? null };
+  }
+  function editLabel(l: WaLabel) {
+    labelError = "";
+    labelEdit = { chat: l.chat, msg: l.msg, label: l };
+  }
+  async function saveLabel(name: string, note: string) {
+    const target = labelEdit;
+    if (!target || labelBusy) return;
+    labelBusy = true;
+    labelError = "";
+    try {
+      const saved = await api.waLabelSet(service.id, target.chat, target.msg.id, name, note);
+      labels = [saved, ...labels.filter((l) => l.key !== saved.key)];
+      labelEdit = null;
+      if (!target.label) ontoast(t("Mensagem etiquetada: {nome}", { nome: saved.name }));
+    } catch (err) {
+      labelError = errorMessage(err);
+    } finally {
+      labelBusy = false;
+    }
+  }
+  async function removeLabel() {
+    const target = labelEdit;
+    if (!target?.label || labelBusy) return;
+    labelBusy = true;
+    labelError = "";
+    try {
+      await api.waLabelRemove(service.id, target.chat, target.msg.id);
+      const key = target.label.key;
+      labels = labels.filter((l) => l.key !== key);
+      if (labelsFocus?.key === key) labelsFocus = null;
+      labelEdit = null;
+    } catch (err) {
+      labelError = errorMessage(err);
+    } finally {
+      labelBusy = false;
+    }
+  }
+
+  let labelsOpen = $state(false);
+  /** Etiqueta mostrada inteira na lista (`missing`: a mensagem saiu da conversa). */
+  let labelsFocus = $state<{ key: string; missing: boolean } | null>(null);
+  function openLabels() {
+    labelsFocus = null;
+    labelsOpen = true;
+  }
+  /** Clique na lista (R4): a conversa na mensagem; sem ela, a cópia. */
+  let labelOpening = false;
+  async function openLabel(l: WaLabel) {
+    if (labelOpening) return;
+    labelOpening = true;
+    try {
+      // O backend diz se a mensagem ainda está guardada: sem ela, nada de
+      // carregar a conversa inteira à procura.
+      let stored: boolean;
+      try {
+        stored = await api.waLabelStored(service.id, l.chat, l.msg.id);
+      } catch (err) {
+        ontoast(errorMessage(err));
+        return;
+      }
+      if (!stored || !chats.some((c) => c.id === l.chat)) {
+        labelsFocus = { key: l.key, missing: true };
+        labelsOpen = true;
+        return;
+      }
+      labelsOpen = false;
+      labelsFocus = null;
+      if (tab !== "chats") selectTab("chats");
+      if (chatId !== l.chat) await openChat(l.chat);
+      else {
+        starredOnly = false;
+        closeSearch();
+      }
+      if (chatId !== l.chat) return;
+      // Ela está guardada: carrega as anteriores até chegar nela (10.000
+      // com "guardar mais").
+      if (chatError || !(await jumpTo(l.msg.id, true, 200))) {
+        if (chatId === l.chat) ontoast(t("Não deu para chegar à mensagem na conversa. Tente de novo."));
+      }
+    } finally {
+      labelOpening = false;
+    }
+  }
+  function labelDay(secs: number) {
+    return new Date(secs * 1000).toLocaleDateString(locale(), { day: "2-digit", month: "2-digit", year: "numeric" });
+  }
+  function labelStamp(secs: number) {
+    return new Date(secs * 1000).toLocaleString(locale(), { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  }
+
   function msgMenu(m: WaMsg): MenuItem[] {
-    if (link.phase !== "connected") return [];
+    const items: MenuItem[] = [];
+    // A etiqueta fica neste computador: vale também sem conexão.
+    if (chatLabels.has(m.id)) items.push({ label: tk("Mudar a etiqueta…"), icon: Tag, run: () => startLabel(m) });
+    else if (canLabel(m)) items.push({ label: tk("Etiquetar…"), icon: Tag, run: () => startLabel(m) });
+    if (link.phase !== "connected") return items;
     const act = (action: WaMsgAction) => () => void msgAction(m, action);
     const age = Date.now() / 1000 - m.ts;
-    const items: MenuItem[] = [];
     if (!m.revoked) {
       items.push(
         m.starred
@@ -2495,6 +2656,13 @@
         ><MessageSquarePlus size={16} /></button>
         <button
           class="icon-btn ghost"
+          onclick={openLabels}
+          aria-label={t("Etiquetas")}
+          aria-haspopup="dialog"
+          title={t("Mensagens etiquetadas")}
+        ><Tag size={16} /></button>
+        <button
+          class="icon-btn ghost"
           onclick={openProfile}
           disabled={link.phase !== "connected"}
           aria-label={t("Meu perfil")}
@@ -2801,6 +2969,15 @@
               >
                 {#if h.author}<span class="author">{author(m)}</span>{/if}
                 <div class="bubble" class:sticker={m.kind === "sticker" && !m.revoked}>
+                  {#if chatLabels.has(m.id)}
+                    {@const l = chatLabels.get(m.id)!}
+                    <button
+                      class="label-chip"
+                      onclick={() => startLabel(m)}
+                      title={l.note ? t("Etiqueta posta em {data}: {nota}", { data: labelStamp(l.at), nota: l.note }) : t("Etiqueta posta em {data}", { data: labelStamp(l.at) })}
+                      aria-label={t("Etiqueta {nome}, posta em {data}. Mudar ou tirar.", { nome: l.name, data: labelStamp(l.at) })}
+                    ><Tag size={11} /><span class="label-name">{l.name}</span><span class="label-date">{labelDay(l.at)}</span></button>
+                  {/if}
                   {#if m.forwarded && !m.revoked}<span class="forwarded"><Forward size={12} /> {t("Encaminhada")}</span>{/if}
                   {#if m.revoked}
                     <span class="gone"><Ban size={13} /> {m.fromMe ? t("Você apagou esta mensagem") : t("Mensagem apagada")}</span>
@@ -2967,6 +3144,11 @@
                       <button class="icon-btn ghost" onclick={() => startReply(m)} aria-label={t("Responder")} title={t("Responder")}><Reply size={14} /></button>
                       <button class="icon-btn ghost" onclick={(e) => openMenu(e, msgMenu(m))} aria-label={t("Mais ações")} title={t("Mais ações")}><Ellipsis size={14} /></button>
                     {/if}
+                  </div>
+                {:else if !m.pending && (canLabel(m) || chatLabels.has(m.id))}
+                  <!-- Sem conexão (ou apagada com etiqueta): só a etiqueta, que fica neste computador. -->
+                  <div class="msg-actions">
+                    <button class="icon-btn ghost" onclick={(e) => openMenu(e, msgMenu(m))} aria-label={t("Mais ações")} title={t("Mais ações")}><Ellipsis size={14} /></button>
                   </div>
                 {/if}
               </div>
@@ -3191,6 +3373,31 @@
       </button>
     </div>
   </Modal>
+{/if}
+
+{#if labelsOpen}
+  <LabelsPanel
+    {labels}
+    chat={chatId}
+    focus={labelsFocus}
+    onopen={openLabel}
+    onedit={editLabel}
+    onaudio={(l) => api.waLabelAudio(service.id, l.chat, l.msg.id)}
+    onclose={() => ((labelsOpen = false), (labelsFocus = null))}
+  />
+{/if}
+
+{#if labelEdit}
+  <LabelDialog
+    label={labelEdit.label}
+    preview={labelEdit.msg.revoked ? t("Mensagem apagada") : summary(labelEdit.msg.kind, labelEdit.msg.text, labelEdit.msg.fileName) || kindLabel(labelEdit.msg.kind)}
+    names={usedNames}
+    busy={labelBusy}
+    error={labelError}
+    onsubmit={saveLabel}
+    onremove={removeLabel}
+    onclose={() => (labelEdit = null)}
+  />
 {/if}
 
 {#if newChatOpen}
@@ -3660,6 +3867,39 @@
     display: inline-flex;
     vertical-align: -1px;
     margin-right: 3px;
+  }
+  .label-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    align-self: flex-start;
+    max-width: 100%;
+    padding: 1px 8px;
+    border: 1px solid color-mix(in srgb, currentColor 28%, transparent);
+    border-radius: 999px;
+    background: color-mix(in srgb, currentColor 8%, transparent);
+    color: inherit;
+    font: inherit;
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .label-chip:hover,
+  .label-chip:focus-visible {
+    background: color-mix(in srgb, currentColor 16%, transparent);
+  }
+  .label-chip :global(svg) {
+    flex-shrink: 0;
+  }
+  .label-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+  }
+  .label-date {
+    flex-shrink: 0;
+    opacity: 0.75;
   }
   .icon-btn.pressed {
     color: var(--primary);

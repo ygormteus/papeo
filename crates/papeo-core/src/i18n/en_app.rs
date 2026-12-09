@@ -457,6 +457,12 @@ pub(super) fn get(pt: &str) -> Option<&'static str> {
             "A chamada terminou." => "The call has ended.",
             "Áudio inválido." => "Invalid audio.",
             "Não deu para conferir os contatos bloqueados. Tente de novo." => "Couldn't check the blocked contacts. Try again.",
+            "Esta mensagem não pode receber etiqueta." => "This message can't be labeled.",
+            "Limite de 500 etiquetas nesta conta. Tire alguma para pôr outra." => "Limit of 500 labels on this account. Remove one to add another.",
+            "Dê um nome à etiqueta." => "Give the label a name.",
+            "As etiquetas desta conta foram gravadas por um Papeo mais novo. Atualize o Papeo." => "This account's labels were saved by a newer Papeo. Update Papeo.",
+            "Esta etiqueta não guardou o áudio." => "This label has no saved audio.",
+            "Não deu para ler as etiquetas desta conta. Feche o Papeo e abra de novo." => "Couldn't read this account's labels. Close Papeo and open it again.",
         _ => return None,
     })
 }

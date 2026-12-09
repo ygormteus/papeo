@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wa-label-stored"
+description = "Enables the wa_label_stored command without any pre-configured scope."
+commands.allow = ["wa_label_stored"]
+
+[[permission]]
+identifier = "deny-wa-label-stored"
+description = "Denies the wa_label_stored command without any pre-configured scope."
+commands.deny = ["wa_label_stored"]

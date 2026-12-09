@@ -899,6 +899,16 @@ export const api = {
   /** Editar, apagar (para todos ou para mim) e favoritar; `null` quando a mensagem saiu. */
   waMsgAction: (id: string, chat: string, msg: string, action: WaMsgAction) =>
     invoke<WaMsg | null>("wa_msg_action", { id, chat, msg, action }),
+  /** Etiquetas da conta, das postas por último para as primeiras (spec 57). */
+  waLabels: (id: string) => invoke<WaLabel[]>("wa_labels", { id }),
+  /** Põe ou muda a etiqueta da mensagem (a data é a da primeira vez). */
+  waLabelSet: (id: string, chat: string, msg: string, name: string, note: string) =>
+    invoke<WaLabel>("wa_label_set", { id, chat, msg, name, note }),
+  waLabelRemove: (id: string, chat: string, msg: string) => invoke<void>("wa_label_remove", { id, chat, msg }),
+  /** A mensagem etiquetada ainda está guardada na conversa (senão, vale a cópia). */
+  waLabelStored: (id: string, chat: string, msg: string) => invoke<boolean>("wa_label_stored", { id, chat, msg }),
+  /** A cópia do áudio da mensagem etiquetada, em `data:`. */
+  waLabelAudio: (id: string, chat: string, msg: string) => invoke<string>("wa_label_audio", { id, chat, msg }),
   /** Encaminha para 1 a 5 conversas; devolve quantas receberam. */
   waForward: (id: string, chat: string, msg: string, to: string[]) => invoke<number>("wa_forward", { id, chat, msg, to }),
   /** Conversa nova pelo número; devolve o endereço dela. */
@@ -1678,6 +1688,11 @@ export function onWaReveal(cb: (r: { id: string; chat: string }) => void): Promi
   return listen<{ id: string; chat: string }>("papeo://wa-reveal", (e) => cb(e.payload));
 }
 
+/** As etiquetas da conta mudaram (spec 57): pedir a lista de novo. */
+export function onWaLabels(cb: (r: { id: string }) => void): Promise<UnlistenFn> {
+  return listen<{ id: string }>("papeo://wa-labels", (e) => cb(e.payload));
+}
+
 /** Mensagem apagada só aqui (R33). */
 export function onWaRemoved(cb: (r: { id: string; chat: string; msg: string }) => void): Promise<UnlistenFn> {
   return listen<{ id: string; chat: string; msg: string }>("papeo://wa-removed", (e) => cb(e.payload));
@@ -1861,6 +1876,25 @@ export interface WaLocked {
   openSecs?: number | null;
   /** Como abrir: PIN do Papeo, autenticação do sistema ou nenhum (criar PIN). */
   method: "pin" | "system" | "none";
+}
+
+/** Etiqueta numa mensagem do leitor do WhatsApp (spec 57). */
+export interface WaLabel {
+  key: string;
+  chat: string;
+  name: string;
+  note?: string;
+  /** Quando a etiqueta foi posta (segundos Unix). */
+  at: number;
+  /** A cópia que a etiqueta guarda da mensagem (texto; sem miniatura). */
+  msg: WaMsg;
+  /** A cópia do áudio está guardada (toca sem a mensagem na conversa). */
+  audio?: boolean;
+  chatName: string;
+  group: boolean;
+  locked: boolean;
+  /** Voz ou áudio sem a cópia do arquivo. */
+  audioMissing: boolean;
 }
 
 export interface WaMsg {

@@ -20,6 +20,7 @@ import type {
   WaStatusItem,
   WaStatusPost,
   WaGroupSettings,
+  WaLabel,
   WaLink,
   WaMemberAction,
   WaMemberFailure,
@@ -38,6 +39,8 @@ const QR = `data:image/svg+xml;base64,${btoa(QR_SVG)}`;
 const THUMB =
   "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==";
 
+type StoredLabel = Pick<WaLabel, "key" | "chat" | "name" | "note" | "at" | "msg" | "audio">;
+
 type Account = {
   link: WaLink;
   chats: WaChat[];
@@ -48,6 +51,8 @@ type Account = {
   timer?: ReturnType<typeof setTimeout>;
   /** "Trancadas" aberta até (ms). */
   lockedOpen?: number;
+  /** Etiquetas em mensagens (spec 57): o que fica gravado. */
+  labels?: StoredLabel[];
   /** Etapa 6: participantes e configurações dos grupos, meu perfil e
    * pedidos para entrar (R53–R58). */
   members?: Map<string, WaParticipant[]>;
@@ -109,7 +114,7 @@ function avatarSvg(letter: string, color: string): string {
 
 const now = () => Math.floor(Date.now() / 1000);
 
-function sample(): { chats: WaChat[]; msgs: Map<string, WaMsg[]> } {
+function sample(): { chats: WaChat[]; msgs: Map<string, WaMsg[]>; labels: StoredLabel[] } {
   const t = now();
   const ana = "5511987654321@s.whatsapp.net";
   const fam = "120363000000000001@g.us";
@@ -193,8 +198,18 @@ function sample(): { chats: WaChat[]; msgs: Map<string, WaMsg[]> } {
     const m = msgs.get(chat)!.at(-1)!;
     return { kind: m.kind, text: m.text ?? "", fromMe: m.fromMe, senderName: m.senderName, fileName: m.fileName, revoked: m.revoked };
   };
+  // Etiquetas de exemplo (spec 57): um áudio da conversa, um texto do
+  // grupo com anotação, uma mensagem que já saiu do histórico (só a cópia,
+  // com o áudio) e uma numa conversa trancada.
+  const labels: StoredLabel[] = [
+    { key: "a".repeat(32), chat: ana, name: "ISS", at: t - 200, msg: { id: "A5", fromMe: false, ts: t - 300, kind: "voice", seconds: 14, mime: "audio/ogg" }, audio: true },
+    { key: "b".repeat(32), chat: fam, name: "Folha de pagamento", note: "Conferir com o RH antes do dia 5.", at: t - 6900, msg: { id: "G1", fromMe: false, sender: "5511900000001@s.whatsapp.net", senderName: "Mãe", ts: t - 7200, kind: "text", text: "Almoço no domingo?" } },
+    { key: "c".repeat(32), chat: ana, name: "ISS", note: "Guia de outubro.", at: t - 86400 * 40, msg: { id: "ANTIGA1", fromMe: false, ts: t - 86400 * 41, kind: "voice", seconds: 42, mime: "audio/ogg" }, audio: true },
+    { key: "d".repeat(32), chat: marcos, name: "Reservado", at: t - 4000, msg: { id: "M1", fromMe: false, ts: t - 5000, kind: "text", text: "Assunto reservado, te ligo depois" } },
+  ];
   return {
     msgs,
+    labels,
     chats: [
       { id: ana, name: "Ana Souza", phone: "+5511987654321", group: false, ts: t - 120, unread: 3, muted: false, last: last(ana), archived: false, locked: false, markedUnread: false },
       { id: fam, name: "Família", phone: null, group: true, ts: t - 6750, unread: 0, muted: true, last: last(fam), archived: false, pinned: t - 86400, locked: false, markedUnread: false },
@@ -227,6 +242,49 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
   };
   const guard = (a: Account, chat: string) => {
     if (a.chats.some((c) => c.id === chat && c.locked) && !lockedOpen(a)) throw 'Conversa trancada. Abra "Trancadas" para ver.';
+  };
+  // Etiquetas (spec 57): a visão para a tela e os avisos de mudança.
+  const labelView = (a: Account, l: StoredLabel): WaLabel => {
+    const c = a.chats.find((x) => x.id === l.chat);
+    const audioKind = l.msg.kind === "voice" || l.msg.kind === "audio";
+    return {
+      ...structuredClone(l),
+      chatName: c?.name ?? c?.phone ?? "",
+      group: !!c?.group,
+      locked: !!c?.locked,
+      audioMissing: audioKind && !l.msg.revoked && !l.audio,
+    };
+  };
+  const labelCopy = (m: WaMsg): WaMsg => ({
+    id: m.id,
+    fromMe: m.fromMe,
+    sender: m.sender,
+    senderName: m.senderName,
+    ts: m.ts,
+    kind: m.kind,
+    text: m.text ? [...m.text].slice(0, 4000).join("") : undefined,
+    fileName: m.fileName,
+    mime: m.mime,
+    size: m.size,
+    seconds: m.seconds,
+    edited: m.edited,
+    revoked: m.revoked,
+    forwarded: m.forwarded,
+    mentions: m.mentions,
+  });
+  const labelsChanged = (id: string) => void emit("papeo://wa-labels", { id });
+  /** A mensagem mudou (editada, apagada para todos): a cópia acompanha. */
+  const syncLabel = (id: string, a: Account, chat: string, m: WaMsg) => {
+    const l = a.labels?.find((x) => x.chat === chat && x.msg.id === m.id);
+    if (!l) return;
+    l.msg = labelCopy(m);
+    if (m.revoked) l.audio = false;
+    labelsChanged(id);
+  };
+  const dropLabels = (id: string, a: Account, keep: (l: StoredLabel) => boolean) => {
+    const before = a.labels?.length ?? 0;
+    a.labels = (a.labels ?? []).filter(keep);
+    if (a.labels.length !== before) labelsChanged(id);
   };
   const lastOf = (a: Account, chat: string): WaChat["last"] => {
     const m = a.msgs.get(chat)?.at(-1);
@@ -1009,6 +1067,7 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
           case "lock":
             if (act.on && lock().method === "none") throw NO_METHOD;
             c.locked = act.on;
+            if (a.labels?.some((l) => l.chat === chat)) labelsChanged(id);
             break;
           case "read":
             Object.assign(c, act.read ? { unread: 0, markedUnread: false } : { markedUnread: true });
@@ -1022,6 +1081,7 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
           case "delete":
             a.chats = a.chats.filter((x) => x.id !== chat);
             a.msgs.delete(chat);
+            dropLabels(id, a, (l) => l.chat !== chat);
             break;
           case "clear":
             a.msgs.set(chat, (a.msgs.get(chat) ?? []).filter((m) => m.starred));
@@ -1058,12 +1118,70 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
             break;
           case "delete":
             a.msgs.set(chat, list.filter((x) => x !== m));
+            dropLabels(id, a, (l) => !(l.chat === chat && l.msg.id === m.id));
             break;
         }
+        if (act.op === "edit" || act.op === "revoke") syncLabel(id, a, chat, m);
         const c = a.chats.find((x) => x.id === chat);
         if (c) c.last = lastOf(a, chat);
         void emit("papeo://wa-chats", { id });
         return act.op === "delete" ? null : structuredClone(m);
+      }
+      case "wa_labels": {
+        const open = lockedOpen(a);
+        return (a.labels ?? [])
+          .map((l) => labelView(a, l))
+          .filter((l) => open || !l.locked)
+          .sort((x, y) => y.at - x.at);
+      }
+      case "wa_label_set": {
+        guard(a, chat);
+        a.labels ??= [];
+        const name = [...String(args.name).replace(/\s+/g, " ").trim()].slice(0, 40).join("");
+        if (!name) throw "Dê um nome à etiqueta.";
+        const note = [...String(args.note ?? "").trim()].slice(0, 500).join("");
+        const live = a.msgs.get(chat)?.find((x) => x.id === args.msg && !x.call);
+        let l = a.labels.find((x) => x.chat === chat && x.msg.id === args.msg);
+        // `?etiquetas=sem-audio`: a cópia do áudio não é feita (R5).
+        const copies = new URLSearchParams(location.search).get("etiquetas") !== "sem-audio";
+        if (l) {
+          Object.assign(l, { name, note: note || undefined });
+          if (live) l.msg = labelCopy(live);
+        } else {
+          if (!live) throw "Mensagem não encontrada.";
+          if (live.viewOnce || live.revoked) throw "Esta mensagem não pode receber etiqueta.";
+          if (a.labels.length >= 500) throw "Limite de 500 etiquetas nesta conta. Tire alguma para pôr outra.";
+          const key = Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
+          l = { key, chat, name, note: note || undefined, at: now(), msg: labelCopy(live) };
+          a.labels.push(l);
+        }
+        const stored = l;
+        const audioKind = stored.msg.kind === "voice" || stored.msg.kind === "audio";
+        if (audioKind && !stored.audio && live?.hasMedia && copies && a.link.phase === "connected") {
+          // Como no app: a cópia do áudio chega um instante depois.
+          setTimeout(() => {
+            if (!a.labels?.includes(stored)) return;
+            stored.audio = true;
+            labelsChanged(id);
+          }, 400);
+        }
+        labelsChanged(id);
+        return labelView(a, stored);
+      }
+      case "wa_label_remove": {
+        guard(a, chat);
+        dropLabels(id, a, (l) => !(l.chat === chat && l.msg.id === args.msg));
+        return undefined;
+      }
+      case "wa_label_stored": {
+        guard(a, chat);
+        return !!a.msgs.get(chat)?.some((x) => x.id === args.msg && !x.call);
+      }
+      case "wa_label_audio": {
+        guard(a, chat);
+        const l = a.labels?.find((x) => x.chat === chat && x.msg.id === args.msg);
+        if (!l?.audio || l.msg.revoked) throw "Esta etiqueta não guardou o áudio.";
+        return silentWav();
       }
       case "wa_forward": {
         guard(a, chat);
