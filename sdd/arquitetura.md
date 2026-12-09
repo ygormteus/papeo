@@ -1116,7 +1116,10 @@ qualquer domínio: a tela de visitante (`#body-login`) marca
   pastas do sistema e `papeo_pdf::edit::sans_font()`.
 - Leitor de PDF: `pdf.rs` (registro e esquema `papeo-pdf`), `pdf_worker.rs`
   (quadros app↔trabalhador, inclusive a senha do PDF cifrado no `Unlock`/`AddSource`; os dois lados vêm do mesmo executável) e a CSP
-  (`img-src` com `papeo-pdf:`/`http://papeo-pdf.localhost`).
+  (`img-src` com `papeo-pdf:`/`http://papeo-pdf.localhost`; `media-src`
+  com `data:` e `blob:` para áudio e vídeo do WhatsApp — voz, vídeo da
+  conversa, status, canais e a prévia ao publicar —, sem eles o `<audio>`
+  e o `<video>` falham antes de tocar).
 - Arquivos do Nextcloud: `TalkAccount.site` decide leitor e vigia
   (`Service::talk_reader`, `Inner::reader`, `can_reply`, `talk::sync`,
   `diag.rs`, `webviews::show_site`, `Topbar.svelte`, `App.svelte`,
