@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { Component } from "svelte";
 import { locale, t, tk } from "./i18n.svelte";
@@ -840,6 +840,17 @@ export const api = {
   /** Entra num grupo da comunidade (R66): a conversa, ou nada se ficou esperando aprovação. */
   waCommunityJoin: (id: string, community: string, group: string) =>
     invoke<string | null>("wa_community_join", { id, community, group }),
+  // Chamadas (spec 53). O som da outra pessoa chega por `speaker` em bytes
+  // (`i16` little-endian, 16 kHz, mono); o microfone vai por `waCallMic`.
+  waCalls: () => invoke<WaCalls>("wa_calls"),
+  waCallAccept: (id: string, call: string, speaker: Channel<ArrayBuffer>) =>
+    invoke<WaLiveCall>("wa_call_accept", { id, call, speaker }),
+  waCallStart: (id: string, chat: string, speaker: Channel<ArrayBuffer>) =>
+    invoke<WaLiveCall>("wa_call_start", { id, chat, speaker }),
+  waCallReject: (id: string, call: string) => invoke<void>("wa_call_reject", { id, call }),
+  waCallEnd: () => invoke<void>("wa_call_end"),
+  waCallMute: (muted: boolean) => invoke<void>("wa_call_mute", { muted }),
+  waCallMic: (frames: Uint8Array) => invoke<void>("wa_call_mic", frames),
   /** Mídia de uma mensagem: `view` abre (ou salva, sem visualização; devolve
    * o caminho salvo ou ""), `save` salva em Downloads, `data` devolve `data:`. */
   waMedia: (id: string, chat: string, msg: string, mode: "view" | "save" | "data") =>
@@ -1680,6 +1691,60 @@ export interface WaPreview {
   senderName?: string;
   fileName?: string;
   revoked?: boolean;
+  /** Linha de chamada (spec 53). */
+  call?: WaCallLine;
+}
+
+/** Chamada na conversa (spec 53, R6). */
+export interface WaCallLine {
+  video?: boolean;
+  group?: boolean;
+  outcome: "missed" | "answeredElsewhere" | "rejectedElsewhere" | "rejected" | "talked" | "unanswered";
+  /** Duração da conversa (segundos). */
+  secs?: number;
+}
+
+/** Problema da chamada em curso. */
+export type WaCallProblem = "network" | "codec" | "stalled" | "setup";
+
+/** Situação da chamada em curso. */
+export type WaCallState =
+  | { state: "calling" | "ringing" | "connecting" | "active" }
+  | { state: "trouble"; problem: WaCallProblem }
+  | { state: "ended"; talked: boolean; problem?: WaCallProblem };
+
+/** Chamada tocando (faixa, R2). */
+export interface WaRing {
+  /** Conta. */
+  id: string;
+  account: string;
+  call: string;
+  chat: string;
+  /** Nenhum em conversa trancada com "Trancadas" fechada (R7). */
+  name: string | null;
+  locked: boolean;
+  video: boolean;
+  group: boolean;
+  /** Dá para atender pelo leitor (voz, individual). */
+  answerable: boolean;
+  ts: number;
+}
+
+/** A chamada em curso. */
+export interface WaLiveCall {
+  id: string;
+  call: string;
+  chat: string;
+  name: string | null;
+  fromMe: boolean;
+  muted: boolean;
+  state: WaCallState;
+  talkedSecs: number | null;
+}
+
+export interface WaCalls {
+  ringing: WaRing[];
+  live: WaLiveCall | null;
 }
 
 export interface WaChat {
@@ -1767,6 +1832,8 @@ export interface WaMsg {
   poll?: WaPoll;
   /** Visualização única (R50): só abre no celular. */
   viewOnce?: boolean;
+  /** Linha de chamada (spec 53, R6): mensagem local. */
+  call?: WaCallLine;
 }
 
 export type WaStatus = "sent" | "delivered" | "read" | "played";

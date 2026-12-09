@@ -58,6 +58,7 @@
     UserRound,
     Users,
     UsersRound,
+    Video,
     X,
   } from "@lucide/svelte";
   import ChannelFeed from "./whatsapp/ChannelFeed.svelte";
@@ -78,7 +79,7 @@
   import { open as pickFile } from "@tauri-apps/plugin-dialog";
   import { locale, t, tk } from "./i18n.svelte";
   import { pieces, size, when } from "./mail/format";
-  import { chatTitle, duration, ephemeralLabel, kindLabel, phoneOf, preview, summary, withMentions } from "./whatsapp/format";
+  import { callLabel, chatTitle, duration, ephemeralLabel, kindLabel, phoneOf, preview, summary, withMentions } from "./whatsapp/format";
   import {
     api,
     errorMessage,
@@ -118,12 +119,16 @@
     service,
     reveal,
     onsite,
+    oncall,
     ontoast,
   }: {
     service: ServiceView;
     /** Conversa a abrir (clique num aviso); muda a cada pedido. */
     reveal: { chat: string; n: number } | null;
     onsite: () => void;
+    /** Ligação de voz pelo leitor (spec 53); sem ela (janela separada), o
+     * botão abre o site. */
+    oncall?: (chat: string) => void;
     ontoast: (text: string, action?: { label: string; run: () => void }) => void;
   } = $props();
 
@@ -2468,7 +2473,13 @@
             title={t("Só as favoritas")}
             aria-label={t("Só as favoritas")}
           ><Star size={16} /></button>
-          <button class="icon-btn" onclick={onsite} title={t("Chamada (abre o site do WhatsApp)")} aria-label={t("Chamada (abre o site do WhatsApp)")}><Phone size={16} /></button>
+          {#if oncall && chat && !chat.group}
+            {@const callee = chat.id}
+            <button class="icon-btn" onclick={() => oncall(callee)} title={t("Ligar (voz)")} aria-label={t("Ligar (voz)")}><Phone size={16} /></button>
+            <button class="icon-btn" onclick={onsite} title={t("Chamada de vídeo (abre o site do WhatsApp)")} aria-label={t("Chamada de vídeo (abre o site do WhatsApp)")}><Video size={16} /></button>
+          {:else}
+            <button class="icon-btn" onclick={onsite} title={t("Chamada (abre o site do WhatsApp)")} aria-label={t("Chamada (abre o site do WhatsApp)")}><Phone size={16} /></button>
+          {/if}
           {#if chat}
             {@const current = chat}
             <button class="icon-btn" onclick={(e) => openMenu(e, chatMenu(current))} aria-label={t("Mais ações da conversa")} title={t("Mais ações da conversa")}><EllipsisVertical size={16} /></button>
@@ -2524,6 +2535,13 @@
             {#each visible as m, i (m.id)}
               {@const h = head(i)}
               {#if h.day}<div class="day"><span>{day(m.ts)}</span></div>{/if}
+              {#if m.call}
+                <div class="call-line" class:missed={m.call.outcome === "missed" && !m.fromMe} data-msg={m.id}>
+                  {#if m.call.video}<Video size={13} />{:else}<Phone size={13} />{/if}
+                  <span>{callLabel(m.call, m.fromMe)}</span>
+                  <span class="time">{time(m.ts)}</span>
+                </div>
+              {:else}
               <div
                 class="msg"
                 class:own={m.fromMe}
@@ -2704,6 +2722,7 @@
                   </div>
                 {/if}
               </div>
+              {/if}
             {/each}
           {/if}
         </div>
@@ -3868,6 +3887,26 @@
     padding: 2px 10px;
     border-radius: 10px;
     background: var(--bg-hover);
+  }
+  /* Chamada na conversa (spec 53, R6). */
+  .call-line {
+    align-self: center;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: 4px 0;
+    padding: 4px 12px;
+    border-radius: 12px;
+    background: var(--bg-hover);
+    color: var(--text-muted);
+    font-size: 12.5px;
+  }
+  .call-line.missed {
+    color: var(--danger);
+  }
+  .call-line .time {
+    font-size: 11px;
+    opacity: 0.8;
   }
   .msg {
     position: relative;

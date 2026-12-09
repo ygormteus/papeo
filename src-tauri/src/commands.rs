@@ -2768,3 +2768,65 @@ pub async fn wa_community_join(
 ) -> CmdResult<Option<String>> {
     crate::whatsapp::community_join(&app, &id, &community, &group).await
 }
+
+/// Chamadas tocando nas contas do leitor e a em curso (spec 53).
+#[tauri::command]
+pub async fn wa_calls(app: AppHandle) -> CmdResult<crate::whatsapp::CallsView> {
+    Ok(crate::whatsapp::calls(&app))
+}
+
+/// Atende com voz; o som da outra pessoa vai por `speaker` (spec 53).
+#[tauri::command]
+pub async fn wa_call_accept(
+    app: AppHandle,
+    webview: tauri::Webview,
+    id: String,
+    call: String,
+    speaker: tauri::ipc::Channel,
+) -> CmdResult<crate::whatsapp::LiveView> {
+    crate::whatsapp::call_accept(&app, &webview, &id, &call, speaker).await
+}
+
+/// Liga com voz para uma conversa individual (spec 53).
+#[tauri::command]
+pub async fn wa_call_start(
+    app: AppHandle,
+    webview: tauri::Webview,
+    id: String,
+    chat: String,
+    speaker: tauri::ipc::Channel,
+) -> CmdResult<crate::whatsapp::LiveView> {
+    crate::whatsapp::call_start(&app, &webview, &id, &chat, speaker).await
+}
+
+/// Recusa uma chamada que está tocando (spec 53, R5).
+#[tauri::command]
+pub async fn wa_call_reject(app: AppHandle, id: String, call: String) -> CmdResult<()> {
+    crate::whatsapp::call_reject(&app, &id, &call).await
+}
+
+/// Desliga a chamada em curso (spec 53).
+#[tauri::command]
+pub async fn wa_call_end(app: AppHandle) -> CmdResult<()> {
+    crate::whatsapp::call_end(&app).await
+}
+
+/// Microfone da chamada em curso mudo ou ligado (spec 53).
+#[tauri::command]
+pub async fn wa_call_mute(app: AppHandle, muted: bool) -> CmdResult<()> {
+    crate::whatsapp::call_mute(&app, muted).await
+}
+
+/// Blocos do microfone da chamada em curso (corpo cru, spec 53). `async`:
+/// fora da thread principal (chega a cada 60 ms).
+#[tauri::command]
+pub async fn wa_call_mic(
+    app: AppHandle,
+    webview: tauri::Webview,
+    request: tauri::ipc::Request<'_>,
+) -> CmdResult<()> {
+    let tauri::ipc::InvokeBody::Raw(body) = request.body() else {
+        return Err(tr("Áudio inválido.").into());
+    };
+    crate::whatsapp::call_mic(&app, &webview, body)
+}

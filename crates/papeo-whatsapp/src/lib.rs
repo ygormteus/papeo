@@ -23,7 +23,10 @@ pub use session::{
     Downloaded, GroupBrief, GroupPreview, GroupSettings, JoinRequest, MediaTarget, MemberFailure,
     MemberOp, MsgKey, NewGroup, Options, Participant, Profile, Session, Sink, EPHEMERAL_CHOICES,
 };
+pub use session::{
+    CallAudio, CallOffer, CallOutcome, CallProblem, CallState, CALL_FRAME, RING_SECS,
+};
 pub use store::{
-    Change, ChatView, Contact, Found, Msg, Status, Store, Story, StoryAuthor, Viewer, STATUS_JID,
-    STATUS_TTL,
+    CallLine, Change, ChatView, Contact, Found, Msg, Status, Store, Story, StoryAuthor, Viewer,
+    STATUS_JID, STATUS_TTL,
 };

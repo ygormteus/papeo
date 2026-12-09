@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wa-call-reject"
+description = "Enables the wa_call_reject command without any pre-configured scope."
+commands.allow = ["wa_call_reject"]
+
+[[permission]]
+identifier = "deny-wa-call-reject"
+description = "Denies the wa_call_reject command without any pre-configured scope."
+commands.deny = ["wa_call_reject"]

@@ -98,6 +98,9 @@ pub struct Preview {
     pub file_name: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub revoked: bool,
+    /// Linha de chamada (spec 53).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<CallLine>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -246,6 +249,24 @@ pub struct Msg {
     /// Só na tela: tem mídia para baixar.
     #[serde(default, skip_serializing_if = "is_false")]
     pub has_media: bool,
+    /// Linha de chamada (spec 53, R6): mensagem local, com `kind: other`
+    /// (uma versão antiga lê como tipo que o leitor não mostra).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<CallLine>,
+}
+
+/// Chamada na conversa (spec 53, R6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallLine {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub video: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub group: bool,
+    pub outcome: crate::session::CallOutcome,
+    /// Duração da conversa (segundos).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secs: Option<u32>,
 }
 
 impl Msg {
@@ -380,6 +401,7 @@ impl Msg {
             sender_name: self.sender_name.clone(),
             file_name: self.file_name.clone(),
             revoked: self.revoked,
+            call: self.call,
         }
     }
 }
@@ -1303,6 +1325,56 @@ impl Store {
         })
     }
 
+    /// Linha de chamada na conversa (spec 53, R6), uma por chamada; a
+    /// perdida conta como não lida quando `count_unread` (conversa fora da
+    /// vista).
+    pub fn add_call(
+        &mut self,
+        chat: &str,
+        id: &str,
+        from_me: bool,
+        ts: i64,
+        line: CallLine,
+        count_unread: bool,
+    ) -> Option<Change> {
+        let msg = Msg {
+            id: format!("call:{id}"),
+            from_me,
+            ts,
+            kind: Kind::Other,
+            call: Some(line),
+            ..Msg::default()
+        };
+        let group = chat.ends_with("@g.us");
+        self.ensure_chat(chat, group, ts);
+        let list = self.msgs_mut(chat);
+        if list.iter().any(|m| m.id == msg.id) {
+            return None;
+        }
+        let at = list.partition_point(|m| m.ts <= ts);
+        // Mais velha que tudo na conversa cheia: sairia no mesmo instante.
+        if at == 0 && list.len() >= MSGS_MAX {
+            return None;
+        }
+        list.insert(at, msg.clone());
+        let excess = list.len().saturating_sub(MSGS_MAX);
+        list.drain(..excess);
+        self.dirty.insert(chat.to_owned());
+        let c = self.chats.get_mut(chat)?;
+        if ts >= c.ts {
+            c.ts = ts;
+            c.last = Some(msg.preview());
+        }
+        if count_unread && !from_me && line.outcome == crate::session::CallOutcome::Missed {
+            c.unread += 1;
+        }
+        self.index_dirty = true;
+        Some(Change::New {
+            chat: chat.to_owned(),
+            msg,
+        })
+    }
+
     /// Lote do histórico (ao vincular): conversas, nomes e mensagens, sem
     /// avisar nem contar como novas (o número de não lidas vem do celular).
     pub fn apply_history(&mut self, h: &History) {
@@ -1460,11 +1532,28 @@ impl Store {
         }
     }
 
+    /// Uma mensagem de verdade (as linhas de chamada não existem no
+    /// WhatsApp: nada de citar, reagir, encaminhar nem marcar como lida).
     pub fn find(&mut self, chat: &str, id: &str) -> Option<Msg> {
         if !self.chats.contains_key(chat) {
             return None;
         }
-        self.msgs_mut(chat).iter().find(|m| m.id == id).cloned()
+        self.msgs_mut(chat)
+            .iter()
+            .find(|m| m.id == id && m.call.is_none())
+            .cloned()
+    }
+
+    /// A linha de uma chamada (spec 53).
+    pub fn find_call(&mut self, chat: &str, call: &str) -> Option<Msg> {
+        if !self.chats.contains_key(chat) {
+            return None;
+        }
+        let id = format!("call:{call}");
+        self.msgs_mut(chat)
+            .iter()
+            .find(|m| m.id == id && m.call.is_some())
+            .cloned()
     }
 
     /// Zera as não lidas; devolve as mensagens de outras pessoas a marcar
@@ -1481,6 +1570,7 @@ impl Store {
         let list = self.msgs_mut(chat);
         list.iter()
             .rev()
+            .filter(|m| m.call.is_none())
             .take_while(|m| !m.from_me)
             .take(n)
             .map(|m| (m.id.clone(), m.sender.clone()))
@@ -2558,6 +2648,96 @@ mod tests {
         s.set_muted(ANA, Some(i64::MAX));
         assert_eq!(s.unread_total(100), 0);
         assert!(s.chats(100)[0].muted);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_old_call_line_on_a_full_chat_is_left_out() {
+        use crate::session::CallOutcome;
+        let dir = tmp();
+        let mut s = Store::open(&dir);
+        for i in 0..MSGS_MAX {
+            s.apply(
+                &inc(ANA, &format!("m{i}"), 100 + i as i64, "oi", false),
+                true,
+            );
+        }
+        let unread = s.chats(100)[0].unread;
+        let line = CallLine {
+            video: false,
+            group: false,
+            outcome: CallOutcome::Missed,
+            secs: None,
+        };
+        assert!(s.add_call(ANA, "OLD", false, 50, line, true).is_none());
+        assert_eq!(s.chats(100)[0].unread, unread);
+        assert!(s.add_call(ANA, "NEW", false, 10_000, line, true).is_some());
+        assert_eq!(s.chats(100)[0].unread, unread + 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn call_lines_count_once_and_old_readers_cope() {
+        use crate::session::CallOutcome;
+        let dir = tmp();
+        let mut s = Store::open(&dir);
+        s.apply(&inc(ANA, "a", 10, "oi", false), true);
+        s.apply(&inc(ANA, "b", 30, "tudo bem?", false), true);
+        let missed = CallLine {
+            video: false,
+            group: false,
+            outcome: CallOutcome::Missed,
+            secs: None,
+        };
+        // Entra na ordem da hora; a perdida conta como não lida.
+        assert!(s.add_call(ANA, "C1", false, 20, missed, true).is_some());
+        assert!(
+            s.add_call(ANA, "C1", false, 20, missed, true).is_none(),
+            "uma por chamada"
+        );
+        let ids: Vec<String> = s
+            .messages(ANA, None, 10)
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(ids, ["a", "call:C1", "b"]);
+        assert_eq!(s.chats(100)[0].unread, 3);
+        // A mais nova vira a prévia da conversa; conversada não conta.
+        let talked = CallLine {
+            outcome: CallOutcome::Talked,
+            secs: Some(75),
+            ..missed
+        };
+        s.add_call(ANA, "C2", true, 40, talked, true);
+        let view = &s.chats(100)[0];
+        assert_eq!(view.unread, 3);
+        assert_eq!(view.last.as_ref().and_then(|p| p.call), Some(talked));
+        // Volta do disco igual.
+        s.flush().unwrap();
+        let again = Store::open(&dir);
+        assert_eq!(
+            again.chats(100)[0].last.as_ref().and_then(|p| p.call),
+            Some(talked)
+        );
+        // Gravada como `other` (uma versão antiga não conhece `call`) e um
+        // tipo desconhecido de uma versão nova vira `other`.
+        let json = serde_json::to_value(Msg {
+            call: Some(talked),
+            kind: Kind::Other,
+            ..Msg::default()
+        })
+        .unwrap();
+        assert_eq!(json["kind"], "other");
+        let newer: Msg = serde_json::from_str(r#"{"id":"x","kind":"hologram"}"#).unwrap();
+        assert_eq!(newer.kind, Kind::Other);
+        // A linha não vai ao WhatsApp: nem achada para citar ou reagir, nem
+        // no "lido" (que vai para as mensagens de verdade).
+        assert!(s.find(ANA, "call:C1").is_none());
+        assert!(s
+            .find_call(ANA, "C1")
+            .is_some_and(|m| m.call == Some(missed)));
+        let read: Vec<String> = s.mark_read(ANA).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(read, ["b", "a"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -4170,6 +4170,7 @@ dependencies = [
 name = "papeo"
 version = "0.26.0"
 dependencies = [
+ "async-channel",
  "base64 0.21.7",
  "block2",
  "bytes",
