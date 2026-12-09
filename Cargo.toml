@@ -4,7 +4,8 @@ members = ["src-tauri", "crates/papeo-core", "crates/papeo-office", "crates/pape
 
 [profile.release]
 codegen-units = 1
-lto = true
+# "thin": build de versão do Mac 44,5 → 31,7 min (2026-12-09), instalador ~9% maior.
+lto = "thin"
 opt-level = "s"
 panic = "abort"
 strip = true
