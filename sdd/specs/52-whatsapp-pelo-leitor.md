@@ -1,7 +1,7 @@
 # 52 — WhatsApp pelo leitor do Papeo
 
 - **Estado:** implementada (conferência com conta real no app nativo pendente para as etapas 4 a 7; macOS pendente)
-- **Versão:** —
+- **Versão:** 0.26.0
 - **Relacionadas:** 01 (contas e sessões), 02 (notificações), 03 (resposta
   rápida), 05 (bloqueio), 11 (backup), 23 e 29 (o mesmo padrão "site ou
   leitor" no e-mail e no Talk)

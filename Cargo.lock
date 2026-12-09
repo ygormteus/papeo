@@ -3769,7 +3769,7 @@ dependencies = [
 
 [[package]]
 name = "papeo"
-version = "0.25.1"
+version = "0.26.0"
 dependencies = [
  "base64 0.21.7",
  "block2",
@@ -3814,7 +3814,7 @@ dependencies = [
 
 [[package]]
 name = "papeo-core"
-version = "0.25.1"
+version = "0.26.0"
 dependencies = [
  "ammonia",
  "argon2",
@@ -3830,7 +3830,7 @@ dependencies = [
 
 [[package]]
 name = "papeo-office"
-version = "0.25.1"
+version = "0.26.0"
 dependencies = [
  "flate2",
  "harfrust",
@@ -3846,7 +3846,7 @@ dependencies = [
 
 [[package]]
 name = "papeo-pdf"
-version = "0.25.1"
+version = "0.26.0"
 dependencies = [
  "base64 0.21.7",
  "flate2",
@@ -3865,7 +3865,7 @@ dependencies = [
 
 [[package]]
 name = "papeo-whatsapp"
-version = "0.25.1"
+version = "0.26.0"
 dependencies = [
  "base64 0.21.7",
  "futures-util",
