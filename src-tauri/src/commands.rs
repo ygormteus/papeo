@@ -2618,6 +2618,54 @@ pub async fn wa_label_audio(
     crate::whatsapp::label_audio(&app, &id, &chat, &msg).await
 }
 
+/// Transcreve neste computador o áudio de uma mensagem (spec 58, R4–R6);
+/// devolve o texto.
+#[tauri::command]
+pub async fn wa_transcribe(
+    app: AppHandle,
+    id: String,
+    chat: String,
+    msg: String,
+) -> CmdResult<String> {
+    crate::whatsapp::transcribe(&app, &id, &chat, &msg).await
+}
+
+/// Cancela a transcrição em andamento (spec 58, R4).
+#[tauri::command]
+pub async fn wa_transcribe_cancel(app: AppHandle) -> CmdResult<()> {
+    crate::speech::cancel(&app);
+    Ok(())
+}
+
+/// Modelos de transcrição: o instalado e o download (spec 58, R1).
+#[tauri::command]
+pub async fn speech_state(app: AppHandle) -> CmdResult<crate::speech::StateView> {
+    Ok(crate::speech::state(&app))
+}
+
+/// Baixa um modelo de transcrição, a pedido da pessoa (spec 58, R2).
+#[tauri::command]
+pub async fn speech_download(app: AppHandle, model: String) -> CmdResult<()> {
+    ensure_unlocked(&app)?;
+    crate::speech::download(&app, &model)
+}
+
+/// Cancela o download do modelo ou descarta o que parou no meio (spec 58,
+/// R2).
+#[tauri::command]
+pub async fn speech_download_cancel(app: AppHandle) -> CmdResult<()> {
+    ensure_unlocked(&app)?;
+    crate::speech::download_cancel(&app);
+    Ok(())
+}
+
+/// Apaga o modelo de transcrição instalado (spec 58, R3).
+#[tauri::command]
+pub async fn speech_remove(app: AppHandle) -> CmdResult<()> {
+    ensure_unlocked(&app)?;
+    crate::speech::remove(&app)
+}
+
 /// Encaminhar uma mensagem (R34).
 #[tauri::command]
 pub async fn wa_forward(

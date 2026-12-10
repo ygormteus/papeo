@@ -909,6 +909,15 @@ export const api = {
   waLabelStored: (id: string, chat: string, msg: string) => invoke<boolean>("wa_label_stored", { id, chat, msg }),
   /** A cópia do áudio da mensagem etiquetada, em `data:`. */
   waLabelAudio: (id: string, chat: string, msg: string) => invoke<string>("wa_label_audio", { id, chat, msg }),
+  /** Transcreve neste computador o áudio da mensagem (spec 58); devolve o texto. */
+  waTranscribe: (id: string, chat: string, msg: string) => invoke<string>("wa_transcribe", { id, chat, msg }),
+  waTranscribeCancel: () => invoke<void>("wa_transcribe_cancel"),
+  /** Modelos de transcrição: o instalado e o download (spec 58). */
+  speechState: () => invoke<SpeechState>("speech_state"),
+  speechDownload: (model: string) => invoke<void>("speech_download", { model }),
+  /** Cancela o download em andamento ou descarta o que parou no meio. */
+  speechDownloadCancel: () => invoke<void>("speech_download_cancel"),
+  speechRemove: () => invoke<void>("speech_remove"),
   /** Encaminha para 1 a 5 conversas; devolve quantas receberam. */
   waForward: (id: string, chat: string, msg: string, to: string[]) => invoke<number>("wa_forward", { id, chat, msg, to }),
   /** Conversa nova pelo número; devolve o endereço dela. */
@@ -1693,6 +1702,39 @@ export function onWaLabels(cb: (r: { id: string }) => void): Promise<UnlistenFn>
   return listen<{ id: string }>("papeo://wa-labels", (e) => cb(e.payload));
 }
 
+/** Transcrição de um áudio (spec 58): o andamento (trechos feitos e total;
+ *  zeros enquanto o áudio é buscado) ou, com `end`, o fim da transcrição da
+ *  conta, qualquer que seja o desfecho. */
+export type WaTranscribeEvent =
+  | { id: string; end: true }
+  | { id: string; end?: undefined; chat: string; msg: string; done: number; total: number };
+
+export function onWaTranscribe(cb: (r: WaTranscribeEvent) => void): Promise<UnlistenFn> {
+  return listen<WaTranscribeEvent>("papeo://wa-transcribe", (e) => cb(e.payload));
+}
+
+/** Modelos de transcrição: instalado, download em andamento ou parado (spec 58). */
+export interface SpeechState {
+  models: { id: string; bytes: number; memory: number }[];
+  installed?: string | null;
+  download?: SpeechProgress | null;
+  /** Download que parou no meio e pode continuar. */
+  partial?: SpeechProgress | null;
+  error?: string | null;
+  /** Há uma transcrição em andamento. */
+  busy: boolean;
+}
+
+export interface SpeechProgress {
+  model: string;
+  done: number;
+  total: number;
+}
+
+export function onSpeech(cb: (state: SpeechState) => void): Promise<UnlistenFn> {
+  return listen<SpeechState>("papeo://speech", (e) => cb(e.payload));
+}
+
 /** Mensagem apagada só aqui (R33). */
 export function onWaRemoved(cb: (r: { id: string; chat: string; msg: string }) => void): Promise<UnlistenFn> {
   return listen<{ id: string; chat: string; msg: string }>("papeo://wa-removed", (e) => cb(e.payload));
@@ -1934,6 +1976,8 @@ export interface WaMsg {
   poll?: WaPoll;
   /** Visualização única (R50): só abre no celular. */
   viewOnce?: boolean;
+  /** Transcrição do áudio feita neste computador (spec 58). */
+  transcript?: string | null;
   /** Linha de chamada (spec 53, R6): mensagem local. */
   call?: WaCallLine;
 }

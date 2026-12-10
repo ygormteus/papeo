@@ -53,5 +53,6 @@ jobs:
       - run: cargo clippy -p papeo-office --all-targets -- -D warnings
       - run: cargo clippy -p papeo-pdf --all-targets -- -D warnings
       - run: cargo clippy -p papeo-whatsapp --all-targets -- -D warnings
+      - run: cargo clippy -p papeo-speech --all-targets -- -D warnings
       - run: cargo clippy -p papeo --all-targets -- -D warnings
       - run: cargo clippy -p papeo --all-targets --features selftest -- -D warnings

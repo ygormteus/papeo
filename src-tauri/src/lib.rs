@@ -48,6 +48,8 @@ use tauri_plugin_single_instance as _;
 mod sessions;
 mod sheets;
 mod silence;
+mod speech;
+mod speech_worker;
 mod state;
 mod sync;
 mod talk;
@@ -482,6 +484,13 @@ pub fn run() {
     {
         std::process::exit(pdf_worker::run());
     }
+    // Trabalhador da transcrição de áudio (spec 58), do mesmo jeito.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == speech_worker::WORKER_ARG)
+    {
+        std::process::exit(speech_worker::run());
+    }
     let builder = tauri::Builder::default();
     // Uma instância só (spec 35 R28; o plugin vem antes dos outros): a
     // segunda execução entrega os argumentos a esta e sai. Arquivo de
@@ -572,6 +581,7 @@ pub fn run() {
                 state.persist(&inner)?;
             }
             app.manage(state);
+            app.manage(speech::Speech::default());
             build_main_window(handle, !started_hidden, protected, appearance)?;
             // Autoteste: só a janela e a conta de teste; sem chaveiro, bandeja,
             // sincronização ou manutenção.
@@ -691,6 +701,12 @@ pub fn run() {
             commands::wa_label_remove,
             commands::wa_label_audio,
             commands::wa_label_stored,
+            commands::wa_transcribe,
+            commands::wa_transcribe_cancel,
+            commands::speech_state,
+            commands::speech_download,
+            commands::speech_download_cancel,
+            commands::speech_remove,
             commands::wa_forward,
             commands::wa_new_chat,
             commands::wa_locked,

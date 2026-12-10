@@ -40,6 +40,11 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     label: "Gravação de mensagens de voz",
     keywords: "áudio audio microfone whatsapp eco ruído atraso gravar voz mudo limpeza isolamento instantânea redução",
   },
+  {
+    tab: "geral",
+    label: "Transcrição de áudio",
+    keywords: "transcrever áudio audio voz texto whatsapp modelo whisper local baixar ditado legenda",
+  },
   { tab: "geral", label: "E-mail", keywords: "leitor imap enviar" },
   { tab: "geral", label: "Assinaturas", keywords: "assinatura e-mail email nome rodapé imap" },
   {

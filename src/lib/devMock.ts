@@ -737,6 +737,8 @@ export function installDevMock() {
     if (cmd.startsWith("pdf_")) return pdfMock(cmd, args);
     if (cmd.startsWith("writer_")) return writerMock(cmd);
     if (cmd.startsWith("wa_") && cmd !== "wa_use_site") return waMock(cmd, payload instanceof Uint8Array ? payload : args);
+    // Transcrição de áudio (spec 58): o estado dos modelos vive no mock do WhatsApp.
+    if (cmd.startsWith("speech_")) return waMock(cmd, args);
     if (cmd === "docs_recent") return recentDocs;
     if (cmd.startsWith("cloud_")) return cloudMock(cmd, args);
     if (cmd === "docs_forget") {

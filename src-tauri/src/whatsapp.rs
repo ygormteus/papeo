@@ -2450,6 +2450,166 @@ async fn copy_label_audio(app: &AppHandle, id: &str, chat: &str, msg_id: &str) {
     keep_label_audio(app, id, chat, msg_id, &store, &bytes).await;
 }
 
+// ---------------------------------------------------------------------------
+// Transcrição local de áudio (spec 58)
+
+/// Andamento de uma transcrição: conta, conversa, mensagem, trechos feitos
+/// e total (zeros enquanto o áudio é buscado). O fim vem como
+/// `{ id, end: true }`, sem conversa nem mensagem.
+pub const TRANSCRIBE_EVENT: &str = "papeo://wa-transcribe";
+
+/// A vez de transcrever tomada por uma conta: ao sair, avisa a tela do fim
+/// e só então devolve a vez (o fim de uma transcrição nunca chega depois do
+/// começo da seguinte).
+struct Hearing {
+    app: AppHandle,
+    id: String,
+    turn: crate::speech::Turn,
+}
+
+impl Drop for Hearing {
+    fn drop(&mut self) {
+        emit_ui(
+            &self.app,
+            &self.id,
+            TRANSCRIBE_EVENT,
+            &serde_json::json!({ "id": self.id, "end": true }),
+        );
+    }
+}
+
+/// Transcreve neste computador o áudio de uma mensagem de voz ou áudio
+/// (R4–R6): pela cópia da etiqueta, se houver, ou pelo arquivo da mensagem.
+/// O texto fica guardado na mensagem (e na cópia da etiqueta) e é devolvido.
+pub async fn transcribe(
+    app: &AppHandle,
+    id: &str,
+    chat: &str,
+    msg_id: &str,
+) -> Result<String, String> {
+    const MAX: u64 = papeo_speech::MAX_BYTES as u64;
+    ensure_reader(app, id)?;
+    let wipes = crate::lock::wipes();
+    let before = epoch(app, id);
+    let store = store_of(app, id)?;
+    ensure_unlocked(app, id, &store, chat)?;
+    let (found, copy) = {
+        let mut s = lock_store(&store);
+        (s.find(chat, msg_id), s.label_audio(chat, msg_id))
+    };
+    let no_audio = || String::from(tr("Esta mensagem não tem áudio para transcrever."));
+    match &found {
+        Some(m) if m.revoked || !matches!(m.kind, Kind::Voice | Kind::Audio) => {
+            return Err(no_audio());
+        }
+        Some(m) if copy.is_none() && m.media.is_none() => return Err(no_audio()),
+        Some(m) if copy.is_none() && m.size.is_some_and(|n| n > MAX) => {
+            return Err(tr("Áudio grande demais para transcrever (mais de 16 MB).").into());
+        }
+        None if copy.is_none() => return Err(tr("Mensagem não encontrada.").into()),
+        _ => {}
+    }
+    // A vez vem antes de buscar o áudio: sem modelo ou com outra transcrição
+    // em andamento, nada é baixado; e "Cancelar" já vale durante o download.
+    let hearing = Hearing {
+        turn: crate::speech::begin(app)?,
+        app: app.clone(),
+        id: id.to_owned(),
+    };
+    let turn = &hearing.turn;
+    // De conversa trancada, o andamento só sai com "Trancadas" aberta (R10).
+    let progress = {
+        let (app, id, chat, msg, store) = (
+            app.clone(),
+            id.to_owned(),
+            chat.to_owned(),
+            msg_id.to_owned(),
+            store.clone(),
+        );
+        move |done: usize, total: usize| {
+            if ensure_unlocked(&app, &id, &store, &chat).is_err() {
+                return;
+            }
+            emit_ui(
+                &app,
+                &id,
+                TRANSCRIBE_EVENT,
+                &serde_json::json!({
+                    "id": id, "chat": chat, "msg": msg, "done": done, "total": total,
+                }),
+            );
+        }
+    };
+    progress(0, 0);
+    // A cópia da etiqueta está no disco: sem rede, e vale para o áudio que
+    // já saiu da conversa (R6). A leitura fica fora do lock do guarda.
+    let mut bytes = None;
+    if let Some((path, _, _)) = copy {
+        match tauri::async_runtime::spawn_blocking(move || std::fs::read(path)).await {
+            Ok(Ok(read)) => bytes = Some(read),
+            _ => {
+                lock_store(&store).label_audio_lost(chat, msg_id);
+                emit_labels(app, id, &store);
+            }
+        }
+    }
+    let bytes = match (bytes, &found) {
+        (Some(bytes), _) => bytes,
+        (None, Some(m)) if m.media.is_some() => media_bytes(app, id, chat, m, &store, MAX).await?,
+        (None, Some(_)) => return Err(no_audio()),
+        (None, None) => return Err(tr("Mensagem não encontrada.").into()),
+    };
+    if turn.cancelled() {
+        return Err(crate::speech::cancelled_error());
+    }
+    // Bloqueou, esqueceu o PIN, a conta saiu do leitor ou a conversa foi
+    // trancada (ou "Trancadas" fechou) durante a espera.
+    let changed = {
+        let (app, id, chat, store) = (app.clone(), id.to_owned(), chat.to_owned(), store.clone());
+        move || {
+            crate::lock::wipes() != wipes
+                || epoch(&app, &id) != before
+                || ensure_reader(&app, &id).is_err()
+                || ensure_unlocked(&app, &id, &store, &chat).is_err()
+        }
+    };
+    if changed() {
+        return Err(tr("A conta mudou durante o download. Tente de novo.").into());
+    }
+    // Mensagem etiquetada ainda sem a cópia do áudio (spec 57, R5): aproveita.
+    if found.is_some() {
+        keep_label_audio(app, id, chat, msg_id, &store, &bytes).await;
+    }
+    // O mesmo teste encerra o trabalho no meio.
+    let text = crate::speech::transcribe(turn, bytes, progress, changed.clone()).await?;
+    if changed() {
+        return Err(tr("A conta mudou durante a transcrição. Tente de novo.").into());
+    }
+    if text.is_empty() {
+        return Err(tr("O Papeo não encontrou fala neste áudio.").into());
+    }
+    let (msg, kept) = {
+        let mut s = lock_store(&store);
+        let done = s.set_transcript(chat, msg_id, &text);
+        if done.1 {
+            // Falha ao gravar: fica na memória e o laço da conta tenta de novo.
+            let _ = s.flush();
+        }
+        // À tela vai a forma de exibição, como nas outras mensagens: sem as
+        // chaves da mídia.
+        (done.0.map(|m| m.for_ui()), done.1)
+    };
+    // Apagada (para todos ou para mim) enquanto transcrevia.
+    if !kept {
+        return Err(tr("Mensagem não encontrada.").into());
+    }
+    if let Some(m) = &msg {
+        emit_message(app, id, &store, chat, m);
+    }
+    emit_labels(app, id, &store);
+    Ok(msg.and_then(|m| m.transcript).unwrap_or(text))
+}
+
 /// Tipo do arquivo enviado pela extensão; `true` = vai como foto.
 fn outgoing_kind(name: &str) -> (&'static str, bool) {
     let ext = name

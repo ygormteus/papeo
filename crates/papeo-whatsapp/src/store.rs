@@ -42,9 +42,21 @@ const LID_MAX: usize = 10_000;
 const THUMB_MAX: usize = 32 * 1024;
 const INDEX_FILE: &str = "chats.json";
 const MSGS_DIR: &str = "msgs";
+/// Transcrição mais longa guardada, em caracteres (spec 58, R8).
+pub const TRANSCRIPT_MAX: usize = 20_000;
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+/// Transcrição como é guardada: uma linha, sem caracteres de controle e
+/// dentro do limite.
+fn transcript_text(text: &str) -> String {
+    let flat: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    flat.trim().chars().take(TRANSCRIPT_MAX).collect()
 }
 
 /// Situação de uma mensagem minha (R41); só avança.
@@ -256,6 +268,10 @@ pub struct Msg {
     /// Visualização única (R50): só o aviso, sem o conteúdo.
     #[serde(default, skip_serializing_if = "is_false")]
     pub view_once: bool,
+    /// Transcrição local do áudio (spec 58, R5): feita neste computador, a
+    /// pedido da pessoa.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<String>,
     /// A mensagem original codificada (base64), para baixar a mídia. Nunca
     /// vai para a tela (`for_ui`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -347,6 +363,7 @@ impl Msg {
         for extra in [
             self.file_name.as_deref(),
             self.link.as_ref().and_then(|l| l.title.as_deref()),
+            self.transcript.as_deref(),
         ]
         .into_iter()
         .flatten()
@@ -1106,6 +1123,7 @@ impl Store {
                     m.media = None;
                     m.quote = None;
                     m.file_name = None;
+                    m.transcript = None;
                     true
                 });
                 // A etiqueta de uma mensagem que já saiu do histórico
@@ -1321,13 +1339,20 @@ impl Store {
             .rev()
             .filter(|m| !m.revoked && m.searchable().contains(&query))
             .take(limit)
-            .map(|m| Found {
-                id: m.id.clone(),
-                ts: m.ts,
-                from_me: m.from_me,
-                sender_name: m.sender_name.clone(),
-                kind: m.kind,
-                text: snippet(&m.text, &query),
+            .map(|m| {
+                // Achada pela transcrição do áudio (spec 58, R6): o trecho
+                // vem dela.
+                let heard = m.transcript.as_deref().filter(|t| {
+                    !m.text.to_lowercase().contains(&query) && t.to_lowercase().contains(&query)
+                });
+                Found {
+                    id: m.id.clone(),
+                    ts: m.ts,
+                    from_me: m.from_me,
+                    sender_name: m.sender_name.clone(),
+                    kind: m.kind,
+                    text: snippet(heard.unwrap_or(&m.text), &query),
+                }
             })
             .collect()
     }
@@ -2102,6 +2127,32 @@ impl Store {
         }
     }
 
+    /// Guarda a transcrição local de um áudio (spec 58, R5 e R6): na
+    /// mensagem, se ainda está na conversa (a cópia da etiqueta acompanha),
+    /// ou só na cópia da etiqueta. Devolve a mensagem como ficou e se a
+    /// transcrição foi guardada em algum lugar. Mensagem antiga que o Papeo
+    /// só tem na memória (spec 54) a perde quando a conversa é fechada.
+    pub fn set_transcript(&mut self, chat: &str, id: &str, text: &str) -> (Option<Msg>, bool) {
+        let text = transcript_text(text);
+        if text.is_empty() {
+            return (None, false);
+        }
+        if self.find(chat, id).is_none() {
+            return (None, self.label_transcript(chat, id, &text));
+        }
+        let change = self.update(chat, id, |m| {
+            if m.revoked || !matches!(m.kind, Kind::Voice | Kind::Audio) {
+                return false;
+            }
+            m.transcript = Some(text);
+            true
+        });
+        match change {
+            Some(Change::Updated { msg, .. }) | Some(Change::New { msg, .. }) => (Some(msg), true),
+            _ => (None, false),
+        }
+    }
+
     /// Texto novo de uma mensagem própria (R32).
     pub fn edit_own(&mut self, chat: &str, id: &str, text: &str) -> Option<Msg> {
         match self.update(chat, id, |m| {
@@ -2129,6 +2180,7 @@ impl Store {
             m.media = None;
             m.quote = None;
             m.file_name = None;
+            m.transcript = None;
             true
         })? {
             Change::Updated { msg, .. } | Change::New { msg, .. } => Some(msg),

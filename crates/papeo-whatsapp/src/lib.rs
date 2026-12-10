@@ -29,5 +29,5 @@ pub use session::{
 pub use store::{
     CallLine, Change, ChatView, Contact, Found, Label, LabelError, LabelView, Msg, Status, Store,
     Story, StoryAuthor, Viewer, LABELS_MAX, LABEL_AUDIO_MAX, LABEL_NAME_MAX, LABEL_NOTE_MAX,
-    STATUS_JID, STATUS_TTL,
+    STATUS_JID, STATUS_TTL, TRANSCRIPT_MAX,
 };

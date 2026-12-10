@@ -3,12 +3,12 @@
   // etiquetadas, com filtro por nome, por conversa e por texto; o clique
   // leva à mensagem e, quando ela não está mais na conversa, a cópia
   // guardada com a etiqueta aparece aqui mesmo.
-  import { ArrowLeft, Ban, LoaderCircle, MessageCircle, Pencil, Play, Search, StickyNote, Tag, X } from "@lucide/svelte";
+  import { ArrowLeft, AudioLines, Ban, LoaderCircle, MessageCircle, Pencil, Play, Search, StickyNote, Tag, X } from "@lucide/svelte";
   import Modal from "../Modal.svelte";
   import { locale, t } from "../i18n.svelte";
   import type { WaLabel } from "../api";
   import { duration, kindLabel, phoneOf, summary } from "./format";
-  import { filterLabels, isAudio, labelCounts } from "./labels";
+  import { canTranscribe, filterLabels, isAudio, labelCounts } from "./labels";
 
   let {
     labels,
@@ -17,6 +17,10 @@
     onopen,
     onedit,
     onaudio,
+    hearing = null,
+    hearingText = "",
+    ontranscribe,
+    oncanceltranscribe,
     onclose,
   }: {
     labels: WaLabel[];
@@ -29,6 +33,13 @@
     onedit: (label: WaLabel) => void;
     /** A cópia do áudio em `data:`. */
     onaudio: (label: WaLabel) => Promise<string>;
+    /** Transcrição em andamento no app (spec 58): conversa e mensagem. */
+    hearing?: { chat: string; msg: string } | null;
+    /** O andamento dela, já em texto. */
+    hearingText?: string;
+    /** Transcreve o áudio da etiqueta; a falha vem como exceção. */
+    ontranscribe: (label: WaLabel) => Promise<void>;
+    oncanceltranscribe: () => void;
     onclose: () => void;
   } = $props();
 
@@ -103,6 +114,17 @@
     }
   }
 
+  /** Transcreve pela cópia guardada (spec 58, R6): o texto chega com a
+   *  lista de etiquetas, que o leitor pede de novo. */
+  async function hear(l: WaLabel) {
+    audioError = "";
+    try {
+      await ontranscribe(l);
+    } catch (err) {
+      audioError = typeof err === "string" ? err : err instanceof Error ? err.message : String(err);
+    }
+  }
+
   function back() {
     shownKey = null;
     missing = false;
@@ -144,6 +166,23 @@
             {:else}
               <p class="copy">{line(shown)}</p>
               <p class="notice">{t("A cópia do áudio não foi guardada neste computador (sem conexão, áudio acima de 16 MB ou espaço das cópias cheio). Se a mensagem ainda estiver na conversa, tocar o áudio lá tenta guardar de novo.")}</p>
+            {/if}
+            {#if hearing?.chat === shown.chat && hearing.msg === shown.msg.id}
+              <p class="heard-busy" role="status">
+                <LoaderCircle size={14} class="spin" />
+                <span>{hearingText}</span>
+                <button class="btn" onclick={oncanceltranscribe}>{t("Cancelar")}</button>
+              </p>
+            {:else}
+              {#if shown.msg.transcript}
+                <p class="copy text">{shown.msg.transcript}</p>
+                <p class="heard-note"><AudioLines size={12} /> {t("Transcrito neste computador; pode ter erros.")}</p>
+              {/if}
+              {#if shown.audio && canTranscribe(shown.msg)}
+                <button class="btn heard-ask" onclick={() => hear(shown)} disabled={!!hearing}>
+                  <AudioLines size={14} /> {shown.msg.transcript ? t("Transcrever de novo") : t("Transcrever")}
+                </button>
+              {/if}
             {/if}
           {:else if shown.msg.kind !== "text"}
             <p class="copy">{kindLabel(shown.msg.kind, shown.msg.fileName)}</p>
@@ -201,6 +240,7 @@
                 <span class="gone"><Ban size={12} /> {t("Mensagem apagada")}</span>
               {:else}
                 <span class="snippet">{line(l) || t("Mensagem")}</span>
+                {#if l.msg.transcript}<span class="note heard"><AudioLines size={12} /> <span>{l.msg.transcript}</span></span>{/if}
                 {#if l.audioMissing}<span class="warn">{t("Sem a cópia do áudio neste computador.")}</span>{/if}
               {/if}
               {#if l.note}<span class="note"><StickyNote size={12} /> <span>{l.note}</span></span>{/if}
@@ -404,6 +444,19 @@
     -webkit-line-clamp: 2;
     line-clamp: 2;
     -webkit-box-orient: vertical;
+  }
+  .heard-note,
+  .heard-busy {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--text-muted);
+  }
+  .heard-ask {
+    align-self: flex-start;
   }
   .gone {
     display: inline-flex;

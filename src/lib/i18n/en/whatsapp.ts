@@ -439,6 +439,13 @@ const en: Record<string, string> = {
   "Etiqueta posta em {data}: {nota}": "Label added on {data}: {nota}",
   "Etiqueta posta em {data}": "Label added on {data}",
   "Etiqueta {nome}, posta em {data}. Mudar ou tirar.": "Label {nome}, added on {data}. Change or remove.",
+  "Transcrever": "Transcribe",
+  "Transcrever de novo": "Transcribe again",
+  "Copiar a transcrição": "Copy transcription",
+  "Transcrito neste computador; pode ter erros.": "Transcribed on this computer; it may have mistakes.",
+  "Transcrevendo neste computador…": "Transcribing on this computer…",
+  "Transcrevendo neste computador: trecho {feito} de {total}": "Transcribing on this computer: part {feito} of {total}",
+  "Já há uma transcrição em andamento. Espere ela terminar.": "A transcription is already running. Wait for it to finish.",
 };
 
 export default en;

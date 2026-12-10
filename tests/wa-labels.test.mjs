@@ -58,6 +58,10 @@ check(p.labelNames([]).length === 0, "labelNames vazio");
   check(ids(p.filterLabels(labels, { query: "família" })) === "200,50", "busca na conversa");
   check(p.filterLabels(labels, { query: "nada disso" }).length === 0, "busca sem resultado");
   check(labels[0].at === 100, "filterLabels não muda a lista recebida");
+  // Spec 58, R6: a busca acha o que está na transcrição do áudio.
+  const heard = labels.map((l) => (l.at === 100 ? { ...l, msg: { ...l.msg, transcript: "A guia do ISS de março vence dia 10." } } : l));
+  check(ids(p.filterLabels(heard, { query: "guia do iss" })) === "100", "busca na transcrição");
+  check(p.filterLabels(labels, { query: "guia do iss" }).length === 0, "sem transcrição, não acha");
 }
 
 // R10: o que não recebe etiqueta.
@@ -65,6 +69,13 @@ check(p.canLabel({}), "canLabel comum");
 check(!p.canLabel({ viewOnce: true }) && !p.canLabel({ revoked: true }) && !p.canLabel({ pending: true }), "canLabel recusa");
 check(!p.canLabel({ call: { outcome: "missed" } }), "canLabel chamada");
 check(p.isAudio({ kind: "voice" }) && p.isAudio({ kind: "audio" }) && !p.isAudio({ kind: "video" }), "isAudio");
+
+// Spec 58, R4: o que a tela oferece transcrever (voz e áudio em Opus).
+check(p.canTranscribe({ kind: "voice", mime: "audio/ogg; codecs=opus" }) && p.canTranscribe({ kind: "audio", mime: "audio/ogg" }), "canTranscribe Opus");
+check(p.canTranscribe({ kind: "voice" }), "canTranscribe sem tipo declarado");
+check(!p.canTranscribe({ kind: "audio", mime: "audio/mpeg" }) && !p.canTranscribe({ kind: "audio", mime: "audio/mp4" }), "canTranscribe recusa MP3 e M4A");
+check(!p.canTranscribe({ kind: "video", mime: "video/mp4" }) && !p.canTranscribe({ kind: "text" }), "canTranscribe só áudio");
+check(!p.canTranscribe({ kind: "voice", revoked: true }) && !p.canTranscribe({ kind: "voice", pending: true }), "canTranscribe apagada ou enviando");
 
 if (failures.length) {
   console.error(`wa-labels: ${failures.length} falha(s)\n- ${failures.join("\n- ")}`);

@@ -236,6 +236,21 @@ const en: Record<string, string> = {
   "Não foi possível guardar quando esta versão apareceu: instale pelo botão.": "Papeo couldn't record when this version showed up: install it with the button.",
   "Será instalada sozinha a partir de {quando}, com o computador parado.": "It will install automatically from {quando} on, while the computer is idle.",
   "Será instalada sozinha quando o computador estiver parado e não houver nada por enviar ou salvar. Para não esperar, use o botão.": "It will install automatically when the computer is idle and there is nothing left to send or save. To skip the wait, use the button.",
+  "Transcrição de áudio": "Audio transcription",
+  "Modelo de transcrição": "Transcription model",
+  "Transforma em texto as mensagens de voz do leitor do WhatsApp, neste computador: o áudio e o texto não saem daqui. O modelo é baixado uma vez de huggingface.co (que vê o seu endereço IP), só quando você clica em baixar.": "Turns voice messages in the WhatsApp reader into text, on this computer: the audio and the text never leave it. The model is downloaded once from huggingface.co (which sees your IP address), only when you click download.",
+  "Rápido": "Fast",
+  "Preciso": "Accurate",
+  "Transcreve mais depressa e erra mais palavras.": "Transcribes faster and gets more words wrong.",
+  "Leva cerca de três vezes mais tempo e erra menos.": "Takes about three times as long and gets fewer words wrong.",
+  "Instalado": "Installed",
+  "Download de {tamanho}; usa cerca de {memoria} de memória enquanto transcreve.": "{tamanho} download; uses about {memoria} of memory while transcribing.",
+  "Download do modelo {nome}": "Download of the {nome} model",
+  "Baixando: {feito} de {total} ({porcento}%)": "Downloading: {feito} of {total} ({porcento}%)",
+  "O download parou em {feito} de {total}.": "The download stopped at {feito} of {total}.",
+  "Apagar o modelo": "Delete model",
+  "Só um modelo fica instalado: baixar o outro substitui este quando o download termina. Apagar o modelo não apaga as transcrições já feitas.": "Only one model stays installed: downloading the other one replaces this one when the download finishes. Deleting the model doesn't delete transcriptions already made.",
+  "Para transcrever, abra o menu de uma mensagem de voz no leitor do WhatsApp e escolha \"Transcrever\". O texto pode ter erros: confira com o áudio o que for importante.": "To transcribe, open the menu of a voice message in the WhatsApp reader and choose \"Transcribe\". The text may have mistakes: check anything important against the audio.",
 };
 
 export default en;

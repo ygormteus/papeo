@@ -9,6 +9,7 @@
     AlarmClock,
     Archive,
     ArrowLeft,
+    AudioLines,
     Ban,
     Bell,
     BellOff,
@@ -86,7 +87,7 @@
   import Modal from "./Modal.svelte";
   import PendingFiles from "./PendingFiles.svelte";
   import { PENDING_MAX, addPending, filesOf, pasteIsHere, pastedFiles, sendName } from "./pendingFiles";
-  import { canLabel, labelNames, labelsOf } from "./whatsapp/labels";
+  import { canLabel, canTranscribe, labelNames, labelsOf } from "./whatsapp/labels";
   import { quickTimes } from "./tasks";
   import { tick, untrack } from "svelte";
   import { open as pickFile } from "@tauri-apps/plugin-dialog";
@@ -106,6 +107,7 @@
     onWaPresence,
     onWaRemoved,
     onWaState,
+    onWaTranscribe,
     type MenuItem,
     type ServiceView,
     type WaChat,
@@ -375,6 +377,14 @@
     keep(
       onWaLabels((r) => {
         if (r.id === id && paired) reloadLabels();
+      }),
+    );
+    keep(
+      onWaTranscribe((r) => {
+        if (r.id !== id) return;
+        // O andamento vale também para a transcrição pedida em outra janela
+        // desta conta; o fim libera a tela, qualquer que seja o desfecho.
+        hearing = r.end ? null : { chat: r.chat, msg: r.msg, done: r.done, total: r.total };
       }),
     );
     keep(
@@ -1670,6 +1680,42 @@
     }
   }
 
+  // Transcrição local do áudio (spec 58): um por vez no app; o texto fica
+  // guardado com a mensagem e chega também pelo aviso de mensagem alterada.
+  let hearing = $state<{ chat: string; msg: string; done: number; total: number } | null>(null);
+  let hearingCancelled = false;
+  /** Há áudio para transcrever: o arquivo da mensagem ou a cópia da etiqueta. */
+  function transcribable(m: WaMsg) {
+    return canTranscribe(m) && (!!m.hasMedia || !!chatLabels.get(m.id)?.audio);
+  }
+  /** Transcreve o áudio da mensagem `msg` da conversa `at`; a falha vem
+   *  como exceção, menos a de quem cancelou. */
+  async function hear(at: string, msg: string) {
+    if (hearing) throw t("Já há uma transcrição em andamento. Espere ela terminar.");
+    hearing = { chat: at, msg, done: 0, total: 0 };
+    hearingCancelled = false;
+    try {
+      const text = await api.waTranscribe(service.id, at, msg);
+      if (at === chatId) messages = messages.map((x) => (x.id === msg ? { ...x, transcript: text } : x));
+    } catch (err) {
+      if (!hearingCancelled) throw err;
+    } finally {
+      if (hearing?.chat === at && hearing.msg === msg) hearing = null;
+    }
+  }
+  function transcribe(m: WaMsg) {
+    if (chatId) hear(chatId, m.id).catch((err) => ontoast(errorMessage(err)));
+  }
+  function cancelTranscribe() {
+    hearingCancelled = true;
+    void api.waTranscribeCancel();
+  }
+  function hearingLine(h: { done: number; total: number }) {
+    return h.total > 1
+      ? t("Transcrevendo neste computador: trecho {feito} de {total}", { feito: Math.min(h.done + 1, h.total), total: h.total })
+      : t("Transcrevendo neste computador…");
+  }
+
   // Vídeo toca no leitor (R40), até 16 MB; maior abre fora.
   let videos = $state<Record<string, string>>({});
   async function playVideo(m: WaMsg) {
@@ -2184,6 +2230,9 @@
     // A etiqueta fica neste computador: vale também sem conexão.
     if (chatLabels.has(m.id)) items.push({ label: tk("Mudar a etiqueta…"), icon: Tag, run: () => startLabel(m) });
     else if (canLabel(m)) items.push({ label: tk("Etiquetar…"), icon: Tag, run: () => startLabel(m) });
+    // A transcrição é feita aqui: com o áudio já baixado, vale sem conexão.
+    if (transcribable(m)) items.push({ label: m.transcript ? tk("Transcrever de novo") : tk("Transcrever"), icon: AudioLines, run: () => transcribe(m) });
+    if (m.transcript && !m.revoked) items.push({ label: tk("Copiar a transcrição"), icon: Copy, run: () => void copyText(m.transcript ?? "") });
     if (link.phase !== "connected") return items;
     const act = (action: WaMsgAction) => () => void msgAction(m, action);
     const age = Date.now() / 1000 - m.ts;
@@ -3052,6 +3101,20 @@
                           {/if}
                         </span>
                       {/if}
+                      {#if hearing?.chat === chatId && hearing.msg === m.id}
+                        <span class="heard-busy" role="status">
+                          <LoaderCircle size={13} class="spin" />
+                          <span>{hearingLine(hearing)}</span>
+                          <button class="link-btn" onclick={cancelTranscribe}>{t("Cancelar")}</button>
+                        </span>
+                      {:else if m.transcript}
+                        <span class="heard">
+                          <span class="heard-text">{m.transcript}</span>
+                          <span class="heard-note"><AudioLines size={11} /> {t("Transcrito neste computador; pode ter erros.")}</span>
+                        </span>
+                      {:else if transcribable(m)}
+                        <button class="link-btn heard-ask" onclick={() => transcribe(m)} disabled={!!hearing}><AudioLines size={12} /> {t("Transcrever")}</button>
+                      {/if}
                     {:else if m.kind === "document"}
                       {@render fileRow(m, m.fileName ?? kindLabel(m.kind))}
                     {:else if m.kind === "poll" && m.poll}
@@ -3383,6 +3446,10 @@
     onopen={openLabel}
     onedit={editLabel}
     onaudio={(l) => api.waLabelAudio(service.id, l.chat, l.msg.id)}
+    {hearing}
+    hearingText={hearing ? hearingLine(hearing) : ""}
+    ontranscribe={(l) => hear(l.chat, l.msg.id)}
+    oncanceltranscribe={cancelTranscribe}
     onclose={() => ((labelsOpen = false), (labelsFocus = null))}
   />
 {/if}
@@ -4582,6 +4649,37 @@
   .player {
     width: min(280px, 60vw);
     height: 36px;
+  }
+  .heard {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-width: min(420px, 70vw);
+    padding-left: 8px;
+    border-left: 2px solid var(--border);
+  }
+  .heard-text {
+    font-size: 13.5px;
+  }
+  .heard-note,
+  .heard-busy {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+  .heard-busy {
+    flex-wrap: wrap;
+    font-size: 12.5px;
+  }
+  .heard-ask {
+    align-self: flex-start;
+  }
+  .heard-ask:disabled {
+    opacity: 0.5;
+    cursor: default;
+    text-decoration: none;
   }
   .file {
     display: inline-flex;

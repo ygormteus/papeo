@@ -163,6 +163,7 @@ voz do WhatsApp).
 | `writer.rs` | Documentos de texto (spec 50): janela `writer-<n>` por documento, registro `rótulo → sessão` com lock próprio (nunca junto do `AppState::lock()` nem durante criar janela); a sessão guarda o `Document` aberto (imutável), a última edição aceita (`writer_apply` valida gravando na memória), as imagens inseridas (`new:<n>`), caminho, data de modificação no disco (R17) e se é anexo em modo leitura (R19); abrir, salvar e gravar por temporário e troca fora da thread principal; pergunta ao fechar ou sair pelo mesmo fluxo das planilhas (`sheets::all_documents`/`continue_quit`); esconde as janelas no bloqueio; no Windows, o `.docx` de um anexo sem visualização abre aqui só para leitura e a janela fica com o temporário; exportar e imprimir em PDF (R18) gravam o `.docx` atual na memória, reabrem e paginam no crate, e imprimir abre o PDF no leitor por `pdf::open_generated` |
 | `selftest.rs` | Autoteste no app de verdade (só com `--features selftest`) |
 | `whatsapp.rs` | WhatsApp pelo leitor do Papeo (spec 52): registro das contas (`Whatsapps`, lock próprio; ordem registro → guarda, nunca com o `AppState::lock()`), uma `Session` por conta vinculada no runtime do Tauri, eventos tratados em ordem num thread por sessão (`run_events`, geração como o IMAP), situação e contador em `Inner.wa` (`MailLive`), avisos por `notify::deliver` com `open = "wa:<jid>"`, comandos `wa_*`, resposta rápida (`quick_reply`) e desvincular |
+| `speech.rs`, `speech_worker.rs` | Transcrição local de áudio (spec 58): pasta dos modelos (`speech/`), download com retomada e conferência de tamanho e SHA-256, estado para as Configurações (`Speech`, lock próprio, nunca com o `AppState::lock()` nem com o guarda do WhatsApp) e o processo `papeo --speech-worker` (o mesmo executável, sai antes do `Builder`, um trabalho por processo): recebe a pasta do modelo e os bytes do áudio pelos quadros do leitor de PDF e devolve `audio` (a duração já decodificada), `progress`, `text` ou `error`; a vez de transcrever (`speech::begin`) é tomada no mesmo lock que confere o modelo, antes de quem chama buscar o áudio, e as limpezas da pasta dos modelos acontecem com esse lock, sem tirar o modelo instalado, o que a transcrição em andamento usa nem (fora de "Descartar" e de baixar o outro modelo) o download parado no meio; prazo de 10 vezes a duração (mínimo de 2 min, que vale até o processo dizer a duração), teto de memória do modelo (Job Object no Windows, vigia no macOS), prioridade abaixo do normal no Windows; cancelar, bloquear o app e o fim do prazo encerram o processo; o texto devolvido é tratado como dado de fora |
 | `pdf.rs`, `pdf_worker.rs`, `pdf_positions.rs`, `pdf_signatures.rs` | Leitor de PDF (spec 36): posição de leitura por arquivo em `pdf_positions.rs`; assinaturas guardadas do editor (spec 37 R18), cifradas com chave do cofre, em `pdf_signatures.rs`; janela `pdf-<n>` por documento, cada uma com um processo `papeo --pdf-worker` (o mesmo executável, sai antes do `Builder`) que recebe os bytes do PDF e responde por stdin/stdout em quadros `u32 cabeçalho | u32 carga | JSON | bytes` com tetos; um pedido por vez, prazo por pedido, teto de memória (Job Object no Windows, vigia por `sysinfo` no macOS); queda, prazo ou memória encerram o processo e emitem `pdf-worker-failed` à janela. Pedidos: abrir, metadados (com `signed` e `form`), anotações da página, campos de formulário da página, trechos de texto da página (sobre o original com as operações guardadas da última edição; fundo lido da imagem da página mostrada), PNG, texto, busca por faixa (corta o lote acima de 2 000 resultados), sumário, links, edição (spec 37: a lista inteira de operações em JSON, montada sobre o original pelo `papeo-pdf::edit`; o editado passa a ser o mostrado; com operações de páginas o arquivo é reescrito por inteiro), documentos de origem para `insertPages` (`AddSource`, apagados ao abrir outro), páginas extraídas num PDF novo, os documentos de origem juntados num PDF só, bytes do documento mostrado e o mostrado com o formulário achatado (sem mudá-lo), esses três com a proteção escolhida (spec 46); `Unlock { password }` para o PDF cifrado guardado na abertura; respostas grandes vão em JSON no payload. PDF com senha (spec 46): a senha vai no cabeçalho JSON do quadro (buffers zerados, `Debug` redigido), fica só em memória no trabalhador e na `Entry` da janela (para refazer o trabalhador caído) e nunca vai a disco, log, argumento ou variável de ambiente; o `/P` vale por operação no `papeo-pdf` (e na impressão), a cópia só na interface; gravar mantém o algoritmo, as senhas e as permissões do arquivo; inserir e juntar exigem que a fonte permita copiar e montar páginas (ou a senha de dono). Edição por janela (spec 37) com lock próprio, tomado antes do registro e do trabalhador e nunca na thread principal: lista de operações, cursor do desfazer, ponto salvo, bytes originais e os PDFs inseridos (para refazer o trabalhador caído com as operações; inseridos até 256 MB por janela) e tamanho/data do arquivo; "Juntar PDFs…" junta num trabalhador próprio e abre o resultado numa janela nova sem arquivo, marcada como não salva; o registro guarda uma cópia de "modificado" para fechar, sair e atualizar. Salvar grava por temporário e troca e põe de novo a marca de arquivo vindo da internet. Imagens das páginas pelo esquema `papeo-pdf` (`<base>/<rótulo>/<página>/<escala>.png`, escalas 0,25–4, só para a própria webview, `no-store`, 503 com mais de 12 na fila); registro com lock próprio; janelas escondidas no bloqueio |
 
 ### 4.1 Núcleo (`crates/papeo-core/src`)
@@ -295,6 +296,24 @@ Sem frases da interface no crate: o app monta os resumos no idioma da
 pessoa. `examples/medir.rs` vincula pelo terminal e mostra a memória;
 `examples/chamar.rs` (recurso `chamadas`, com `cpal`, fora do app) liga e
 atende pelo terminal.
+
+### 4.1.4 Transcrição de áudio (`crates/papeo-speech`, spec 58)
+
+Ogg/Opus → texto com o Whisper pelo `candle` (Rust puro, só processador),
+sem Tauri e sem rede. Roda só dentro do processo `--speech-worker`.
+
+| Arquivo | Papel |
+|---|---|
+| `ogg.rs` | Leitor próprio de Ogg: primeiro fluxo, `OpusHead` (versão até 15, família 0, 1 ou 2 canais), `OpusTags` obrigatório, pacote de até 128 KB; cauda cortada é tolerada |
+| `audio.rs` | Opus → mono a 16 kHz (`opus-decoder`, Rust seguro); pacote recusado é pulado e maioria recusada é arquivo danificado; aplica o `pre_skip` e o fim declarado |
+| `chunks.rs` | Trechos de até 28 s, cortados no intervalo de 0,3 s mais quieto dos últimos 10 s |
+| `whisper.rs` | `Engine::load` (pasta com `config.json`, `tokenizer.json`, `model.safetensors`, 80 faixas de mel) e `transcribe` (guloso, sem marcas de tempo, com recuo de temperatura de semente fixa); idioma `pt` ou `en` |
+| `models.rs` | Catálogo fixo: `base` e `small` da OpenAI em `huggingface.co`, com revisão (commit), tamanho e SHA-256 de cada arquivo, memória usada e teto do processo |
+
+Limites em `lib.rs`: 16 MB, 30 minutos e 20.000 caracteres.
+`examples/transcrever.rs` mede o motor pelo terminal. No perfil de versão
+(`opt-level = "s"`), o crate e o cálculo (`candle-*`, `gemm*`,
+`opus-decoder`) compilam com `opt-level = 3`.
 
 ### 4.2 Interface (`src/`)
 
@@ -441,8 +460,9 @@ Todos ficam na pasta de dados do app (`app_config_dir`/`app_data_dir`).
 | `update-hidden` | `updater.rs` | Marca de uma linha (segundos Unix) gravada antes de uma instalação sozinha feita com a janela escondida; lida e apagada ao abrir, vale 10 min (spec 10, R13). Fora do backup e da sincronização |
 | `update-seen` | `updater.rs` | Duas linhas: a versão disponível e quando este Papeo a viu pela primeira vez (segundos Unix); a instalação sozinha espera 24 h a partir daí (spec 10, R10). Outra versão ou hora inválida recomeçam. Fora do backup e da sincronização |
 | `sessions/<session>/` | `sessions.rs` | Dados do site (Windows). No macOS, `WKWebsiteDataStore` pelo identificador da sessão |
-| `sessions/<session>/papeo-whatsapp/` | `whatsapp.rs`, `papeo-whatsapp` | WhatsApp pelo leitor (spec 52), também no macOS: `wa.db` (SQLite da biblioteca: chaves e estado do protocolo, sem cifra, como o IndexedDB do WhatsApp Web), `linked` (marca de conta vinculada), `chats.json` (`chats` com arquivada, fixada, trancada, marcada como não lida, o lembrete local e quando ele voltou, o prazo das temporárias, o tamanho do grupo e `keepMore`, guardar até 10.000 mensagens, spec 54, ausente quando desligado; `lidPn`, `names`, `keepArchived`, ausente até o WhatsApp informar = manter; `contacts`: a agenda que o celular sincroniza, número, LID e nome, até 10.000), `status.json` (status das últimas 24 h, até 500: os dos contatos com "visto", os meus com quem viu, até 5000, e, nos publicados pelo Papeo, para quem foram, em LID, para poder apagar; a mensagem codificada para a mídia nunca vai à tela) e `msgs/<sha256 do jid, 12 bytes em hex>.json` (até 500 mensagens, ou 10.000 com `keepMore`, com a situação das minhas, linhas de chamada da spec 53 — id `call:<código>`, `kind: other` e `call` com vídeo, grupo, resultado e segundos, também na prévia da conversa; `kind` desconhecido vira `other` —, menções, prévia de link, localização, contatos, enquete com votos e o segredo dela, que nunca vai à tela; visualização única sem conteúdo; em grupo de até 256 outros, quem recebeu e quem leu as minhas 20 últimas até todos, nunca na tela) e `media/<sha256 da conversa e do id, 16 bytes em hex>` (mídia já baixada, decifrada, até 500 MB; as menos usadas saem primeiro; arquivo acima de 64 MB não entra), `labels.json` (spec 57: `{v: 1, labels}`, até 500 etiquetas com chave, conversa, nome até 40, anotação até 500, quando foi posta e a cópia enxuta da mensagem — texto até 4.000, sem miniatura, citação nem o que serve para baixar a mídia; arquivo com `v` maior não é lido nem regravado; ilegível vira `labels.json.bad` e, se nem isso der, também não é regravado; entradas são lidas uma a uma, com os mesmos limites de quem grava; com entrada malformada, o arquivo como estava é copiado para `labels.json.bad`; ao abrir, arquivo de `labels/` sem etiqueta sai e cópia que sumiu deixa de constar) e `labels/<chave, 16 bytes em hex>` (cópia decifrada do áudio ou da voz etiquetada, até 16 MB cada e 300 MB por conta). Grava no máximo a cada 2 s e ao sair (as etiquetas, também na hora em que mudam). Sai junto com a pasta da sessão (remover a conta, apagar os dados, "Esqueci o PIN") e ao desvincular; desvinculado pelo celular, apaga chaves e conversas. Fora do backup e da sincronização |
+| `sessions/<session>/papeo-whatsapp/` | `whatsapp.rs`, `papeo-whatsapp` | WhatsApp pelo leitor (spec 52), também no macOS: `wa.db` (SQLite da biblioteca: chaves e estado do protocolo, sem cifra, como o IndexedDB do WhatsApp Web), `linked` (marca de conta vinculada), `chats.json` (`chats` com arquivada, fixada, trancada, marcada como não lida, o lembrete local e quando ele voltou, o prazo das temporárias, o tamanho do grupo e `keepMore`, guardar até 10.000 mensagens, spec 54, ausente quando desligado; `lidPn`, `names`, `keepArchived`, ausente até o WhatsApp informar = manter; `contacts`: a agenda que o celular sincroniza, número, LID e nome, até 10.000), `status.json` (status das últimas 24 h, até 500: os dos contatos com "visto", os meus com quem viu, até 5000, e, nos publicados pelo Papeo, para quem foram, em LID, para poder apagar; a mensagem codificada para a mídia nunca vai à tela) e `msgs/<sha256 do jid, 12 bytes em hex>.json` (até 500 mensagens, ou 10.000 com `keepMore`, com a situação das minhas, linhas de chamada da spec 53 — id `call:<código>`, `kind: other` e `call` com vídeo, grupo, resultado e segundos, também na prévia da conversa; `kind` desconhecido vira `other` —, menções, prévia de link, localização, contatos, enquete com votos e o segredo dela, que nunca vai à tela; visualização única sem conteúdo; em grupo de até 256 outros, quem recebeu e quem leu as minhas 20 últimas até todos, nunca na tela) e `media/<sha256 da conversa e do id, 16 bytes em hex>` (mídia já baixada, decifrada, até 500 MB; as menos usadas saem primeiro; arquivo acima de 64 MB não entra), `labels.json` (spec 57: `{v: 1, labels}`, até 500 etiquetas com chave, conversa, nome até 40, anotação até 500, quando foi posta e a cópia enxuta da mensagem — texto até 4.000, sem miniatura, citação nem o que serve para baixar a mídia; arquivo com `v` maior não é lido nem regravado; ilegível vira `labels.json.bad` e, se nem isso der, também não é regravado; entradas são lidas uma a uma, com os mesmos limites de quem grava; com entrada malformada, o arquivo como estava é copiado para `labels.json.bad`; ao abrir, arquivo de `labels/` sem etiqueta sai e cópia que sumiu deixa de constar) e `labels/<chave, 16 bytes em hex>` (cópia decifrada do áudio ou da voz etiquetada, até 16 MB cada e 300 MB por conta). Mensagem de voz ou áudio pode levar `transcript` (spec 58: a transcrição feita neste computador, numa linha, até 20.000 caracteres; ausente quando não há), nos arquivos de `msgs/` e na cópia de `labels.json`, sem mudar a versão. Grava no máximo a cada 2 s e ao sair (as etiquetas, também na hora em que mudam). Sai junto com a pasta da sessão (remover a conta, apagar os dados, "Esqueci o PIN") e ao desvincular; desvinculado pelo celular, apaga chaves e conversas. Fora do backup e da sincronização |
 | `mail-secrets.json` | `secrets.rs` | Só macOS. Senha presa a host, porta e usuário, modo 0600. No Windows, Gerenciador de Credenciais. Também guarda a senha de app do Talk (spec 29): `host` = servidor, `port` 0, `user` = login. Ilegível: vai para `.corrompido` antes de gravar; existindo sem abrir, nada é gravado por cima. "Esqueci o PIN" apaga o arquivo e as cópias |
+| `speech/<modelo>/` e `speech/<modelo>.part/` | `speech.rs` | Modelo de transcrição (spec 58), `base` ou `small`: `config.json`, `tokenizer.json`, `model.safetensors` e `ok` (a revisão; só existe depois de tamanho e SHA-256 conferidos). Só a pasta com o `ok` da revisão do catálogo vale; com duas, a de `ok` mais novo. `<modelo>.part/` é o download em andamento ou parado por falha de rede (continua por `Range`; cancelar apaga). Não é dado da pessoa: fica ao bloquear e em "Esqueci o PIN"; fora do backup e da sincronização |
 | `sync.json` | `sync.rs` | Token do Google, chave derivada e base da junção, modo 0600. Inválido: `.corrompido` e padrões; existindo sem abrir: nada é gravado nesta sessão |
 | `webcrypto-master.key` | `webcrypto.rs` | macOS 15+, 16 bytes, 0600 |
 | Backup (`*.json` exportado) | `store.rs` | `kind: "papeo-backup"`, validação estrita, inclui o organizador visível, nunca o PIN nem as atualizações |
@@ -471,7 +491,7 @@ removido se a gravação falhar.
 
 ### 7.1 Comandos e ACL
 
-Os 335 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
+Os 341 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
 `generate_handler!` (`lib.rs`). As duas listas são mantidas à mão. Cada
 janela só chama o que sua capability libera:
 
@@ -493,6 +513,12 @@ usa.
 
 Comando novo: entra em `COMMANDS`, no `generate_handler!`, na capability
 certa, em `api.ts` e em `devMock.ts`.
+
+Transcrição de áudio (spec 58), todos na `default`: `speech_state`,
+`speech_download(model)` (só os modelos do catálogo; recusado com o app
+bloqueado), `speech_download_cancel`, `speech_remove`,
+`wa_transcribe(id, chat, msg)` (as mesmas guardas de `wa_media`; o idioma
+é o do app, não vem da tela) e `wa_transcribe_cancel`.
 
 ### 7.2 Eventos (backend → interface)
 
@@ -520,6 +546,8 @@ certa, em `api.ts` e em `devMock.ts`.
 | `papeo://wa-reveal` | abrir uma conversa do WhatsApp no leitor a partir de um aviso ou das recentes (`{id, chat}`) |
 | `papeo://wa-removed` | mensagem apagada só para mim, aqui ou noutro aparelho (`{id, chat, msg}`) |
 | `papeo://wa-labels` | as etiquetas da conta mudaram (`{id}`, spec 57): a tela pede `wa_labels` de novo; só o id vai no evento, também para conversa trancada |
+| `papeo://wa-transcribe` | transcrição de um áudio (spec 58): o andamento (`{id, chat, msg, done, total}`: trechos feitos e total, zeros enquanto o áudio é buscado; de conversa trancada, só com "Trancadas" aberta) e o fim (`{id, end: true}`, qualquer que seja o desfecho); o texto chega pelo `papeo://wa-message` e, na etiqueta, pelo `papeo://wa-labels` |
+| `papeo://speech` | modelos de transcrição (spec 58), só para a `ui`: catálogo, o instalado, download em andamento (bytes feitos e total, no máximo a cada 400 ms) ou parado, último erro e se há transcrição em curso |
 | `papeo://wa-cleared` | conversa limpa noutro aparelho (`{id, chat}`): a tela relê as mensagens |
 | `papeo://wa-group` | grupo mudou por outra pessoa (`{id, chat}`): nome, descrição, temporárias, configurações ou participantes; a tela recarrega os dados abertos; nunca de trancada com "Trancadas" fechada |
 | `papeo://wa-status` | status mudaram (`{id}`): chegou, apagado pelo autor, visto por alguém, publicado ou apagado aqui; a tela relê `wa_statuses` |
@@ -582,6 +610,7 @@ mostra um aviso na barra do topo.
 | GitHub Releases (`latest.json`) | `updater.rs` | pacote assinado (minisign, chave pública no `tauri.conf.json`) |
 | Nextcloud da pessoa (`https:` só) | `talk.rs` | Login Flow v2 no navegador → senha de app (Basic, `OCS-APIRequest`); revogada ao desconectar ou remover. Links e compartilhar na conversa (spec 51, `cloud_share.rs`): OCS `files_sharing` e `cloud/capabilities`. Arquivos (spec 51, `cloud.rs`): WebDAV `PROPFIND`/`REPORT`/`SEARCH`/`GET`/`PUT`/`MKCOL`/`MOVE`/`COPY`/`DELETE` em `/remote.php/dav/` (envio em partes em `uploads/`), compartilhados comigo pela OCS `files_sharing`, miniaturas em `/index.php/core/preview` |
 | Cliente oficial do Nextcloud (só leitura) | `cloud.rs` | `nextcloud.cfg` (`%APPDATA%\Nextcloud\` no Windows, `~/Library/Preferences/Nextcloud/` no macOS), até 1 MB: contas (`url`, `dav_user`) e pastas (`localPath`, `targetPath`); nada é gravado |
+| `huggingface.co` (e o servidor de arquivos grandes para onde ele redireciona) | `speech.rs` | nenhuma; só quando a pessoa clica em baixar um modelo de transcrição (spec 58). `https:` só, endereço e revisão fixos no catálogo, tamanho e SHA-256 conferidos antes de valer; vai o IP e `Papeo/<versão>` no `User-Agent` |
 | Servidores do WhatsApp | `papeo-whatsapp` (biblioteca `whatsapp-rust`) | aparelho vinculado (chaves em `wa.db`); chamadas (spec 53): UDP com DTLS/SCTP até os servidores de mídia que a oferta indica |
 
 ## 8. Fluxos principais
@@ -986,6 +1015,24 @@ desligado até medir os seletores em conta real
   guardada (`wa_label_stored`): sem ela, mostra a cópia sem carregar a
   conversa à procura. As etiquetas sobrevivem à conversa que sai pelo teto
   de 500 conversas (o nome vem de onde ainda houver).
+- **Transcrição local de áudio (spec 58):** "Transcrever", no áudio ou no
+  menu da mensagem de voz ou áudio em Opus, chama `wa_transcribe`.
+  Depois das conferências baratas (leitor, trancadas, a mensagem ter
+  áudio), `speech::begin` toma a vez (um áudio por vez no app; sem modelo
+  ou com outra transcrição, nada é baixado). O áudio vem da cópia da
+  etiqueta, se houver (sem rede; vale para o que já saiu da conversa), ou
+  de `media_bytes`. As guardas (leitor com o app desbloqueado, trancadas,
+  época da conta e `lock::wipes`) são conferidas de novo depois de cada
+  espera e a cada 250 ms enquanto `speech::transcribe` roda o processo
+  `--speech-worker`: qualquer uma encerra o trabalho. O andamento e o fim
+  vão por `papeo://wa-transcribe`. O texto é gravado por
+  `Store::set_transcript` na mensagem (a cópia da etiqueta acompanha) ou
+  só na cópia, entra em `searchable()` (a busca da conversa mostra o
+  trecho falado) e some quando a mensagem é apagada para todos. Mensagem
+  antiga que o Papeo só tem na memória (spec 54) perde a transcrição ao
+  fechar a conversa; etiquetada, ela fica na cópia. Sem modelo, com áudio
+  que não é Opus ou fora dos limites, a resposta é o motivo, sem rodar
+  nada.
 
 ### 8.5.3 Arquivos do Nextcloud (spec 51)
 
@@ -1118,6 +1165,13 @@ oculta).
   troca em `start_session`, `stop_all`, `stop_quiet`, `unlink`,
   `forget_remote`) solta a vaga da conta
   (`drop_call_of`): o fim vindo da sessão velha não chega.
+- Transcrição de áudio (spec 58): `Speech` tem lock próprio e curto (o
+  download em andamento, o último erro e a vez da transcrição), nunca
+  junto do `AppState::lock()`, de `lock_accounts` ou de um `lock_store`, e
+  nunca durante espera. Um download e uma transcrição por vez no app. O
+  processo é vigiado numa thread de `spawn_blocking` (prazo, cancelar,
+  bloqueio do app, memória) a cada 250 ms; a escrita do áudio e a leitura
+  das respostas ficam em threads próprias. A vez é devolvida por `Drop`.
 - A interface ignora estado atrasado: `Snapshot.rev` cresce a cada mudança
   publicada e `fresher()` só aceita `rev` igual ou maior.
 
@@ -1138,6 +1192,8 @@ oculta).
 | Atualização adulterada | Pacotes assinados e conferidos pelo plugin; instalação com clique ou, só com o sim da pessoa, sozinha um dia depois de o app ver a versão, contado no próprio computador (tempo de trocar uma versão ruim antes de ela chegar a todos); Actions fixadas por SHA; atestação de origem |
 | Login OAuth interceptado | PKCE S256 + `state`, retorno só em `localhost` |
 | Diagnóstico colado em suporte vazando dados (spec 48) | Lista fechada de campos (`ReportInput`), erros só como códigos fixos e varredura final (identidade, endereços, caminhos); pré-visualização antes de copiar; nada vai ao disco sem "Salvar em arquivo…"; só a capability `default` |
+| Áudio malformado ou hostil na transcrição (spec 58) | Decodificado e transcrito num processo separado sem webview, comandos nem rede, com teto de memória e prazo; o app só confere o começo do arquivo (`OggS`) e o tamanho; o texto devolvido é validado (UTF-8, sem caracteres de controle, até 20.000 caracteres) e mostrado como texto |
+| Modelo de transcrição trocado no caminho ou no servidor | Endereço, revisão, tamanho e SHA-256 fixos no código; arquivo que não confere é apagado e nunca aberto; só a pasta com a marca `ok` é usada |
 | PDF malformado ou hostil | Lido e desenhado num processo separado sem webview nem comandos, com teto de memória e prazo; queda fecha só aquele leitor com aviso; sem JavaScript nem rede; imagens só para a janela dona e sem cache em disco; links só `http`/`https`/`mailto` |
 | Senha de PDF protegido (spec 46) | Pedida na janela do leitor bloqueada; verificada no trabalhador; só em memória (`Zeroizing`, `Debug` redigido), apagada ao fechar a janela; nunca em `pdf-positions.json`, backup, sincronização, log ou erro; ao bloquear o app, o digitado some e os comandos são recusados. Permissões do `/P` são cortesia ao autor, não barreira |
 
@@ -1233,6 +1289,13 @@ qualquer domínio: a tela de visitante (`#body-login`) marca
   `MessageView`/`Attachment` com `Deserialize` e `serde(default)` (mudar
   um campo muda o arquivo guardado; suba `VERSION` ou
   `SANITIZER_VERSION` quando o antigo não servir).
+- Transcrição de áudio (spec 58): os quadros do processo
+  (`speech_worker::Job` e `Reply`, sobre `pdf_worker::write_frame` e
+  `read_frame`), o catálogo `papeo_speech::MODELS` (a marca `ok` guarda a
+  revisão: mudar a revisão de um modelo faz o já baixado deixar de valer,
+  e a pessoa baixa de novo; o SHA-256 não é refeito a cada uso) e
+  `Msg.transcript` (campo opcional nos arquivos de mensagens e em
+  `labels.json`).
 - Arquivos cifrados com chave do cofre (`vault_key.rs`): nomes
   `mail-offline`, `mail-scheduled` e `mail-outbox` e os dados associados
   `papeo/mail-offline/v1`, `papeo/mail-scheduled/v1` e
@@ -1255,6 +1318,7 @@ Resumo; os detalhes e o histórico ficam nas especificações.
 | NSIS só (sem MSI) no Windows | O atualizador não mistura formatos | MSI + NSIS |
 | Arquivos do Nextcloud sem sincronização própria | O cliente oficial já sincroniza com arquivos sob demanda (Cloud Files API/File Provider); um motor próprio arriscaria perder dados | Pasta sob demanda feita pelo Papeo |
 | `papeo-core` sem Tauri | Testes rodam em qualquer máquina | Tudo no crate do app |
+| Transcrição com Whisper em Rust puro (`candle`), só processador, em processo separado, com o modelo baixado à parte (spec 58) | Nenhum compilador C no build nem no clippy cruzado do macOS; o instalador não carrega centenas de MB de modelo; áudio de fora não derruba o app | `whisper.cpp` (exige `cmake` e `clang`), serviço na nuvem (o áudio sairia do computador), modelo dentro do instalador, placa de vídeo (fica para depois de medir em máquinas reais) |
 | Tradução estilo gettext (frase em português como chave) | Sem inventar nomes de chave para ~1500 frases; sem tradução, mostra o português | Chaves abstratas (`settings.theme.label`), biblioteca de i18n |
 
 ## 14. Riscos e dívida técnica
@@ -1278,7 +1342,7 @@ Resumo; os detalhes e o histórico ficam nas especificações.
 | Gate | Onde |
 |---|---|
 | `cargo fmt --all -- --check` | local |
-| `cargo test -p papeo-core` (≈ 92 testes), `-p papeo-office`, `-p papeo-pdf`, `-p papeo-whatsapp` e `cargo test -p papeo --lib` | local, Autoteste |
+| `cargo test -p papeo-core` (≈ 92 testes), `-p papeo-office`, `-p papeo-pdf`, `-p papeo-whatsapp`, `-p papeo-speech` e `cargo test -p papeo --lib` | local, Autoteste |
 | clippy `-D warnings` macOS | local |
 | clippy `-D warnings` Windows (com e sem `selftest`) | `clippy-windows.yml` (push na `main` e PRs) |
 | `pnpm check`, `pnpm build`, `pnpm test` (scripts Node: shim, voz, e-mail, diagnóstico dos sites, ACL, tarefas, datas, notas, respostas prontas, índice das configurações, cartões do Início, PDF, idioma e conversas do leitor) | local, Autoteste |

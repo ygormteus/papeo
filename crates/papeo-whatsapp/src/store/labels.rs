@@ -148,8 +148,19 @@ fn copy_of(m: &Msg) -> Msg {
         revoked: m.revoked,
         forwarded: m.forwarded,
         mentions: m.mentions.clone(),
+        transcript: m.transcript.as_deref().map(transcript_text),
         ..Msg::default()
     }
+}
+
+/// A cópia refeita a partir da mensagem da conversa. A transcrição que só a
+/// cópia tinha (feita quando a mensagem já tinha saído do histórico) fica.
+fn refreshed(old: &Msg, live: &Msg) -> Msg {
+    let mut fresh = copy_of(live);
+    if fresh.transcript.is_none() && !live.revoked {
+        fresh.transcript = old.transcript.clone();
+    }
+    fresh
 }
 
 fn is_audio(kind: Kind) -> bool {
@@ -329,7 +340,7 @@ impl Store {
                 l.name = name;
                 l.note = note;
                 if let Some(m) = &live {
-                    l.msg = copy_of(m);
+                    l.msg = refreshed(&l.msg, m);
                 }
                 at
             }
@@ -423,6 +434,21 @@ impl Store {
         Some((self.label_path(&l.key), l.msg.kind, l.msg.mime.clone()))
     }
 
+    /// Transcrição de um áudio que só a etiqueta ainda guarda (spec 58,
+    /// R6); `true` se foi guardada.
+    pub(super) fn label_transcript(&mut self, chat: &str, id: &str, text: &str) -> bool {
+        let Some(at) = self.label_at(chat, id) else {
+            return false;
+        };
+        let m = &mut self.labels[at].msg;
+        if m.revoked || !is_audio(m.kind) {
+            return false;
+        }
+        m.transcript = Some(text.to_owned());
+        self.touch_labels();
+        true
+    }
+
     /// A cópia do áudio sumiu do disco: a etiqueta volta a pedi-la.
     pub fn label_audio_lost(&mut self, chat: &str, id: &str) {
         let Some(at) = self.label_at(chat, id) else {
@@ -440,7 +466,7 @@ impl Store {
         let Some(at) = self.label_at(chat, &msg.id) else {
             return;
         };
-        let fresh = copy_of(msg);
+        let fresh = refreshed(&self.labels[at].msg, msg);
         if self.labels[at].msg == fresh {
             return;
         }
@@ -482,6 +508,7 @@ impl Store {
                 m.revoked = true;
                 m.text.clear();
                 m.file_name = None;
+                m.transcript = None;
                 self.drop_label_audio(at);
             }
         }
@@ -975,6 +1002,121 @@ mod tests {
         assert!(dir.join(LABELS_DIR).join("orfao").exists());
         drop(Store::open(&dir));
         assert!(!dir.join(LABELS_DIR).join("orfao").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn revoke(target: &str) -> Incoming {
+        act(
+            ANA,
+            "apaga",
+            Parsed::Revoke {
+                target: target.into(),
+            },
+        )
+    }
+
+    #[test]
+    fn transcript_is_kept_searched_and_copied_to_the_label() {
+        let dir = tmp();
+        let mut s = Store::open(&dir);
+        s.apply(&voice(ANA, "audio", 10), true);
+        s.apply(&text(ANA, "texto", 11, "bom dia"), true);
+        s.set_label(ANA, "audio", "Fiscal", "", 50).unwrap();
+        // Só áudio recebe transcrição; texto vazio não é guardado.
+        assert_eq!(s.set_transcript(ANA, "texto", "oi"), (None, false));
+        assert_eq!(s.set_transcript(ANA, "audio", "  \n "), (None, false));
+        assert_eq!(s.set_transcript(ANA, "nada", "oi"), (None, false));
+        let long = format!(
+            " O ISS de março\r\nvence dia 10{} ",
+            "!".repeat(TRANSCRIPT_MAX)
+        );
+        let (m, kept) = s.set_transcript(ANA, "audio", &long);
+        let heard = m.unwrap().transcript.unwrap();
+        assert!(kept && heard.starts_with("O ISS de março  vence dia 10!"));
+        assert_eq!(heard.chars().count(), TRANSCRIPT_MAX);
+        // A busca na conversa acha pelo que foi falado, com o trecho (R6).
+        let found = s.search(ANA, "iss de MARÇO", 10);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, "audio");
+        assert!(found[0].text.starts_with("O ISS de março"));
+        // A cópia da etiqueta acompanha, e tudo volta ao reabrir.
+        assert_eq!(
+            s.labels()[0].label.msg.transcript.as_deref(),
+            Some(heard.as_str())
+        );
+        s.flush().unwrap();
+        let mut again = Store::open(&dir);
+        assert_eq!(
+            again.find(ANA, "audio").unwrap().transcript.as_deref(),
+            Some(heard.as_str())
+        );
+        assert_eq!(
+            again.labels()[0].label.msg.transcript.as_deref(),
+            Some(heard.as_str())
+        );
+        // Pedir de novo troca a anterior (R5).
+        let (m, _) = again.set_transcript(ANA, "audio", "outra versão");
+        assert_eq!(m.unwrap().transcript.as_deref(), Some("outra versão"));
+        assert_eq!(
+            again.labels()[0].label.msg.transcript.as_deref(),
+            Some("outra versão")
+        );
+        // Apagada para todos: some da mensagem e da cópia (R10).
+        again.apply(&revoke("audio"), true);
+        assert!(again.find(ANA, "audio").unwrap().transcript.is_none());
+        assert!(again.labels()[0].label.msg.transcript.is_none());
+        assert!(again.search(ANA, "outra versão", 10).is_empty());
+        assert_eq!(again.set_transcript(ANA, "audio", "de novo"), (None, false));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn transcript_of_audio_only_the_label_still_has() {
+        let dir = tmp();
+        let mut s = Store::open(&dir);
+        s.apply(&voice(ANA, "audio", 10), true);
+        s.apply(&text(ANA, "texto", 11, "folha"), true);
+        s.set_label(ANA, "audio", "Folha", "", 50).unwrap();
+        s.set_label(ANA, "texto", "Folha", "", 51).unwrap();
+        for i in 0..(MSGS_MAX as i64 + 5) {
+            s.apply(&text(ANA, &format!("n{i}"), 100 + i, "oi"), true);
+        }
+        assert!(s.find(ANA, "audio").is_none());
+        // Sem a mensagem na conversa, a transcrição fica na cópia (R6); a
+        // etiqueta de texto não recebe.
+        assert_eq!(
+            s.set_transcript(ANA, "audio", "fechamento da folha"),
+            (None, true)
+        );
+        assert_eq!(s.set_transcript(ANA, "texto", "x"), (None, false));
+        assert!(s.take_labels_changed());
+        let of = |s: &Store| {
+            s.labels()
+                .into_iter()
+                .find(|l| l.label.msg.id == "audio")
+                .unwrap()
+                .label
+        };
+        assert_eq!(
+            of(&s).msg.transcript.as_deref(),
+            Some("fechamento da folha")
+        );
+        // Renomear a etiqueta não perde a transcrição.
+        s.set_label(ANA, "audio", "Folha 2026", "", 999).unwrap();
+        assert_eq!(
+            of(&s).msg.transcript.as_deref(),
+            Some("fechamento da folha")
+        );
+        s.flush().unwrap();
+        let mut again = Store::open(&dir);
+        assert_eq!(
+            of(&again).msg.transcript.as_deref(),
+            Some("fechamento da folha")
+        );
+        // Apagada para todos depois de sair do histórico: a cópia a perde.
+        again.apply(&revoke("audio"), true);
+        assert!(of(&again).msg.transcript.is_none());
+        assert_eq!(again.set_transcript(ANA, "audio", "de novo"), (None, false));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

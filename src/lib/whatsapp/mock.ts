@@ -3,6 +3,7 @@
 // alguns segundos) e eventos como os do backend. Nunca entra no app.
 import { emit } from "@tauri-apps/api/event";
 import type {
+  SpeechState,
   WaCallLine,
   WaCallState,
   WaLiveCall,
@@ -271,6 +272,7 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
     revoked: m.revoked,
     forwarded: m.forwarded,
     mentions: m.mentions,
+    transcript: m.transcript,
   });
   const labelsChanged = (id: string) => void emit("papeo://wa-labels", { id });
   /** A mensagem mudou (editada, apagada para todos): a cópia acompanha. */
@@ -587,7 +589,77 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
   // Para a conferência no navegador: blocos do microfone recebidos.
   (globalThis as { __waMicFrames?: () => number }).__waMicFrames = () => micFrames;
 
+  // Transcrição local de áudio (spec 58). `?transcricao=base` (ou `small`)
+  // começa com o modelo instalado; `?transcricao=falha` faz o download parar
+  // no meio. O "download" leva uns segundos e a transcrição devolve uma fala
+  // de exemplo.
+  const SPEECH_MODELS: SpeechState["models"] = [
+    { id: "base", bytes: 292_886_385, memory: 600 * 1024 * 1024 },
+    { id: "small", bytes: 969_477_513, memory: 1900 * 1024 * 1024 },
+  ];
+  const speechParam = new URLSearchParams(location.search).get("transcricao");
+  const speech: SpeechState = {
+    models: SPEECH_MODELS,
+    installed: SPEECH_MODELS.some((m) => m.id === speechParam) ? speechParam : null,
+    download: null,
+    partial: null,
+    error: null,
+    busy: false,
+  };
+  let speechTimer: ReturnType<typeof setInterval> | undefined;
+  const speechChanged = () => void emit("papeo://speech", structuredClone(speech));
+  const speechCmd = (cmd: string, args: Record<string, unknown>): unknown => {
+    switch (cmd) {
+      case "speech_state":
+        return structuredClone(speech);
+      case "speech_download": {
+        const model = SPEECH_MODELS.find((m) => m.id === args.model);
+        if (!model) throw "Modelo desconhecido.";
+        if (speech.installed === model.id) return undefined;
+        if (speech.download) throw "Já há um download de modelo em andamento.";
+        const from = speech.partial?.model === model.id ? speech.partial.done : 0;
+        Object.assign(speech, { download: { model: model.id, done: from, total: model.bytes }, partial: null, error: null });
+        speechChanged();
+        speechTimer = setInterval(() => {
+          const d = speech.download;
+          if (!d) return clearInterval(speechTimer);
+          d.done = Math.min(d.total, d.done + Math.ceil(d.total / 8));
+          if (speechParam === "falha" && d.done > d.total / 2 && from === 0) {
+            clearInterval(speechTimer);
+            Object.assign(speech, { download: null, partial: { ...d }, error: "O download do modelo parou (HTTP 503). Tente de novo: ele continua de onde parou." });
+          } else if (d.done >= d.total) {
+            clearInterval(speechTimer);
+            Object.assign(speech, { download: null, installed: model.id });
+          }
+          speechChanged();
+        }, 400);
+        return undefined;
+      }
+      case "speech_download_cancel":
+        clearInterval(speechTimer);
+        Object.assign(speech, { download: null, partial: null, error: null });
+        speechChanged();
+        return undefined;
+      case "speech_remove":
+        if (speech.busy) throw "Espere a transcrição em andamento terminar.";
+        Object.assign(speech, { installed: null, partial: null });
+        speechChanged();
+        return undefined;
+    }
+    throw `comando sem mock: ${cmd}`;
+  };
+  const HEARD: Record<string, string> = {
+    A5: "Oi, tudo bem? A guia do ISS de março vence no dia dez. Consegue me mandar o comprovante até sexta?",
+    ANTIGA1: "Segue a guia do ISS de outubro. Qualquer dúvida sobre o valor, me liga depois do almoço.",
+  };
+  let hearCancel: (() => void) | null = null;
+
   return (cmd: string, raw: unknown): unknown => {
+    if (cmd.startsWith("speech_")) return speechCmd(cmd, (raw ?? {}) as Record<string, unknown>);
+    if (cmd === "wa_transcribe_cancel") {
+      hearCancel?.();
+      return undefined;
+    }
     if (cmd === "wa_call_mic") {
       // Corpo cru: blocos de 960 amostras `i16` (1920 bytes cada).
       const n = raw instanceof Uint8Array ? raw.byteLength : 0;
@@ -745,10 +817,10 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
         const q = String(args.query).trim().toLowerCase();
         if (!q) return [];
         return (a.msgs.get(chat) ?? [])
-          .filter((m) => !m.revoked && `${m.text ?? ""}\n${m.fileName ?? ""}`.toLowerCase().includes(q))
+          .filter((m) => !m.revoked && `${m.text ?? ""}\n${m.fileName ?? ""}\n${m.transcript ?? ""}`.toLowerCase().includes(q))
           .reverse()
           .slice(0, 50)
-          .map((m): WaFound => ({ id: m.id, ts: m.ts, fromMe: m.fromMe, senderName: m.senderName ?? null, kind: m.kind, text: (m.text ?? "").slice(0, 120) }));
+          .map((m): WaFound => ({ id: m.id, ts: m.ts, fromMe: m.fromMe, senderName: m.senderName ?? null, kind: m.kind, text: (m.text || m.transcript || "").slice(0, 120) }));
       }
       case "wa_chat_info": {
         guard(a, chat);
@@ -1182,6 +1254,54 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
         const l = a.labels?.find((x) => x.chat === chat && x.msg.id === args.msg);
         if (!l?.audio || l.msg.revoked) throw "Esta etiqueta não guardou o áudio.";
         return silentWav();
+      }
+      case "wa_transcribe": {
+        guard(a, chat);
+        const live = a.msgs.get(chat)?.find((x) => x.id === args.msg && !x.call);
+        const l = a.labels?.find((x) => x.chat === chat && x.msg.id === args.msg);
+        const m = live ?? l?.msg;
+        if (!m) throw "Mensagem não encontrada.";
+        if (m.revoked || (m.kind !== "voice" && m.kind !== "audio") || !(live?.hasMedia || l?.audio)) throw "Esta mensagem não tem áudio para transcrever.";
+        if (!speech.installed) throw "Baixe um modelo em Configurações → Transcrição de áudio para transcrever.";
+        if (speech.busy) throw "Já há uma transcrição em andamento. Espere ela terminar.";
+        speech.busy = true;
+        speechChanged();
+        // Um trecho a cada 28 s de áudio, como o motor.
+        const total = Math.max(1, Math.ceil((m.seconds ?? 10) / 28));
+        const msgId = String(args.msg);
+        return new Promise<string>((resolve, reject) => {
+          let done = 0;
+          const step = () => void emit("papeo://wa-transcribe", { id, chat, msg: msgId, done, total });
+          const end = () => {
+            hearCancel = null;
+            speech.busy = false;
+            speechChanged();
+            void emit("papeo://wa-transcribe", { id, end: true });
+          };
+          step();
+          const timer = setInterval(() => {
+            done += 1;
+            step();
+            if (done < total) return;
+            clearInterval(timer);
+            end();
+            const text = HEARD[msgId] ?? "Bom dia! Segue o que combinamos por telefone, me avisa se ficou alguma dúvida.";
+            if (live) {
+              live.transcript = text;
+              void emit("papeo://wa-message", { id, chat, msg: structuredClone(live) });
+              syncLabel(id, a, chat, live);
+            } else if (l) {
+              l.msg.transcript = text;
+              labelsChanged(id);
+            }
+            resolve(text);
+          }, 900);
+          hearCancel = () => {
+            clearInterval(timer);
+            end();
+            reject("Transcrição cancelada.");
+          };
+        });
       }
       case "wa_forward": {
         guard(a, chat);

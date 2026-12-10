@@ -46,8 +46,8 @@ export function labelsOf(labels: readonly WaLabel[], chat: string | null): Map<s
 }
 
 /** A lista (R3): por nome de etiqueta, por conversa e pelo que foi digitado
- *  (nome, anotação, texto da cópia, conversa); das postas por último para
- *  as primeiras. */
+ *  (nome, anotação, texto da cópia, transcrição do áudio, conversa); das
+ *  postas por último para as primeiras. */
 export function filterLabels(
   labels: readonly WaLabel[],
   by: { name?: string | null; chat?: string | null; query?: string },
@@ -56,7 +56,7 @@ export function filterLabels(
   return labels
     .filter((l) => !by.name || sameName(l.name, by.name))
     .filter((l) => !by.chat || l.chat === by.chat)
-    .filter((l) => !q || [l.name, l.note ?? "", l.msg.text ?? "", l.chatName, l.msg.fileName ?? ""].some((x) => fold(x).includes(q)))
+    .filter((l) => !q || [l.name, l.note ?? "", l.msg.text ?? "", l.msg.transcript ?? "", l.chatName, l.msg.fileName ?? ""].some((x) => fold(x).includes(q)))
     .sort((a, b) => b.at - a.at);
 }
 
@@ -69,4 +69,13 @@ export function canLabel(m: Pick<WaMsg, "viewOnce" | "revoked" | "call" | "pendi
 /** Voz ou áudio (a etiqueta guarda a cópia do arquivo, R5). */
 export function isAudio(m: Pick<WaMsg, "kind">): boolean {
   return m.kind === "voice" || m.kind === "audio";
+}
+
+/** O áudio pode ser transcrito aqui (spec 58, R4): voz ou áudio em Opus,
+ *  não apagado. O tipo do arquivo que falta (mensagem antiga) é decidido
+ *  pelo backend, que lê o arquivo. */
+export function canTranscribe(m: Pick<WaMsg, "kind" | "revoked" | "mime" | "pending">): boolean {
+  if (!isAudio(m) || m.revoked || m.pending) return false;
+  const mime = (m.mime ?? "").toLowerCase();
+  return !mime || mime.includes("ogg") || mime.includes("opus");
 }
