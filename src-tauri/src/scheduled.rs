@@ -624,7 +624,7 @@ fn local_time(at: u64) -> String {
         .unwrap_or_default()
 }
 
-fn notice(app: &AppHandle, id: &str, body: String) {
+pub(crate) fn notice(app: &AppHandle, id: &str, body: String) {
     let title = app
         .state::<AppState>()
         .lock()

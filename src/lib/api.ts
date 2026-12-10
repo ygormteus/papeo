@@ -1389,6 +1389,9 @@ export interface MailMessage {
   /** Quem mandou pede confirmação de leitura, ainda não respondida: o
    * endereço para onde ela iria (spec 56). */
   receiptTo?: string | null;
+  /** Relatório de entrega (spec 61): o que o servidor informou, por
+   * destinatário. Ausente quando a mensagem não é um relatório. */
+  delivery?: MailDeliveryLine[];
   /** Cópia guardada, mostrada sem rede (spec 42, R7). */
   offline?: boolean;
   /** Quando a cópia foi guardada (segundos Unix). */
@@ -1495,6 +1498,19 @@ export interface MailDraft {
   replaces?: MailRef | null;
   /** Pede confirmação de leitura a quem receber (spec 56). */
   receipt?: boolean;
+  /** Pede ao servidor a confirmação de entrega (spec 61). */
+  delivery?: boolean;
+}
+
+/** Uma linha do relatório de entrega (spec 61). É dado de fora: mostrado
+ * como texto, como "o que o servidor informou". */
+export interface MailDeliveryLine {
+  recipient: string;
+  action: "delivered" | "relayed" | "expanded" | "delayed" | "failed";
+  /** Código do servidor (`5.1.1`), se veio. */
+  status: string;
+  /** O motivo que o servidor deu, se veio. */
+  detail: string;
 }
 
 /** Rascunho da pasta Rascunhos aberto para continuar no editor. */
@@ -1511,6 +1527,7 @@ export interface MailOpenedDraft {
   draftToken: string | null;
   replaces: MailRef | null;
   receipt?: boolean;
+  delivery?: boolean;
 }
 
 export interface MailHold {

@@ -486,6 +486,7 @@ pub(super) fn get(pt: &str) -> Option<&'static str> {
             "A conta mudou durante a transcrição. Tente de novo." => "The account changed during the transcription. Try again.",
             "O Papeo não encontrou fala neste áudio." => "Papeo found no speech in this audio.",
             "A conta mudou no meio. Tente de novo." => "The account changed midway. Try again.",
+            "E-mail enviado sem o pedido de confirmação de entrega: o servidor de envio desta conta não aceitou esse pedido." => "Email sent without the delivery confirmation request: this account's outgoing server did not accept that request.",
             "Não deu para gravar a etiqueta ({erro})." => "Couldn't save the label ({erro}).",
         _ => return None,
     })

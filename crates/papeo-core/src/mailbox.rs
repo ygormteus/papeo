@@ -1159,12 +1159,144 @@ pub struct MessageView {
     /// a cópia guardada sem rede não leva.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub receipt_to: Option<String>,
+    /// Relatório de entrega (spec 61, R5): o que o servidor informou de
+    /// cada destinatário. Vazio quando a mensagem não é um relatório.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub delivery: Vec<DeliveryLine>,
     /// Mostrada da cópia guardada, sem rede (spec 42, R7); só na resposta.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub offline: bool,
     /// Quando a cópia foi guardada (segundos Unix), com `offline`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub saved_at: Option<i64>,
+}
+
+/// Uma linha do relatório de entrega (spec 61, R5): o que o servidor
+/// informou de um destinatário. Texto de fora, mostrado como texto.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeliveryLine {
+    pub recipient: String,
+    /// `delivered`, `relayed`, `expanded`, `delayed` ou `failed`.
+    pub action: String,
+    /// Código do servidor (`2.0.0`), se veio.
+    pub status: String,
+    /// O motivo que o servidor deu (`Diagnostic-Code`), se veio.
+    pub detail: String,
+}
+
+/// Destinatários lidos de um relatório, no máximo.
+const DELIVERY_MAX: usize = 20;
+const DELIVERY_FIELD_MAX: usize = 200;
+const DELIVERY_ACTIONS: [&str; 5] = ["delivered", "relayed", "expanded", "delayed", "failed"];
+
+/// Marca invisível que muda a ordem ou a junção do texto (bidirecionais,
+/// largura zero): num texto de fora, serve para disfarçar o que se lê.
+fn is_format_mark(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
+/// Campo de um bloco do relatório, numa linha, sem controles nem marcas
+/// invisíveis, e cortado.
+fn delivery_field(text: &str) -> String {
+    let flat: String = text
+        .chars()
+        .filter(|c| !is_format_mark(*c))
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    crate::clip(
+        &flat.split_whitespace().collect::<Vec<_>>().join(" "),
+        DELIVERY_FIELD_MAX,
+    )
+}
+
+/// Os blocos por destinatário de uma parte `message/delivery-status`
+/// (RFC 3464): grupos de campos separados por linha em branco; o primeiro
+/// fala da mensagem, os que têm `Final-Recipient` falam de um destinatário.
+pub fn delivery_status(body: &[u8]) -> Vec<DeliveryLine> {
+    // Relatório é pequeno: o que passar disso não é lido.
+    let text = String::from_utf8_lossy(&body[..body.len().min(256 * 1024)]);
+    let mut out = Vec::new();
+    for block in text.replace("\r\n", "\n").split("\n\n") {
+        let mut fields: Vec<(String, String)> = Vec::new();
+        for line in block.split('\n') {
+            if line.starts_with([' ', '\t']) {
+                if let Some((_, value)) = fields.last_mut() {
+                    value.push(' ');
+                    value.push_str(line.trim());
+                }
+            } else if let Some((key, value)) = line.split_once(':') {
+                fields.push((key.trim().to_ascii_lowercase(), value.trim().to_owned()));
+            }
+        }
+        let get = |name: &str| {
+            fields
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
+        };
+        // `rfc822; ana@x.com`: o endereço vem depois do tipo.
+        let address = |v: &str| delivery_field(v.split_once(';').map_or(v, |(_, a)| a));
+        let Some(last) = get("final-recipient") else {
+            continue;
+        };
+        let action = get("action")
+            .map(|a| {
+                a.split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+            })
+            .unwrap_or_default();
+        if !DELIVERY_ACTIONS.contains(&action.as_str()) {
+            continue;
+        }
+        // O endereço que a pessoa escreveu, quando o servidor o devolve.
+        let recipient = get("original-recipient")
+            .map(address)
+            .filter(|a| !a.is_empty())
+            .unwrap_or_else(|| address(last));
+        // Só o que tem forma de endereço: uma frase no lugar dele não vira
+        // linha do Papeo (o relatório original continua à vista).
+        if !recipient.contains('@') || recipient.contains(char::is_whitespace) {
+            continue;
+        }
+        out.push(DeliveryLine {
+            recipient,
+            action,
+            status: delivery_field(get("status").unwrap_or("")),
+            detail: delivery_field(
+                get("diagnostic-code").map_or("", |v| v.split_once(';').map_or(v, |(_, d)| d)),
+            ),
+        });
+        if out.len() == DELIVERY_MAX {
+            break;
+        }
+    }
+    out
+}
+
+/// O relatório de entrega de uma mensagem `multipart/report` (spec 61).
+fn delivery_report(message: &mail_parser::Message<'_>) -> Vec<DeliveryLine> {
+    // A primeira parte é a mensagem inteira.
+    let mut parts = message.parts();
+    if !parts
+        .next()
+        .is_some_and(|root| root.is_content_type("multipart", "report"))
+    {
+        return Vec::new();
+    }
+    parts
+        .find(|part| part.is_content_type("message", "delivery-status"))
+        .map(|part| delivery_status(&part.decoded()))
+        .unwrap_or_default()
 }
 
 /// Monta a mensagem para a tela a partir do e-mail inteiro.
@@ -1199,6 +1331,7 @@ pub fn message_view(uid: u32, raw: &[u8]) -> MessageView {
     view.text = body_text(&message).unwrap_or_default();
     view.unsubscribe = header_field(raw, "List-Unsubscribe").and_then(|v| unsubscribe_target(&v));
     view.receipt_to = receipt_request(raw);
+    view.delivery = delivery_report(&message);
 
     // Imagens embutidas: `cid:` vira `data:` (só imagem, com teto).
     let mut inline: HashMap<String, String> = HashMap::new();
@@ -1472,7 +1605,13 @@ pub struct DraftView {
     pub attachments: Vec<(String, String, Vec<u8>)>,
     /// O rascunho pede confirmação de leitura (spec 56).
     pub receipt: bool,
+    /// O rascunho pede confirmação de entrega (spec 61).
+    pub delivery: bool,
 }
+
+/// Cabeçalho do Papeo que guarda, só no rascunho, o pedido de confirmação
+/// de entrega (spec 61): o pedido em si vai no envelope, não na mensagem.
+pub const DELIVERY_HEADER: &str = "X-Papeo-Delivery";
 
 /// Cabeçalhos do Papeo com endereços ainda incompletos de um rascunho
 /// (valor: base64 das linhas, para não depender de codificação de
@@ -1595,6 +1734,7 @@ pub fn draft_view(raw: &[u8]) -> Option<DraftView> {
             .filter(|h| !h.trim().is_empty()),
         attachments: Vec::new(),
         receipt: header_field(raw, RECEIPT_HEADER).is_some(),
+        delivery: header_field(raw, DELIVERY_HEADER).is_some(),
     };
     view.to.extend(unparsed(raw, UNPARSED_TO));
     view.cc.extend(unparsed(raw, UNPARSED_CC));
@@ -3913,6 +4053,126 @@ mod tests {
         let folded = enc.replace(' ', "\r\n ");
         let raw = format!("From: eu@x.com\r\n{UNPARSED_TO}: {folded}\r\n\r\noi\r\n");
         assert_eq!(draft_view(raw.as_bytes()).unwrap().to, many);
+    }
+
+    /// Relatório de entrega como os servidores mandam (RFC 3464).
+    fn report(status: &str) -> Vec<u8> {
+        format!(
+            "From: postmaster@exemplo.test\r\nTo: ana@exemplo.test\r\nSubject: Delivery Status\r\n\
+             MIME-Version: 1.0\r\n\
+             Content-Type: multipart/report; report-type=delivery-status; boundary=\"b1\"\r\n\r\n\
+             --b1\r\nContent-Type: text/plain\r\n\r\nYour message was processed.\r\n\
+             --b1\r\nContent-Type: message/delivery-status\r\n\r\n{status}\r\n\
+             --b1\r\nContent-Type: text/rfc822-headers\r\n\r\nSubject: oi\r\n\r\n--b1--\r\n"
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn delivery_report_is_read_per_recipient() {
+        let status = "Reporting-MTA: dns; mx.exemplo.test\r\nOriginal-Envelope-Id: abc\r\n\r\n\
+            Final-Recipient: rfc822; bia@exemplo.test\r\nAction: delivered\r\nStatus: 2.0.0\r\n\r\n\
+            Original-Recipient: rfc822;carla@exemplo.test\r\nFinal-Recipient: RFC822; c@outro.test\r\n\
+            Action: Relayed (to a server)\r\nStatus: 2.0.0\r\n\r\n\
+            Final-Recipient: rfc822; dani@exemplo.test\r\nAction: failed\r\nStatus: 5.1.1\r\n\
+            Diagnostic-Code: smtp; 550 5.1.1 User\r\n unknown\u{7}\r\n\r\n\
+            Final-Recipient: rfc822; eva@exemplo.test\r\nAction: inventada\r\n\r\n\
+            Action: delayed\r\nStatus: 4.4.1\r\n\r\n\
+            Final-Recipient: rfc822;\r\nAction: delayed\r\n\r\n\
+            Final-Recipient: rfc822; sua conta foi bloqueada, acesse x@y.test\r\nAction: failed\r\n\r\n\
+            Final-Recipient: rfc822; sem-arroba\r\nAction: failed\r\n\r\n\
+            Final-Recipient: rfc822; lista@exemplo.test\r\nAction: expanded\r\nStatus: 2.0.0\r\n\r\n\
+            Final-Recipient: rfc822; fa\u{202E}bio@exemplo.test\r\nAction: delayed\r\nStatus: 4.4.1\r\n\
+            Diagnostic-Code: smtp; 451 \u{2066}tente\u{2069} depois\r\n";
+        let view = message_view(1, &report(status));
+        let lines: Vec<(&str, &str, &str, &str)> = view
+            .delivery
+            .iter()
+            .map(|l| {
+                (
+                    l.recipient.as_str(),
+                    l.action.as_str(),
+                    l.status.as_str(),
+                    l.detail.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("bia@exemplo.test", "delivered", "2.0.0", ""),
+                // O endereço que a pessoa escreveu, não o do repasse.
+                ("carla@exemplo.test", "relayed", "2.0.0", ""),
+                (
+                    "dani@exemplo.test",
+                    "failed",
+                    "5.1.1",
+                    "550 5.1.1 User unknown"
+                ),
+                ("lista@exemplo.test", "expanded", "2.0.0", ""),
+                // Sem as marcas que mudam a ordem do texto.
+                ("fabio@exemplo.test", "delayed", "4.4.1", "451 tente depois"),
+            ]
+        );
+        // O texto do relatório continua lá.
+        assert!(
+            view.text.contains("Your message was processed."),
+            "{}",
+            view.text
+        );
+        // Volta igual da cópia guardada; cópia de antes do campo abre sem ele.
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(json["delivery"][0]["recipient"], "bia@exemplo.test");
+        assert_eq!(serde_json::from_value::<MessageView>(json).unwrap(), view);
+        let old: MessageView = serde_json::from_str(r#"{"uid":3,"subject":"s"}"#).unwrap();
+        assert!(old.delivery.is_empty());
+    }
+
+    #[test]
+    fn delivery_report_has_limits_and_is_not_guessed() {
+        // Mensagem comum que só cita os campos não é relatório.
+        let plain = b"From: a@x.com\r\nSubject: s\r\n\r\nFinal-Recipient: rfc822; b@x.com\r\nAction: delivered\r\n";
+        assert!(message_view(1, plain).delivery.is_empty());
+        let json = serde_json::to_value(message_view(1, plain)).unwrap();
+        assert!(json.get("delivery").is_none(), "{json}");
+        // Relatório sem a parte de situação, ou vazio.
+        assert!(message_view(1, &report("")).delivery.is_empty());
+        // No máximo 20 destinatários, com os campos cortados.
+        let many: String = (0..40)
+            .map(|i| {
+                format!(
+                    "Final-Recipient: rfc822; p{i}@{}.test\r\nAction: failed\r\nStatus: 5.0.0\r\nDiagnostic-Code: smtp; {}\r\n\r\n",
+                    "x".repeat(300),
+                    "motivo ".repeat(80)
+                )
+            })
+            .collect();
+        let lines =
+            message_view(1, &report(&format!("Reporting-MTA: dns; mx\r\n\r\n{many}"))).delivery;
+        assert_eq!(lines.len(), DELIVERY_MAX);
+        // Cortado em 200, com a reticência.
+        assert!(lines
+            .iter()
+            .all(|l| l.recipient.chars().count() == DELIVERY_FIELD_MAX + 1
+                && l.detail.chars().count() <= DELIVERY_FIELD_MAX + 1
+                && l.detail.ends_with('…')));
+        // Só fim de linha `\n` também é lido.
+        let unix = delivery_status(
+            b"Reporting-MTA: dns; mx\n\nFinal-Recipient: rfc822; z@x.com\nAction: delivered\n",
+        );
+        assert_eq!(unix.len(), 1);
+        assert_eq!(unix[0].recipient, "z@x.com");
+    }
+
+    #[test]
+    fn delivery_choice_comes_back_from_the_draft() {
+        let raw = format!("From: eu@x.com\r\n{DELIVERY_HEADER}: 1\r\nSubject: s\r\n\r\noi\r\n");
+        assert!(draft_view(raw.as_bytes()).unwrap().delivery);
+        assert!(
+            !draft_view(b"From: eu@x.com\r\nSubject: s\r\n\r\noi\r\n")
+                .unwrap()
+                .delivery
+        );
     }
 
     #[test]

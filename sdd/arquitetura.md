@@ -410,7 +410,11 @@ backend (`signature::html_body`). `mail_open_draft` devolve `body_html`
 limpo quando o rascunho tem parte HTML. `receipt` (spec 56, opcional,
 `false` em arquivo antigo) pede confirmação de leitura: vira o cabeçalho
 `Disposition-Notification-To` com o endereço da conta, também no rascunho
-salvo (é dele que `mail_open_draft` lê a escolha de volta).
+salvo (é dele que `mail_open_draft` lê a escolha de volta). `delivery`
+(spec 61, opcional, `false` em arquivo antigo) pede a confirmação de
+entrega: o pedido vai no envelope SMTP, não na mensagem; só o rascunho
+salvo leva o cabeçalho próprio `X-Papeo-Delivery`, de onde
+`mail_open_draft` lê a escolha de volta.
 
 Capacidades por tipo: resposta rápida e conversas recentes só em WhatsApp e
 Telegram (`supports_chat`). Vigia IMAP em Gmail, "Outro e-mail" e Outlook,
@@ -838,6 +842,29 @@ desligado até medir os seletores em conta real
   nos dois casos); erro quer dizer que nada saiu. Cabeçalho repetido e
   mensagem que já é uma confirmação não pedem nada. A cópia guardada sem
   rede não leva o pedido.
+- **Confirmação de entrega (spec 61):** com `Draft.delivery`,
+  `smtp_deliver` faz um `EHLO` a mais depois do TLS e antes do login para
+  ler se o servidor anuncia `DSN` (RFC 3461; o `lettre` não guarda essa
+  extensão). Anunciando, a transação é montada em `deliver_tracked`:
+  `MAIL FROM` com `RET=HDRS` e `ENVID` (24 hexadecimais ao acaso) e cada
+  `RCPT TO` com `NOTIFY=SUCCESS,FAILURE,DELAY` e `ORCPT` (o `lettre` põe
+  o valor em `xtext`); as respostas ao `DATA` e ao corpo são conferidas
+  pela classe, como no `send` do `lettre`. Servidor que não anuncia, ou
+  que recusa o `MAIL` ou um `RCPT` (4xx ou 5xx, antes do `DATA`): `RSET`
+  e o envio comum, e `send_checked` avisa numa notificação com o nome da
+  conta (`scheduled::notice`) que a mensagem saiu sem o pedido; recusa que
+  não era do pedido volta igual do envio comum. Sem resposta à pergunta
+  pela extensão, a conexão é refeita sem ela. Sem a opção, os comandos são
+  os de antes. As duas fases da spec 41 (dúvida só depois de
+  a transação começar) valem igual. Na leitura, `mail_open` devolve
+  `delivery` quando a mensagem é um relatório (`multipart/report` com a
+  parte `message/delivery-status`): até 20 linhas `{recipient, action,
+  status, detail}`, com 200 caracteres por campo, a ação entre as cinco
+  do RFC 3464 e o destinatário com forma de endereço
+  (`papeo_core::mailbox::delivery_status`). O leitor mostra
+  uma linha por destinatário, como "o que o servidor informou", com o
+  relatório original abaixo. É dado de fora: qualquer um pode mandar um
+  relatório parecido, e o Papeo não o liga a uma mensagem enviada.
 - **Envio:** SMTP derivado do servidor IMAP (tabela de provedores, senão
   `imap.` → `smtp.` na 465). Grava cópia em Enviados quando o provedor não
   faz isso sozinho. Com espera para desfazer (`outbox.rs`), o e-mail é
@@ -1350,6 +1377,12 @@ qualquer domínio: a tela de visitante (`#body-login`) marca
   e a pessoa baixa de novo; o SHA-256 não é refeito a cada uso) e
   `Msg.transcript` (campo opcional nos arquivos de mensagens e em
   `labels.json`).
+- Confirmação de entrega (spec 61): `Draft.delivery` (com `serde(default)`
+  nos arquivos do agendado e da espera do envio), o cabeçalho de rascunho
+  `papeo_core::mailbox::DELIVERY_HEADER`, `MessageView.delivery` e
+  `DeliveryLine` (vão à cópia guardada sem rede; campo ausente lê vazio) e
+  `MailDraft.delivery`/`MailMessage.delivery`/`MailDeliveryLine` em
+  `api.ts`.
 - Etiquetas do Talk (spec 60): `papeo_core::talk_labels` (`Label`, `Kept`,
   `Owner` e a versão de `labels.json`; mudar um campo muda o arquivo
   guardado) e `TalkLabel`/`TalkKept` em `api.ts`, que `lib/talkLabels.ts`
@@ -1378,6 +1411,7 @@ Resumo; os detalhes e o histórico ficam nas especificações.
 | NSIS só (sem MSI) no Windows | O atualizador não mistura formatos | MSI + NSIS |
 | Arquivos do Nextcloud sem sincronização própria | O cliente oficial já sincroniza com arquivos sob demanda (Cloud Files API/File Provider); um motor próprio arriscaria perder dados | Pasta sob demanda feita pelo Papeo |
 | `papeo-core` sem Tauri | Testes rodam em qualquer máquina | Tudo no crate do app |
+| Confirmação de entrega pedida só quando o servidor anuncia `DSN`; sem isso, envia sem o pedido e avisa depois (spec 61) | O envio não pode falhar nem esperar por causa de um extra; a medição mostrou provedores grandes sem a extensão | Perguntar antes de enviar; recusar o envio |
 | Etiqueta do Talk com cópia própria do texto, vinda da tela (spec 60) | O Talk não guarda mensagens no computador; a cópia vale sem conexão e a janela do app já mostra a mensagem; o servidor só é ouvido para apagar ou atualizar a cópia | Buscar a mensagem no servidor a cada etiqueta; guardar só o número da mensagem |
 | MP3, AAC e WAV pelo `symphonia`, só com esses formatos ligados, e conversão de taxa própria (spec 59) | Rust puro, sem compilador C; lê o que o Talk e o e-mail trazem; a conversão em fluxo mantém a memória fixa | FFmpeg ou bibliotecas em C (compilador no build e no clippy cruzado), um crate de conversão de taxa a mais, aceitar só Opus |
 | Transcrição com Whisper em Rust puro (`candle`), só processador, em processo separado, com o modelo baixado à parte (spec 58) | Nenhum compilador C no build nem no clippy cruzado do macOS; o instalador não carrega centenas de MB de modelo; áudio de fora não derruba o app | `whisper.cpp` (exige `cmake` e `clang`), serviço na nuvem (o áudio sairia do computador), modelo dentro do instalador, placa de vídeo (fica para depois de medir em máquinas reais) |

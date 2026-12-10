@@ -143,6 +143,9 @@ export function installDevMock() {
   // `?abrir=svc-d`: começa com a conta aberta; `?dividida`: e-mail e Talk lado a lado;
   // `?dividida=linhas`: um sobre o outro; `?dividida=3`: e-mail, Talk e WhatsApp (spec 44).
   let active: string | null = params.get("abrir");
+  // O último rascunho de e-mail guardado pedia confirmação de entrega
+  // (spec 61): volta ao abrir um rascunho.
+  let draftDelivery = false;
   // Etiquetas do Talk (spec 60). `?etiquetas-talk` já traz três: uma numa
   // mensagem antiga da conversa, uma de conversa que saiu da lista e uma
   // de mensagem apagada (estas duas mostram a cópia).
@@ -1196,12 +1199,15 @@ export function installDevMock() {
       case "mail_send": {
         const draft = args.draft as import("./api").MailDraft;
         if (!draft.to.length && !draft.cc.length && !draft.bcc.length) throw "Informe para quem enviar.";
+        (window as unknown as { papeoMockLastSend?: unknown }).papeoMockLastSend = draft;
         return undefined;
       }
       case "mail_save_draft": {
         // `?semrascunhos`: conta sem a pasta Rascunhos.
         if (new URLSearchParams(location.search).has("semrascunhos")) throw "Esta conta não tem pasta Rascunhos no servidor.";
         const draft = args.draft as import("./api").MailDraft;
+        // O rascunho guarda o pedido de confirmação de entrega (spec 61).
+        draftDelivery = draft.delivery ?? false;
         return draft.draftToken ?? Math.random().toString(16).slice(2).padEnd(24, "0").slice(0, 24);
       }
       case "mail_compose_window":
@@ -1250,10 +1256,12 @@ export function installDevMock() {
           draftToken: null,
           replaces: { folder: String(args.folder), uid: Number(args.uid) },
           receipt: false,
+          delivery: draftDelivery,
         };
       case "mail_send_later": {
         const draft = args.draft as import("./api").MailDraft;
         if (!draft.to.length && !draft.cc.length && !draft.bcc.length) throw "Informe para quem enviar.";
+        (window as unknown as { papeoMockLastSend?: unknown }).papeoMockLastSend = draft;
         return startHold(String(args.id), draft);
       }
       case "mail_send_cancel": {
@@ -1804,6 +1812,48 @@ function mockMailbox() {
       hasAttachments: false,
     })),
   );
+  // Um rascunho guardado, para abrir de novo no editor (spec 18).
+  boxes.set("Rascunhos", [
+    {
+      uid: 7,
+      from: { name: "Você", email: "voce@exemplo.com" },
+      to: [{ name: "Ana", email: "ana@exemplo.com" }],
+      subject: "Proposta (rascunho)",
+      date: nowSecs - 1800,
+      seen: true,
+      flagged: false,
+      answered: false,
+      size: 900,
+      preview: "Oi, Ana! Segue a proposta",
+      hasAttachments: false,
+    },
+  ]);
+  // Relatórios de entrega (spec 61): um com cada resposta que o servidor
+  // pode dar e um aviso de falha que chegou sem ter sido pedido.
+  const reports = new Map<number, import("./api").MailDeliveryLine[]>([
+    [
+      994,
+      [
+        { recipient: "ana.souza@exemplo.com", action: "delivered", status: "2.0.0", detail: "" },
+        { recipient: "carlos@empresa.com.br", action: "relayed", status: "2.0.0", detail: "" },
+        { recipient: "equipe@lista.exemplo.com", action: "expanded", status: "2.0.0", detail: "" },
+        { recipient: "dani@exemplo.org", action: "delayed", status: "4.4.1", detail: "" },
+        { recipient: "ninguem@exemplo.com", action: "failed", status: "5.1.1", detail: "550 5.1.1 <ninguem@exemplo.com>: user unknown <b>x</b>" },
+      ],
+    ],
+    [992, [{ recipient: "antigo@exemplo.com", action: "failed", status: "5.2.2", detail: "" }]],
+  ]);
+  {
+    const inbox = boxes.get("INBOX")!;
+    for (const [uid, lines] of reports) {
+      const m = inbox.find((x) => x.uid === uid)!;
+      const failed = lines.every((l) => l.action === "failed");
+      m.from = { name: "Mail Delivery System", email: "mailer-daemon@exemplo.com" };
+      m.subject = failed ? "Não entregue: Fotos da viagem" : "Relatório de entrega: Proposta revisada";
+      m.preview = "This is the mail system at host mx.exemplo.com.";
+      m.hasAttachments = false;
+    }
+  }
   const list = (folder: string) => boxes.get(folder) ?? [];
   // Confirmação de leitura (spec 56): duas mensagens da Caixa de Entrada a
   // pedem, uma delas para um endereço que não é o de quem escreveu.
@@ -1855,6 +1905,7 @@ function mockMailbox() {
         seen: true,
         flagged: m.flagged,
         receiptTo: folder === "INBOX" && !answered.has(`${folder}/${uid}`) ? (receipts.get(uid) ?? null) : null,
+        ...(folder === "INBOX" && reports.has(uid) ? { delivery: reports.get(uid) } : {}),
       };
     },
     /** Como o backend: `null`, respondida agora; texto, já estava. */

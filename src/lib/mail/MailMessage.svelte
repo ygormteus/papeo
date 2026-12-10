@@ -15,6 +15,7 @@
     MailOpen,
     MailX,
     Maximize2,
+    PackageCheck,
     Paperclip,
     Printer,
     HardDriveDownload,
@@ -26,7 +27,7 @@
   } from "@lucide/svelte";
   import { locale, t } from "../i18n.svelte";
   import AddressList from "../AddressList.svelte";
-  import { api, type MailAddr, type MailMessage, type MailRole } from "../api";
+  import { api, type MailAddr, type MailDeliveryLine, type MailMessage, type MailRole } from "../api";
   import { addr } from "./compose";
   import { pieces, size, who } from "./format";
   import { mailCsp } from "./print";
@@ -162,6 +163,27 @@
     return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank"><style>html,body{margin:0;background:#fff;color:#1f2328;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;overflow-wrap:break-word}html{height:100%}body{padding:16px;min-height:100%;box-sizing:border-box}body:has(>.papeo-body){padding:0}.papeo-body{padding:16px;min-height:100%;box-sizing:border-box}img{max-width:100%;height:auto}table{max-width:100%}pre{white-space:pre-wrap}</style></head><body>${message.html}</body></html>`;
   });
 
+  /** Uma linha do relatório de entrega (spec 61, R5), nas palavras do Papeo;
+   * o motivo é o texto do servidor, ou o código quando ele não veio. */
+  function deliveryText(line: MailDeliveryLine): string {
+    const endereco = line.recipient;
+    const motivo = line.detail || line.status;
+    switch (line.action) {
+      case "delivered":
+        return t("Entregue a {endereco}.", { endereco });
+      case "relayed":
+        return t("Repassada a um servidor que não confirma a entrega: {endereco}.", { endereco });
+      case "expanded":
+        return t("Entregue a uma lista: {endereco}.", { endereco });
+      case "delayed":
+        return t("Atrasada para {endereco}: o servidor ainda está tentando.", { endereco });
+      default:
+        return motivo
+          ? t("Não entregue a {endereco}. Motivo informado: {motivo}", { endereco, motivo })
+          : t("Não entregue a {endereco}.", { endereco });
+    }
+  }
+
   function link(href: string | null) {
     if (!href) return;
     if (/^mailto:/i.test(href)) {
@@ -277,6 +299,17 @@
       <span>{t("{quem} pediu confirmação de leitura. Ela vai para {endereco}.", { quem: who(m.from[0]), endereco: m.receiptTo })}</span>
       <button class="link-btn" disabled={receiptBusy} onclick={() => onreceipt(true)}>{t("Enviar confirmação")}</button>
       <button class="link-btn" disabled={receiptBusy} onclick={() => onreceipt(false)}>{t("Não enviar")}</button>
+    </div>
+  {/if}
+  {#if m.delivery?.length}
+    <div class="delivery" role="group" aria-label={t("Relatório de entrega")}>
+      <p class="delivery-title"><PackageCheck size={15} /> {t("Relatório de entrega: o que o servidor informou")}</p>
+      <ul>
+        {#each m.delivery as line, i (i)}
+          <li class:failed={line.action === "failed"}>{deliveryText(line)}</li>
+        {/each}
+      </ul>
+      <p class="delivery-hint">{t("É o que o servidor informou, não uma garantia do Papeo. O relatório original segue abaixo.")}</p>
     </div>
   {/if}
   {#if m.attachments.length > 1}
@@ -521,6 +554,39 @@
     background: var(--bg-subtle);
     color: var(--text-muted);
     font-size: 12.5px;
+  }
+  /* Relatório de entrega (spec 61): uma linha por destinatário. */
+  .delivery {
+    margin: 0 20px 10px;
+    padding: 8px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-subtle);
+    color: var(--text-muted);
+    font-size: 12.5px;
+  }
+  .delivery p {
+    margin: 0;
+  }
+  .delivery-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+  }
+  .delivery ul {
+    margin: 6px 0;
+    padding-left: 23px;
+    list-style: disc;
+    color: var(--text);
+  }
+  .delivery li {
+    overflow-wrap: anywhere;
+  }
+  .delivery li.failed {
+    color: var(--danger);
+  }
+  .delivery-hint {
+    font-size: 12px;
   }
   /* O texto fica ao lado do ícone e os botões descem se não couberem. */
   .receipt span {

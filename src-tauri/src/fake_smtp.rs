@@ -32,11 +32,26 @@ pub(crate) enum Fail {
     TransientAfterData,
     /// 550 depois do corpo, citando autenticação (DMARC).
     RejectedAfterData,
+    /// 555 no `MAIL` que traz parâmetro de `DSN` (anuncia e não aceita).
+    DsnAtMail,
+    /// 501 no enésimo `RCPT` da transação (a contar de 1), se ele traz
+    /// `NOTIFY`.
+    DsnAtRcpt(u8),
+    /// Cai ao receber o segundo `EHLO` da conexão, sem responder.
+    SecondEhlo,
+    /// 421 no `MAIL`, e fecha a conexão.
+    BusyAtMail,
+    /// 250 no `DATA`, no lugar do 354 (conversa fora do passo).
+    DataOutOfStep,
+    /// 354 depois do corpo, no lugar do 250.
+    BodyOutOfStep,
 }
 
 #[derive(Debug)]
 pub(crate) struct SmtpState {
     pub fail: Fail,
+    /// Anuncia a extensão `DSN` no `EHLO` (spec 61).
+    pub dsn: bool,
     /// Comandos recebidos (e `<corpo>` depois de cada corpo).
     pub log: Vec<String>,
     /// Corpos do `DATA` inteiros, como chegaram (com o ponto final).
@@ -65,6 +80,7 @@ impl FakeSmtp {
     {
         let state = Arc::new(Mutex::new(SmtpState {
             fail,
+            dsn: false,
             log: Vec::new(),
             received: Vec::new(),
         }));
@@ -99,6 +115,11 @@ impl FakeSmtp {
     pub(crate) fn set_fail(&self, fail: Fail) {
         self.state().fail = fail;
     }
+
+    /// Passa a anunciar (ou não) a extensão `DSN`.
+    pub(crate) fn set_dsn(&self, dsn: bool) {
+        self.state().dsn = dsn;
+    }
 }
 
 fn lock(state: &Mutex<SmtpState>) -> MutexGuard<'_, SmtpState> {
@@ -114,6 +135,8 @@ fn serve<S: Read + Write>(stream: S, state: &Mutex<SmtpState>) {
         return;
     }
     let mut line = String::new();
+    // Nesta conexão: quantos `EHLO` e quantos `RCPT` na transação.
+    let (mut hellos, mut rcpts) = (0u8, 0u8);
     loop {
         line.clear();
         if reader.read_line(&mut line).unwrap_or(0) == 0 {
@@ -121,13 +144,24 @@ fn serve<S: Read + Write>(stream: S, state: &Mutex<SmtpState>) {
         }
         let cmd = line.trim_end().to_owned();
         let upper = cmd.to_ascii_uppercase();
-        let fail = {
+        let (fail, dsn) = {
             let mut s = lock(state);
             s.log.push(cmd);
-            s.fail
+            (s.fail, s.dsn)
         };
         let reply: &[u8] = if upper.starts_with("EHLO") {
-            b"250-smtp falso\r\n250-AUTH PLAIN LOGIN\r\n250 8BITMIME\r\n"
+            hellos += 1;
+            if fail == Fail::SecondEhlo && hellos == 2 {
+                return;
+            }
+            if dsn {
+                b"250-smtp falso\r\n250-AUTH PLAIN LOGIN\r\n250-DSN\r\n250 8BITMIME\r\n"
+            } else {
+                b"250-smtp falso\r\n250-AUTH PLAIN LOGIN\r\n250 8BITMIME\r\n"
+            }
+        } else if upper == "RSET" {
+            rcpts = 0;
+            b"250 ok\r\n"
         } else if upper.starts_with("AUTH") {
             if fail == Fail::Auth {
                 b"535 5.7.8 credenciais recusadas\r\n"
@@ -138,13 +172,27 @@ fn serve<S: Read + Write>(stream: S, state: &Mutex<SmtpState>) {
             if fail == Fail::AtMail {
                 return;
             }
-            b"250 ok\r\n"
-        } else if upper.starts_with("RCPT") {
-            if fail == Fail::Rcpt {
-                b"550 5.1.1 destinatario inexistente\r\n"
+            if fail == Fail::BusyAtMail {
+                let _ = send(&mut reader, b"421 4.7.0 muitas conexoes\r\n");
+                return;
+            }
+            rcpts = 0;
+            if fail == Fail::DsnAtMail && upper.contains(" RET=") {
+                b"555 5.5.4 parametro nao reconhecido\r\n"
             } else {
                 b"250 ok\r\n"
             }
+        } else if upper.starts_with("RCPT") {
+            rcpts += 1;
+            if fail == Fail::Rcpt {
+                b"550 5.1.1 destinatario inexistente\r\n"
+            } else if fail == Fail::DsnAtRcpt(rcpts) && upper.contains(" NOTIFY=") {
+                b"501 5.5.4 parametro invalido\r\n"
+            } else {
+                b"250 ok\r\n"
+            }
+        } else if upper == "DATA" && fail == Fail::DataOutOfStep {
+            b"250 ok\r\n"
         } else if upper == "DATA" {
             if send(&mut reader, b"354 manda\r\n").is_err() {
                 return;
@@ -173,6 +221,7 @@ fn serve<S: Read + Write>(stream: S, state: &Mutex<SmtpState>) {
                 }
                 Fail::TransientAfterData => b"451 4.3.0 tente depois\r\n",
                 Fail::RejectedAfterData => b"550 5.7.1 message not authenticated (ref 535)\r\n",
+                Fail::BodyOutOfStep => b"354 manda\r\n",
                 _ => b"250 2.0.0 aceito\r\n",
             }
         } else if upper == "QUIT" {

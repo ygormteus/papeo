@@ -433,6 +433,7 @@
           draftToken: d.draftToken ?? null,
           replaces: d.replaces ?? null,
           receipt: d.receipt ?? false,
+          delivery: d.delivery ?? false,
           unsaved: true,
         });
       }
@@ -619,6 +620,7 @@
       draftToken: d.draftToken ?? null,
       replaces: d.replaces ?? null,
       receipt: d.receipt ?? false,
+      delivery: d.delivery ?? false,
       unsaved: true,
       notice: r.notice,
       noticeError: r.error,
@@ -855,6 +857,7 @@
         draftToken: d.draftToken,
         replaces: d.replaces,
         receipt: d.receipt ?? false,
+        delivery: d.delivery ?? false,
       });
     } catch (err) {
       if (seq !== openSeq) return;
