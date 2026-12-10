@@ -1,7 +1,7 @@
 # 57 — Etiquetas em mensagens (leitor do WhatsApp)
 
 - **Estado:** implementada (pedido do usuário, 2026-12-09; conferência no app nativo pendente)
-- **Versão:** —
+- **Versão:** 0.29.0
 - **Relacionadas:** 07 (tarefas e anotações), 52 (WhatsApp pelo leitor:
   R16 armazenamento, R28 trancadas, R35 favoritas, R39 mídia), 54
   (histórico do WhatsApp)

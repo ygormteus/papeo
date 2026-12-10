@@ -2,7 +2,7 @@
 
 - **Estado:** implementada (aprovada pelo Ygor, 2026-12-10; conferência com
   contas reais e no app nativo pendente)
-- **Versão:** —
+- **Versão:** 0.29.0
 - **Relacionadas:** 56 (confirmação de leitura), 41 (envio agendado e fila
   de saída), 38 (rascunhos)
 

@@ -1,7 +1,7 @@
 # 59 — Transcrição de áudio no Talk e em anexos de e-mail
 
 - **Estado:** implementada (pedido do usuário, 2026-12-10; conferência no app nativo pendente)
-- **Versão:** —
+- **Versão:** 0.29.0
 - **Relacionadas:** 58 (transcrição local de áudio: modelos, processo,
   limites), 29 (leitor do Talk: arquivos da mensagem), 09 e 24 (e-mail:
   anexos), 55 (e-mail em outra janela)

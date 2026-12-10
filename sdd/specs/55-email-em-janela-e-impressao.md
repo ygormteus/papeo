@@ -1,7 +1,7 @@
 # 55 — E-mail em janela própria e impressão
 
 - **Estado:** implementada (pedido do usuário, 2026-12-09; conferência no app nativo pendente)
-- **Versão:** —
+- **Versão:** 0.29.0
 - **Relacionadas:** 09 (leitor de e-mail), 28 (leitor completo), 32 (leitor
   em janela separada), 38 (editor em janela), 42 (e-mail sem rede)
 

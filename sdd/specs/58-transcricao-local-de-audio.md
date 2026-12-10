@@ -1,7 +1,7 @@
 # 58 — Transcrição local de áudio (leitor do WhatsApp)
 
 - **Estado:** implementada (pedido do usuário, 2026-12-09; conferência no app nativo pendente)
-- **Versão:** —
+- **Versão:** 0.29.0
 - **Relacionadas:** 36 (leitor de PDF: processo separado), 52 (WhatsApp
   pelo leitor: R19 mídia, R28 trancadas, R46 busca), 57 (etiquetas em
   mensagens)
