@@ -2,7 +2,7 @@
 
 - **Estado:** em andamento (etapas 1 e 2 aprovadas pelo Ygor em 2026-12-09:
   "Sim, pode fazer as duas"; "já comece a etapa B também")
-- **Versão:** 0.27.0
+- **Versão:** 0.27.0; R17 e R19 na 0.29.1
 - **Relacionadas:** 02 (notificações), 05 (bloqueio e privacidade), 12
   (hibernação), 13 (microfone nas chamadas do site), 17 (silêncio), 52
   (WhatsApp pelo leitor; R25 e R28)
