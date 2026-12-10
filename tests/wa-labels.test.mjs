@@ -70,10 +70,11 @@ check(!p.canLabel({ viewOnce: true }) && !p.canLabel({ revoked: true }) && !p.ca
 check(!p.canLabel({ call: { outcome: "missed" } }), "canLabel chamada");
 check(p.isAudio({ kind: "voice" }) && p.isAudio({ kind: "audio" }) && !p.isAudio({ kind: "video" }), "isAudio");
 
-// Spec 58, R4: o que a tela oferece transcrever (voz e áudio em Opus).
+// Spec 58, R4, e spec 59, R7: o que a tela oferece transcrever (voz e
+// áudio; o formato é decidido pelo backend).
 check(p.canTranscribe({ kind: "voice", mime: "audio/ogg; codecs=opus" }) && p.canTranscribe({ kind: "audio", mime: "audio/ogg" }), "canTranscribe Opus");
 check(p.canTranscribe({ kind: "voice" }), "canTranscribe sem tipo declarado");
-check(!p.canTranscribe({ kind: "audio", mime: "audio/mpeg" }) && !p.canTranscribe({ kind: "audio", mime: "audio/mp4" }), "canTranscribe recusa MP3 e M4A");
+check(p.canTranscribe({ kind: "audio", mime: "audio/mpeg" }) && p.canTranscribe({ kind: "audio", mime: "audio/mp4" }), "canTranscribe aceita MP3 e M4A (spec 59)");
 check(!p.canTranscribe({ kind: "video", mime: "video/mp4" }) && !p.canTranscribe({ kind: "text" }), "canTranscribe só áudio");
 check(!p.canTranscribe({ kind: "voice", revoked: true }) && !p.canTranscribe({ kind: "voice", pending: true }), "canTranscribe apagada ou enviando");
 

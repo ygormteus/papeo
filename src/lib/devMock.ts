@@ -1081,7 +1081,7 @@ export function installDevMock() {
         return {
           messages: [
             ...filler(50, 98),
-            { id: 99, author: "Bia", authorId: "bia", own: false, time: now - 60, text: "Subi o relatório", system: false, files: [{ id: "77", name: "relatorio.pdf", path: "Talk/relatorio.pdf", mime: "application/pdf", size: 120000, preview: false }], parent: { id: 2, author: "Você", text: "Bom dia, @Bia" }, reactions: [], replyable: true },
+            { id: 99, author: "Bia", authorId: "bia", own: false, time: now - 60, text: "Subi o relatório", system: false, files: [{ id: "77", name: "relatorio.pdf", path: "Talk/relatorio.pdf", mime: "application/pdf", size: 120000, preview: false }, { id: "78", name: "Talk recording from 2026-12-10 09-12-33 (Bia).mp3", path: "Talk/gravacao.mp3", mime: "audio/mpeg", size: 96000, preview: false }], parent: { id: 2, author: "Você", text: "Bom dia, @Bia" }, reactions: [], replyable: true },
           ],
           last: 99,
           first: 50,
@@ -1101,6 +1101,15 @@ export function installDevMock() {
         return null;
       case "talk_file":
         return "/Users/voce/Downloads/arquivo";
+      // Transcrição de arquivo de áudio (spec 59): a vez de transcrever e
+      // os modelos vivem no mock do WhatsApp.
+      case "talk_transcribe":
+      case "transcribe_cancel":
+        return waMock(cmd, args);
+      case "mail_transcribe":
+        attachmentNet(args, [Number(args.index)]);
+        if (!mockOffline) checkGen(args);
+        return waMock(cmd, args);
       case "mail_save_attachment":
         attachmentNet(args, [Number(args.index)]);
         if (!mockOffline) checkGen(args);
@@ -1798,6 +1807,8 @@ function mockMailbox() {
           ? [
               { index: 0, name: "proposta.pdf", mime: "application/pdf", size: 182_000 },
               ...(uid % 3 === 0 ? [{ index: 1, name: "apresentacao.mp4", mime: "video/mp4", size: 12_400_000 }] : []),
+              // Gravação de voz (spec 59): ganha "Transcrever".
+              ...(uid % 3 === 1 ? [{ index: 1, name: "recado da reunião.m4a", mime: "audio/mp4", size: 480_000 }] : []),
             ]
           : [],
         seen: true,

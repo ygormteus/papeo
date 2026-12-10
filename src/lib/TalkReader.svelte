@@ -7,6 +7,7 @@
     Download,
     FileText,
     FolderOpen,
+    AudioLines,
     Globe,
     LoaderCircle,
     LogOut,
@@ -29,6 +30,8 @@
   import { locale, t } from "./i18n.svelte";
   import CloudBrowser from "./files/CloudBrowser.svelte";
   import CloudPicker from "./files/CloudPicker.svelte";
+  import TranscriptDialog from "./TranscriptDialog.svelte";
+  import { isAudioFile } from "./audioFile";
   import {
     api,
     errorMessage,
@@ -234,6 +237,8 @@
     messages = [];
     chatError = "";
     replyTo = null;
+    hearingFile = null;
+    transcripts = {};
     draft = "";
     pending = [];
     loadingChat = true;
@@ -714,6 +719,11 @@
     return { destroy: () => observer.disconnect() };
   }
 
+  // Transcrição de arquivo de áudio (spec 59): o texto vale enquanto a
+  // conversa está aberta.
+  let hearingFile = $state<TalkFile | null>(null);
+  let transcripts = $state<Record<string, string>>({});
+
   let fileBusy = $state<string | null>(null);
   async function openFile(f: TalkFile, open: boolean) {
     if (fileBusy) return;
@@ -946,6 +956,9 @@
                             <FileText size={15} /> <span class="file-name">{f.name}</span> <span class="file-size">{size(f.size)}</span>
                           </button>
                           <button class="file-save" onclick={() => openFile(f, false)} aria-label={t("Salvar {nome} em Downloads", { nome: f.name })} title={t("Salvar em Downloads")}><Download size={14} /></button>
+                          {#if isAudioFile(f.name, f.mime)}
+                            <button class="file-save" onclick={() => (hearingFile = f)} aria-label={t("Transcrever {nome}", { nome: f.name })} title={transcripts[f.id] ? t("Ver a transcrição") : t("Transcrever")}><AudioLines size={14} /></button>
+                          {/if}
                         </span>
                       {/if}
                     {/each}
@@ -1042,6 +1055,17 @@
     </section>
   {/if}
 </div>
+
+{#if hearingFile}
+  {@const f = hearingFile}
+  <TranscriptDialog
+    name={f.name}
+    text={transcripts[f.id] ?? null}
+    run={(ticket) => api.talkTranscribe(service.id, f.path, ticket)}
+    ondone={(text) => (transcripts = { ...transcripts, [f.id]: text })}
+    onclose={() => (hearingFile = null)}
+  />
+{/if}
 
 {#if sharingRoom}
   <CloudPicker

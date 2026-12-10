@@ -3,7 +3,7 @@
 //!
 //! `cargo run --release -p papeo-speech --example transcrever -- <pasta do modelo> [pt|en] <áudio.ogg>...`
 
-use papeo_speech::{audio, ogg, Engine, Lang, MAX_SECONDS, RATE};
+use papeo_speech::{audio, Engine, Lang, MAX_SECONDS, RATE};
 use std::path::Path;
 use std::time::Instant;
 
@@ -30,9 +30,8 @@ fn main() {
         let start = Instant::now();
         let text = std::fs::read(file)
             .map_err(|e| e.to_string())
-            .and_then(|bytes| ogg::read(&bytes).map_err(|e| e.to_string()))
-            .and_then(|stream| {
-                audio::decode(&stream, MAX_SECONDS * RATE).map_err(|e| e.to_string())
+            .and_then(|bytes| {
+                audio::decode_any(bytes, MAX_SECONDS * RATE).map_err(|e| e.to_string())
             })
             .and_then(|pcm| {
                 let decoded = start.elapsed().as_secs_f64();

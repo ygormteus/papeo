@@ -2487,7 +2487,8 @@ pub async fn transcribe(
     chat: &str,
     msg_id: &str,
 ) -> Result<String, String> {
-    const MAX: u64 = papeo_speech::MAX_BYTES as u64;
+    // O limite daqui é o do áudio do WhatsApp, menor que o do motor.
+    const MAX: u64 = 16 * 1024 * 1024;
     ensure_reader(app, id)?;
     let wipes = crate::lock::wipes();
     let before = epoch(app, id);

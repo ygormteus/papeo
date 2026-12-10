@@ -11,7 +11,7 @@
 //! o app indicou.
 
 use crate::pdf_worker::{read_frame, write_frame};
-use papeo_speech::{audio, ogg, Engine, Error, Lang, MAX_BYTES, MAX_SECONDS, RATE};
+use papeo_speech::{audio, Engine, Error, Lang, MAX_BYTES, MAX_SECONDS, RATE};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -40,18 +40,18 @@ pub enum Reply {
     Progress { done: usize, total: usize },
     /// Acabou: o texto vai na carga.
     Text,
-    /// Código para o app: `notOpus`, `tooLong`, `corrupt`, `model`,
+    /// Código para o app: `unsupported`, `tooLong`, `corrupt`, `model`,
     /// `engine`.
     Error { code: String },
 }
 
 /// O trabalho em si; `send` devolve `false` quando o app não lê mais.
-fn work(job: &Job, bytes: &[u8], send: &mut dyn FnMut(&Reply, &[u8]) -> bool) -> Result<(), Error> {
-    let stream = ogg::read(bytes)?;
-    if stream.seconds() > MAX_SECONDS as u64 {
-        return Err(Error::TooLong);
-    }
-    let pcm = audio::decode(&stream, MAX_SECONDS * RATE)?;
+fn work(
+    job: &Job,
+    bytes: Vec<u8>,
+    send: &mut dyn FnMut(&Reply, &[u8]) -> bool,
+) -> Result<(), Error> {
+    let pcm = audio::decode_any(bytes, MAX_SECONDS * RATE)?;
     send(
         &Reply::Audio {
             seconds: (pcm.len() / RATE) as u64,
@@ -84,7 +84,7 @@ pub fn run() -> i32 {
     let mut send = |reply: &Reply, payload: &[u8]| {
         write_frame(&mut output, reply, payload).is_ok() && output.flush().is_ok()
     };
-    if let Err(e) = work(&job, &bytes, &mut send) {
+    if let Err(e) = work(&job, bytes, &mut send) {
         let code = e.code().to_string();
         if !send(&Reply::Error { code }, &[]) {
             return 3;
@@ -111,7 +111,7 @@ mod tests {
             });
             true
         };
-        let result = work(job, bytes, &mut send);
+        let result = work(job, bytes.to_vec(), &mut send);
         (result, seen)
     }
 
@@ -123,9 +123,9 @@ mod tests {
     }
 
     #[test]
-    fn refuses_what_is_not_ogg_opus() {
+    fn refuses_what_is_not_audio() {
         let (result, seen) = run_work(&job(), b"ID3\x04 not an ogg file at all");
-        assert_eq!(result.err().map(|e| e.code()), Some("notOpus"));
+        assert_eq!(result.err().map(|e| e.code()), Some("unsupported"));
         assert!(seen.is_empty());
     }
 
@@ -136,6 +136,22 @@ mod tests {
         let (result, seen) = run_work(&job(), tone);
         assert_eq!(result.err().map(|e| e.code()), Some("model"));
         assert_eq!(seen, vec![Reply::Audio { seconds: 1 }]);
+    }
+
+    #[test]
+    fn other_formats_are_read_by_content() {
+        // MP3 (spec 59): decodificado e medido antes de precisar do modelo.
+        let tone = include_bytes!("../../crates/papeo-speech/tests/data/tom.mp3");
+        let (result, seen) = run_work(&job(), tone);
+        assert_eq!(result.err().map(|e| e.code()), Some("model"));
+        assert_eq!(seen, vec![Reply::Audio { seconds: 1 }]);
+        // O começo parece áudio e o resto não é: recusado, sem cair.
+        let (result, seen) = run_work(&job(), b"RIFF\x10\x00\x00\x00WAVEnada aqui");
+        assert!(matches!(
+            result.err().map(|e| e.code()),
+            Some("unsupported" | "corrupt")
+        ));
+        assert!(seen.is_empty());
     }
 
     #[test]

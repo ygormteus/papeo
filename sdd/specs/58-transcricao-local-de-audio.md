@@ -66,7 +66,8 @@ montado com sete delas. Medidor e resultados em `work/transcricao-teste/`
   anterior depois de dar certo.
 - **R3.** A pessoa deve poder apagar o modelo instalado; as transcrições
   já feitas ficam.
-- **R4.** Em mensagem de voz ou áudio em Opus do leitor do WhatsApp, a
+- **R4.** (alterado pela spec 59, R7: o áudio em MP3, AAC e WAV também
+  é aceito) Em mensagem de voz ou áudio do leitor do WhatsApp, a
   pessoa deve poder pedir "Transcrever" (sob o áudio e no menu da
   mensagem). O Papeo transcreve neste computador, sem enviar o áudio a
   lugar nenhum, mostra o andamento e deixa cancelar. Um áudio por vez no
@@ -81,8 +82,9 @@ montado com sete delas. Medidor e resultados em `work/transcricao-teste/`
   dela; áudio etiquetado que já saiu da conversa é transcrito pela cópia.
 - **R7.** O idioma da transcrição é o da interface (português ou inglês).
 - **R8.** Limites: áudio de até 16 MB e 30 minutos; texto de até 20.000
-  caracteres. Se não houver modelo instalado, se o áudio não for Opus, ou
-  se passar do limite, então o Papeo deve dizer o motivo, sem tentar.
+  caracteres. Se não houver modelo instalado, se o áudio não for de um
+  formato aceito (Opus; MP3, AAC e WAV desde a spec 59), ou se passar do
+  limite, então o Papeo deve dizer o motivo, sem tentar.
 - **R9.** Se a transcrição falhar, travar ou passar do tempo (10 vezes a
   duração do áudio, mínimo de 2 minutos) ou da memória, então o Papeo deve
   encerrar o trabalho, dizer que não deu e continuar funcionando: o motor
@@ -242,7 +244,7 @@ nativo com uma conta do WhatsApp não foi aberto.
 | R5 | `transcript_is_kept_searched_and_copied_to_the_label` (guarda, relê do disco, pedir de novo troca); mock (texto junto do áudio com o aviso, continua ao reabrir a conversa, "Transcrever de novo", "Copiar a transcrição") | não verificado no app | não verificado no app |
 | R6 | `transcript_is_kept_searched_and_copied_to_the_label` (busca com o trecho falado, cópia da etiqueta), `transcript_of_audio_only_the_label_still_has` (só a cópia; renomear não perde; etiqueta de texto não recebe); `tests/wa-labels.test.mjs` (busca das etiquetas); mock (busca na conversa, lista de etiquetas, transcrição pela cópia) | não verificado no app | não verificado no app |
 | R7 | `lang_comes_from_the_interface_tag`; processo real só em português. Sem teste: áudio em inglês e a leitura do idioma no backend | não verificado | não verificado |
-| R8 | `ogg::tests` (o que não é Ogg/Opus), `refuses_audio_over_the_limit`, `clamp_text_keeps_whole_chars`, `refuses_what_is_not_ogg_opus`; processo real (lixo vira `notOpus`, pasta sem modelo vira `model`); mock (sem modelo, diz onde baixar e não transcreve) | não verificado no app | processo real ok; no app, não verificado |
+| R8 | `ogg::tests` (o que não é Ogg/Opus), `refuses_audio_over_the_limit`, `clamp_text_keeps_whole_chars`, `refuses_what_is_not_ogg_opus`; processo real (lixo vira `unsupported`, pasta sem modelo vira `model`); mock (sem modelo, diz onde baixar e não transcreve) | não verificado no app | processo real ok; no app, não verificado |
 | R9 | `deadline_is_ten_times_the_audio_with_a_floor`, `worker_text_is_treated_as_outside_data` (controle, invisíveis de direção, limite igual ao do guarda), `failures_have_a_phrase_each`; processo real (teto de memória menor que o modelo: o processo é encerrado com `memory` e quem chamou segue). Sem teste: o prazo estourando e o vigia de memória do macOS | não verificado | teto de memória ok; prazo não verificado |
 | R10 | `transcript_is_kept_searched_and_copied_to_the_label` (apagada para todos: some da mensagem, da cópia e da busca, e não recebe outra). Sem teste: trancadas e app bloqueado em `whatsapp::transcribe` (guardas próprias, no mesmo molde das de `media`: conferidas antes, depois de buscar o áudio, enquanto o processo roda e antes de gravar o texto) | não verificado | não verificado |
 

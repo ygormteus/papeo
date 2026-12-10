@@ -677,6 +677,9 @@ export const api = {
   /** Salva o anexo na pasta de downloads; devolve o caminho. */
   mailSaveAttachment: (id: string, folder: string, uid: number, index: number, validity: MailValidity) =>
     invoke<string>("mail_save_attachment", { id, folder, uid, index, validity }),
+  /** Transcreve neste computador um anexo de áudio (spec 59). */
+  mailTranscribe: (id: string, folder: string, uid: number, index: number, validity: MailValidity, ticket: number) =>
+    invoke<string>("mail_transcribe", { id, folder, uid, index, validity, ticket }),
   /** Salva vários anexos numa pasta nova em Downloads, com o nome do
    * assunto (spec 24); devolve o caminho da pasta. */
   mailSaveAttachments: (
@@ -949,6 +952,12 @@ export const api = {
   /** `open`: visualização (ou salva se não der); devolve o caminho salvo ou "". */
   talkFile: (id: string, path: string, name: string, open: boolean) =>
     invoke<string>("talk_file", { id, path, name, open }),
+  /** Transcreve neste computador um arquivo de áudio de uma mensagem (spec
+   * 59). `ticket` é o número que a janela dá ao pedido: vem no andamento
+   * (`onTranscribe`) e é com ele que se cancela (`transcribeCancel`). */
+  talkTranscribe: (id: string, path: string, ticket: number) => invoke<string>("talk_transcribe", { id, path, ticket }),
+  /** Cancela o pedido `ticket` desta janela, em andamento ou por começar. */
+  transcribeCancel: (ticket: number) => invoke<void>("transcribe_cancel", { ticket }),
   talkUpload: (id: string, token: string, path: string) => invoke<void>("talk_upload", { id, token, path }),
   /** Envia bytes colados ou arrastados para a conversa (spec 29, R18). */
   talkUploadBytes: (id: string, token: string, name: string, data: Uint8Array) =>
@@ -1708,6 +1717,15 @@ export function onWaLabels(cb: (r: { id: string }) => void): Promise<UnlistenFn>
 export type WaTranscribeEvent =
   | { id: string; end: true }
   | { id: string; end?: undefined; chat: string; msg: string; done: number; total: number };
+
+/** Transcrição pedida no Talk ou no e-mail (spec 59): o andamento do
+ *  pedido `ticket` (zeros enquanto o arquivo é buscado) ou, com `end`, o
+ *  fim. Quem ouve separa o seu pelo número. */
+export type TranscribeEvent = { ticket: number; end: true } | { ticket: number; end?: undefined; done: number; total: number };
+
+export function onTranscribe(cb: (r: TranscribeEvent) => void): Promise<UnlistenFn> {
+  return listen<TranscribeEvent>("papeo://transcribe", (e) => cb(e.payload));
+}
 
 export function onWaTranscribe(cb: (r: WaTranscribeEvent) => void): Promise<UnlistenFn> {
   return listen<WaTranscribeEvent>("papeo://wa-transcribe", (e) => cb(e.payload));

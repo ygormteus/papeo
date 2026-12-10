@@ -26,3 +26,6 @@ tokenizers = { version = "0.23", default-features = false, features = ["fancy-re
 opus-decoder = "=0.1.1"
 # `config.json` do modelo.
 serde_json = "1"
+# MP3, AAC (M4A/MP4) e WAV para o áudio que não é Opus (spec 59): Rust puro
+# (MPL-2.0), só com os formatos usados e sem os recursos padrão.
+symphonia = { version = "=0.6.1", default-features = false, features = ["aac", "isomp4", "mp3", "pcm", "wav", "id3v2"] }

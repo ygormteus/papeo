@@ -28,3 +28,16 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.opus-decoder]
 opt-level = 3
+# Leitores de MP3, AAC e WAV (spec 59): o mesmo motivo.
+[profile.release.package.symphonia-core]
+opt-level = 3
+[profile.release.package.symphonia-bundle-mp3]
+opt-level = 3
+[profile.release.package.symphonia-codec-aac]
+opt-level = 3
+[profile.release.package.symphonia-codec-pcm]
+opt-level = 3
+[profile.release.package.symphonia-format-isomp4]
+opt-level = 3
+[profile.release.package.symphonia-format-riff]
+opt-level = 3

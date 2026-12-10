@@ -654,8 +654,59 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
   };
   let hearCancel: (() => void) | null = null;
 
+  // Arquivo de áudio do Talk ou anexo de e-mail (spec 59): a mesma vez de
+  // transcrever, com o andamento e o fim só para a janela que pediu.
+  // Cancelar tem dono (o número do pedido): não atinge o WhatsApp nem
+  // outro pedido, e vale mesmo se chegar antes de a vez começar.
+  let fileTicket = 0;
+  let fileCancel: (() => void) | null = null;
+  const dropped = new Set<number>();
+  const hearFile = (ticket: number): Promise<string> => {
+    if (dropped.delete(ticket)) throw "Transcrição cancelada.";
+    if (!speech.installed) throw "Baixe um modelo em Configurações → Transcrição de áudio para transcrever.";
+    if (speech.busy) throw "Já há uma transcrição em andamento. Espere ela terminar.";
+    speech.busy = true;
+    speechChanged();
+    return new Promise<string>((resolve, reject) => {
+      const total = 2;
+      let done = 0;
+      fileTicket = ticket;
+      const end = () => {
+        fileCancel = null;
+        fileTicket = 0;
+        speech.busy = false;
+        speechChanged();
+        void emit("papeo://transcribe", { ticket, end: true });
+      };
+      // Zeros enquanto o arquivo é buscado.
+      void emit("papeo://transcribe", { ticket, done: 0, total: 0 });
+      const timer = setInterval(() => {
+        if (done < total) {
+          void emit("papeo://transcribe", { ticket, done, total });
+          done += 1;
+          return;
+        }
+        clearInterval(timer);
+        end();
+        resolve("Oi, pessoal. Segue o resumo da reunião de hoje: o fechamento da folha fica para quinta e o envio das guias para sexta.");
+      }, 700);
+      fileCancel = () => {
+        clearInterval(timer);
+        end();
+        reject("Transcrição cancelada.");
+      };
+    });
+  };
+
   return (cmd: string, raw: unknown): unknown => {
     if (cmd.startsWith("speech_")) return speechCmd(cmd, (raw ?? {}) as Record<string, unknown>);
+    if (cmd === "talk_transcribe" || cmd === "mail_transcribe") return hearFile(Number((raw as { ticket?: number }).ticket));
+    if (cmd === "transcribe_cancel") {
+      const ticket = Number((raw as { ticket?: number }).ticket);
+      if (fileCancel && fileTicket === ticket) fileCancel();
+      else dropped.add(ticket);
+      return undefined;
+    }
     if (cmd === "wa_transcribe_cancel") {
       hearCancel?.();
       return undefined;

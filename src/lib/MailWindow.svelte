@@ -72,6 +72,13 @@
       fail(err);
     }
   }
+  /** Transcreve o anexo de áudio (spec 59). */
+  function transcribeAttachment(index: number, ticket: number): Promise<string> {
+    const o = opening;
+    if (!o) return Promise.reject(t("Mensagem não encontrada."));
+    return api.mailTranscribe(o.id, o.folder, o.message.uid, index, o.gen, ticket);
+  }
+
   async function openAttachment(index: number) {
     if (!opening || viewing !== null) return;
     viewing = index;
@@ -292,6 +299,7 @@
         onsaveall={saveAll}
         onopenattachment={openAttachment}
         onsaveattachment={saveAttachment}
+        ontranscribe={transcribeAttachment}
         ontrust={() => {}}
         onshortcut={key}
         onprint={print}

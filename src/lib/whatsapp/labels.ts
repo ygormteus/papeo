@@ -71,11 +71,9 @@ export function isAudio(m: Pick<WaMsg, "kind">): boolean {
   return m.kind === "voice" || m.kind === "audio";
 }
 
-/** O áudio pode ser transcrito aqui (spec 58, R4): voz ou áudio em Opus,
- *  não apagado. O tipo do arquivo que falta (mensagem antiga) é decidido
- *  pelo backend, que lê o arquivo. */
-export function canTranscribe(m: Pick<WaMsg, "kind" | "revoked" | "mime" | "pending">): boolean {
-  if (!isAudio(m) || m.revoked || m.pending) return false;
-  const mime = (m.mime ?? "").toLowerCase();
-  return !mime || mime.includes("ogg") || mime.includes("opus");
+/** O áudio pode ser transcrito aqui (spec 58, R4; spec 59, R7): voz ou
+ *  áudio, não apagado nem ainda em envio. O formato é decidido pelo
+ *  backend, que lê o arquivo (Opus, MP3, AAC e WAV). */
+export function canTranscribe(m: Pick<WaMsg, "kind" | "revoked" | "pending">): boolean {
+  return isAudio(m) && !m.revoked && !m.pending;
 }

@@ -2,6 +2,7 @@
   import {
     Archive,
     ArrowLeft,
+    AudioLines,
     Ban,
     Download,
     Flag,
@@ -29,6 +30,8 @@
   import { addr } from "./compose";
   import { pieces, size, who } from "./format";
   import { mailCsp } from "./print";
+  import { isAudioFile } from "../audioFile";
+  import TranscriptDialog from "../TranscriptDialog.svelte";
 
   let {
     message,
@@ -57,6 +60,7 @@
     onsaveall,
     onopenattachment,
     onsaveattachment,
+    ontranscribe,
     ontrust,
     onshortcut,
     offline = false,
@@ -98,6 +102,8 @@
     onsaveall: () => void;
     onopenattachment: (index: number) => void;
     onsaveattachment: (index: number) => void;
+    /** Transcreve o anexo de áudio neste computador (spec 59). */
+    ontranscribe?: (index: number, ticket: number) => Promise<string>;
     ontrust: (email: string, on: boolean) => void;
     /** Atalhos de teclado valem com o foco no corpo do e-mail também. */
     onshortcut: (e: KeyboardEvent) => void;
@@ -127,6 +133,20 @@
   );
 
   let frame: HTMLIFrameElement | undefined = $state();
+
+  // Transcrição de anexo de áudio (spec 59): o texto vale enquanto esta
+  // mensagem está aberta.
+  let hearing = $state<{ index: number; name: string } | null>(null);
+  let transcripts = $state<Record<number, string>>({});
+  let transcriptsOf = "";
+  $effect.pre(() => {
+    // O UID se repete entre pastas: a mensagem é a mesma só com o resto igual.
+    const now = `${message.uid}\n${message.messageId}\n${message.date}`;
+    if (transcriptsOf === now) return;
+    transcriptsOf = now;
+    hearing = null;
+    transcripts = {};
+  });
 
   const m = $derived(message);
   const compose = (a: MailAddr) => oncompose(addr(a));
@@ -288,6 +308,17 @@
           >
             <Download size={14} />
           </button>
+          {#if ontranscribe && isAudioFile(a.name, a.mime)}
+            <button
+              class="save"
+              disabled={off}
+              onclick={() => (hearing = { index: a.index, name: a.name })}
+              title={off ? t("Anexo não guardado: precisa de conexão.") : transcripts[a.index] ? t("Ver a transcrição") : t("Transcrever")}
+              aria-label={t("Transcrever {nome}", { nome: a.name })}
+            >
+              <AudioLines size={14} />
+            </button>
+          {/if}
         </li>
       {/each}
     </ul>
@@ -324,6 +355,18 @@
     </div>
   {/if}
 </div>
+
+{#if hearing && ontranscribe}
+  {@const asked = hearing}
+  {@const transcribe = ontranscribe}
+  <TranscriptDialog
+    name={asked.name}
+    text={transcripts[asked.index] ?? null}
+    run={(ticket) => transcribe(asked.index, ticket)}
+    ondone={(text) => (transcripts = { ...transcripts, [asked.index]: text })}
+    onclose={() => (hearing = null)}
+  />
+{/if}
 
 <style>
   .toolbar {

@@ -1184,6 +1184,68 @@ pub async fn preview_attachment(
     .await
 }
 
+/// Transcreve neste computador um anexo de áudio (spec 59, R2): o guardado
+/// para ler sem rede ou o do servidor, como em [`preview_attachment`]. O
+/// texto volta só para quem pediu (`who`: a janela e o número do pedido).
+pub async fn transcribe(
+    app: AppHandle,
+    who: crate::speech::Ticket,
+    id: String,
+    folder: String,
+    uid: u32,
+    index: u32,
+    validity: Option<u32>,
+) -> Result<String, String> {
+    let wipes = crate::lock::wipes();
+    // Só a conta, para as guardas: a senha é lida por quem abre a conexão.
+    let account = app
+        .state::<AppState>()
+        .lock()
+        .service(&id)?
+        .mail
+        .clone()
+        .ok_or(tr("Esta conta não tem o e-mail por IMAP configurado."))?;
+    let fetch = {
+        let (app, id) = (app.clone(), id.clone());
+        blocking(move || {
+            let (_, bytes) = match stored_attachment(&app, &id, &folder, uid, index, validity) {
+                Some(file) => file,
+                None => {
+                    let result = with_reader_cached(&app, &id, |r, _, last| {
+                        r.check_validity(&folder, validity, false)?;
+                        let raw = full_raw(r, last, &folder, uid, validity)?;
+                        core::attachment(&raw, index)
+                            .ok_or_else(|| ImapError::Rejected(tr("Anexo não encontrado.").into()))
+                    });
+                    stale_check(&app, &id, &folder, result)?
+                }
+            };
+            if bytes.len() > papeo_speech::MAX_BYTES {
+                return Err(crate::speech::too_big());
+            }
+            Ok(bytes)
+        })
+    };
+    // Bloqueou, a conta saiu ou mudou, ou "Esqueci o PIN": encerra (R8).
+    let stop = {
+        let (app, id) = (app.clone(), id.clone());
+        move || {
+            if crate::lock::wipes() != wipes {
+                return true;
+            }
+            let state = app.state::<AppState>();
+            let inner = state.lock();
+            inner.locked
+                || !inner
+                    .service(&id)
+                    .ok()
+                    .and_then(|s| s.mail.as_ref())
+                    .is_some_and(|now| same_server(now, &account))
+        }
+    };
+    crate::speech::transcribe_for(&app, who, fetch, stop).await
+}
+
 /// Grava `bytes` num arquivo novo de `dir` (nome livre reservado pela
 /// criação exclusiva: dois salvamentos do mesmo nome não se sobrescrevem).
 pub(crate) fn write_new(

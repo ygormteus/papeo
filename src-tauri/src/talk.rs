@@ -1155,6 +1155,62 @@ async fn stream_to(
         .map_err(|e| e.to_string())
 }
 
+/// Transcreve neste computador um arquivo de áudio de uma mensagem (spec
+/// 59, R1): baixa para a memória, até o limite do motor, e entrega ao
+/// processo de transcrição. O texto volta só para quem pediu (`who`: a
+/// janela e o número do pedido).
+pub async fn transcribe(
+    app: AppHandle,
+    who: crate::speech::Ticket,
+    id: String,
+    path: String,
+) -> Result<String, String> {
+    const MAX: usize = papeo_speech::MAX_BYTES;
+    let wipes = crate::lock::wipes();
+    let c = creds(&app, &id)?;
+    let fetch = {
+        let c = c.clone();
+        async move {
+            let client = http()?;
+            let u = dav_url(&c, &path)?;
+            let mut res = send(&c, client.get(u).timeout(Duration::from_secs(600)))
+                .await
+                .map_err(String::from)?;
+            if !res.status().is_success() {
+                return Err(trf(
+                    "O Nextcloud recusou o pedido ({codigo}).",
+                    &[("codigo", &res.status().as_u16().to_string())],
+                ));
+            }
+            if res.content_length().is_some_and(|n| n > MAX as u64) {
+                return Err(crate::speech::too_big());
+            }
+            let mut bytes = Vec::new();
+            while let Some(chunk) = res.chunk().await.map_err(|e| String::from(net(e)))? {
+                if bytes.len() + chunk.len() > MAX {
+                    return Err(crate::speech::too_big());
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(bytes)
+        }
+    };
+    // Bloqueou, a conta saiu ou mudou, ou "Esqueci o PIN": encerra (R8).
+    // A conferência só precisa da conta: a senha sai da memória aqui (a
+    // cópia que baixa o arquivo vai embora com o download).
+    let stop = {
+        let (app, id) = (app.clone(), id.clone());
+        let Creds { account, password } = c;
+        drop(password);
+        let account = Creds {
+            account,
+            password: String::new(),
+        };
+        move || !still_valid(&app, &id, &account, wipes)
+    };
+    crate::speech::transcribe_for(&app, who, fetch, stop).await
+}
+
 /// Tamanho de cada pedaço lido do disco no envio de arquivo.
 const UPLOAD_CHUNK: usize = 256 * 1024;
 

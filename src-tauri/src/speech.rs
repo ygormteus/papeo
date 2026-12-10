@@ -53,7 +53,17 @@ struct Inner {
     error: Option<String>,
     /// Transcrição em andamento.
     job: Option<Busy>,
+    /// Pedidos de cancelar que chegaram antes de a vez deles começar (spec
+    /// 59): a vez é recusada quando chegar.
+    dropped: Vec<Ticket>,
 }
+
+/// Quem pediu uma transcrição de arquivo (spec 59): a janela e o número
+/// que ela deu ao pedido. Só esse par cancela esse pedido.
+pub type Ticket = (String, u64);
+
+/// Pedidos de cancelar guardados, no máximo.
+const DROPPED_MAX: usize = 16;
 
 struct Busy {
     /// O modelo que a transcrição usa: depois de uma troca, pode não ser
@@ -61,6 +71,35 @@ struct Busy {
     model: &'static Model,
     /// Marcar cancela.
     cancel: Arc<AtomicBool>,
+    /// Sem dono: transcrição do WhatsApp, que qualquer janela da conta
+    /// cancela.
+    owner: Option<Ticket>,
+}
+
+/// Um pedido de cancelar de `who`: marca a vez, se for a dele; senão fica
+/// guardado, e a vez dele é recusada quando chegar. Nunca atinge a vez de
+/// outro.
+fn cancel_ticket(inner: &mut Inner, who: Ticket) {
+    match &inner.job {
+        Some(job) if job.owner.as_ref() == Some(&who) => job.cancel.store(true, Ordering::SeqCst),
+        _ => {
+            if inner.dropped.len() >= DROPPED_MAX {
+                inner.dropped.remove(0);
+            }
+            inner.dropped.push(who);
+        }
+    }
+}
+
+/// O pedido de `who` já foi cancelado antes de começar.
+fn was_dropped(inner: &mut Inner, who: &Ticket) -> bool {
+    match inner.dropped.iter().position(|d| d == who) {
+        Some(at) => {
+            inner.dropped.remove(at);
+            true
+        }
+        None => false,
+    }
 }
 
 struct Download {
@@ -620,10 +659,22 @@ pub struct Turn {
 /// instalado ou com outra transcrição em andamento, diz o motivo e nada é
 /// baixado nem rodado.
 pub fn begin(app: &AppHandle) -> Result<Turn, String> {
+    begin_for(app, None)
+}
+
+/// [`begin`] para um pedido com dono (spec 59): cancelado antes de começar,
+/// nem começa.
+fn begin_for(app: &AppHandle, owner: Option<Ticket>) -> Result<Turn, String> {
     let root = root(app);
     let (model, cancel) = {
         let speech = app.state::<Speech>();
         let mut inner = lock(&speech);
+        if owner
+            .as_ref()
+            .is_some_and(|who| was_dropped(&mut inner, who))
+        {
+            return Err(cancelled_error());
+        }
         if inner.job.is_some() {
             return Err(tr("Já há uma transcrição em andamento. Espere ela terminar.").into());
         }
@@ -635,6 +686,7 @@ pub fn begin(app: &AppHandle) -> Result<Turn, String> {
         inner.job = Some(Busy {
             model,
             cancel: cancel.clone(),
+            owner,
         });
         (model, cancel)
     };
@@ -748,7 +800,7 @@ fn run_job(
         dir,
         lang: lang.to_owned(),
     };
-    // A escrita (até 16 MB) e a leitura ficam em threads: o prazo e o
+    // A escrita (até 64 MB) e a leitura ficam em threads: o prazo e o
     // cancelar valem desde o começo.
     std::thread::Builder::new()
         .name("speech-write".into())
@@ -794,7 +846,7 @@ fn run_job(
             Ok((Reply::Text, payload)) => return clean(payload).ok_or("protocol"),
             Ok((Reply::Error { code }, _)) => {
                 return Err(match code.as_str() {
-                    "notOpus" => "notOpus",
+                    "unsupported" => "unsupported",
                     "tooLong" => "tooLong",
                     "corrupt" => "corrupt",
                     "model" => "model",
@@ -826,7 +878,9 @@ fn run_job(
 fn job_error(code: &str) -> String {
     match code {
         "cancelled" => tr("Transcrição cancelada."),
-        "notOpus" => tr("O Papeo só transcreve áudio em Opus (mensagens de voz)."),
+        "unsupported" => {
+            tr("O Papeo transcreve áudio em Opus, MP3, M4A (AAC) e WAV; este arquivo é de outro formato.")
+        }
         "tooLong" => tr("Áudio longo demais para transcrever (mais de 30 minutos)."),
         "corrupt" => tr("Não deu para ler este áudio."),
         "model" => {
@@ -841,10 +895,15 @@ fn job_error(code: &str) -> String {
     .into()
 }
 
-/// Transcreve um áudio Ogg/Opus com o modelo da vez (R4, R8, R9).
-/// `progress(feitos, total)` vem a cada trecho; `stop` é consultado
-/// enquanto o processo roda e, se disser que sim, encerra o trabalho. Texto
-/// vazio: o modelo não ouviu fala.
+/// Arquivo que passa de [`MAX_BYTES`] (spec 59, R6).
+pub fn too_big() -> String {
+    tr("Áudio grande demais para transcrever (mais de 64 MB).").into()
+}
+
+/// Transcreve um arquivo de áudio com o modelo da vez (spec 58, R4, R8, R9;
+/// spec 59, R4). `progress(feitos, total)` vem a cada trecho; `stop` é
+/// consultado enquanto o processo roda e, se disser que sim, encerra o
+/// trabalho. Texto vazio: o modelo não ouviu fala.
 pub async fn transcribe(
     turn: &Turn,
     audio: Vec<u8>,
@@ -852,10 +911,11 @@ pub async fn transcribe(
     stop: impl Fn() -> bool + Send + 'static,
 ) -> Result<String, String> {
     if audio.len() > MAX_BYTES {
-        return Err(tr("Áudio grande demais para transcrever (mais de 16 MB).").into());
+        return Err(too_big());
     }
-    if !papeo_speech::ogg::is_ogg(&audio) {
-        return Err(job_error("notOpus"));
+    // Só a triagem pelo começo do arquivo: quem lê o áudio é o processo.
+    if !papeo_speech::looks_like_audio(&audio) {
+        return Err(job_error("unsupported"));
     }
     let lang = match papeo_core::i18n::lang() {
         papeo_core::Lang::Pt => "pt",
@@ -875,11 +935,105 @@ pub async fn transcribe(
         .map_err(job_error)
 }
 
-/// Cancela a transcrição em andamento (R4).
+/// Andamento e fim de uma transcrição pedida por uma janela (spec 59):
+/// `{ ticket, done, total }` (zeros enquanto o arquivo é buscado) e
+/// `{ ticket, end: true }`. Vai para a janela que pediu; o número do
+/// pedido deixa quem ouve separar o seu.
+pub const JOB_EVENT: &str = "papeo://transcribe";
+
+/// A vez tomada para uma janela: ao sair, avisa o fim a ela e só então
+/// devolve a vez.
+struct Asked {
+    app: AppHandle,
+    who: Ticket,
+    turn: Turn,
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        let _ = self.app.emit_to(
+            self.who.0.as_str(),
+            JOB_EVENT,
+            serde_json::json!({ "ticket": self.who.1, "end": true }),
+        );
+    }
+}
+
+/// Transcreve para o pedido `who` (janela e número) o arquivo que `fetch`
+/// trouxer (spec 59, R4, R6, R8). A vez é tomada antes da busca (sem modelo
+/// ou com outra transcrição, nada é baixado). "Cancelar", a janela que
+/// fechou e `stop` (bloqueio do app, conta que mudou) interrompem a busca e
+/// o processo; `stop` é conferido de novo antes de devolver o texto.
+pub async fn transcribe_for(
+    app: &AppHandle,
+    who: Ticket,
+    fetch: impl std::future::Future<Output = Result<Vec<u8>, String>>,
+    stop: impl Fn() -> bool + Clone + Send + 'static,
+) -> Result<String, String> {
+    let asked = Asked {
+        turn: begin_for(app, Some(who.clone()))?,
+        app: app.clone(),
+        who: who.clone(),
+    };
+    let progress = {
+        let (app, who) = (app.clone(), who.clone());
+        move |done: usize, total: usize| {
+            let _ = app.emit_to(
+                who.0.as_str(),
+                JOB_EVENT,
+                serde_json::json!({ "ticket": who.1, "done": done, "total": total }),
+            );
+        }
+    };
+    progress(0, 0);
+    // Janela fechada: não há para quem transcrever, e ninguém cancelaria.
+    let stop = {
+        let app = app.clone();
+        move || stop() || app.get_webview(&who.0).is_none()
+    };
+    let audio = {
+        let mut fetch = std::pin::pin!(fetch);
+        loop {
+            if asked.turn.cancelled() {
+                return Err(cancelled_error());
+            }
+            if stop() {
+                return Err(tr("A conta mudou durante o download. Tente de novo.").into());
+            }
+            if let Ok(found) = tokio::time::timeout(WATCH_EVERY, fetch.as_mut()).await {
+                break found?;
+            }
+        }
+    };
+    if asked.turn.cancelled() {
+        return Err(cancelled_error());
+    }
+    if stop() {
+        return Err(tr("A conta mudou durante o download. Tente de novo.").into());
+    }
+    let text = transcribe(&asked.turn, audio, progress, stop.clone()).await?;
+    if stop() {
+        return Err(tr("A conta mudou durante a transcrição. Tente de novo.").into());
+    }
+    if text.is_empty() {
+        return Err(tr("O Papeo não encontrou fala neste áudio.").into());
+    }
+    Ok(text)
+}
+
+/// Cancela a transcrição do WhatsApp em andamento (spec 58, R4). A de um
+/// arquivo do Talk ou do e-mail tem dono: só [`cancel_for`] a cancela.
 pub fn cancel(app: &AppHandle) {
     if let Some(job) = &lock(&app.state::<Speech>()).job {
-        job.cancel.store(true, Ordering::SeqCst);
+        if job.owner.is_none() {
+            job.cancel.store(true, Ordering::SeqCst);
+        }
     }
+}
+
+/// Cancela o pedido `who` (spec 59, R9): em andamento ou ainda por começar.
+pub fn cancel_for(app: &AppHandle, who: Ticket) {
+    cancel_ticket(&mut lock(&app.state::<Speech>()), who);
 }
 
 #[cfg(test)]
@@ -1086,6 +1240,49 @@ mod tests {
     }
 
     #[test]
+    fn a_cancel_only_reaches_its_own_request() {
+        let ticket = |label: &str, n: u64| (label.to_string(), n);
+        let busy = |owner: Option<Ticket>| Busy {
+            model: &MODELS[0],
+            cancel: Arc::default(),
+            owner,
+        };
+        let cancelled = |inner: &Inner| {
+            inner
+                .job
+                .as_ref()
+                .is_some_and(|job| job.cancel.load(Ordering::SeqCst))
+        };
+        // A vez é do WhatsApp (sem dono): o cancelar de uma janela não a
+        // atinge e fica guardado para o pedido dela.
+        let mut inner = Inner {
+            job: Some(busy(None)),
+            ..Inner::default()
+        };
+        cancel_ticket(&mut inner, ticket("mv-1", 7));
+        assert!(!cancelled(&inner));
+        assert!(!was_dropped(&mut inner, &ticket("mv-1", 8)));
+        assert!(!was_dropped(&mut inner, &ticket("ui", 7)));
+        assert!(was_dropped(&mut inner, &ticket("mv-1", 7)));
+        // Vale uma vez só.
+        assert!(!was_dropped(&mut inner, &ticket("mv-1", 7)));
+        // A vez de outra janela, ou de outro pedido da mesma, também não.
+        inner.job = Some(busy(Some(ticket("ui", 1))));
+        cancel_ticket(&mut inner, ticket("mv-1", 1));
+        cancel_ticket(&mut inner, ticket("ui", 2));
+        assert!(!cancelled(&inner));
+        // O dono cancela.
+        cancel_ticket(&mut inner, ticket("ui", 1));
+        assert!(cancelled(&inner));
+        // Os pedidos guardados não crescem sem limite.
+        for n in 0..100 {
+            cancel_ticket(&mut inner, ticket("ui", 1000 + n));
+        }
+        assert_eq!(inner.dropped.len(), DROPPED_MAX);
+        assert!(was_dropped(&mut inner, &ticket("ui", 1099)));
+    }
+
+    #[test]
     fn installed_model_needs_the_mark() {
         let root = tmp("installed");
         assert_eq!(installed_in(&root), None);
@@ -1120,6 +1317,7 @@ mod tests {
             job: Some(Busy {
                 model: base,
                 cancel: Arc::default(),
+                owner: None,
             }),
             ..Inner::default()
         };
@@ -1217,7 +1415,7 @@ mod tests {
                 &|_, _| {},
                 &|| false
             ),
-            Err("notOpus")
+            Err("unsupported")
         );
         // Cancelado de saída e parado por quem chama.
         let cancelled = AtomicBool::new(true);
@@ -1283,7 +1481,7 @@ mod tests {
     fn failures_have_a_phrase_each() {
         for code in [
             "cancelled",
-            "notOpus",
+            "unsupported",
             "tooLong",
             "corrupt",
             "model",

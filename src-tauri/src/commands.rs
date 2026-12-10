@@ -2637,6 +2637,51 @@ pub async fn wa_transcribe_cancel(app: AppHandle) -> CmdResult<()> {
     Ok(())
 }
 
+/// Transcreve um arquivo de áudio de uma mensagem do Talk (spec 59, R1); o
+/// andamento vai só para a janela que pediu.
+#[tauri::command]
+pub async fn talk_transcribe(
+    app: AppHandle,
+    webview: tauri::Webview,
+    id: String,
+    path: String,
+    ticket: u64,
+) -> CmdResult<String> {
+    ensure_unlocked(&app)?;
+    let who = (webview.label().to_owned(), ticket);
+    crate::talk::transcribe(app, who, id, path).await
+}
+
+/// Cancela o pedido de transcrição `ticket` desta janela (spec 59, R9): em
+/// andamento ou ainda por começar. Não atinge o de outra janela.
+#[tauri::command]
+pub async fn transcribe_cancel(
+    app: AppHandle,
+    webview: tauri::Webview,
+    ticket: u64,
+) -> CmdResult<()> {
+    crate::speech::cancel_for(&app, (webview.label().to_owned(), ticket));
+    Ok(())
+}
+
+/// Transcreve um anexo de áudio de um e-mail (spec 59, R2); o andamento vai
+/// só para a janela que pediu.
+#[tauri::command]
+pub async fn mail_transcribe(
+    webview: tauri::Webview,
+    id: String,
+    folder: String,
+    uid: u32,
+    index: u32,
+    validity: Option<u32>,
+    ticket: u64,
+) -> CmdResult<String> {
+    let app = webview.app_handle().clone();
+    ensure_unlocked(&app)?;
+    let who = (webview.label().to_owned(), ticket);
+    crate::mailbox::transcribe(app, who, id, folder, uid, index, validity).await
+}
+
 /// Modelos de transcrição: o instalado e o download (spec 58, R1).
 #[tauri::command]
 pub async fn speech_state(app: AppHandle) -> CmdResult<crate::speech::StateView> {

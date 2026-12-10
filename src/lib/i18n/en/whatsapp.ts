@@ -446,6 +446,12 @@ const en: Record<string, string> = {
   "Transcrevendo neste computador…": "Transcribing on this computer…",
   "Transcrevendo neste computador: trecho {feito} de {total}": "Transcribing on this computer: part {feito} of {total}",
   "Já há uma transcrição em andamento. Espere ela terminar.": "A transcription is already running. Wait for it to finish.",
+  // Transcrição de arquivo de áudio no Talk e no e-mail (spec 59).
+  "Transcrição do áudio": "Audio transcription",
+  "O texto não fica guardado: copie o que precisar.": "The text is not kept: copy what you need.",
+  "Ver a transcrição": "See the transcription",
+  "Transcrever {nome}": "Transcribe {nome}",
+  "Mensagem não encontrada.": "Message not found.",
 };
 
 export default en;

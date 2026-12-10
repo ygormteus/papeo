@@ -1311,6 +1311,12 @@
   let viewing = $state<number | null>(null);
 
   /** Abre o anexo na janela de visualização; tipo sem visualização é salvo. */
+  /** Transcreve o anexo de áudio da mensagem aberta (spec 59). */
+  function transcribeAttachment(index: number, ticket: number): Promise<string> {
+    if (!message) return Promise.reject(t("Mensagem não encontrada."));
+    return api.mailTranscribe(service.id, folder, message.uid, index, messageGen, ticket);
+  }
+
   async function openAttachment(index: number) {
     if (!message || viewing !== null) return;
     viewing = index;
@@ -1809,6 +1815,7 @@
           onsaveall={saveAll}
           onopenattachment={openAttachment}
           onsaveattachment={saveAttachment}
+          ontranscribe={transcribeAttachment}
           ontrust={setTrust}
           onshortcut={shortcut}
           onwindow={() => openWindow(false)}

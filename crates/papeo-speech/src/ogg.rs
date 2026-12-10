@@ -36,13 +36,13 @@ pub fn is_ogg(bytes: &[u8]) -> bool {
     bytes.starts_with(b"OggS")
 }
 
-/// Lê o primeiro fluxo do arquivo. [`Error::NotOpus`] quando não é Ogg ou o
+/// Lê o primeiro fluxo do arquivo. [`Error::Unsupported`] quando não é Ogg ou o
 /// fluxo não é Opus de um ou dois canais; [`Error::Corrupt`] quando o Ogg
 /// está quebrado antes do primeiro pacote de áudio. Um arquivo cortado no
 /// fim devolve o que deu para ler.
 pub fn read(bytes: &[u8]) -> Result<Stream, Error> {
     if !is_ogg(bytes) {
-        return Err(Error::NotOpus);
+        return Err(Error::Unsupported);
     }
     let mut pos = 0usize;
     let mut serial: Option<[u8; 4]> = None;
@@ -130,12 +130,12 @@ pub fn read(bytes: &[u8]) -> Result<Stream, Error> {
 /// Canais e `pre_skip` do cabeçalho de identificação (RFC 7845, 5.1).
 fn opus_head(packet: &[u8]) -> Result<(u8, u16), Error> {
     if packet.len() < 19 || !packet.starts_with(b"OpusHead") {
-        return Err(Error::NotOpus);
+        return Err(Error::Unsupported);
     }
     let (version, channels, family) = (packet[8], packet[9], packet[18]);
     // Versão maior que 15 muda o formato; família 0 é mono ou estéreo.
     if version > 15 || family != 0 || !(1..=2).contains(&channels) {
-        return Err(Error::NotOpus);
+        return Err(Error::Unsupported);
     }
     Ok((channels, u16::from_le_bytes([packet[10], packet[11]])))
 }
@@ -262,16 +262,16 @@ mod tests {
 
     #[test]
     fn refuses_what_is_not_opus() {
-        assert_eq!(read(b"ID3\x04 mp3"), Err(Error::NotOpus));
-        assert_eq!(read(b""), Err(Error::NotOpus));
+        assert_eq!(read(b"ID3\x04 mp3"), Err(Error::Unsupported));
+        assert_eq!(read(b""), Err(Error::Unsupported));
         // Vorbis num Ogg.
         let vorbis = page(1, false, 0, &[b"\x01vorbis and some more bytes"]);
-        assert_eq!(read(&vorbis), Err(Error::NotOpus));
+        assert_eq!(read(&vorbis), Err(Error::Unsupported));
         // Opus com mais de dois canais (família 1).
         let mut surround = page(1, false, 0, &[&head(6, 312, 1)]);
         surround.extend(page(1, false, 0, &[&tags()]));
         surround.extend(page(1, false, 960, &[b"voz"]));
-        assert_eq!(read(&surround), Err(Error::NotOpus));
+        assert_eq!(read(&surround), Err(Error::Unsupported));
     }
 
     #[test]
