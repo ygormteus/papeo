@@ -23,6 +23,8 @@ const attachment = view === "attachment" || location.hash === "#attachment";
 const reader = view === "reader";
 // E o editor de e-mail em janela própria (`src-tauri/src/compose_window.rs`, spec 38); `#compose`.
 const compose = view === "compose" || location.hash === "#compose";
+// E uma mensagem de e-mail em janela própria (`src-tauri/src/mail_view.rs`, spec 55); `#mailview`.
+const mailview = view === "mailview" || location.hash === "#mailview";
 
 // E a janela de uma planilha (`src-tauri/src/sheets.rs`, spec 35); `#sheet` no navegador.
 const sheet = view === "sheet" || location.hash === "#sheet";
@@ -43,6 +45,7 @@ const screens = {
   attachment: () => import("./lib/AttachmentBar.svelte"),
   reader: () => import("./lib/DetachedReader.svelte"),
   compose: () => import("./lib/ComposeWindow.svelte"),
+  mailview: () => import("./lib/MailWindow.svelte"),
   pdf: () => import("./lib/Pdf.svelte"),
   sheet: () => import("./lib/Sheet.svelte"),
   writer: () => import("./lib/Writer.svelte"),
@@ -59,15 +62,17 @@ const screen: keyof typeof screens = popover
         ? "reader"
         : compose
           ? "compose"
-          : pdf
-            ? "pdf"
-            : sheet
-              ? "sheet"
-              : writer
-                ? "writer"
-                : documents
-                  ? "documents"
-                  : "app";
+          : mailview
+            ? "mailview"
+            : pdf
+              ? "pdf"
+              : sheet
+                ? "sheet"
+                : writer
+                  ? "writer"
+                  : documents
+                    ? "documents"
+                    : "app";
 const { default: Root } = await screens[screen]();
 
 await i18nReady;

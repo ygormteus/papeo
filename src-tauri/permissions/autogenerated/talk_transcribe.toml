@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-talk-transcribe"
+description = "Enables the talk_transcribe command without any pre-configured scope."
+commands.allow = ["talk_transcribe"]
+
+[[permission]]
+identifier = "deny-talk-transcribe"
+description = "Denies the talk_transcribe command without any pre-configured scope."
+commands.deny = ["talk_transcribe"]

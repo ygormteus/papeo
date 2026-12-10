@@ -14,6 +14,8 @@ import {
   type ServiceView,
   type Settings,
   type Snapshot,
+  type TalkKept,
+  type TalkLabel,
   type Task,
   type UsageView,
 } from "./api";
@@ -97,6 +99,10 @@ export function installDevMock() {
       services[4].context = "work";
     }
     settings.updates.noticeSeen = true;
+    // `?perguntar-auto`: quem já usava o Papeo ainda não respondeu se quer a
+    // instalação sozinha (spec 10, R9); `?auto`: já ligada.
+    settings.updates.autoAsked = !new URLSearchParams(location.search).has("perguntar-auto");
+    settings.updates.auto = new URLSearchParams(location.search).has("auto");
     // `?diagnostico`: o campo de texto do WhatsApp sumiu (modo ligado).
     if (new URLSearchParams(location.search).has("diagnostico")) {
       settings.diagnostics = true;
@@ -137,6 +143,20 @@ export function installDevMock() {
   // `?abrir=svc-d`: começa com a conta aberta; `?dividida`: e-mail e Talk lado a lado;
   // `?dividida=linhas`: um sobre o outro; `?dividida=3`: e-mail, Talk e WhatsApp (spec 44).
   let active: string | null = params.get("abrir");
+  // O último rascunho de e-mail guardado pedia confirmação de entrega
+  // (spec 61): volta ao abrir um rascunho.
+  let draftDelivery = false;
+  // Etiquetas do Talk (spec 60). `?etiquetas-talk` já traz três: uma numa
+  // mensagem antiga da conversa, uma de conversa que saiu da lista e uma
+  // de mensagem apagada (estas duas mostram a cópia).
+  let talkLabels: TalkLabel[] = params.has("etiquetas-talk")
+    ? [
+        { room: "equipe01", roomName: "Equipe", name: "ISS", note: "pagar dia 10", at: Math.floor(Date.now() / 1000) - 86400, msg: { id: 2, author: "Você", own: true, time: Math.floor(Date.now() / 1000) - 896, text: "Bom dia, @Bia", files: [], deleted: false } },
+        { room: "saiu0001", roomName: "Projeto antigo", name: "Folha de pagamento", note: "", at: Math.floor(Date.now() / 1000) - 3 * 86400, msg: { id: 41, author: "Dani", own: false, time: Math.floor(Date.now() / 1000) - 9 * 86400, text: "Segue a folha de novembro.", files: ["folha-novembro.pdf"], deleted: false } },
+        { room: "carlos01", roomName: "Carlos Lima", name: "ISS", note: "", at: Math.floor(Date.now() / 1000) - 5 * 86400, msg: { id: 5, author: "Carlos Lima", own: false, time: Math.floor(Date.now() / 1000) - 6 * 86400, text: "", files: [], deleted: true } },
+      ]
+    : [];
+  const talkLabelList = () => [...talkLabels].reverse().sort((a, b) => b.at - a.at).map((l) => ({ ...l, msg: { ...l.msg } }));
   const splitParam = params.get("dividida");
   let split: { dir: SplitDir; panes: string[]; ratios: number[] } | null =
     splitParam === null
@@ -733,6 +753,8 @@ export function installDevMock() {
     if (cmd.startsWith("pdf_")) return pdfMock(cmd, args);
     if (cmd.startsWith("writer_")) return writerMock(cmd);
     if (cmd.startsWith("wa_") && cmd !== "wa_use_site") return waMock(cmd, payload instanceof Uint8Array ? payload : args);
+    // Transcrição de áudio (spec 58): o estado dos modelos vive no mock do WhatsApp.
+    if (cmd.startsWith("speech_")) return waMock(cmd, args);
     if (cmd === "docs_recent") return recentDocs;
     if (cmd.startsWith("cloud_")) return cloudMock(cmd, args);
     if (cmd === "docs_forget") {
@@ -959,7 +981,8 @@ export function installDevMock() {
         if (mockOffline) {
           const k = kept.get(keptKey(args.folder, args.uid));
           if (!k || k.validity !== args.validity) throw OFFLINE;
-          return { ...marked(args.folder, k.view), offline: true, savedAt: k.savedAt };
+          // A cópia guardada não leva o pedido de confirmação (spec 56, R4).
+          return { ...marked(args.folder, k.view), receiptTo: null, offline: true, savedAt: k.savedAt };
         }
         checkGen(args);
         const view = mailbox.open(String(args.folder), Number(args.uid));
@@ -1014,6 +1037,19 @@ export function installDevMock() {
         checkGen(args);
         mailbox.flag(String(args.folder), args.uids as number[], String(args.flag), Boolean(args.on));
         return undefined;
+      case "mail_receipt":
+        needNet();
+        checkGen(args);
+        // `?recibofalha`: o servidor de envio recusa a confirmação.
+        if (args.send && new URLSearchParams(location.search).has("recibofalha")) {
+          throw "Não foi possível enviar a confirmação de leitura: o servidor recusou.";
+        }
+        // `?recibotalvez`: o servidor não responde; pode ter saído.
+        if (args.send && new URLSearchParams(location.search).has("recibotalvez")) {
+          mailbox.receipt(String(args.folder), Number(args.uid));
+          return "A confirmação de leitura pode ter sido enviada: o servidor não respondeu.";
+        }
+        return mailbox.receipt(String(args.folder), Number(args.uid));
       case "mail_move":
       case "mail_delete":
         needNet();
@@ -1029,6 +1065,7 @@ export function installDevMock() {
       case "talk_read":
       case "talk_react":
       case "talk_upload":
+      case "talk_upload_bytes":
         return undefined;
       case "talk_logout":
         return snap();
@@ -1060,13 +1097,41 @@ export function installDevMock() {
         return {
           messages: [
             ...filler(50, 98),
-            { id: 99, author: "Bia", authorId: "bia", own: false, time: now - 60, text: "Subi o relatório", system: false, files: [{ id: "77", name: "relatorio.pdf", path: "Talk/relatorio.pdf", mime: "application/pdf", size: 120000, preview: false }], parent: { id: 2, author: "Você", text: "Bom dia, @Bia" }, reactions: [], replyable: true },
+            { id: 99, author: "Bia", authorId: "bia", own: false, time: now - 60, text: "Subi o relatório", system: false, files: [{ id: "77", name: "relatorio.pdf", path: "Talk/relatorio.pdf", mime: "application/pdf", size: 120000, preview: false }, { id: "78", name: "Talk recording from 2026-12-10 09-12-33 (Bia).mp3", path: "Talk/gravacao.mp3", mime: "audio/mpeg", size: 96000, preview: false }], parent: { id: 2, author: "Você", text: "Bom dia, @Bia" }, reactions: [], replyable: true },
           ],
           last: 99,
           first: 50,
           more: true,
         };
       }
+      // Etiquetas do Talk (spec 60): na memória, com os limites do backend.
+      case "talk_labels":
+        return talkLabelList();
+      case "talk_label_set": {
+        const room = String(args.room);
+        const kept = args.msg as TalkKept;
+        const name = String(args.name).replace(/\s+/g, " ").trim().slice(0, 40);
+        if (!name) throw "Dê um nome à etiqueta.";
+        const had = talkLabels.find((l) => l.room === room && l.msg.id === kept.id);
+        if (had) {
+          had.name = name;
+          had.note = String(args.note).trim().slice(0, 500);
+        } else {
+          if (talkLabels.length >= 500) throw "Limite de 500 etiquetas nesta conta. Tire alguma para pôr outra.";
+          talkLabels.push({
+            room,
+            roomName: String(args.roomName),
+            name,
+            note: String(args.note).trim().slice(0, 500),
+            at: Math.floor(Date.now() / 1000),
+            msg: { ...kept, text: kept.text.slice(0, 4000), files: kept.files.slice(0, 10), deleted: false },
+          });
+        }
+        return talkLabelList();
+      }
+      case "talk_label_remove":
+        talkLabels = talkLabels.filter((l) => !(l.room === String(args.room) && l.msg.id === Number(args.msg)));
+        return talkLabelList();
       case "talk_wait":
         return new Promise((r) =>
           setTimeout(() => r({ messages: [], last: Number(args.after), first: Number(args.after), more: false }), 30000),
@@ -1080,6 +1145,15 @@ export function installDevMock() {
         return null;
       case "talk_file":
         return "/Users/voce/Downloads/arquivo";
+      // Transcrição de arquivo de áudio (spec 59): a vez de transcrever e
+      // os modelos vivem no mock do WhatsApp.
+      case "talk_transcribe":
+      case "transcribe_cancel":
+        return waMock(cmd, args);
+      case "mail_transcribe":
+        attachmentNet(args, [Number(args.index)]);
+        if (!mockOffline) checkGen(args);
+        return waMock(cmd, args);
       case "mail_save_attachment":
         attachmentNet(args, [Number(args.index)]);
         if (!mockOffline) checkGen(args);
@@ -1125,12 +1199,15 @@ export function installDevMock() {
       case "mail_send": {
         const draft = args.draft as import("./api").MailDraft;
         if (!draft.to.length && !draft.cc.length && !draft.bcc.length) throw "Informe para quem enviar.";
+        (window as unknown as { papeoMockLastSend?: unknown }).papeoMockLastSend = draft;
         return undefined;
       }
       case "mail_save_draft": {
         // `?semrascunhos`: conta sem a pasta Rascunhos.
         if (new URLSearchParams(location.search).has("semrascunhos")) throw "Esta conta não tem pasta Rascunhos no servidor.";
         const draft = args.draft as import("./api").MailDraft;
+        // O rascunho guarda o pedido de confirmação de entrega (spec 61).
+        draftDelivery = draft.delivery ?? false;
         return draft.draftToken ?? Math.random().toString(16).slice(2).padEnd(24, "0").slice(0, 24);
       }
       case "mail_compose_window":
@@ -1145,6 +1222,20 @@ export function installDevMock() {
         return JSON.parse(saved);
       }
       case "mail_compose_dirty":
+        return undefined;
+      case "mail_view_window":
+        // No navegador, a janela da mensagem é `#mailview` numa aba nova.
+        if (locked) throw "O Papeo está bloqueado.";
+        localStorage.setItem("papeo.mailview", JSON.stringify({ ...(args.opening as object), id: args.id }));
+        window.open(`${location.pathname}${location.search}#mailview`, "_blank");
+        return undefined;
+      case "mail_view_start": {
+        const saved = localStorage.getItem("papeo.mailview");
+        if (!saved) throw "Não deu para abrir a mensagem.";
+        return JSON.parse(saved);
+      }
+      case "mail_view_print":
+        window.print();
         return undefined;
       case "mail_compose_close":
         window.close();
@@ -1164,10 +1255,13 @@ export function installDevMock() {
           attachments: [],
           draftToken: null,
           replaces: { folder: String(args.folder), uid: Number(args.uid) },
+          receipt: false,
+          delivery: draftDelivery,
         };
       case "mail_send_later": {
         const draft = args.draft as import("./api").MailDraft;
         if (!draft.to.length && !draft.cc.length && !draft.bcc.length) throw "Informe para quem enviar.";
+        (window as unknown as { papeoMockLastSend?: unknown }).papeoMockLastSend = draft;
         return startHold(String(args.id), draft);
       }
       case "mail_send_cancel": {
@@ -1237,6 +1331,19 @@ export function installDevMock() {
         else signatureHtml.delete(s.id);
         s.signatureRich = Boolean(html);
         return snap();
+      }
+      case "set_mail_aliases": {
+        const s = find();
+        if (!s.mail) throw "Esta conta não tem o e-mail por IMAP configurado.";
+        const me = s.mail.user.toLowerCase();
+        const list = [...new Set((args.aliases as string[]).map((a) => a.trim().toLowerCase()))]
+          .filter((a) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(a) && a !== me)
+          .slice(0, 20);
+        s.mail = { ...s.mail, aliases: list.length ? list : undefined };
+        // Como o `publish` do backend: quem pediu não aplica a resposta.
+        const out = snap();
+        void emit("papeo://state", out);
+        return out;
       }
       case "mail_signature": {
         const s = find();
@@ -1487,16 +1594,27 @@ export function installDevMock() {
       case "open_signin_settings":
         return null;
       case "check_update":
-        update = { state: "available", version: nextVersion, notes: notes020 };
+        // Vista há dois dias: com "atualizar sozinho", já venceu a espera.
+        update = { state: "available", version: nextVersion, notes: notes020, seen: Math.floor(Date.now() / 1000) - 2 * 86400 };
         return snap();
       case "install_update":
         if (locked) throw "Desbloqueie o Papeo primeiro.";
         update = { state: "installing", percent: 40 };
         return snap();
-      case "set_updates":
+      case "set_update_hold":
+        return undefined;
+      case "set_updates": {
         if (locked) throw "Desbloqueie o Papeo primeiro.";
-        settings.updates = { check: Boolean(args.check), noticeSeen: true };
+        const check = Boolean(args.check);
+        const old = settings.updates;
+        settings.updates = {
+          check,
+          noticeSeen: true,
+          auto: check && (typeof args.auto === "boolean" ? args.auto : old.auto),
+          autoAsked: old.autoAsked || typeof args.auto === "boolean",
+        };
         return snap();
+      }
       case "preview_backup":
         return { services: services.map((s) => s.name), tasks: org.tasks.filter((t) => !t.done).length, notes: 1 };
       case "sync_status":
@@ -1694,7 +1812,56 @@ function mockMailbox() {
       hasAttachments: false,
     })),
   );
+  // Um rascunho guardado, para abrir de novo no editor (spec 18).
+  boxes.set("Rascunhos", [
+    {
+      uid: 7,
+      from: { name: "Você", email: "voce@exemplo.com" },
+      to: [{ name: "Ana", email: "ana@exemplo.com" }],
+      subject: "Proposta (rascunho)",
+      date: nowSecs - 1800,
+      seen: true,
+      flagged: false,
+      answered: false,
+      size: 900,
+      preview: "Oi, Ana! Segue a proposta",
+      hasAttachments: false,
+    },
+  ]);
+  // Relatórios de entrega (spec 61): um com cada resposta que o servidor
+  // pode dar e um aviso de falha que chegou sem ter sido pedido.
+  const reports = new Map<number, import("./api").MailDeliveryLine[]>([
+    [
+      994,
+      [
+        { recipient: "ana.souza@exemplo.com", action: "delivered", status: "2.0.0", detail: "" },
+        { recipient: "carlos@empresa.com.br", action: "relayed", status: "2.0.0", detail: "" },
+        { recipient: "equipe@lista.exemplo.com", action: "expanded", status: "2.0.0", detail: "" },
+        { recipient: "dani@exemplo.org", action: "delayed", status: "4.4.1", detail: "" },
+        { recipient: "ninguem@exemplo.com", action: "failed", status: "5.1.1", detail: "550 5.1.1 <ninguem@exemplo.com>: user unknown <b>x</b>" },
+      ],
+    ],
+    [992, [{ recipient: "antigo@exemplo.com", action: "failed", status: "5.2.2", detail: "" }]],
+  ]);
+  {
+    const inbox = boxes.get("INBOX")!;
+    for (const [uid, lines] of reports) {
+      const m = inbox.find((x) => x.uid === uid)!;
+      const failed = lines.every((l) => l.action === "failed");
+      m.from = { name: "Mail Delivery System", email: "mailer-daemon@exemplo.com" };
+      m.subject = failed ? "Não entregue: Fotos da viagem" : "Relatório de entrega: Proposta revisada";
+      m.preview = "This is the mail system at host mx.exemplo.com.";
+      m.hasAttachments = false;
+    }
+  }
   const list = (folder: string) => boxes.get(folder) ?? [];
+  // Confirmação de leitura (spec 56): duas mensagens da Caixa de Entrada a
+  // pedem, uma delas para um endereço que não é o de quem escreveu.
+  const receipts = new Map<number, string>([
+    [998, "contato2@exemplo.com"],
+    [996, "controle@outro-exemplo.com"],
+  ]);
+  const answered = new Set<string>();
   return {
     folders,
     messages: list,
@@ -1731,11 +1898,23 @@ function mockMailbox() {
           ? [
               { index: 0, name: "proposta.pdf", mime: "application/pdf", size: 182_000 },
               ...(uid % 3 === 0 ? [{ index: 1, name: "apresentacao.mp4", mime: "video/mp4", size: 12_400_000 }] : []),
+              // Gravação de voz (spec 59): ganha "Transcrever".
+              ...(uid % 3 === 1 ? [{ index: 1, name: "recado da reunião.m4a", mime: "audio/mp4", size: 480_000 }] : []),
             ]
           : [],
         seen: true,
         flagged: m.flagged,
+        receiptTo: folder === "INBOX" && !answered.has(`${folder}/${uid}`) ? (receipts.get(uid) ?? null) : null,
+        ...(folder === "INBOX" && reports.has(uid) ? { delivery: reports.get(uid) } : {}),
       };
+    },
+    /** Como o backend: `null`, respondida agora; texto, já estava. */
+    receipt(folder: string, uid: number): string | null {
+      const k = `${folder}/${uid}`;
+      if (folder !== "INBOX" || !receipts.has(uid)) return "Esta mensagem não pede confirmação de leitura.";
+      if (answered.has(k)) return "Esta confirmação de leitura já foi respondida.";
+      answered.add(k);
+      return null;
     },
     flag(folder: string, uids: number[], flag: string, on: boolean) {
       for (const m of list(folder)) {

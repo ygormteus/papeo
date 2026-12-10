@@ -154,6 +154,12 @@ fn label_path(label: &str) -> Option<PathBuf> {
     }
 }
 
+/// Alguma gravação ainda não chegou ao Nextcloud, com ou sem janela aberta
+/// (a instalação sozinha espera; spec 10, R11).
+pub fn any_unsent(app: &AppHandle) -> bool {
+    works(app).is_some_and(|m| m.values().any(|w| w.state != State::Saved || w.again))
+}
+
 /// A janela `label` tem gravação fora do Nextcloud: fechar e sair do app
 /// perguntam antes (R21), por qualquer caminho.
 pub fn label_unsent(app: &AppHandle, label: &str) -> bool {

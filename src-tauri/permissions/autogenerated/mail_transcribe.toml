@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mail-transcribe"
+description = "Enables the mail_transcribe command without any pre-configured scope."
+commands.allow = ["mail_transcribe"]
+
+[[permission]]
+identifier = "deny-mail-transcribe"
+description = "Denies the mail_transcribe command without any pre-configured scope."
+commands.deny = ["mail_transcribe"]

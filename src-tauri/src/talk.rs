@@ -59,6 +59,7 @@ pub struct Talks {
 
 pub fn init(app: &AppHandle) {
     app.manage(Talks::default());
+    app.manage(crate::talk_labels::TalkLabels::default());
     sync(app);
 }
 
@@ -451,6 +452,14 @@ async fn wait_login(
     if let Some(old) = old {
         tauri::async_runtime::spawn(async move { revoke(&old).await });
     }
+    // Outra conta no lugar da anterior: as etiquetas dela saem (spec 60, R7).
+    let owner = crate::talk_labels::owner_of;
+    if let Some(p) = previous.as_ref().filter(|p| owner(p) != owner(&account)) {
+        // Conta gravada antes de haver o id do usuário (valia o nome de
+        // login): mesmo servidor e mesmo login, é a mesma pessoa.
+        let same = p.uid == p.user && p.server == account.server && p.user == account.user;
+        crate::talk_labels::account_changed(app, id, same.then(|| owner(p)));
+    }
     // Site numa janela separada vira leitor: volta à principal (spec 32).
     // Só os arquivos (spec 51, P2): o site continua onde está.
     if !site {
@@ -488,6 +497,8 @@ pub async fn logout(app: AppHandle, id: String) -> Result<(), String> {
         Ok(())
     })?;
     sync(&app);
+    // As etiquetas da conta que saiu somem com ela (spec 60, R7).
+    crate::talk_labels::forget(&app, &id);
     secrets::delete(&app, &id)
 }
 
@@ -524,6 +535,7 @@ pub(crate) fn revoke_all(list: Vec<Revoke>) {
 /// Esquece o que o Talk guarda só na memória (fotos e miniaturas) e
 /// cancela logins em andamento.
 pub(crate) fn forget_memory(app: &AppHandle) {
+    crate::talk_labels::drop_all(app);
     let Some(talks) = app.try_state::<Talks>() else {
         return;
     };
@@ -644,6 +656,8 @@ pub async fn messages(
         ));
     }
     let data = core::ocs_data(&body).ok_or(tr("Resposta inesperada do Nextcloud."))?;
+    // Etiquetas (spec 60, R6): a apagada perde a cópia, a editada atualiza.
+    crate::talk_labels::seen(&app, &id, &token, &data, &c.account);
     Ok(chunk(&data, &c.account.uid))
 }
 
@@ -683,6 +697,7 @@ pub async fn wait(app: AppHandle, id: String, token: String, after: i64) -> Resu
         ));
     }
     let data = core::ocs_data(&body).ok_or(tr("Resposta inesperada do Nextcloud."))?;
+    crate::talk_labels::seen(&app, &id, &token, &data, &c.account);
     let mut out = chunk(&data, &c.account.uid);
     out.last = out.last.max(after);
     Ok(out)
@@ -1155,6 +1170,62 @@ async fn stream_to(
         .map_err(|e| e.to_string())
 }
 
+/// Transcreve neste computador um arquivo de áudio de uma mensagem (spec
+/// 59, R1): baixa para a memória, até o limite do motor, e entrega ao
+/// processo de transcrição. O texto volta só para quem pediu (`who`: a
+/// janela e o número do pedido).
+pub async fn transcribe(
+    app: AppHandle,
+    who: crate::speech::Ticket,
+    id: String,
+    path: String,
+) -> Result<String, String> {
+    const MAX: usize = papeo_speech::MAX_BYTES;
+    let wipes = crate::lock::wipes();
+    let c = creds(&app, &id)?;
+    let fetch = {
+        let c = c.clone();
+        async move {
+            let client = http()?;
+            let u = dav_url(&c, &path)?;
+            let mut res = send(&c, client.get(u).timeout(Duration::from_secs(600)))
+                .await
+                .map_err(String::from)?;
+            if !res.status().is_success() {
+                return Err(trf(
+                    "O Nextcloud recusou o pedido ({codigo}).",
+                    &[("codigo", &res.status().as_u16().to_string())],
+                ));
+            }
+            if res.content_length().is_some_and(|n| n > MAX as u64) {
+                return Err(crate::speech::too_big());
+            }
+            let mut bytes = Vec::new();
+            while let Some(chunk) = res.chunk().await.map_err(|e| String::from(net(e)))? {
+                if bytes.len() + chunk.len() > MAX {
+                    return Err(crate::speech::too_big());
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(bytes)
+        }
+    };
+    // Bloqueou, a conta saiu ou mudou, ou "Esqueci o PIN": encerra (R8).
+    // A conferência só precisa da conta: a senha sai da memória aqui (a
+    // cópia que baixa o arquivo vai embora com o download).
+    let stop = {
+        let (app, id) = (app.clone(), id.clone());
+        let Creds { account, password } = c;
+        drop(password);
+        let account = Creds {
+            account,
+            password: String::new(),
+        };
+        move || !still_valid(&app, &id, &account, wipes)
+    };
+    crate::speech::transcribe_for(&app, who, fetch, stop).await
+}
+
 /// Tamanho de cada pedaço lido do disco no envio de arquivo.
 const UPLOAD_CHUNK: usize = 256 * 1024;
 
@@ -1213,8 +1284,57 @@ pub(crate) fn file_chunks(
 /// Envia um arquivo do computador: grava na pasta de anexos do Talk da
 /// pessoa e compartilha na conversa.
 pub async fn upload(app: AppHandle, id: String, token: String, path: String) -> Result<(), String> {
-    check_token(&token)?;
     let local = std::path::PathBuf::from(&path);
+    let name = local
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or(tr("Escolha um arquivo."))?;
+    upload_file(app, id, token, local, &name).await
+}
+
+/// Cabeçalho de `talk_upload_bytes`.
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BytesHead {
+    id: String,
+    token: String,
+    name: String,
+}
+
+/// Envia bytes colados ou arrastados (spec 29, R18): vão para um temporário
+/// do Papeo e seguem pelo mesmo envio de um arquivo do computador. O corpo
+/// traz o cabeçalho (conta, conversa, nome) e o arquivo, como em
+/// `wa_upload_bytes`.
+pub async fn upload_bytes(app: AppHandle, body: &[u8]) -> Result<(), String> {
+    let (head, data): (BytesHead, _) =
+        crate::whatsapp::split_upload(body).ok_or(tr("Arquivo não encontrado."))?;
+    check_token(&head.token)?;
+    if data.is_empty() {
+        return Err(tr("Arquivo não encontrado.").into());
+    }
+    if data.len() as u64 > UPLOAD_MAX {
+        return Err(tr("Arquivo grande demais (até 100 MB).").into());
+    }
+    let dir =
+        crate::attachment::transfer_dir(&app).ok_or(tr("Não foi possível enviar o arquivo."))?;
+    let local = dir.join("envio.part");
+    let result = match tokio::fs::write(&local, data).await {
+        Ok(()) => upload_file(app, head.id, head.token, local, &head.name).await,
+        Err(e) => Err(e.to_string()),
+    };
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+    result
+}
+
+/// Envia o arquivo `local` com o nome `name` (limpo aqui).
+async fn upload_file(
+    app: AppHandle,
+    id: String,
+    token: String,
+    local: std::path::PathBuf,
+    name: &str,
+) -> Result<(), String> {
+    check_token(&token)?;
     let meta = tokio::fs::metadata(&local)
         .await
         .map_err(|e| e.to_string())?;
@@ -1224,11 +1344,7 @@ pub async fn upload(app: AppHandle, id: String, token: String, path: String) -> 
     if meta.len() > UPLOAD_MAX {
         return Err(tr("Arquivo grande demais (até 100 MB).").into());
     }
-    let name = local
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .map(|n| papeo_core::safe_file_name(&n))
-        .ok_or(tr("Escolha um arquivo."))?;
+    let name = papeo_core::safe_file_name(name);
     // O arquivo vai do disco aos pedaços (sem carregá-lo na memória); cada
     // tentativa de nome reabre o arquivo e manda exatamente `size` bytes.
     let size = meta.len();
@@ -1396,6 +1512,8 @@ fn sync_with(app: &AppHandle, fresh: Option<&str>) {
     let Some(talks) = app.try_state::<Talks>() else {
         return;
     };
+    // Etiquetas (spec 60): as das contas que saíram deixam a memória.
+    crate::talk_labels::prune(app);
     let state = app.state::<AppState>();
     let mut started = Vec::new();
     {

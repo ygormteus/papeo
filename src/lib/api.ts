@@ -3,6 +3,7 @@ import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { Component } from "svelte";
 import { locale, t, tk } from "./i18n.svelte";
 import { setTranslator } from "./tasks";
+import { createUpdateHold } from "./updateHold";
 import type { SplitDir, SplitSide } from "./splitLayout";
 import type { BlockIn, DocOut, PickedImage, WriterMeta } from "./writer/types";
 export type { SplitDir, SplitSide } from "./splitLayout";
@@ -136,6 +137,8 @@ export interface MailAccount {
   auth?: "microsoft";
   /** Assinatura em texto do leitor (ausente = sem assinatura). */
   signature?: string;
+  /** Outros endereços da pessoa: ficam fora de "Responder a todos". */
+  aliases?: string[];
 }
 
 /** Para ligar ou alterar; senha vazia mantém a guardada. */
@@ -329,7 +332,9 @@ export interface Settings {
   lock: { enabled: boolean; afterMinutes: number };
   appearance: Appearance;
   /** `noticeSeen` falso: o aviso da verificação ainda não foi mostrado. */
-  updates: { check: boolean; noticeSeen: boolean };
+  /** `auto`: instala sozinho (spec 10, R8); `autoAsked`: a pessoa já
+   * respondeu se quer isso. */
+  updates: { check: boolean; noticeSeen: boolean; auto: boolean; autoAsked: boolean };
   /** Recarrega serviço em segundo plano acima deste uso (MB); 0 = desligado. */
   reloadAboveMb: number;
   /** Links que os sites abrem fora: navegador padrão ou prévia do Papeo. */
@@ -405,7 +410,16 @@ export type VoiceCapture = "instant" | "enhanced" | "clean";
 
 export type UpdateStatus =
   | { state: "idle" | "checking" | "upToDate" }
-  | { state: "available"; version: string; notes?: string | null; notesEn?: string | null }
+  | {
+      state: "available";
+      version: string;
+      notes?: string | null;
+      notesEn?: string | null;
+      /** Publicação da versão (segundos Unix): a instalação sozinha espera um dia. */
+      seen?: number | null;
+      /** Por que a última instalação sozinha falhou. */
+      autoError?: string | null;
+    }
   | { state: "installing"; percent?: number | null }
   | { state: "failed"; message: string };
 
@@ -541,7 +555,7 @@ export const EMPTY_SNAPSHOT: Snapshot = {
     protectScreen: false,
     lock: { enabled: false, afterMinutes: 5 },
     appearance: "system",
-    updates: { check: true, noticeSeen: false },
+    updates: { check: true, noticeSeen: false, auto: false, autoAsked: false },
     reloadAboveMb: 2048,
     openLinks: "browser",
     attachments: "save",
@@ -663,6 +677,9 @@ export const api = {
   /** Salva o anexo na pasta de downloads; devolve o caminho. */
   mailSaveAttachment: (id: string, folder: string, uid: number, index: number, validity: MailValidity) =>
     invoke<string>("mail_save_attachment", { id, folder, uid, index, validity }),
+  /** Transcreve neste computador um anexo de áudio (spec 59). */
+  mailTranscribe: (id: string, folder: string, uid: number, index: number, validity: MailValidity, ticket: number) =>
+    invoke<string>("mail_transcribe", { id, folder, uid, index, validity, ticket }),
   /** Salva vários anexos numa pasta nova em Downloads, com o nome do
    * assunto (spec 24); devolve o caminho da pasta. */
   mailSaveAttachments: (
@@ -693,6 +710,13 @@ export const api = {
   mailComposeStart: () => invoke<{ id: string; start: object }>("mail_compose_start"),
   /** Na janela do editor: terminou (fecha a janela). */
   mailComposeClose: () => invoke<void>("mail_compose_close"),
+  /** Abre a mensagem numa janela própria (spec 55, R1); com `print`, a
+   * janela já abre o diálogo de impressão (R4). */
+  mailViewWindow: (id: string, opening: Omit<MailViewOpening, "id">) => invoke<void>("mail_view_window", { id, opening }),
+  /** O que a janela que chama deve mostrar (uma vez). */
+  mailViewStart: () => invoke<MailViewOpening>("mail_view_start"),
+  /** Imprime a janela da mensagem (macOS; no Windows imprime-se o quadro). */
+  mailViewPrint: () => invoke<void>("mail_view_print"),
   /** Na janela do editor: há texto ainda não salvo (fechar não força).
    * `stopQuit`: o "Fechar" pedido pela saída do app falhou; a saída para. */
   mailComposeDirty: (dirty: boolean, stopQuit = false) =>
@@ -701,6 +725,12 @@ export const api = {
     invoke<void>("mail_discard_draft", { id, token, replaces: replaces ?? null }),
   mailOpenDraft: (id: string, folder: string, uid: number, validity: MailValidity) =>
     invoke<MailOpenedDraft>("mail_open_draft", { id, folder, uid, validity }),
+  /** Responde ao pedido de confirmação de leitura (spec 56): `send` envia a
+   * confirmação; sem ele, só registra que a pessoa não quis. Sem erro, o
+   * pedido está respondido; o texto, se vier, é para mostrar (já tinha sido
+   * respondido, ou a confirmação pode ter saído sem resposta do servidor). */
+  mailReceipt: (id: string, folder: string, uid: number, validity: MailValidity, send: boolean) =>
+    invoke<string | null>("mail_receipt", { id, folder, uid, validity, send }),
   /** Confere e agenda o envio para o fim da espera (spec 16). */
   mailSendLater: (id: string, draft: MailDraft) => invoke<MailHold>("mail_send_later", { id, draft }),
   /** Desfaz o envio em espera; `null` se ele já saiu. */
@@ -725,6 +755,8 @@ export const api = {
    * guarda só o texto. */
   setMailSignature: (id: string, signature: string, html: string | null = null) =>
     invoke<Snapshot>("set_mail_signature", { id, signature, html }),
+  /** Outros endereços da pessoa naquela conta (spec 09, R20). */
+  setMailAliases: (id: string, aliases: string[]) => invoke<Snapshot>("set_mail_aliases", { id, aliases }),
   /** Assinatura para o editor (a formatada não vem no estado). */
   mailSignature: (id: string) => invoke<{ text: string; html: string }>("mail_signature", { id }),
   /** Conta com o leitor: mostra o site (`true`) ou volta ao leitor. */
@@ -870,6 +902,25 @@ export const api = {
   /** Editar, apagar (para todos ou para mim) e favoritar; `null` quando a mensagem saiu. */
   waMsgAction: (id: string, chat: string, msg: string, action: WaMsgAction) =>
     invoke<WaMsg | null>("wa_msg_action", { id, chat, msg, action }),
+  /** Etiquetas da conta, das postas por último para as primeiras (spec 57). */
+  waLabels: (id: string) => invoke<WaLabel[]>("wa_labels", { id }),
+  /** Põe ou muda a etiqueta da mensagem (a data é a da primeira vez). */
+  waLabelSet: (id: string, chat: string, msg: string, name: string, note: string) =>
+    invoke<WaLabel>("wa_label_set", { id, chat, msg, name, note }),
+  waLabelRemove: (id: string, chat: string, msg: string) => invoke<void>("wa_label_remove", { id, chat, msg }),
+  /** A mensagem etiquetada ainda está guardada na conversa (senão, vale a cópia). */
+  waLabelStored: (id: string, chat: string, msg: string) => invoke<boolean>("wa_label_stored", { id, chat, msg }),
+  /** A cópia do áudio da mensagem etiquetada, em `data:`. */
+  waLabelAudio: (id: string, chat: string, msg: string) => invoke<string>("wa_label_audio", { id, chat, msg }),
+  /** Transcreve neste computador o áudio da mensagem (spec 58); devolve o texto. */
+  waTranscribe: (id: string, chat: string, msg: string) => invoke<string>("wa_transcribe", { id, chat, msg }),
+  waTranscribeCancel: () => invoke<void>("wa_transcribe_cancel"),
+  /** Modelos de transcrição: o instalado e o download (spec 58). */
+  speechState: () => invoke<SpeechState>("speech_state"),
+  speechDownload: (model: string) => invoke<void>("speech_download", { model }),
+  /** Cancela o download em andamento ou descarta o que parou no meio. */
+  speechDownloadCancel: () => invoke<void>("speech_download_cancel"),
+  speechRemove: () => invoke<void>("speech_remove"),
   /** Encaminha para 1 a 5 conversas; devolve quantas receberam. */
   waForward: (id: string, chat: string, msg: string, to: string[]) => invoke<number>("wa_forward", { id, chat, msg, to }),
   /** Conversa nova pelo número; devolve o endereço dela. */
@@ -901,7 +952,22 @@ export const api = {
   /** `open`: visualização (ou salva se não der); devolve o caminho salvo ou "". */
   talkFile: (id: string, path: string, name: string, open: boolean) =>
     invoke<string>("talk_file", { id, path, name, open }),
+  /** Transcreve neste computador um arquivo de áudio de uma mensagem (spec
+   * 59). `ticket` é o número que a janela dá ao pedido: vem no andamento
+   * (`onTranscribe`) e é com ele que se cancela (`transcribeCancel`). */
+  talkTranscribe: (id: string, path: string, ticket: number) => invoke<string>("talk_transcribe", { id, path, ticket }),
+  /** Etiquetas em mensagens (spec 60): os três devolvem a lista inteira,
+   *  das postas por último para as primeiras. */
+  talkLabels: (id: string) => invoke<TalkLabel[]>("talk_labels", { id }),
+  talkLabelSet: (id: string, room: string, roomName: string, name: string, note: string, msg: TalkKept) =>
+    invoke<TalkLabel[]>("talk_label_set", { id, room, roomName, name, note, msg }),
+  talkLabelRemove: (id: string, room: string, msg: number) => invoke<TalkLabel[]>("talk_label_remove", { id, room, msg }),
+  /** Cancela o pedido `ticket` desta janela, em andamento ou por começar. */
+  transcribeCancel: (ticket: number) => invoke<void>("transcribe_cancel", { ticket }),
   talkUpload: (id: string, token: string, path: string) => invoke<void>("talk_upload", { id, token, path }),
+  /** Envia bytes colados ou arrastados para a conversa (spec 29, R18). */
+  talkUploadBytes: (id: string, token: string, name: string, data: Uint8Array) =>
+    invoke<void>("talk_upload_bytes", packUpload({ id, token, name }, data)),
   // Arquivos do Nextcloud (spec 51).
   cloudAccounts: () => invoke<CloudAccount[]>("cloud_accounts"),
   /** Conecta só os arquivos (o Talk segue pelo site); resultado em `onTalkLogin`. */
@@ -1082,7 +1148,10 @@ export const api = {
   /** Baixa, instala e reinicia o app. */
   installUpdate: () => invoke<Snapshot>("install_update"),
   /** Liga/desliga a verificação automática e marca o aviso como visto. */
-  setUpdates: (check: boolean) => invoke<Snapshot>("set_updates", { check }),
+  /** `auto` ausente mantém a escolha da instalação sozinha. */
+  setUpdates: (check: boolean, auto?: boolean) => invoke<Snapshot>("set_updates", { check, auto: auto ?? null }),
+  /** Esta janela tem (ou deixou de ter) algo por enviar (spec 10, R11). */
+  setUpdateHold: (hold: boolean) => invoke<void>("set_update_hold", { hold }),
   getOrganizer: () => invoke<Organizer>("get_organizer"),
   /** Cria (`id` nulo) ou altera uma tarefa. */
   saveTask: (id: string | null, task: TaskFields) => invoke<Organizer>("save_task", { id, task }),
@@ -1317,10 +1386,29 @@ export interface MailMessage {
   flagged: boolean;
   /** Sair da lista (`https:` ou `mailto:`), se o e-mail oferece. */
   unsubscribe?: string | null;
+  /** Quem mandou pede confirmação de leitura, ainda não respondida: o
+   * endereço para onde ela iria (spec 56). */
+  receiptTo?: string | null;
+  /** Relatório de entrega (spec 61): o que o servidor informou, por
+   * destinatário. Ausente quando a mensagem não é um relatório. */
+  delivery?: MailDeliveryLine[];
   /** Cópia guardada, mostrada sem rede (spec 42, R7). */
   offline?: boolean;
   /** Quando a cópia foi guardada (segundos Unix). */
   savedAt?: number | null;
+}
+
+/** O que a janela de uma mensagem recebe do leitor (spec 55). */
+export interface MailViewOpening {
+  /** Conta (posta pelo backend). */
+  id: string;
+  folder: string;
+  /** Geração da lista de onde a mensagem foi aberta (anexos, resposta). */
+  gen: MailValidity;
+  message: MailMessage;
+  showImages: boolean;
+  /** Abrir já imprimindo. */
+  print: boolean;
 }
 
 /** UIDs guardados para ler sem rede de uma pasta, numa geração (spec 42). */
@@ -1408,6 +1496,21 @@ export interface MailDraft {
   /** Rascunho no servidor (spec 18). */
   draftToken?: string | null;
   replaces?: MailRef | null;
+  /** Pede confirmação de leitura a quem receber (spec 56). */
+  receipt?: boolean;
+  /** Pede ao servidor a confirmação de entrega (spec 61). */
+  delivery?: boolean;
+}
+
+/** Uma linha do relatório de entrega (spec 61). É dado de fora: mostrado
+ * como texto, como "o que o servidor informou". */
+export interface MailDeliveryLine {
+  recipient: string;
+  action: "delivered" | "relayed" | "expanded" | "delayed" | "failed";
+  /** Código do servidor (`5.1.1`), se veio. */
+  status: string;
+  /** O motivo que o servidor deu, se veio. */
+  detail: string;
 }
 
 /** Rascunho da pasta Rascunhos aberto para continuar no editor. */
@@ -1423,6 +1526,8 @@ export interface MailOpenedDraft {
   attachments: { name: string; mime: string; data: string }[];
   draftToken: string | null;
   replaces: MailRef | null;
+  receipt?: boolean;
+  delivery?: boolean;
 }
 
 export interface MailHold {
@@ -1624,6 +1729,53 @@ export function onWaReveal(cb: (r: { id: string; chat: string }) => void): Promi
   return listen<{ id: string; chat: string }>("papeo://wa-reveal", (e) => cb(e.payload));
 }
 
+/** As etiquetas da conta mudaram (spec 57): pedir a lista de novo. */
+export function onWaLabels(cb: (r: { id: string }) => void): Promise<UnlistenFn> {
+  return listen<{ id: string }>("papeo://wa-labels", (e) => cb(e.payload));
+}
+
+/** Transcrição de um áudio (spec 58): o andamento (trechos feitos e total;
+ *  zeros enquanto o áudio é buscado) ou, com `end`, o fim da transcrição da
+ *  conta, qualquer que seja o desfecho. */
+export type WaTranscribeEvent =
+  | { id: string; end: true }
+  | { id: string; end?: undefined; chat: string; msg: string; done: number; total: number };
+
+/** Transcrição pedida no Talk ou no e-mail (spec 59): o andamento do
+ *  pedido `ticket` (zeros enquanto o arquivo é buscado) ou, com `end`, o
+ *  fim. Quem ouve separa o seu pelo número. */
+export type TranscribeEvent = { ticket: number; end: true } | { ticket: number; end?: undefined; done: number; total: number };
+
+export function onTranscribe(cb: (r: TranscribeEvent) => void): Promise<UnlistenFn> {
+  return listen<TranscribeEvent>("papeo://transcribe", (e) => cb(e.payload));
+}
+
+export function onWaTranscribe(cb: (r: WaTranscribeEvent) => void): Promise<UnlistenFn> {
+  return listen<WaTranscribeEvent>("papeo://wa-transcribe", (e) => cb(e.payload));
+}
+
+/** Modelos de transcrição: instalado, download em andamento ou parado (spec 58). */
+export interface SpeechState {
+  models: { id: string; bytes: number; memory: number }[];
+  installed?: string | null;
+  download?: SpeechProgress | null;
+  /** Download que parou no meio e pode continuar. */
+  partial?: SpeechProgress | null;
+  error?: string | null;
+  /** Há uma transcrição em andamento. */
+  busy: boolean;
+}
+
+export interface SpeechProgress {
+  model: string;
+  done: number;
+  total: number;
+}
+
+export function onSpeech(cb: (state: SpeechState) => void): Promise<UnlistenFn> {
+  return listen<SpeechState>("papeo://speech", (e) => cb(e.payload));
+}
+
 /** Mensagem apagada só aqui (R33). */
 export function onWaRemoved(cb: (r: { id: string; chat: string; msg: string }) => void): Promise<UnlistenFn> {
   return listen<{ id: string; chat: string; msg: string }>("papeo://wa-removed", (e) => cb(e.payload));
@@ -1649,8 +1801,8 @@ export function onWaChannel(cb: (r: WaChannelEvent) => void): Promise<UnlistenFn
   return listen<WaChannelEvent>("papeo://wa-channel", (e) => cb(e.payload));
 }
 
-/** Corpo de `wa_upload_bytes`: tamanho do cabeçalho (4 bytes), o cabeçalho
- * em JSON e os bytes do arquivo. */
+/** Corpo de `wa_upload_bytes` e `talk_upload_bytes`: tamanho do cabeçalho
+ * (4 bytes), o cabeçalho em JSON e os bytes do arquivo. */
 function packUpload(meta: Record<string, unknown>, data: Uint8Array): Uint8Array {
   const head = new TextEncoder().encode(JSON.stringify(meta));
   const out = new Uint8Array(4 + head.length + data.length);
@@ -1809,6 +1961,25 @@ export interface WaLocked {
   method: "pin" | "system" | "none";
 }
 
+/** Etiqueta numa mensagem do leitor do WhatsApp (spec 57). */
+export interface WaLabel {
+  key: string;
+  chat: string;
+  name: string;
+  note?: string;
+  /** Quando a etiqueta foi posta (segundos Unix). */
+  at: number;
+  /** A cópia que a etiqueta guarda da mensagem (texto; sem miniatura). */
+  msg: WaMsg;
+  /** A cópia do áudio está guardada (toca sem a mensagem na conversa). */
+  audio?: boolean;
+  chatName: string;
+  group: boolean;
+  locked: boolean;
+  /** Voz ou áudio sem a cópia do arquivo. */
+  audioMissing: boolean;
+}
+
 export interface WaMsg {
   id: string;
   fromMe: boolean;
@@ -1846,6 +2017,8 @@ export interface WaMsg {
   poll?: WaPoll;
   /** Visualização única (R50): só abre no celular. */
   viewOnce?: boolean;
+  /** Transcrição do áudio feita neste computador (spec 58). */
+  transcript?: string | null;
   /** Linha de chamada (spec 53, R6): mensagem local. */
   call?: WaCallLine;
 }
@@ -2153,6 +2326,32 @@ export interface TalkMessage {
   replyable: boolean;
 }
 
+/** A cópia que a etiqueta guarda da mensagem (spec 60, R5). */
+export interface TalkKept {
+  id: number;
+  author: string;
+  own: boolean;
+  time: number;
+  text: string;
+  /** Nomes dos arquivos da mensagem. */
+  files: string[];
+  /** Apagada no servidor: a cópia saiu junto. */
+  deleted: boolean;
+}
+
+/** Uma mensagem etiquetada do leitor do Talk (spec 60). */
+export interface TalkLabel {
+  /** Token da conversa. */
+  room: string;
+  /** Nome da conversa quando a etiqueta foi posta. */
+  roomName: string;
+  name: string;
+  note: string;
+  /** Quando a etiqueta foi posta (segundos Unix). */
+  at: number;
+  msg: TalkKept;
+}
+
 export interface TalkChunk {
   messages: TalkMessage[];
   last: number;
@@ -2224,6 +2423,26 @@ export function updateLabel(update: UpdateStatus): string {
       return "";
   }
 }
+
+/** Um dia: a espera da instalação sozinha depois de a versão aparecer. */
+const AUTO_AFTER_SECS = 24 * 60 * 60;
+
+/** O que a instalação sozinha fará com a versão disponível (spec 10, R16);
+ * vazio quando ela está desligada ou não há versão. */
+export function autoUpdateLabel(update: UpdateStatus, auto: boolean, nowSecs: number): string {
+  if (!auto || update.state !== "available") return "";
+  if (update.autoError) return t("A instalação sozinha falhou e será tentada de novo mais tarde: {erro}", { erro: update.autoError });
+  if (update.seen == null) return t("Não foi possível guardar quando esta versão apareceu: instale pelo botão.");
+  const due = update.seen + AUTO_AFTER_SECS;
+  if (nowSecs < due) {
+    const when = new Date(due * 1000).toLocaleString(locale(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    return t("Será instalada sozinha a partir de {quando}, com o computador parado.", { quando: when });
+  }
+  return t("Será instalada sozinha quando o computador estiver parado e não houver nada por enviar ou salvar. Para não esperar, use o botão.");
+}
+
+/** "Há algo por enviar" desta janela (spec 10, R11). */
+export const holdUpdate = createUpdateHold((hold) => api.setUpdateHold(hold), { reset: true });
 
 export const isMac = navigator.userAgent.includes("Mac");
 export const isWindows = navigator.userAgent.includes("Windows");

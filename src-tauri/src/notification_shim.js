@@ -701,6 +701,20 @@
     }
     return out;
   };
+  // Texto escrito e ainda não enviado no campo em foco (mensagem, e-mail):
+  // o Papeo não se atualiza sozinho no meio (spec 10, R11). Só diz se há
+  // texto; o texto não sai da página.
+  const drafting = () => {
+    try {
+      const el = document.activeElement;
+      if (!el) return false;
+      // Editores vazios costumam guardar um caractere invisível.
+      const written = (s) => (s || "").replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").trim().length > 0;
+      if (el.isContentEditable) return written(el.textContent);
+      if (el.tagName === "TEXTAREA") return written(el.value);
+    } catch (_) {}
+    return false;
+  };
   let lastList = "";
   // Lê a página uma vez só por tique: lista, não lidas e conversa aberta.
   const pageState = () => {
@@ -723,6 +737,7 @@
     invoke("service_status", {
       loggedOut: loggedOut(),
       media: mediaActive(),
+      draft: drafting(),
       chat: lastChat ?? null,
       list: page.list,
       unread: page.unread ?? null,

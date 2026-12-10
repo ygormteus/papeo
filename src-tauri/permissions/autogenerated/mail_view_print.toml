@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mail-view-print"
+description = "Enables the mail_view_print command without any pre-configured scope."
+commands.allow = ["mail_view_print"]
+
+[[permission]]
+identifier = "deny-mail-view-print"
+description = "Denies the mail_view_print command without any pre-configured scope."
+commands.deny = ["mail_view_print"]

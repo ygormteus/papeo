@@ -17,7 +17,8 @@ use papeo_whatsapp::session::{MediaTarget, Outgoing, QuoteRef};
 use papeo_whatsapp::store::{Found, Mention, Msg};
 use papeo_whatsapp::{
     qr, Activity, Change, ChatOp, ChatSetting, ChatView, GroupPreview, GroupSettings, Incoming,
-    Kind, MemberOp, MsgKey, Options, Parsed, Poll, Quote, Session, Store, WaEvent,
+    Kind, LabelError, LabelView, MemberOp, MsgKey, Options, Parsed, Poll, Quote, Session, Store,
+    WaEvent, LABEL_AUDIO_MAX,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -50,6 +51,8 @@ const OLDER_PAGE: i32 = 50;
 pub const REVEAL_EVENT: &str = "papeo://wa-reveal";
 /// Mensagem apagada só aqui (`{ id, chat, msg }`, R33).
 pub const REMOVED_EVENT: &str = "papeo://wa-removed";
+/// As etiquetas da conta mudaram (spec 57): a tela pede a lista de novo.
+pub const LABELS_EVENT: &str = "papeo://wa-labels";
 /// Conversa limpa (`{ id, chat }`, R31): a tela recarrega as mensagens.
 pub const CLEARED_EVENT: &str = "papeo://wa-cleared";
 /// Digitando, gravando, online e visto por último (R42).
@@ -353,6 +356,14 @@ fn emit_link(app: &AppHandle, id: &str, link: &LinkState) {
 
 fn emit_chats(app: &AppHandle, id: &str) {
     emit_ui(app, id, CHATS_EVENT, &serde_json::json!({ "id": id }));
+}
+
+/// Avisa a tela se as etiquetas mudaram (spec 57). Só o id da conta vai no
+/// aviso: a lista é pedida de novo e passa pelo filtro das trancadas.
+fn emit_labels(app: &AppHandle, id: &str, store: &Mutex<Store>) {
+    if lock_store(store).take_labels_changed() {
+        emit_ui(app, id, LABELS_EVENT, &serde_json::json!({ "id": id }));
+    }
 }
 
 /// Muda a situação da vinculação, se a sessão `generation` ainda vale.
@@ -742,6 +753,7 @@ fn run_events(
                     break;
                 }
                 handle(app, id, generation, store, dir, event);
+                emit_labels(app, id, store);
                 if last_flush.elapsed() > Duration::from_secs(2) && current(app, id, generation) {
                     flush(store);
                     last_flush = Instant::now();
@@ -2127,16 +2139,15 @@ pub async fn media(
 ) -> Result<String, String> {
     ensure_reader(app, id)?;
     let wipes = crate::lock::wipes();
+    let before = epoch(app, id);
     let store = store_of(app, id)?;
     ensure_unlocked(app, id, &store, chat)?;
     let m = lock_store(&store)
         .find(chat, msg_id)
         .ok_or(tr("Mensagem não encontrada."))?;
-    let raw = m
-        .media
-        .as_deref()
-        .and_then(|b| B64.decode(b).ok())
-        .ok_or(tr("Esta mensagem não tem arquivo para baixar."))?;
+    if m.media.is_none() {
+        return Err(tr("Esta mensagem não tem arquivo para baixar.").into());
+    }
     let max = if mode == MediaMode::Data {
         if !matches!(
             m.kind,
@@ -2151,6 +2162,53 @@ pub async fn media(
     if m.size.is_some_and(|n| n > max) {
         return Err(tr("Arquivo grande demais para abrir pelo Papeo.").into());
     }
+    let bytes = media_bytes(app, id, chat, &m, &store, max).await?;
+    // Bloqueou, esqueceu o PIN ou a conta saiu do leitor durante o download.
+    if crate::lock::wipes() != wipes || ensure_reader(app, id).is_err() {
+        return Err(tr("A conta mudou durante o download. Tente de novo.").into());
+    }
+    // Áudio de mensagem etiquetada ainda sem cópia (spec 57, R5): aproveita,
+    // se a conta ainda é a mesma (o guarda antigo não grava mais nada).
+    if matches!(m.kind, Kind::Voice | Kind::Audio) && epoch(app, id) == before {
+        keep_label_audio(app, id, chat, msg_id, &store, &bytes).await;
+    }
+    if mode == MediaMode::Data {
+        let mime = safe_mime(m.kind, m.mime.as_deref());
+        return Ok(format!("data:{mime};base64,{}", B64.encode(&bytes)));
+    }
+    let name = media_file_name(&m);
+    let app = app.clone();
+    let id = id.to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        if mode == MediaMode::View && crate::attachment::show_bytes(&app, &id, &name, &bytes)? {
+            return Ok(String::new());
+        }
+        let dir = crate::downloads::downloads_dir(&app);
+        let reserved = crate::downloads::reserved(&app);
+        let path = crate::mailbox::write_new(&dir, &name, &bytes, &reserved)?;
+        Ok(path.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Os bytes da mídia de uma mensagem guardada, até `max`: do cache (R39)
+/// ou baixados agora (e postos no cache). Quem chama já conferiu o leitor,
+/// as trancadas e o tamanho, e confere de novo a conta depois da espera.
+async fn media_bytes(
+    app: &AppHandle,
+    id: &str,
+    chat: &str,
+    m: &Msg,
+    store: &Arc<Mutex<Store>>,
+    max: u64,
+) -> Result<Vec<u8>, String> {
+    let msg_id = m.id.as_str();
+    let raw = m
+        .media
+        .as_deref()
+        .and_then(|b| B64.decode(b).ok())
+        .ok_or(tr("Esta mensagem não tem arquivo para baixar."))?;
     let dir = dir_of(app, id)?;
     let before = epoch(app, id);
     // Já baixada antes (R39): sem rede.
@@ -2183,42 +2241,374 @@ pub async fn media(
             // download: nada vai para o disco da conta.
             if epoch(app, id) == before {
                 if let Some(updated) = &got.updated {
-                    lock_store(&store).set_media(chat, msg_id, updated);
+                    lock_store(store).set_media(chat, msg_id, updated);
                 }
                 if got.bytes.len() as u64 <= CACHE_FILE_MAX {
-                    let (chat, msg_id, bytes) =
-                        (chat.to_owned(), msg_id.to_owned(), got.bytes.clone());
+                    let (folder, chat_id, msg, bytes) = (
+                        dir.clone(),
+                        chat.to_owned(),
+                        msg_id.to_owned(),
+                        got.bytes.clone(),
+                    );
                     let _ = tauri::async_runtime::spawn_blocking(move || {
-                        papeo_whatsapp::cache::put(&dir, &chat, &msg_id, &bytes, CACHE_MAX)
+                        papeo_whatsapp::cache::put(&folder, &chat_id, &msg, &bytes, CACHE_MAX)
                     })
                     .await;
+                    // Apagada (para todos ou para mim) durante o download:
+                    // quem apagou já limpou o cache; o que entrou agora sai.
+                    let gone = lock_store(store)
+                        .find(chat, msg_id)
+                        .is_none_or(|m| m.revoked);
+                    if gone {
+                        papeo_whatsapp::cache::remove(&dir, chat, msg_id);
+                    }
                 }
             }
             got.bytes
         }
     };
-    // Bloqueou, esqueceu o PIN ou a conta saiu do leitor durante o download.
-    if crate::lock::wipes() != wipes || ensure_reader(app, id).is_err() {
+    Ok(bytes)
+}
+
+// ---------------------------------------------------------------------------
+// Etiquetas em mensagens (spec 57)
+
+fn label_error(e: LabelError) -> String {
+    match e {
+        LabelError::NotFound => tr("Mensagem não encontrada."),
+        LabelError::NotAllowed => tr("Esta mensagem não pode receber etiqueta."),
+        LabelError::Full => tr("Limite de 500 etiquetas nesta conta. Tire alguma para pôr outra."),
+        LabelError::NoName => tr("Dê um nome à etiqueta."),
+        LabelError::Newer => {
+            tr("As etiquetas desta conta foram gravadas por um Papeo mais novo. Atualize o Papeo.")
+        }
+        LabelError::Unreadable => {
+            tr("Não deu para ler as etiquetas desta conta. Feche o Papeo e abra de novo.")
+        }
+    }
+    .into()
+}
+
+/// Etiquetas da conta, das postas por último para as primeiras (R3); as
+/// de conversa trancada só com "Trancadas" aberta (R9).
+pub fn labels(app: &AppHandle, id: &str) -> Result<Vec<LabelView>, String> {
+    ensure_reader(app, id)?;
+    let store = store_of(app, id)?;
+    let open = locked_open(app, id);
+    let list = lock_store(&store).labels();
+    Ok(list.into_iter().filter(|l| open || !l.locked).collect())
+}
+
+/// Põe ou muda a etiqueta de uma mensagem (R1, R2). Em voz e áudio, a
+/// cópia do arquivo é feita depois, sem segurar a resposta (R5).
+pub async fn label_set(
+    app: &AppHandle,
+    id: &str,
+    chat: &str,
+    msg_id: &str,
+    name: &str,
+    note: &str,
+) -> Result<LabelView, String> {
+    ensure_reader(app, id)?;
+    let store = store_of(app, id)?;
+    ensure_unlocked(app, id, &store, chat)?;
+    let (view, wants_audio) = {
+        let mut s = lock_store(&store);
+        let view = s
+            .set_label(chat, msg_id, name, note, now())
+            .map_err(label_error)?;
+        // Falha ao gravar: fica na memória e o laço da conta tenta de novo.
+        let _ = s.flush();
+        (view, s.label_wants_audio(chat, msg_id))
+    };
+    emit_labels(app, id, &store);
+    if wants_audio {
+        let (app, id, chat, msg_id) = (
+            app.clone(),
+            id.to_owned(),
+            chat.to_owned(),
+            msg_id.to_owned(),
+        );
+        tauri::async_runtime::spawn(async move {
+            copy_label_audio(&app, &id, &chat, &msg_id).await;
+        });
+    }
+    Ok(view)
+}
+
+/// Tira a etiqueta de uma mensagem (R2).
+pub fn label_remove(app: &AppHandle, id: &str, chat: &str, msg_id: &str) -> Result<(), String> {
+    ensure_reader(app, id)?;
+    let store = store_of(app, id)?;
+    ensure_unlocked(app, id, &store, chat)?;
+    {
+        let mut s = lock_store(&store);
+        if s.remove_label(chat, msg_id) {
+            let _ = s.flush();
+        }
+    }
+    emit_labels(app, id, &store);
+    Ok(())
+}
+
+/// A cópia do áudio de uma mensagem etiquetada, em `data:` para tocar
+/// (R4, R5): não depende da mensagem ainda estar na conversa.
+pub async fn label_audio(
+    app: &AppHandle,
+    id: &str,
+    chat: &str,
+    msg_id: &str,
+) -> Result<String, String> {
+    ensure_reader(app, id)?;
+    let store = store_of(app, id)?;
+    ensure_unlocked(app, id, &store, chat)?;
+    let (path, kind, mime) = lock_store(&store)
+        .label_audio(chat, msg_id)
+        .ok_or(tr("Esta etiqueta não guardou o áudio."))?;
+    // A leitura (até 16 MB) fica fora do lock do guarda.
+    let read = tauri::async_runtime::spawn_blocking(move || std::fs::read(path))
+        .await
+        .map_err(|e| e.to_string())?;
+    let Ok(bytes) = read else {
+        // A cópia sumiu do disco: a etiqueta volta a pedi-la.
+        lock_store(&store).label_audio_lost(chat, msg_id);
+        emit_labels(app, id, &store);
+        return Err(tr("Esta etiqueta não guardou o áudio.").into());
+    };
+    // Bloqueou, a conta foi apagada ou a mensagem foi apagada para todos
+    // enquanto lia: nada vai para a tela.
+    ensure_reader(app, id)?;
+    if lock_store(&store).label_audio(chat, msg_id).is_none() {
+        return Err(tr("Esta etiqueta não guardou o áudio.").into());
+    }
+    let mime = safe_mime(kind, mime.as_deref());
+    Ok(format!("data:{mime};base64,{}", B64.encode(&bytes)))
+}
+
+/// A mensagem etiquetada ainda está guardada na conversa (R4): a tela
+/// decide entre abrir a conversa nela e mostrar a cópia.
+pub fn label_stored(app: &AppHandle, id: &str, chat: &str, msg_id: &str) -> Result<bool, String> {
+    ensure_reader(app, id)?;
+    let store = store_of(app, id)?;
+    ensure_unlocked(app, id, &store, chat)?;
+    let stored = lock_store(&store).find(chat, msg_id).is_some();
+    Ok(stored)
+}
+
+/// Guarda a cópia do áudio na etiqueta, se ela ainda a pede; avisa a tela.
+async fn keep_label_audio(
+    app: &AppHandle,
+    id: &str,
+    chat: &str,
+    msg_id: &str,
+    store: &Arc<Mutex<Store>>,
+    bytes: &[u8],
+) {
+    if bytes.len() as u64 > LABEL_AUDIO_MAX || !lock_store(store).label_wants_audio(chat, msg_id) {
+        return;
+    }
+    let (store, chat, msg_id, bytes) = (
+        store.clone(),
+        chat.to_owned(),
+        msg_id.to_owned(),
+        bytes.to_vec(),
+    );
+    let task = store.clone();
+    // Sob o lock do guarda: conta desvinculada ou apagada já está vazia
+    // ali, e então nada é gravado na pasta.
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        let mut s = lock_store(&task);
+        if s.put_label_audio(&chat, &msg_id, &bytes) {
+            let _ = s.flush();
+        }
+    })
+    .await;
+    emit_labels(app, id, &store);
+}
+
+/// Baixa o áudio da mensagem recém-etiquetada e guarda a cópia (R5). Sem
+/// conexão ou sem o arquivo, a etiqueta fica sem a cópia (a lista diz).
+async fn copy_label_audio(app: &AppHandle, id: &str, chat: &str, msg_id: &str) {
+    let wipes = crate::lock::wipes();
+    let Ok(store) = store_of(app, id) else {
+        return;
+    };
+    let Some(m) = lock_store(&store).find(chat, msg_id) else {
+        return;
+    };
+    if m.size.is_some_and(|n| n > LABEL_AUDIO_MAX) {
+        return;
+    }
+    let before = epoch(app, id);
+    let Ok(bytes) = media_bytes(app, id, chat, &m, &store, LABEL_AUDIO_MAX).await else {
+        return;
+    };
+    if crate::lock::wipes() != wipes || epoch(app, id) != before || ensure_reader(app, id).is_err()
+    {
+        return;
+    }
+    keep_label_audio(app, id, chat, msg_id, &store, &bytes).await;
+}
+
+// ---------------------------------------------------------------------------
+// Transcrição local de áudio (spec 58)
+
+/// Andamento de uma transcrição: conta, conversa, mensagem, trechos feitos
+/// e total (zeros enquanto o áudio é buscado). O fim vem como
+/// `{ id, end: true }`, sem conversa nem mensagem.
+pub const TRANSCRIBE_EVENT: &str = "papeo://wa-transcribe";
+
+/// A vez de transcrever tomada por uma conta: ao sair, avisa a tela do fim
+/// e só então devolve a vez (o fim de uma transcrição nunca chega depois do
+/// começo da seguinte).
+struct Hearing {
+    app: AppHandle,
+    id: String,
+    turn: crate::speech::Turn,
+}
+
+impl Drop for Hearing {
+    fn drop(&mut self) {
+        emit_ui(
+            &self.app,
+            &self.id,
+            TRANSCRIBE_EVENT,
+            &serde_json::json!({ "id": self.id, "end": true }),
+        );
+    }
+}
+
+/// Transcreve neste computador o áudio de uma mensagem de voz ou áudio
+/// (R4–R6): pela cópia da etiqueta, se houver, ou pelo arquivo da mensagem.
+/// O texto fica guardado na mensagem (e na cópia da etiqueta) e é devolvido.
+pub async fn transcribe(
+    app: &AppHandle,
+    id: &str,
+    chat: &str,
+    msg_id: &str,
+) -> Result<String, String> {
+    // O limite daqui é o do áudio do WhatsApp, menor que o do motor.
+    const MAX: u64 = 16 * 1024 * 1024;
+    ensure_reader(app, id)?;
+    let wipes = crate::lock::wipes();
+    let before = epoch(app, id);
+    let store = store_of(app, id)?;
+    ensure_unlocked(app, id, &store, chat)?;
+    let (found, copy) = {
+        let mut s = lock_store(&store);
+        (s.find(chat, msg_id), s.label_audio(chat, msg_id))
+    };
+    let no_audio = || String::from(tr("Esta mensagem não tem áudio para transcrever."));
+    match &found {
+        Some(m) if m.revoked || !matches!(m.kind, Kind::Voice | Kind::Audio) => {
+            return Err(no_audio());
+        }
+        Some(m) if copy.is_none() && m.media.is_none() => return Err(no_audio()),
+        Some(m) if copy.is_none() && m.size.is_some_and(|n| n > MAX) => {
+            return Err(tr("Áudio grande demais para transcrever (mais de 16 MB).").into());
+        }
+        None if copy.is_none() => return Err(tr("Mensagem não encontrada.").into()),
+        _ => {}
+    }
+    // A vez vem antes de buscar o áudio: sem modelo ou com outra transcrição
+    // em andamento, nada é baixado; e "Cancelar" já vale durante o download.
+    let hearing = Hearing {
+        turn: crate::speech::begin(app)?,
+        app: app.clone(),
+        id: id.to_owned(),
+    };
+    let turn = &hearing.turn;
+    // De conversa trancada, o andamento só sai com "Trancadas" aberta (R10).
+    let progress = {
+        let (app, id, chat, msg, store) = (
+            app.clone(),
+            id.to_owned(),
+            chat.to_owned(),
+            msg_id.to_owned(),
+            store.clone(),
+        );
+        move |done: usize, total: usize| {
+            if ensure_unlocked(&app, &id, &store, &chat).is_err() {
+                return;
+            }
+            emit_ui(
+                &app,
+                &id,
+                TRANSCRIBE_EVENT,
+                &serde_json::json!({
+                    "id": id, "chat": chat, "msg": msg, "done": done, "total": total,
+                }),
+            );
+        }
+    };
+    progress(0, 0);
+    // A cópia da etiqueta está no disco: sem rede, e vale para o áudio que
+    // já saiu da conversa (R6). A leitura fica fora do lock do guarda.
+    let mut bytes = None;
+    if let Some((path, _, _)) = copy {
+        match tauri::async_runtime::spawn_blocking(move || std::fs::read(path)).await {
+            Ok(Ok(read)) => bytes = Some(read),
+            _ => {
+                lock_store(&store).label_audio_lost(chat, msg_id);
+                emit_labels(app, id, &store);
+            }
+        }
+    }
+    let bytes = match (bytes, &found) {
+        (Some(bytes), _) => bytes,
+        (None, Some(m)) if m.media.is_some() => media_bytes(app, id, chat, m, &store, MAX).await?,
+        (None, Some(_)) => return Err(no_audio()),
+        (None, None) => return Err(tr("Mensagem não encontrada.").into()),
+    };
+    if turn.cancelled() {
+        return Err(crate::speech::cancelled_error());
+    }
+    // Bloqueou, esqueceu o PIN, a conta saiu do leitor ou a conversa foi
+    // trancada (ou "Trancadas" fechou) durante a espera.
+    let changed = {
+        let (app, id, chat, store) = (app.clone(), id.to_owned(), chat.to_owned(), store.clone());
+        move || {
+            crate::lock::wipes() != wipes
+                || epoch(&app, &id) != before
+                || ensure_reader(&app, &id).is_err()
+                || ensure_unlocked(&app, &id, &store, &chat).is_err()
+        }
+    };
+    if changed() {
         return Err(tr("A conta mudou durante o download. Tente de novo.").into());
     }
-    if mode == MediaMode::Data {
-        let mime = safe_mime(m.kind, m.mime.as_deref());
-        return Ok(format!("data:{mime};base64,{}", B64.encode(&bytes)));
+    // Mensagem etiquetada ainda sem a cópia do áudio (spec 57, R5): aproveita.
+    if found.is_some() {
+        keep_label_audio(app, id, chat, msg_id, &store, &bytes).await;
     }
-    let name = media_file_name(&m);
-    let app = app.clone();
-    let id = id.to_owned();
-    tauri::async_runtime::spawn_blocking(move || {
-        if mode == MediaMode::View && crate::attachment::show_bytes(&app, &id, &name, &bytes)? {
-            return Ok(String::new());
+    // O mesmo teste encerra o trabalho no meio.
+    let text = crate::speech::transcribe(turn, bytes, progress, changed.clone()).await?;
+    if changed() {
+        return Err(tr("A conta mudou durante a transcrição. Tente de novo.").into());
+    }
+    if text.is_empty() {
+        return Err(tr("O Papeo não encontrou fala neste áudio.").into());
+    }
+    let (msg, kept) = {
+        let mut s = lock_store(&store);
+        let done = s.set_transcript(chat, msg_id, &text);
+        if done.1 {
+            // Falha ao gravar: fica na memória e o laço da conta tenta de novo.
+            let _ = s.flush();
         }
-        let dir = crate::downloads::downloads_dir(&app);
-        let reserved = crate::downloads::reserved(&app);
-        let path = crate::mailbox::write_new(&dir, &name, &bytes, &reserved)?;
-        Ok(path.to_string_lossy().into_owned())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+        // À tela vai a forma de exibição, como nas outras mensagens: sem as
+        // chaves da mídia.
+        (done.0.map(|m| m.for_ui()), done.1)
+    };
+    // Apagada (para todos ou para mim) enquanto transcrevia.
+    if !kept {
+        return Err(tr("Mensagem não encontrada.").into());
+    }
+    if let Some(m) = &msg {
+        emit_message(app, id, &store, chat, m);
+    }
+    emit_labels(app, id, &store);
+    Ok(msg.and_then(|m| m.transcript).unwrap_or(text))
 }
 
 /// Tipo do arquivo enviado pela extensão; `true` = vai como foto.
@@ -2404,9 +2794,9 @@ struct UploadHead {
 /// (um caractere de controle vira 6 bytes), com o resto do cabeçalho.
 const UPLOAD_HEAD_MAX: usize = 6 * TEXT_MAX + 4096;
 
-/// Separa o corpo de `wa_upload_bytes`: tamanho do cabeçalho (4 bytes, LE),
-/// o cabeçalho em JSON e os bytes do arquivo.
-fn split_upload<T: serde::de::DeserializeOwned>(body: &[u8]) -> Option<(T, &[u8])> {
+/// Separa o corpo de `wa_upload_bytes` (e de `talk_upload_bytes`): tamanho
+/// do cabeçalho (4 bytes, LE), o cabeçalho em JSON e os bytes do arquivo.
+pub(crate) fn split_upload<T: serde::de::DeserializeOwned>(body: &[u8]) -> Option<(T, &[u8])> {
     let len = u32::from_le_bytes(body.get(..4)?.try_into().ok()?) as usize;
     if len > UPLOAD_HEAD_MAX {
         return None;
@@ -3863,6 +4253,7 @@ pub async fn chat_action(
     drop_cached(&dir, chat, &gone);
     set_live(app, id, None, Some(unread_now(&store)));
     emit_chats(app, id);
+    emit_labels(app, id, &store);
     if !read_ids.is_empty() {
         let _ =
             tokio::time::timeout(Duration::from_secs(15), session.mark_read(chat, &read_ids)).await;
@@ -3951,6 +4342,7 @@ pub async fn msg_action(
             }
         }
     };
+    emit_labels(app, id, &store);
     // Saiu ou foi apagada para todos: a mídia sai do cache.
     if (m.has_media || m.media.is_some()) && updated.as_ref().is_none_or(|u| u.revoked) {
         drop_cached(&dir_of(app, id)?, chat, std::slice::from_ref(&m.id));

@@ -13,8 +13,8 @@ Como escrever e o ciclo de cada uma: [`../README.md`](../README.md). Modelo:
 | 06 | [Arquivos, anexos e links](06-arquivos-anexos-e-links.md) | entregue, retroativa |
 | 07 | [Tarefas, lembretes e anotações](07-tarefas-lembretes-anotacoes.md) | entregue, retroativa |
 | 08 | [Sincronização das tarefas](08-sincronizacao.md) | em espera |
-| 09 | [E-mail](09-email.md) | entregue, retroativa |
-| 10 | [Atualizações](10-atualizacoes.md) | entregue, retroativa |
+| 09 | [E-mail](09-email.md) | entregue, retroativa; R19–R21 (responder a todos) implementados, conferência no app nativo pendente |
+| 10 | [Atualizações](10-atualizacoes.md) | entregue, retroativa; R8–R16 (atualizar sozinho) implementados, conferência com atualização real pendente |
 | 11 | [Backup e persistência](11-backup-e-persistencia.md) | entregue, retroativa |
 | 12 | [Memória, hibernação e volta do repouso](12-memoria-hibernacao-repouso.md) | entregue, retroativa |
 | 13 | [Mensagens de voz](13-mensagens-de-voz.md) | entregue, retroativa |
@@ -33,7 +33,7 @@ Como escrever e o ciclo de cada uma: [`../README.md`](../README.md). Modelo:
 | 26 | [Nextcloud Talk](26-nextcloud-talk.md) | entregue (0.16.0) |
 | 27 | [Lista do e-mail rápida e rolagem infinita](27-lista-do-email-rapida.md) | implementada (0.17.0) |
 | 28 | [Leitor de e-mail mais rápido e mais completo](28-leitor-de-email-mais-rapido-e-completo.md) | implementada (0.17.0) |
-| 29 | [Leitor do Nextcloud Talk](29-leitor-do-talk.md) | implementada (0.17.0) |
+| 29 | [Leitor do Nextcloud Talk](29-leitor-do-talk.md) | implementada (0.17.0); R18–R20 (colar e arrastar com prévia) implementados, conferência no app nativo pendente |
 | 30 | [Tela dividida](30-tela-dividida.md) | implementada (0.17.0); estendida pela 44 |
 | 31 | [Formatação no editor de e-mail](31-formatacao-no-editor.md) | implementada (0.17.0) |
 | 32 | [Conta em janela separada](32-janela-separada.md) | implementada (0.18.0) |
@@ -57,6 +57,13 @@ Como escrever e o ciclo de cada uma: [`../README.md`](../README.md). Modelo:
 | 50 | [Documentos de texto (.docx)](50-documentos-de-texto.md) | implementada (0.25.0; conferência no app nativo pendente) |
 | 51 | [Arquivos do Nextcloud](51-arquivos-do-nextcloud.md) | em andamento (etapa 1 implementada; conferência no navegador e no app nativo pendente) |
 | 52 | [WhatsApp pelo leitor do Papeo](52-whatsapp-pelo-leitor.md) | em andamento (etapa 1) |
+| 55 | [E-mail em janela própria e impressão](55-email-em-janela-e-impressao.md) | implementada (conferência no app nativo pendente) |
+| 56 | [Confirmação de leitura no e-mail](56-confirmacao-de-leitura.md) | implementada (conferência com contas reais pendente) |
+| 57 | [Etiquetas em mensagens](57-etiquetas-em-mensagens.md) | implementada (conferência no app nativo pendente) |
+| 58 | [Transcrição local de áudio](58-transcricao-local-de-audio.md) | implementada (conferência no app nativo pendente) |
+| 59 | [Transcrição de áudio no Talk e em anexos de e-mail](59-transcricao-no-talk-e-no-email.md) | implementada (conferência no app nativo pendente) |
+| 60 | [Etiquetas em mensagens no leitor do Talk](60-etiquetas-no-talk.md) | implementada (conferência no app nativo pendente) |
+| 61 | [Confirmação de entrega no e-mail](61-confirmacao-de-entrega.md) | implementada (conferência com contas reais e no app nativo pendente) |
 
 Nas tabelas de verificação, "não verificado" é dívida conhecida: o
 requisito existe no código, mas ninguém o viu funcionar naquela

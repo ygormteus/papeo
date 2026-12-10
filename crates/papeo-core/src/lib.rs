@@ -26,6 +26,8 @@ pub mod silence;
 mod store;
 pub mod sync;
 pub mod talk;
+pub mod talk_labels;
+pub mod update;
 pub mod usage;
 mod util;
 

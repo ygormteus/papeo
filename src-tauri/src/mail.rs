@@ -804,6 +804,7 @@ pub(crate) fn open(
             auth: MailAuth::Password,
             signature: String::new(),
             signature_html: Default::default(),
+            aliases: Vec::new(),
         };
         imap.login(&saved.user, &account.login_secret(&saved.secret))?;
     }

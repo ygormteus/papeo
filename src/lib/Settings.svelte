@@ -15,6 +15,7 @@
   import AppearanceSection from "./settings/AppearanceSection.svelte";
   import ModeSection from "./settings/ModeSection.svelte";
   import VoiceSection from "./settings/VoiceSection.svelte";
+  import SpeechSection from "./settings/SpeechSection.svelte";
   import MailSection from "./settings/MailSection.svelte";
   import NotificationsSection from "./settings/NotificationsSection.svelte";
   import PrivacySection from "./settings/PrivacySection.svelte";
@@ -185,6 +186,7 @@
       <ModeSection {snap} {run} />
       <QuickReplies replies={settings.quickReplies} {run} />
       <VoiceSection {snap} {run} />
+      <SpeechSection />
       <MailSection {snap} {run} />
     {:else if tab === "notificacoes"}
       <NotificationsSection {snap} {run} />

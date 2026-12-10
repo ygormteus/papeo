@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wa-transcribe"
+description = "Enables the wa_transcribe command without any pre-configured scope."
+commands.allow = ["wa_transcribe"]
+
+[[permission]]
+identifier = "deny-wa-transcribe"
+description = "Denies the wa_transcribe command without any pre-configured scope."
+commands.deny = ["wa_transcribe"]

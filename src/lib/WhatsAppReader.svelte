@@ -9,6 +9,7 @@
     AlarmClock,
     Archive,
     ArrowLeft,
+    AudioLines,
     Ban,
     Bell,
     BellOff,
@@ -54,6 +55,7 @@
     SmilePlus,
     Star,
     StarOff,
+    Tag,
     Timer,
     Trash,
     Trash2,
@@ -74,6 +76,8 @@
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import EmojiPicker from "./whatsapp/EmojiPicker.svelte";
   import JoinGroup from "./whatsapp/JoinGroup.svelte";
+  import LabelDialog from "./whatsapp/LabelDialog.svelte";
+  import LabelsPanel from "./whatsapp/LabelsPanel.svelte";
   import NewGroup from "./whatsapp/NewGroup.svelte";
   import PhotoViewer from "./whatsapp/PhotoViewer.svelte";
   import PollCreate from "./whatsapp/PollCreate.svelte";
@@ -81,6 +85,9 @@
   import StatusPanel from "./whatsapp/StatusPanel.svelte";
   import ContextMenu from "./ContextMenu.svelte";
   import Modal from "./Modal.svelte";
+  import PendingFiles from "./PendingFiles.svelte";
+  import { PENDING_MAX, addPending, filesOf, pasteIsHere, pastedFiles, sendName } from "./pendingFiles";
+  import { canLabel, canTranscribe, labelNames, labelsOf } from "./whatsapp/labels";
   import { quickTimes } from "./tasks";
   import { tick, untrack } from "svelte";
   import { open as pickFile } from "@tauri-apps/plugin-dialog";
@@ -90,14 +97,17 @@
   import {
     api,
     errorMessage,
+    holdUpdate,
     onWaChats,
     onWaCleared,
     onWaGroup,
+    onWaLabels,
     onWaMessage,
     onWaOlder,
     onWaPresence,
     onWaRemoved,
     onWaState,
+    onWaTranscribe,
     type MenuItem,
     type ServiceView,
     type WaChat,
@@ -108,6 +118,7 @@
     type WaFound,
     type WaGeo,
     type WaGroupPreview,
+    type WaLabel,
     type WaLink,
     type WaLocked,
     type WaMemberAction,
@@ -364,6 +375,19 @@
       }),
     );
     keep(
+      onWaLabels((r) => {
+        if (r.id === id && paired) reloadLabels();
+      }),
+    );
+    keep(
+      onWaTranscribe((r) => {
+        if (r.id !== id) return;
+        // O andamento vale também para a transcrição pedida em outra janela
+        // desta conta; o fim libera a tela, qualquer que seja o desfecho.
+        hearing = r.end ? null : { chat: r.chat, msg: r.msg, done: r.done, total: r.total };
+      }),
+    );
+    keep(
       onWaPresence((r) => {
         if (r.id === id) onPresence(r);
       }),
@@ -382,6 +406,7 @@
     return () => {
       gone = true;
       clearTimeout(chatsTimer);
+      clearTimeout(labelsTimer);
       offs.forEach((f) => f());
     };
   });
@@ -470,6 +495,7 @@
   /** Citação, edição, seletor de reação e mídia carregada da conversa anterior. */
   function resetChatExtras() {
     replyTo = null;
+    pending = [];
     editing = null;
     savedDraft = "";
     starredOnly = false;
@@ -653,28 +679,29 @@
   let flashId = $state<string | null>(null);
   let flashTimer: ReturnType<typeof setTimeout> | undefined;
   let jumping = false;
-  async function jumpTo(id: string) {
-    if (jumping) return;
+  async function jumpTo(id: string, quiet = false, pages = 10): Promise<boolean> {
+    if (jumping) return false;
     const seq = chatSeq;
     jumping = true;
     try {
-      for (let n = 0; n < 10 && more && !messages.some((m) => m.id === id); n++) {
+      for (let n = 0; n < pages && more && !messages.some((m) => m.id === id); n++) {
         const before = messages.length;
         await loadOlder();
         if (seq !== chatSeq || messages.length === before) break;
       }
-      if (seq !== chatSeq) return;
+      if (seq !== chatSeq) return false;
       await tick();
       await new Promise((r) => requestAnimationFrame(r));
       const el = [...(scroller?.querySelectorAll<HTMLElement>("[data-msg]") ?? [])].find((e) => e.dataset.msg === id);
       if (!el) {
-        ontoast(t("A mensagem citada não está guardada neste computador."));
-        return;
+        if (!quiet) ontoast(t("A mensagem citada não está guardada neste computador."));
+        return false;
       }
       el.scrollIntoView({ block: "center", behavior: "smooth" });
       flashId = id;
       clearTimeout(flashTimer);
       flashTimer = setTimeout(() => (flashId = null), 2500);
+      return true;
     } finally {
       jumping = false;
     }
@@ -746,6 +773,7 @@
 
   async function sendDraft() {
     if (editing) return void saveEdit();
+    if (pending.length) return void sendPending();
     if (!chatId || sending || !draft.trim()) return;
     const text = draft;
     const current = chatId;
@@ -833,6 +861,8 @@
       void sendDraft();
     } else if (e.key === "Escape" && editing) {
       cancelEdit();
+    } else if (e.key === "Escape" && pending.length && !uploading) {
+      pending = [];
     } else if (e.key === "Escape" && replyTo) {
       replyTo = null;
     }
@@ -853,7 +883,7 @@
     // aberto não manda o arquivo para a outra.
     const current = chatId;
     const chosen = await pickFile({ multiple: true, directory: false }).catch(() => null);
-    const paths = (Array.isArray(chosen) ? chosen : typeof chosen === "string" ? [chosen] : []).slice(0, FILES_MAX);
+    const paths = (Array.isArray(chosen) ? chosen : typeof chosen === "string" ? [chosen] : []).slice(0, PENDING_MAX);
     if (!paths.length || current !== chatId || uploading) return;
     // Legenda só numa foto sozinha.
     const photo = paths.length === 1 && /\.(jpe?g|png|webp)$/i.test(paths[0]);
@@ -879,49 +909,85 @@
     }
   }
 
-  /** Arquivos arrastados ou colados (R47), um depois do outro. */
-  const FILES_MAX = 30;
-  const BYTES_MAX = 100 * 1024 * 1024;
-  async function sendFiles(files: File[]) {
-    if (!chatId || uploading || !files.length || link.phase !== "connected") return;
+  /** Arquivos arrastados ou colados (R47): esperam na prévia até a pessoa
+   * confirmar; trocar de conversa esvazia a espera. */
+  let pending = $state<File[]>([]);
+  function queueFiles(files: File[]) {
+    if (!chatId || !files.length || editing || recording || link.phase !== "connected") return;
+    const r = addPending(pending, files);
+    pending = r.kept;
+    if (r.tooBig) ontoast(t("Arquivo grande demais (o limite é 100 MB)."));
+    if (r.overflow) ontoast(t("Dá para enviar até {n} arquivos de uma vez.", { n: PENDING_MAX }));
+    field?.focus();
+  }
+
+  /** Envia os da espera, um depois do outro; devolve os que não foram (o
+   * que falhou e os seguintes), para a pessoa tentar de novo. */
+  async function sendFiles(files: File[]): Promise<File[]> {
+    if (!chatId || !files.length) return files;
+    if (uploading) {
+      ontoast(t("Espere o envio em andamento terminar."));
+      return files;
+    }
+    if (link.phase !== "connected") {
+      ontoast(t("Sem conexão com o WhatsApp; os arquivos continuam aqui."));
+      return files;
+    }
     const current = chatId;
-    const list = files.slice(0, FILES_MAX);
-    const photo = list.length === 1 && /^image\/(jpeg|png|webp)$/.test(list[0].type);
+    const photo = files.length === 1 && /^image\/(jpeg|png|webp)$/.test(files[0].type);
     const caption = photo ? draft.trim() : "";
     const reply = replyTo;
     uploading = true;
+    let done = 0;
     try {
-      let first = true;
-      for (const f of list) {
-        if (f.size > BYTES_MAX) {
-          ontoast(t("Arquivo grande demais (o limite é 100 MB)."));
-          continue;
-        }
-        const ext = f.type === "image/png" ? "png" : f.type === "image/jpeg" ? "jpg" : f.type === "image/webp" ? "webp" : "";
-        const name = f.name || (ext ? `imagem.${ext}` : "arquivo");
+      for (const f of files) {
+        const name = sendName(f, t("Imagem colada"), new Date());
         const bytes = new Uint8Array(await f.arrayBuffer());
         const sent = await api.waUploadBytes(service.id, current, name, bytes, {
-          caption: first ? caption || null : null,
-          quote: first ? (reply?.id ?? null) : null,
+          caption: done === 0 ? caption || null : null,
+          quote: done === 0 ? (reply?.id ?? null) : null,
         });
-        first = false;
+        done++;
         // Trocou de conversa no meio: o resto segue para a conversa onde
-        // os arquivos foram soltos, sem mexer na tela da nova.
+        // os arquivos foram postos, sem mexer na tela da nova.
         if (current !== chatId) continue;
         receive(sent);
         toBottom();
       }
-      if (current !== chatId) return;
+      if (current !== chatId) return [];
       if (caption) {
         draft = "";
         void tick().then(autosize);
       }
       if (replyTo === reply) replyTo = null;
+      return [];
     } catch (err) {
+      const left = files.slice(done);
+      if (current !== chatId) {
+        // A prévia daquela conversa já saiu da tela: diz o que faltou.
+        ontoast(t("{n} arquivos não foram enviados: {erro}", { n: left.length, erro: errorMessage(err) }));
+        return [];
+      }
       ontoast(errorMessage(err));
+      // O primeiro já saiu com a citação: a nova tentativa não repete.
+      if (done > 0 && replyTo === reply) replyTo = null;
+      return left;
     } finally {
       uploading = false;
     }
+  }
+
+  /** "Enviar" da prévia (ou Enter): os arquivos e, se sobrou texto que não
+   * virou legenda, a mensagem escrita em seguida. */
+  async function sendPending() {
+    if (!pending.length || editing) return;
+    const list = pending;
+    const current = chatId;
+    const left = new Set(await sendFiles(list));
+    if (current !== chatId) return;
+    // Só o que saiu deixa a espera: o que entrou durante o envio fica.
+    pending = pending.filter((f) => !list.includes(f) || left.has(f));
+    if (!pending.length && draft.trim()) await sendDraft();
   }
 
   let dropping = $state(false);
@@ -950,13 +1016,31 @@
     e.preventDefault();
     dragDepth = 0;
     dropping = false;
-    void sendFiles([...(e.dataTransfer?.files ?? [])]);
+    queueFiles(filesOf(e.dataTransfer));
   }
   function paste(e: ClipboardEvent) {
-    const files = [...(e.clipboardData?.files ?? [])];
-    if (!files.length) return;
+    const files = pastedFiles(e.clipboardData);
+    // Editando uma mensagem, o colar segue como texto (nada de arquivo).
+    if (!files.length || editing) return;
     e.preventDefault();
-    void sendFiles(files);
+    queueFiles(files);
+  }
+  // Colar com a conversa à vista e sem campo em foco (a pessoa clicou na
+  // conversa, ou voltou do recorte de tela): vale como colar na mensagem.
+  let root: HTMLElement | undefined = $state();
+  let lastClickInside = false;
+  function documentPaste(e: ClipboardEvent) {
+    const target = e.target instanceof Element ? e.target : null;
+    const here = pasteIsHere({
+      handled: e.defaultPrevented,
+      target,
+      field,
+      inside: !!target && !!root?.contains(target) && target !== document.body,
+      lastClickInside,
+      dialogOpen: !!document.querySelector("dialog[open]"),
+      visible: !!root && root.getClientRects().length > 0,
+    });
+    if (here) paste(e);
   }
 
   // Emoji no editor (R47).
@@ -1596,6 +1680,42 @@
     }
   }
 
+  // Transcrição local do áudio (spec 58): um por vez no app; o texto fica
+  // guardado com a mensagem e chega também pelo aviso de mensagem alterada.
+  let hearing = $state<{ chat: string; msg: string; done: number; total: number } | null>(null);
+  let hearingCancelled = false;
+  /** Há áudio para transcrever: o arquivo da mensagem ou a cópia da etiqueta. */
+  function transcribable(m: WaMsg) {
+    return canTranscribe(m) && (!!m.hasMedia || !!chatLabels.get(m.id)?.audio);
+  }
+  /** Transcreve o áudio da mensagem `msg` da conversa `at`; a falha vem
+   *  como exceção, menos a de quem cancelou. */
+  async function hear(at: string, msg: string) {
+    if (hearing) throw t("Já há uma transcrição em andamento. Espere ela terminar.");
+    hearing = { chat: at, msg, done: 0, total: 0 };
+    hearingCancelled = false;
+    try {
+      const text = await api.waTranscribe(service.id, at, msg);
+      if (at === chatId) messages = messages.map((x) => (x.id === msg ? { ...x, transcript: text } : x));
+    } catch (err) {
+      if (!hearingCancelled) throw err;
+    } finally {
+      if (hearing?.chat === at && hearing.msg === msg) hearing = null;
+    }
+  }
+  function transcribe(m: WaMsg) {
+    if (chatId) hear(chatId, m.id).catch((err) => ontoast(errorMessage(err)));
+  }
+  function cancelTranscribe() {
+    hearingCancelled = true;
+    void api.waTranscribeCancel();
+  }
+  function hearingLine(h: { done: number; total: number }) {
+    return h.total > 1
+      ? t("Transcrevendo neste computador: trecho {feito} de {total}", { feito: Math.min(h.done + 1, h.total), total: h.total })
+      : t("Transcrevendo neste computador…");
+  }
+
   // Vídeo toca no leitor (R40), até 16 MB; maior abre fora.
   let videos = $state<Record<string, string>>({});
   async function playVideo(m: WaMsg) {
@@ -1960,11 +2080,162 @@
   }
   const visible = $derived(starredOnly ? messages.filter((m) => m.starred) : messages);
 
+  // Etiquetas em mensagens (spec 57): a lista da conta vem inteira e as
+  // marcas da conversa aberta saem dela.
+  let labels = $state<WaLabel[]>([]);
+  const chatLabels = $derived(labelsOf(labels, chatId));
+  const usedNames = $derived(labelNames(labels));
+  let labelsSeq = 0;
+  let labelsTimer: ReturnType<typeof setTimeout> | undefined;
+  async function loadLabels() {
+    const seq = ++labelsSeq;
+    try {
+      const list = await api.waLabels(service.id);
+      if (seq === labelsSeq) labels = list;
+    } catch {
+      // Bloqueado ou conta fora do leitor: sem etiquetas na tela.
+      if (seq === labelsSeq) labels = [];
+    }
+  }
+  function reloadLabels() {
+    clearTimeout(labelsTimer);
+    labelsTimer = setTimeout(() => void loadLabels(), 150);
+  }
+  // Conta vinculada e "Trancadas" aberta ou fechada (R9) mudam a lista.
+  $effect(() => {
+    void service.id;
+    void locked.open;
+    if (paired) untrack(() => void loadLabels());
+    else {
+      labelsSeq++;
+      labels = [];
+      labelsOpen = false;
+      labelEdit = null;
+    }
+  });
+  // "Trancadas" fechou (R9): as etiquetas das trancadas saem da tela na
+  // hora, sem esperar a lista nova.
+  $effect(() => {
+    if (!locked.open && untrack(() => labels.some((l) => l.locked))) labels = untrack(() => labels.filter((l) => !l.locked));
+  });
+  // A etiqueta em edição saiu da lista (tirada noutra janela, conversa
+  // trancada que fechou) ou a conversa da mensagem fechou: o diálogo fecha.
+  $effect(() => {
+    const e = labelEdit;
+    if (!e || labelBusy) return;
+    const key = e.label?.key;
+    if (key ? !labels.some((l) => l.key === key) : e.chat !== chatId) labelEdit = null;
+  });
+
+  let labelEdit = $state<{ chat: string; msg: WaMsg; label: WaLabel | null } | null>(null);
+  let labelBusy = $state(false);
+  let labelError = $state("");
+  function startLabel(m: WaMsg) {
+    if (!chatId) return;
+    labelError = "";
+    labelEdit = { chat: chatId, msg: m, label: chatLabels.get(m.id) ?? null };
+  }
+  function editLabel(l: WaLabel) {
+    labelError = "";
+    labelEdit = { chat: l.chat, msg: l.msg, label: l };
+  }
+  async function saveLabel(name: string, note: string) {
+    const target = labelEdit;
+    if (!target || labelBusy) return;
+    labelBusy = true;
+    labelError = "";
+    try {
+      const saved = await api.waLabelSet(service.id, target.chat, target.msg.id, name, note);
+      labels = [saved, ...labels.filter((l) => l.key !== saved.key)];
+      labelEdit = null;
+      if (!target.label) ontoast(t("Mensagem etiquetada: {nome}", { nome: saved.name }));
+    } catch (err) {
+      labelError = errorMessage(err);
+    } finally {
+      labelBusy = false;
+    }
+  }
+  async function removeLabel() {
+    const target = labelEdit;
+    if (!target?.label || labelBusy) return;
+    labelBusy = true;
+    labelError = "";
+    try {
+      await api.waLabelRemove(service.id, target.chat, target.msg.id);
+      const key = target.label.key;
+      labels = labels.filter((l) => l.key !== key);
+      if (labelsFocus?.key === key) labelsFocus = null;
+      labelEdit = null;
+    } catch (err) {
+      labelError = errorMessage(err);
+    } finally {
+      labelBusy = false;
+    }
+  }
+
+  let labelsOpen = $state(false);
+  /** Etiqueta mostrada inteira na lista (`missing`: a mensagem saiu da conversa). */
+  let labelsFocus = $state<{ key: string; missing: boolean } | null>(null);
+  function openLabels() {
+    labelsFocus = null;
+    labelsOpen = true;
+  }
+  /** Clique na lista (R4): a conversa na mensagem; sem ela, a cópia. */
+  let labelOpening = false;
+  async function openLabel(l: WaLabel) {
+    if (labelOpening) return;
+    labelOpening = true;
+    try {
+      // O backend diz se a mensagem ainda está guardada: sem ela, nada de
+      // carregar a conversa inteira à procura.
+      let stored: boolean;
+      try {
+        stored = await api.waLabelStored(service.id, l.chat, l.msg.id);
+      } catch (err) {
+        ontoast(errorMessage(err));
+        return;
+      }
+      if (!stored || !chats.some((c) => c.id === l.chat)) {
+        labelsFocus = { key: l.key, missing: true };
+        labelsOpen = true;
+        return;
+      }
+      labelsOpen = false;
+      labelsFocus = null;
+      if (tab !== "chats") selectTab("chats");
+      if (chatId !== l.chat) await openChat(l.chat);
+      else {
+        starredOnly = false;
+        closeSearch();
+      }
+      if (chatId !== l.chat) return;
+      // Ela está guardada: carrega as anteriores até chegar nela (10.000
+      // com "guardar mais").
+      if (chatError || !(await jumpTo(l.msg.id, true, 200))) {
+        if (chatId === l.chat) ontoast(t("Não deu para chegar à mensagem na conversa. Tente de novo."));
+      }
+    } finally {
+      labelOpening = false;
+    }
+  }
+  function labelDay(secs: number) {
+    return new Date(secs * 1000).toLocaleDateString(locale(), { day: "2-digit", month: "2-digit", year: "numeric" });
+  }
+  function labelStamp(secs: number) {
+    return new Date(secs * 1000).toLocaleString(locale(), { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  }
+
   function msgMenu(m: WaMsg): MenuItem[] {
-    if (link.phase !== "connected") return [];
+    const items: MenuItem[] = [];
+    // A etiqueta fica neste computador: vale também sem conexão.
+    if (chatLabels.has(m.id)) items.push({ label: tk("Mudar a etiqueta…"), icon: Tag, run: () => startLabel(m) });
+    else if (canLabel(m)) items.push({ label: tk("Etiquetar…"), icon: Tag, run: () => startLabel(m) });
+    // A transcrição é feita aqui: com o áudio já baixado, vale sem conexão.
+    if (transcribable(m)) items.push({ label: m.transcript ? tk("Transcrever de novo") : tk("Transcrever"), icon: AudioLines, run: () => transcribe(m) });
+    if (m.transcript && !m.revoked) items.push({ label: tk("Copiar a transcrição"), icon: Copy, run: () => void copyText(m.transcript ?? "") });
+    if (link.phase !== "connected") return items;
     const act = (action: WaMsgAction) => () => void msgAction(m, action);
     const age = Date.now() / 1000 - m.ts;
-    const items: MenuItem[] = [];
     if (!m.revoked) {
       items.push(
         m.starred
@@ -2030,6 +2301,11 @@
   let editing = $state<WaMsg | null>(null);
   let savedDraft = "";
   function startEdit(m: WaMsg) {
+    // Com arquivos na prévia, o texto do campo é a legenda deles.
+    if (pending.length) {
+      ontoast(t("Envie ou cancele os arquivos antes de editar uma mensagem."));
+      return;
+    }
     if (!editing) savedDraft = draft;
     editing = m;
     replyTo = null;
@@ -2287,9 +2563,31 @@
     return parts.filter(Boolean).join(" · ");
   }
 
+
+  // Texto, arquivo ou gravação por enviar, ou um diálogo com texto digitado
+  // (enquete, grupo novo, perfil): o Papeo não se atualiza sozinho no meio
+  // (spec 10, R11). A limpeza solta a chave ao trocar de conta e ao fechar.
+  const unsent = $derived(
+    !!draft.trim() || pending.length > 0 || uploading || sending || !!recording || !!editing || pollOpen || groupOpen || profileOpen,
+  );
+  const holdKey = $derived(`wa:${service.id}`);
+  $effect(() => {
+    const key = holdKey;
+    holdUpdate(key, unsent);
+    return () => holdUpdate(key, false);
+  });
 </script>
 
-<div class="wa">
+<svelte:document
+  onpaste={documentPaste}
+  onpointerdown={(e) => (lastClickInside = e.target instanceof Node && !!root?.contains(e.target))}
+  onfocusin={(e) => {
+    // Foco levado para fora do leitor (teclado): o colar deixa de ser dele.
+    if (e.target instanceof Node && !root?.contains(e.target)) lastClickInside = false;
+  }}
+/>
+
+<div class="wa" bind:this={root}>
   {#if !linkReady}
     <div class="notice"><LoaderCircle size={22} class="spin" /></div>
   {:else if !paired}
@@ -2405,6 +2703,13 @@
           aria-haspopup="menu"
           title={t("Conversa nova, grupo novo ou entrar por link")}
         ><MessageSquarePlus size={16} /></button>
+        <button
+          class="icon-btn ghost"
+          onclick={openLabels}
+          aria-label={t("Etiquetas")}
+          aria-haspopup="dialog"
+          title={t("Mensagens etiquetadas")}
+        ><Tag size={16} /></button>
         <button
           class="icon-btn ghost"
           onclick={openProfile}
@@ -2713,6 +3018,15 @@
               >
                 {#if h.author}<span class="author">{author(m)}</span>{/if}
                 <div class="bubble" class:sticker={m.kind === "sticker" && !m.revoked}>
+                  {#if chatLabels.has(m.id)}
+                    {@const l = chatLabels.get(m.id)!}
+                    <button
+                      class="label-chip"
+                      onclick={() => startLabel(m)}
+                      title={l.note ? t("Etiqueta posta em {data}: {nota}", { data: labelStamp(l.at), nota: l.note }) : t("Etiqueta posta em {data}", { data: labelStamp(l.at) })}
+                      aria-label={t("Etiqueta {nome}, posta em {data}. Mudar ou tirar.", { nome: l.name, data: labelStamp(l.at) })}
+                    ><Tag size={11} /><span class="label-name">{l.name}</span><span class="label-date">{labelDay(l.at)}</span></button>
+                  {/if}
                   {#if m.forwarded && !m.revoked}<span class="forwarded"><Forward size={12} /> {t("Encaminhada")}</span>{/if}
                   {#if m.revoked}
                     <span class="gone"><Ban size={13} /> {m.fromMe ? t("Você apagou esta mensagem") : t("Mensagem apagada")}</span>
@@ -2786,6 +3100,20 @@
                             <button class="file-save" onclick={() => openMedia(m, "save")} aria-label={t("Salvar em Downloads")} title={t("Salvar em Downloads")}><Download size={14} /></button>
                           {/if}
                         </span>
+                      {/if}
+                      {#if hearing?.chat === chatId && hearing.msg === m.id}
+                        <span class="heard-busy" role="status">
+                          <LoaderCircle size={13} class="spin" />
+                          <span>{hearingLine(hearing)}</span>
+                          <button class="link-btn" onclick={cancelTranscribe}>{t("Cancelar")}</button>
+                        </span>
+                      {:else if m.transcript}
+                        <span class="heard">
+                          <span class="heard-text">{m.transcript}</span>
+                          <span class="heard-note"><AudioLines size={11} /> {t("Transcrito neste computador; pode ter erros.")}</span>
+                        </span>
+                      {:else if transcribable(m)}
+                        <button class="link-btn heard-ask" onclick={() => transcribe(m)} disabled={!!hearing}><AudioLines size={12} /> {t("Transcrever")}</button>
                       {/if}
                     {:else if m.kind === "document"}
                       {@render fileRow(m, m.fileName ?? kindLabel(m.kind))}
@@ -2880,6 +3208,11 @@
                       <button class="icon-btn ghost" onclick={(e) => openMenu(e, msgMenu(m))} aria-label={t("Mais ações")} title={t("Mais ações")}><Ellipsis size={14} /></button>
                     {/if}
                   </div>
+                {:else if !m.pending && (canLabel(m) || chatLabels.has(m.id))}
+                  <!-- Sem conexão (ou apagada com etiqueta): só a etiqueta, que fica neste computador. -->
+                  <div class="msg-actions">
+                    <button class="icon-btn ghost" onclick={(e) => openMenu(e, msgMenu(m))} aria-label={t("Mais ações")} title={t("Mais ações")}><Ellipsis size={14} /></button>
+                  </div>
                 {/if}
               </div>
               {/if}
@@ -2910,6 +3243,19 @@
               <span><strong>{quoteAuthor(replyTo)}</strong> {summary(replyTo.kind, replyTo.text, replyTo.fileName) || t("Mensagem")}</span>
               <button class="icon-btn ghost" onclick={() => (replyTo = null)} aria-label={t("Cancelar a resposta")}><X size={13} /></button>
             </div>
+          {/if}
+          {#if pending.length}
+            <PendingFiles
+              files={pending}
+              busy={uploading}
+              note={pending.length === 1 && /^image\/(jpeg|png|webp)$/.test(pending[0].type) ? t("O texto escrito vai como legenda.") : draft.trim() ? t("O texto escrito vai em seguida.") : ""}
+              onremove={(i) => (pending = pending.filter((_, k) => k !== i))}
+              oncancel={() => {
+                pending = [];
+                field?.focus();
+              }}
+              onsend={() => void sendPending()}
+            />
           {/if}
           {#if recording}
             <div class="write recording" role="group" aria-label={t("Gravando mensagem de voz")}>
@@ -2968,7 +3314,7 @@
               onkeydown={keydown}
               onpaste={paste}
             ></textarea>
-            {#if canRecord && !draft.trim() && !editing}
+            {#if canRecord && !draft.trim() && !editing && !pending.length}
               <button
                 class="icon-btn send"
                 onclick={startRecording}
@@ -2980,7 +3326,7 @@
               <button
                 class="icon-btn send"
                 onclick={sendDraft}
-                disabled={sending || !draft.trim()}
+                disabled={sending || uploading || (!draft.trim() && !pending.length)}
                 aria-label={editing ? t("Salvar a edição") : t("Enviar")}
                 title={editing ? t("Salvar a edição") : t("Enviar")}
               >
@@ -3090,6 +3436,35 @@
       </button>
     </div>
   </Modal>
+{/if}
+
+{#if labelsOpen}
+  <LabelsPanel
+    {labels}
+    chat={chatId}
+    focus={labelsFocus}
+    onopen={openLabel}
+    onedit={editLabel}
+    onaudio={(l) => api.waLabelAudio(service.id, l.chat, l.msg.id)}
+    {hearing}
+    hearingText={hearing ? hearingLine(hearing) : ""}
+    ontranscribe={(l) => hear(l.chat, l.msg.id)}
+    oncanceltranscribe={cancelTranscribe}
+    onclose={() => ((labelsOpen = false), (labelsFocus = null))}
+  />
+{/if}
+
+{#if labelEdit}
+  <LabelDialog
+    label={labelEdit.label}
+    preview={labelEdit.msg.revoked ? t("Mensagem apagada") : summary(labelEdit.msg.kind, labelEdit.msg.text, labelEdit.msg.fileName) || kindLabel(labelEdit.msg.kind)}
+    names={usedNames}
+    busy={labelBusy}
+    error={labelError}
+    onsubmit={saveLabel}
+    onremove={removeLabel}
+    onclose={() => (labelEdit = null)}
+  />
 {/if}
 
 {#if newChatOpen}
@@ -3559,6 +3934,39 @@
     display: inline-flex;
     vertical-align: -1px;
     margin-right: 3px;
+  }
+  .label-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    align-self: flex-start;
+    max-width: 100%;
+    padding: 1px 8px;
+    border: 1px solid color-mix(in srgb, currentColor 28%, transparent);
+    border-radius: 999px;
+    background: color-mix(in srgb, currentColor 8%, transparent);
+    color: inherit;
+    font: inherit;
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .label-chip:hover,
+  .label-chip:focus-visible {
+    background: color-mix(in srgb, currentColor 16%, transparent);
+  }
+  .label-chip :global(svg) {
+    flex-shrink: 0;
+  }
+  .label-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+  }
+  .label-date {
+    flex-shrink: 0;
+    opacity: 0.75;
   }
   .icon-btn.pressed {
     color: var(--primary);
@@ -4241,6 +4649,37 @@
   .player {
     width: min(280px, 60vw);
     height: 36px;
+  }
+  .heard {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-width: min(420px, 70vw);
+    padding-left: 8px;
+    border-left: 2px solid var(--border);
+  }
+  .heard-text {
+    font-size: 13.5px;
+  }
+  .heard-note,
+  .heard-busy {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+  .heard-busy {
+    flex-wrap: wrap;
+    font-size: 12.5px;
+  }
+  .heard-ask {
+    align-self: flex-start;
+  }
+  .heard-ask:disabled {
+    opacity: 0.5;
+    cursor: default;
+    text-decoration: none;
   }
   .file {
     display: inline-flex;

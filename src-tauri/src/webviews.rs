@@ -461,6 +461,7 @@ pub fn apply_layout(app: &AppHandle) {
     crate::detach::sync_lock(app);
     crate::sheets::sync_lock(app);
     crate::compose_window::sync_lock(app);
+    crate::mail_view::sync_lock(app);
     crate::pdf::sync_lock(app);
     crate::writer::sync_lock(app);
     crate::docs::sync_view(app, docs_area);
@@ -859,6 +860,7 @@ pub fn hibernate(app: &AppHandle, id: &str) {
 pub fn close_all(app: &AppHandle) {
     crate::detach::attach_all(app);
     crate::compose_window::close_all(app);
+    crate::mail_view::close_all(app);
     let state = app.state::<AppState>();
     let ids: Vec<String> = state
         .lock()

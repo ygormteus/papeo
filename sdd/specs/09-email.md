@@ -1,6 +1,6 @@
 # 09 — E-mail
 
-- **Estado:** entregue (0.8 webmail; 0.12–0.13 IMAP e leitor), retroativa
+- **Estado:** entregue (0.8 webmail; 0.12–0.13 IMAP e leitor), retroativa; R19–R21 implementados (conferência no app nativo pendente)
 - **Relacionadas:** 02, 07, 12
 
 ## Problema
@@ -65,7 +65,31 @@ Gmail e Outlook não oferecem API de leitura sem auditoria paga.
 - **R17.** O leitor deve descartar a conexão IMAP depois de uma resposta inesperada só se um NOOP falhar.
 - **R18.** Sair da conta, tirar o IMAP ou apagar os dados deve apagar também os envios na espera e os guardados da conta; falha ao apagar é avisada.
 
+- **R19.** (novo) Quando a pessoa responder a uma mensagem que ela mesma
+  enviou (remetente é o endereço da conta ou um dos outros endereços dela),
+  o Papeo deve pôr em "Para" quem recebeu a original, não ela; "Responder a
+  todos" leva em cópia quem estava em cópia. Enviada só com cópias, a
+  resposta vai para elas. Mensagem enviada só para si mesma continua indo
+  para ela.
+- **R20.** (novo) O Papeo deve deixar a pessoa informar outros endereços
+  dela naquela conta (apelido, endereço antigo; até 20), e "Responder a
+  todos" não deve incluir o endereço da conta nem esses, em maiúsculas ou
+  minúsculas.
+- **R21.** (novo) "Responder a todos" não deve repetir um endereço: quem
+  já está em "Para" não entra em cópia e cada endereço entra uma vez, sem
+  diferenciar maiúsculas de minúsculas.
+
+Relato (0.22.1): "boto responder a todos e ele vem pra mim de novo". O
+endereço de um grupo de que a pessoa faz parte continua em cópia (é assim em
+qualquer programa de e-mail), a não ser que ela o informe como dela (R20).
+
 ## Design
+
+Responder (R19–R21): `src/lib/mail/recipients.ts` (`replyRecipients`, puro),
+usado por `mail/compose.ts`; `MailAccount.aliases` (`normalize_aliases`,
+ausente lê vazio, entra no backup e na sincronização com a conta), comando
+`set_mail_aliases` (capability `default`, `api.ts`, `devMock.ts`),
+`MailAliasesDialog.svelte` ("Meus endereços" na barra de pastas).
 
 `papeo_core::mail` (cliente IMAP, `MailAccount`, provedores, SMTP derivado),
 `papeo_core::mailbox` (leitor, `MessageView`), `mail.rs` (vigia),
@@ -84,3 +108,4 @@ contador e assunto por site (spec 14).
 | R12 (Outlook `SMTP.Send`), Gmail com senha de app | — | não verificado | não verificado |
 | R15 | testes `generation_must_match_the_list`, `action_from_an_old_generation_is_not_sent` (servidor IMAP local: SELECT com outra UIDVALIDITY, nenhum STORE sai), `uid_validity_is_read_from_select`, `reads_copied_uids` (geração do destino); mock com `papeoMockRecreate` (ver handoff) | não verificado (pasta recriada em servidor real) | — |
 | R16–R18 | leitura do código; clippy | não verificado (Outlook real) | não verificado |
+| R19–R21 | `tests/mail-reply.test.mjs` (recebida, enviada por mim, só com cópias, só para mim, Reply-To, apelido, repetidos); teste `aliases_are_cleaned_and_optional` (núcleo) | não verificado no app | não verificado no app |

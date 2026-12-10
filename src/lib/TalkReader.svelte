@@ -7,6 +7,7 @@
     Download,
     FileText,
     FolderOpen,
+    AudioLines,
     Globe,
     LoaderCircle,
     LogOut,
@@ -19,24 +20,38 @@
     Send,
     SmilePlus,
     Star,
+    Tag,
+    Upload,
     X,
   } from "@lucide/svelte";
   import { tick } from "svelte";
+  import PendingFiles from "./PendingFiles.svelte";
+  import { PENDING_MAX, addPending, filesOf, pasteIsHere, pastedFiles, sendName } from "./pendingFiles";
   import { open as pickFile } from "@tauri-apps/plugin-dialog";
   import { locale, t } from "./i18n.svelte";
   import CloudBrowser from "./files/CloudBrowser.svelte";
   import CloudPicker from "./files/CloudPicker.svelte";
+  import TranscriptDialog from "./TranscriptDialog.svelte";
+  import { isAudioFile } from "./audioFile";
+  import LabelDialog from "./whatsapp/LabelDialog.svelte";
+  import LabelsPanel from "./whatsapp/LabelsPanel.svelte";
+  import { labelNames } from "./whatsapp/labels";
+  import { canLabel, keptOf, labelKey, marksOf, toShared } from "./talkLabels";
   import {
     api,
     errorMessage,
+    holdUpdate,
     onTalkLogin,
     onTalkRooms,
     type CloudEntry,
     type ServiceView,
     type TalkFile,
+    type TalkKept,
+    type TalkLabel,
     type TalkMention,
     type TalkMessage,
     type TalkRoom,
+    type WaLabel,
   } from "./api";
 
   // Leitor do Nextcloud Talk pela API (spec 29): conversas, chat e envio,
@@ -98,7 +113,15 @@
     };
   });
 
-  async function disconnect() {
+  async function disconnect(sure = false) {
+    // As etiquetas saem com a conta (spec 60, R7): a pessoa confirma antes.
+    if (!sure && labels.length) {
+      ontoast(t("Desconectar apaga as etiquetas desta conta ({n}).", { n: labels.length }), {
+        label: t("Desconectar"),
+        run: () => void disconnect(true),
+      });
+      return;
+    }
     try {
       await api.talkLogout(service.id);
       rooms = [];
@@ -141,12 +164,22 @@
   // (uma consulta só a cada 30 s, não duas).
   let loadedFor = "";
   $effect(() => {
-    const key = `${service.id}\u0000${connected}`;
+    // A conta do Talk entra na chave: outra no lugar, sem desconectar,
+    // também recomeça (conversas e etiquetas são dela).
+    const key = `${service.id}\u0000${connected}\u0000${service.talk?.server ?? ""}\u0000${service.talk?.uid ?? ""}`;
     if (key === loadedFor) return;
     loadedFor = key;
     rooms = [];
     closeRoom();
-    if (connected) void loadRooms();
+    labelsSeq++;
+    labels = [];
+    labelsOpen = false;
+    labelsFocus = null;
+    labelEdit = null;
+    if (connected) {
+      void loadRooms();
+      void loadLabels();
+    }
   });
   $effect(() => {
     if (!connected) return;
@@ -222,31 +255,43 @@
     });
   }
 
+  /** O primeiro bloco da conversa aberta: quem precisa dela espera por ele. */
+  let roomLoad: Promise<void> = Promise.resolve();
   async function openRoom(next: string) {
     if (next === token) return;
     clearTimeout(readTimer);
     const seq = ++chatSeq;
     token = next;
     messages = [];
+    // Os da conversa anterior não valem para esta.
+    first = 0;
+    last = 0;
+    more = false;
     chatError = "";
     replyTo = null;
+    hearingFile = null;
+    transcripts = {};
     draft = "";
+    pending = [];
     loadingChat = true;
-    try {
-      const chunk = await api.talkMessages(service.id, next);
-      if (seq !== chatSeq) return;
-      messages = chunk.messages;
-      first = chunk.first;
-      last = chunk.last;
-      more = chunk.more;
-      toBottom();
-      markRead();
-      void listen(seq, next);
-    } catch (err) {
-      if (seq === chatSeq) chatError = errorMessage(err);
-    } finally {
-      if (seq === chatSeq) loadingChat = false;
-    }
+    roomLoad = (async () => {
+      try {
+        const chunk = await api.talkMessages(service.id, next);
+        if (seq !== chatSeq) return;
+        messages = chunk.messages;
+        first = chunk.first;
+        last = chunk.last;
+        more = chunk.more;
+        toBottom();
+        markRead();
+        void listen(seq, next);
+      } catch (err) {
+        if (seq === chatSeq) chatError = errorMessage(err);
+      } finally {
+        if (seq === chatSeq) loadingChat = false;
+      }
+    })();
+    await roomLoad;
   }
 
   /** Espera longa por mensagens novas enquanto a conversa está aberta. */
@@ -257,6 +302,9 @@
         const chunk = await api.talkWait(service.id, room, last);
         if (seq !== chatSeq) return;
         pause = 2000;
+        // Algo chegou, nem que seja a linha escondida de "apagou" ou
+        // "editou": a cópia das etiquetas daqui pode ter mudado (spec 60, R6).
+        if (chunk.last > last && marks.size) void loadLabels();
         last = Math.max(last, chunk.last);
         if (chunk.messages.length) {
           const stick = atBottom();
@@ -314,8 +362,9 @@
   let flashId = $state<number | null>(null);
   let flashTimer: ReturnType<typeof setTimeout> | undefined;
   let jumping = false;
-  async function jumpTo(id: number) {
-    if (jumping) return;
+  /** `true` se chegou à mensagem. `quiet`: quem chama diz o que houve. */
+  async function jumpTo(id: number, quiet = false): Promise<boolean> {
+    if (jumping) return false;
     const seq = chatSeq;
     jumping = true;
     try {
@@ -324,21 +373,153 @@
         await loadOlder();
         if (seq !== chatSeq || first === before) break;
       }
-      if (seq !== chatSeq) return;
+      if (seq !== chatSeq) return false;
       await tick();
       // Depois do ajuste de posição que o carregamento agenda no quadro seguinte.
       await new Promise((r) => requestAnimationFrame(r));
       const el = scroller?.querySelector<HTMLElement>(`[data-msg="${id}"]`);
       if (!el) {
-        ontoast(t("A mensagem respondida não está disponível."));
-        return;
+        if (!quiet) ontoast(t("A mensagem respondida não está disponível."));
+        return false;
       }
       el.scrollIntoView({ block: "center", behavior: "smooth" });
       flashId = id;
       clearTimeout(flashTimer);
       flashTimer = setTimeout(() => (flashId = null), 2500);
+      return true;
     } finally {
       jumping = false;
+    }
+  }
+
+  // ---- Etiquetas em mensagens (spec 60)
+
+  let labels = $state<TalkLabel[]>([]);
+  let labelsSeq = 0;
+  async function loadLabels() {
+    const seq = ++labelsSeq;
+    try {
+      const list = await api.talkLabels(service.id);
+      if (seq === labelsSeq) labels = list;
+    } catch {
+      // Bloqueado ou conta fora do leitor: sem etiquetas na tela.
+      if (seq === labelsSeq) labels = [];
+    }
+  }
+  /** As da conversa aberta, pelo número da mensagem (a marca, R2). */
+  const marks = $derived(marksOf(labels, token));
+  /** No formato da lista e do diálogo de etiquetas (spec 57), com o nome
+   *  que a conversa tem agora. */
+  const shared = $derived.by(() => {
+    const names = new Map(rooms.map((r) => [r.token, r.name]));
+    return labels.map((l) => toShared(l, names.get(l.room)));
+  });
+  const usedNames = $derived(labelNames(shared));
+
+  function labelDay(secs: number) {
+    return new Date(secs * 1000).toLocaleDateString(locale(), { day: "2-digit", month: "2-digit", year: "numeric" });
+  }
+  function labelStamp(secs: number) {
+    return new Date(secs * 1000).toLocaleString(locale(), { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  }
+
+  let labelEdit = $state<{ room: string; roomName: string; msg: TalkKept; label: WaLabel | null } | null>(null);
+  let labelBusy = $state(false);
+  let labelError = $state("");
+  function startLabel(m: TalkMessage) {
+    if (!token || !canLabel(m)) return;
+    const had = marks.get(m.id);
+    labelError = "";
+    labelEdit = { room: token, roomName: room?.name ?? "", msg: keptOf(m), label: had ? toShared(had, room?.name) : null };
+  }
+  function editLabel(l: WaLabel) {
+    const had = labels.find((x) => labelKey(x.room, x.msg.id) === l.key);
+    if (!had) return;
+    labelError = "";
+    labelEdit = { room: had.room, roomName: had.roomName, msg: had.msg, label: l };
+  }
+  /** A lista que o backend devolveu, se a conta ainda é a do pedido. */
+  function gotLabels(id: string, list: TalkLabel[]) {
+    if (service.id !== id) return false;
+    labelsSeq++;
+    labels = list;
+    return true;
+  }
+  async function saveLabel(name: string, note: string) {
+    const target = labelEdit;
+    if (!target || labelBusy) return;
+    const id = service.id;
+    labelBusy = true;
+    labelError = "";
+    try {
+      const list = await api.talkLabelSet(id, target.room, target.roomName, name, note, target.msg);
+      if (!gotLabels(id, list)) return;
+      labelEdit = null;
+      if (!target.label) ontoast(t("Mensagem etiquetada: {nome}", { nome: name }));
+    } catch (err) {
+      labelError = errorMessage(err);
+    } finally {
+      labelBusy = false;
+    }
+  }
+  async function removeLabel() {
+    const target = labelEdit;
+    if (!target?.label || labelBusy) return;
+    const id = service.id;
+    labelBusy = true;
+    labelError = "";
+    try {
+      const list = await api.talkLabelRemove(id, target.room, target.msg.id);
+      if (!gotLabels(id, list)) return;
+      if (labelsFocus?.key === target.label.key) labelsFocus = null;
+      labelEdit = null;
+    } catch (err) {
+      labelError = errorMessage(err);
+    } finally {
+      labelBusy = false;
+    }
+  }
+  // A etiqueta em edição saiu da lista, ou a conversa da mensagem fechou:
+  // o diálogo fecha.
+  $effect(() => {
+    const e = labelEdit;
+    if (!e || labelBusy) return;
+    const key = e.label?.key;
+    if (key ? !shared.some((l) => l.key === key) : e.room !== token) labelEdit = null;
+  });
+
+  let labelsOpen = $state(false);
+  /** Etiqueta mostrada inteira na lista (`missing`: não achada na conversa). */
+  let labelsFocus = $state<{ key: string; missing: boolean } | null>(null);
+  function openLabels() {
+    labelsFocus = null;
+    labelsOpen = true;
+    // A cópia pode ter mudado com a conversa aberta (editada, apagada: R6).
+    void loadLabels();
+  }
+  /** Clique na lista (R4): a conversa na mensagem; sem ela, a cópia. */
+  let labelOpening = false;
+  async function openLabel(l: WaLabel) {
+    // Outro salto em curso (clique numa citação): este clique não vale.
+    if (labelOpening || jumping) return;
+    labelOpening = true;
+    const copy = () => {
+      labelsFocus = { key: l.key, missing: true };
+      labelsOpen = true;
+    };
+    try {
+      if (l.msg.revoked || !rooms.some((r) => r.token === l.chat)) return copy();
+      labelsOpen = false;
+      labelsFocus = null;
+      if (token !== l.chat) await openRoom(l.chat);
+      // Já aberta, mas ainda chegando: espera o primeiro bloco.
+      else await roomLoad;
+      if (token !== l.chat) return;
+      if (chatError || !(await jumpTo(Number(l.msg.id), true))) {
+        if (token === l.chat) copy();
+      }
+    } finally {
+      labelOpening = false;
     }
   }
 
@@ -392,6 +573,7 @@
   let field: HTMLTextAreaElement | undefined = $state();
 
   async function sendDraft() {
+    if (pending.length) return void sendPending();
     if (!token || sending || !draft.trim()) return;
     const text = draft;
     const reply = replyTo;
@@ -465,6 +647,114 @@
     }
   }
 
+  // Colar e arrastar (R18–R20): os arquivos esperam na prévia até a pessoa
+  // confirmar; trocar de conversa esvazia a espera.
+  let pending = $state<File[]>([]);
+  // Texto ou arquivo por enviar: o Papeo não se atualiza sozinho no meio
+  // (spec 10, R11).
+  const unsent = $derived(!!draft.trim() || pending.length > 0 || uploading || sending);
+  const holdKey = $derived(`talk:${service.id}`);
+  $effect(() => {
+    const key = holdKey;
+    holdUpdate(key, unsent);
+    return () => holdUpdate(key, false);
+  });
+  function queueFiles(files: File[]) {
+    if (!token || !files.length || room?.readOnly) return;
+    const r = addPending(pending, files);
+    pending = r.kept;
+    if (r.tooBig) ontoast(t("Arquivo grande demais (até 100 MB)."));
+    if (r.overflow) ontoast(t("Dá para enviar até {n} arquivos de uma vez.", { n: PENDING_MAX }));
+    field?.focus();
+  }
+
+  /** "Enviar" da prévia (ou Enter): os arquivos, um depois do outro, para a
+   * conversa de quando a pessoa confirmou, e o texto escrito em seguida. O
+   * que falhar (e os seguintes) fica na espera. */
+  async function sendPending() {
+    if (!token || !pending.length) return;
+    if (uploading) {
+      ontoast(t("Espere o envio em andamento terminar."));
+      return;
+    }
+    const list = pending;
+    const to = token;
+    uploading = true;
+    let done = 0;
+    try {
+      for (const f of list) {
+        const bytes = new Uint8Array(await f.arrayBuffer());
+        await api.talkUploadBytes(service.id, to, sendName(f, t("Imagem colada"), new Date()), bytes);
+        done++;
+      }
+      ontoast(done === 1 ? t("Arquivo enviado.") : t("{n} arquivos enviados.", { n: done }));
+    } catch (err) {
+      // Fora da conversa, a prévia dela já saiu da tela: diz o que faltou.
+      if (to !== token) ontoast(t("{n} arquivos não foram enviados: {erro}", { n: list.length - done, erro: errorMessage(err) }));
+      else ontoast(errorMessage(err));
+    } finally {
+      uploading = false;
+    }
+    if (to !== token) return;
+    // Só o que saiu deixa a espera: o que entrou durante o envio fica.
+    const sent = new Set(list.slice(0, done));
+    pending = pending.filter((f) => !sent.has(f));
+    if (!pending.length && draft.trim()) await sendDraft();
+  }
+
+  function paste(e: ClipboardEvent) {
+    const files = pastedFiles(e.clipboardData);
+    if (!files.length) return;
+    e.preventDefault();
+    queueFiles(files);
+  }
+  // Colar com a conversa à vista e sem campo em foco (a pessoa clicou na
+  // conversa, ou voltou do recorte de tela): vale como colar na mensagem.
+  let root: HTMLElement | undefined = $state();
+  let lastClickInside = false;
+  function documentPaste(e: ClipboardEvent) {
+    const target = e.target instanceof Element ? e.target : null;
+    const here = pasteIsHere({
+      handled: e.defaultPrevented,
+      target,
+      field,
+      inside: !!target && !!root?.contains(target) && target !== document.body,
+      lastClickInside,
+      dialogOpen: !!document.querySelector("dialog[open]"),
+      visible: !!root && root.getClientRects().length > 0,
+    });
+    if (here) paste(e);
+  }
+
+  let dropping = $state(false);
+  let dragDepth = 0;
+  function hasFiles(e: DragEvent) {
+    return !!token && !room?.readOnly && [...(e.dataTransfer?.types ?? [])].includes("Files");
+  }
+  function dragEnter(e: DragEvent) {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth++;
+    dropping = true;
+  }
+  function dragOver(e: DragEvent) {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+  }
+  function dragLeave(e: DragEvent) {
+    if (!hasFiles(e)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) dropping = false;
+  }
+  function drop(e: DragEvent) {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth = 0;
+    dropping = false;
+    queueFiles(filesOf(e.dataTransfer));
+  }
+
   // Menções: "@algo" antes do cursor sugere participantes.
   let suggestions = $state<TalkMention[]>([]);
   let suggestAt = -1;
@@ -530,6 +820,8 @@
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       void sendDraft();
+    } else if (e.key === "Escape" && pending.length && !uploading) {
+      pending = [];
     } else if (e.key === "Escape" && replyTo) {
       replyTo = null;
     }
@@ -597,6 +889,11 @@
     observer.observe(node);
     return { destroy: () => observer.disconnect() };
   }
+
+  // Transcrição de arquivo de áudio (spec 59): o texto vale enquanto a
+  // conversa está aberta.
+  let hearingFile = $state<TalkFile | null>(null);
+  let transcripts = $state<Record<string, string>>({});
 
   let fileBusy = $state<string | null>(null);
   async function openFile(f: TalkFile, open: boolean) {
@@ -676,7 +973,16 @@
   }
 </script>
 
-<div class="talk">
+<svelte:document
+  onpaste={documentPaste}
+  onpointerdown={(e) => (lastClickInside = e.target instanceof Node && !!root?.contains(e.target))}
+  onfocusin={(e) => {
+    // Foco levado para fora do leitor (teclado): o colar deixa de ser dele.
+    if (e.target instanceof Node && !root?.contains(e.target)) lastClickInside = false;
+  }}
+/>
+
+<div class="talk" bind:this={root}>
   {#if !service.talk || status === "noPassword" || status === "auth"}
     <div class="notice">
       <MessagesSquare size={28} />
@@ -725,6 +1031,9 @@
         <button class="icon-btn ghost" onclick={() => loadRooms()} aria-label={t("Atualizar")} title={t("Atualizar")}>
           <RefreshCw size={15} class={loadingRooms ? "spin" : ""} />
         </button>
+        <button class="icon-btn ghost" onclick={openLabels} aria-label={t("Etiquetas")} title={t("Etiquetas")}>
+          <Tag size={15} />
+        </button>
         <button class="icon-btn ghost" onclick={() => (files = true)} aria-label={t("Arquivos do Nextcloud")} title={t("Arquivos do Nextcloud")}>
           <FolderOpen size={15} />
         </button>
@@ -764,11 +1073,19 @@
           <p class="status"><CircleAlert size={13} /> {t("Sem conexão")}</p>
         {/if}
         <button class="link-btn" onclick={onsite}><Globe size={13} /> {t("Abrir no site")}</button>
-        <button class="link-btn" onclick={disconnect} title={t("Revoga o acesso do Papeo no Nextcloud")}><LogOut size={13} /> {t("Desconectar")}</button>
+        <button class="link-btn" onclick={() => disconnect()} title={t("Revoga o acesso do Papeo no Nextcloud")}><LogOut size={13} /> {t("Desconectar")}</button>
       </div>
     </section>
 
-    <section class="chat" class:hide-narrow={!token} aria-label={t("Conversa")}>
+    <section
+      class="chat"
+      class:hide-narrow={!token}
+      aria-label={t("Conversa")}
+      ondragenter={dragEnter}
+      ondragover={dragOver}
+      ondragleave={dragLeave}
+      ondrop={drop}
+    >
       {#if !token}
         <div class="placeholder"><MessagesSquare size={28} /><span>{t("Escolha uma conversa.")}</span></div>
       {:else}
@@ -813,11 +1130,24 @@
                             <FileText size={15} /> <span class="file-name">{f.name}</span> <span class="file-size">{size(f.size)}</span>
                           </button>
                           <button class="file-save" onclick={() => openFile(f, false)} aria-label={t("Salvar {nome} em Downloads", { nome: f.name })} title={t("Salvar em Downloads")}><Download size={14} /></button>
+                          {#if isAudioFile(f.name, f.mime)}
+                            <button class="file-save" onclick={() => (hearingFile = f)} aria-label={t("Transcrever {nome}", { nome: f.name })} title={transcripts[f.id] ? t("Ver a transcrição") : t("Transcrever")}><AudioLines size={14} /></button>
+                          {/if}
                         </span>
                       {/if}
                     {/each}
                     {#if !(m.files.length && m.files.some((f) => f.name === m.text.trim()))}
                       <span class="text">{#each pieces(m.text) as p, k (k)}{#if p.url}<a href={p.url} onclick={(e) => { e.preventDefault(); void api.openUrl(p.url!); }}>{p.text}</a>{:else if p.mention}<span class="mention">{p.text}</span>{:else}{p.text}{/if}{/each}</span>
+                    {/if}
+                    <!-- Depois do texto: no alto, as ações da mensagem ficariam por cima. -->
+                    {#if marks.has(m.id)}
+                      {@const l = marks.get(m.id)!}
+                      <button
+                        class="label-chip"
+                        onclick={() => startLabel(m)}
+                        title={l.note ? t("Etiqueta posta em {data}: {nota}", { data: labelStamp(l.at), nota: l.note }) : t("Etiqueta posta em {data}", { data: labelStamp(l.at) })}
+                        aria-label={t("Etiqueta {nome}, posta em {data}. Mudar ou tirar.", { nome: l.name, data: labelStamp(l.at) })}
+                      ><Tag size={11} /><span class="label-name">{l.name}</span><span class="label-date">{labelDay(l.at)}</span></button>
                     {/if}
                     <span class="time">{time(m.time)}</span>
                   </div>
@@ -835,6 +1165,9 @@
                       <button class="icon-btn ghost" onclick={() => (picking = m.id)} aria-label={t("Reagir")} title={t("Reagir")}><SmilePlus size={14} /></button>
                       {#if m.replyable && !room?.readOnly}
                         <button class="icon-btn ghost" onclick={() => startReply(m)} aria-label={t("Responder")} title={t("Responder")}><Reply size={14} /></button>
+                      {/if}
+                      {#if canLabel(m)}
+                        <button class="icon-btn ghost" onclick={() => startLabel(m)} aria-label={marks.has(m.id) ? t("Mudar a etiqueta") : t("Etiquetar")} title={marks.has(m.id) ? t("Mudar a etiqueta") : t("Etiquetar")}><Tag size={14} /></button>
                       {/if}
                     {/if}
                   </div>
@@ -865,6 +1198,19 @@
                 {/each}
               </ul>
             {/if}
+            {#if pending.length}
+              <PendingFiles
+                files={pending}
+                busy={uploading}
+                note={draft.trim() ? t("O texto escrito vai em seguida.") : ""}
+                onremove={(i) => (pending = pending.filter((_, k) => k !== i))}
+                oncancel={() => {
+                  pending = [];
+                  field?.focus();
+                }}
+                onsend={() => void sendPending()}
+              />
+            {/if}
             <div class="write">
               <button class="icon-btn ghost" onclick={attach} disabled={uploading} aria-label={t("Enviar arquivo")} title={t("Enviar arquivo")}>
                 {#if uploading}<LoaderCircle size={16} class="spin" />{:else}<Paperclip size={16} />{/if}
@@ -880,18 +1226,63 @@
                 aria-label={t("Mensagem")}
                 oninput={typed}
                 onkeydown={keydown}
+                onpaste={paste}
                 onblur={() => setTimeout(() => (suggestions = []), 150)}
               ></textarea>
-              <button class="icon-btn send" onclick={sendDraft} disabled={sending || !draft.trim()} aria-label={t("Enviar")} title={t("Enviar")}>
+              <button class="icon-btn send" onclick={sendDraft} disabled={sending || uploading || (!draft.trim() && !pending.length)} aria-label={t("Enviar")} title={t("Enviar")}>
                 {#if sending}<LoaderCircle size={16} class="spin" />{:else}<Send size={16} />{/if}
               </button>
             </div>
           </div>
         {/if}
+        {#if dropping}
+          <div class="drop-zone" aria-hidden="true"><Upload size={28} /><span>{t("Solte para enviar")}</span></div>
+        {/if}
       {/if}
     </section>
   {/if}
 </div>
+
+{#if hearingFile}
+  {@const f = hearingFile}
+  <TranscriptDialog
+    name={f.name}
+    text={transcripts[f.id] ?? null}
+    run={(ticket) => api.talkTranscribe(service.id, f.path, ticket)}
+    ondone={(text) => (transcripts = { ...transcripts, [f.id]: text })}
+    onclose={() => (hearingFile = null)}
+  />
+{/if}
+
+{#if labelsOpen}
+  <LabelsPanel
+    labels={shared}
+    chat={token}
+    focus={labelsFocus}
+    onopen={openLabel}
+    onedit={editLabel}
+    onaudio={async () => ""}
+    ontranscribe={async () => {}}
+    oncanceltranscribe={() => {}}
+    emptyText={t("Nenhuma mensagem etiquetada ainda. Numa mensagem, escolha \"Etiquetar\" para marcar o assunto dela; a etiqueta guarda a data e uma cópia do texto.")}
+    missingText={t("A mensagem não foi encontrada na conversa (apagada, antiga demais ou sem conexão). Abaixo, a cópia guardada com a etiqueta.")}
+    onclose={() => ((labelsOpen = false), (labelsFocus = null))}
+  />
+{/if}
+
+{#if labelEdit}
+  <LabelDialog
+    label={labelEdit.label}
+    preview={labelEdit.msg.deleted ? t("Mensagem apagada") : labelEdit.msg.text.trim() || labelEdit.msg.files.join(", ")}
+    names={usedNames}
+    hint={t("O Papeo guarda o dia e a hora da etiqueta e uma cópia do texto neste computador.")}
+    busy={labelBusy}
+    error={labelError}
+    onsubmit={saveLabel}
+    onremove={removeLabel}
+    onclose={() => (labelEdit = null)}
+  />
+{/if}
 
 {#if sharingRoom}
   <CloudPicker
@@ -1108,10 +1499,26 @@
     color: var(--danger);
   }
   .chat {
+    position: relative;
     display: flex;
     flex-direction: column;
     min-width: 0;
     min-height: 0;
+  }
+  .drop-zone {
+    position: absolute;
+    inset: 8px;
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    border: 2px dashed var(--primary);
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--bg) 88%, transparent);
+    color: var(--primary);
+    pointer-events: none;
   }
   .placeholder {
     flex: 1;
@@ -1233,6 +1640,39 @@
     align-self: flex-end;
     font-size: 10.5px;
     opacity: 0.65;
+  }
+  .label-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    align-self: flex-start;
+    max-width: 100%;
+    padding: 1px 8px;
+    border: 1px solid color-mix(in srgb, currentColor 28%, transparent);
+    border-radius: 999px;
+    background: color-mix(in srgb, currentColor 8%, transparent);
+    color: inherit;
+    font: inherit;
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .label-chip:hover,
+  .label-chip:focus-visible {
+    background: color-mix(in srgb, currentColor 16%, transparent);
+  }
+  .label-chip :global(svg) {
+    flex-shrink: 0;
+  }
+  .label-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+  }
+  .label-date {
+    flex-shrink: 0;
+    opacity: 0.75;
   }
   .quote {
     font: inherit;

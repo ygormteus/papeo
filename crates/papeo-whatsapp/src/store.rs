@@ -14,7 +14,11 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
+mod labels;
 mod stories;
+pub use labels::{
+    Label, LabelError, LabelView, LABELS_MAX, LABEL_AUDIO_MAX, LABEL_NAME_MAX, LABEL_NOTE_MAX,
+};
 pub use stories::{Contact, Story, StoryAuthor, Viewer, CONTACTS_MAX, STATUS_JID, STATUS_TTL};
 
 pub const CHATS_MAX: usize = 500;
@@ -38,9 +42,21 @@ const LID_MAX: usize = 10_000;
 const THUMB_MAX: usize = 32 * 1024;
 const INDEX_FILE: &str = "chats.json";
 const MSGS_DIR: &str = "msgs";
+/// Transcrição mais longa guardada, em caracteres (spec 58, R8).
+pub const TRANSCRIPT_MAX: usize = 20_000;
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+/// Transcrição como é guardada: uma linha, sem caracteres de controle e
+/// dentro do limite.
+fn transcript_text(text: &str) -> String {
+    let flat: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    flat.trim().chars().take(TRANSCRIPT_MAX).collect()
 }
 
 /// Situação de uma mensagem minha (R41); só avança.
@@ -252,6 +268,10 @@ pub struct Msg {
     /// Visualização única (R50): só o aviso, sem o conteúdo.
     #[serde(default, skip_serializing_if = "is_false")]
     pub view_once: bool,
+    /// Transcrição local do áudio (spec 58, R5): feita neste computador, a
+    /// pedido da pessoa.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<String>,
     /// A mensagem original codificada (base64), para baixar a mídia. Nunca
     /// vai para a tela (`for_ui`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -343,6 +363,7 @@ impl Msg {
         for extra in [
             self.file_name.as_deref(),
             self.link.as_ref().and_then(|l| l.title.as_deref()),
+            self.transcript.as_deref(),
         ]
         .into_iter()
         .flatten()
@@ -494,6 +515,14 @@ pub struct Store {
     /// Cópia inteira da agenda chegando: quando chegou o último contato
     /// dela e quem veio (quem não veio saiu, R61). Só na memória.
     contacts_sync: Option<(i64, HashSet<String>)>,
+    /// Etiquetas em mensagens (spec 57), em `labels.json`.
+    labels: Vec<Label>,
+    labels_dirty: bool,
+    /// Mudaram desde o último aviso à tela (só na memória).
+    labels_changed: bool,
+    /// `labels.json` de um Papeo mais novo ou ilegível sem poder ser posto
+    /// de lado: não é regravado.
+    labels_blocked: Option<LabelError>,
 }
 
 /// Grava num temporário e troca (nunca deixa o arquivo pela metade).
@@ -530,7 +559,12 @@ impl Store {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        let labels = labels::load(dir);
         Store {
+            labels: labels.labels,
+            labels_dirty: false,
+            labels_changed: false,
+            labels_blocked: labels.blocked,
             dir: dir.to_owned(),
             chats: index.chats.into_iter().map(|c| (c.id.clone(), c)).collect(),
             lid_pn: index.lid_pn,
@@ -553,6 +587,10 @@ impl Store {
     /// Guarda vazio (conta desvinculada: nada é lido do disco).
     pub fn empty(dir: &Path) -> Store {
         Store {
+            labels: Vec::new(),
+            labels_dirty: false,
+            labels_changed: false,
+            labels_blocked: None,
             dir: dir.to_owned(),
             chats: HashMap::new(),
             lid_pn: HashMap::new(),
@@ -688,11 +726,18 @@ impl Store {
             write_atomic(&self.dir.join(stories::STATUS_FILE), &data)?;
             self.stories_dirty = false;
         }
+        if self.labels_dirty {
+            self.write_labels()?;
+        }
         Ok(())
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.index_dirty || self.stories_dirty || !self.dirty.is_empty() || self.stories_due()
+        self.index_dirty
+            || self.stories_dirty
+            || self.labels_dirty
+            || !self.dirty.is_empty()
+            || self.stories_due()
     }
 
     /// Aprende que `lid` e `pn` são a mesma pessoa; junta as conversas.
@@ -706,6 +751,7 @@ impl Store {
         self.lid_pn.insert(lid.to_owned(), pn.to_owned());
         self.index_dirty = true;
         self.rekey_stories(lid, pn);
+        self.rekey_labels(lid, pn);
         if self.chats.contains_key(lid) {
             self.merge(lid, pn);
         }
@@ -1066,26 +1112,41 @@ impl Store {
             // Só o autor apaga ou edita (a biblioteca não confere): um
             // contato não reescreve nem some com a mensagem de outra pessoa.
             // Apagada por administrador de grupo fica à vista no Papeo.
-            Parsed::Revoke { target } => self.update(&chat, target, |m| {
-                if !same_author(m, inc) {
-                    return false;
+            Parsed::Revoke { target } => {
+                let change = self.update(&chat, target, |m| {
+                    if !same_author(m, inc) {
+                        return false;
+                    }
+                    m.revoked = true;
+                    m.text.clear();
+                    m.thumb = None;
+                    m.media = None;
+                    m.quote = None;
+                    m.file_name = None;
+                    m.transcript = None;
+                    true
+                });
+                // A etiqueta de uma mensagem que já saiu do histórico
+                // também perde a cópia (spec 57, R6).
+                if change.is_none() && self.find(&chat, target).is_none() {
+                    self.label_remote(&chat, target, inc, None);
                 }
-                m.revoked = true;
-                m.text.clear();
-                m.thumb = None;
-                m.media = None;
-                m.quote = None;
-                m.file_name = None;
-                true
-            }),
-            Parsed::Edit { target, text } => self.update(&chat, target, |m| {
-                if m.revoked || !same_author(m, inc) {
-                    return false;
+                change
+            }
+            Parsed::Edit { target, text } => {
+                let change = self.update(&chat, target, |m| {
+                    if m.revoked || !same_author(m, inc) {
+                        return false;
+                    }
+                    m.text = text.clone();
+                    m.edited = true;
+                    true
+                });
+                if change.is_none() && self.find(&chat, target).is_none() {
+                    self.label_remote(&chat, target, inc, Some(text));
                 }
-                m.text = text.clone();
-                m.edited = true;
-                true
-            }),
+                change
+            }
             Parsed::Ephemeral { seconds } => {
                 self.ensure_chat(&chat, inc.is_group, inc.ts);
                 let c = self.chats.get_mut(&chat)?;
@@ -1278,13 +1339,20 @@ impl Store {
             .rev()
             .filter(|m| !m.revoked && m.searchable().contains(&query))
             .take(limit)
-            .map(|m| Found {
-                id: m.id.clone(),
-                ts: m.ts,
-                from_me: m.from_me,
-                sender_name: m.sender_name.clone(),
-                kind: m.kind,
-                text: snippet(&m.text, &query),
+            .map(|m| {
+                // Achada pela transcrição do áudio (spec 58, R6): o trecho
+                // vem dela.
+                let heard = m.transcript.as_deref().filter(|t| {
+                    !m.text.to_lowercase().contains(&query) && t.to_lowercase().contains(&query)
+                });
+                Found {
+                    id: m.id.clone(),
+                    ts: m.ts,
+                    from_me: m.from_me,
+                    sender_name: m.sender_name.clone(),
+                    kind: m.kind,
+                    text: snippet(heard.unwrap_or(&m.text), &query),
+                }
             })
             .collect()
     }
@@ -1353,9 +1421,11 @@ impl Store {
             if !f(msg) {
                 return None;
             }
+            let msg = msg.clone();
+            self.sync_label(chat, &msg);
             return Some(Change::Updated {
                 chat: chat.to_owned(),
-                msg: msg.clone(),
+                msg,
             });
         }
         let list = self.msgs_mut(chat);
@@ -1366,6 +1436,7 @@ impl Store {
         let msg = msg.clone();
         let is_last = list.last().is_some_and(|m| m.id == msg.id);
         self.dirty.insert(chat.to_owned());
+        self.sync_label(chat, &msg);
         if is_last {
             if let Some(c) = self.chats.get_mut(chat) {
                 c.last = Some(msg.preview());
@@ -1912,6 +1983,10 @@ impl Store {
         };
         let changed = c.locked != locked;
         c.locked = locked;
+        // As etiquetas da conversa aparecem ou somem da lista (spec 57, R9).
+        if changed && self.labels.iter().any(|l| l.chat == chat) {
+            self.labels_changed = true;
+        }
         changed
     }
 
@@ -1972,6 +2047,14 @@ impl Store {
 
     /// Apaga a conversa e as mensagens dela (R31).
     pub fn delete_chat(&mut self, chat: &str) -> bool {
+        // As etiquetas saem mesmo que a conversa já tenha saído pelo teto
+        // de conversas (spec 57, R7).
+        self.drop_labels(chat);
+        self.forget_chat(chat)
+    }
+
+    /// Tira a conversa e as mensagens do guarda, sem mexer nas etiquetas.
+    fn forget_chat(&mut self, chat: &str) -> bool {
         if self.chats.remove(chat).is_none() {
             return false;
         }
@@ -2005,6 +2088,9 @@ impl Store {
 
     /// Apaga uma mensagem só aqui (R33).
     pub fn delete_message(&mut self, chat: &str, id: &str) -> bool {
+        // A etiqueta sai mesmo que a mensagem já tenha saído do histórico
+        // (apagada noutro aparelho; spec 57, R7).
+        self.remove_label(chat, id);
         if !self.chats.contains_key(chat) {
             return false;
         }
@@ -2041,6 +2127,32 @@ impl Store {
         }
     }
 
+    /// Guarda a transcrição local de um áudio (spec 58, R5 e R6): na
+    /// mensagem, se ainda está na conversa (a cópia da etiqueta acompanha),
+    /// ou só na cópia da etiqueta. Devolve a mensagem como ficou e se a
+    /// transcrição foi guardada em algum lugar. Mensagem antiga que o Papeo
+    /// só tem na memória (spec 54) a perde quando a conversa é fechada.
+    pub fn set_transcript(&mut self, chat: &str, id: &str, text: &str) -> (Option<Msg>, bool) {
+        let text = transcript_text(text);
+        if text.is_empty() {
+            return (None, false);
+        }
+        if self.find(chat, id).is_none() {
+            return (None, self.label_transcript(chat, id, &text));
+        }
+        let change = self.update(chat, id, |m| {
+            if m.revoked || !matches!(m.kind, Kind::Voice | Kind::Audio) {
+                return false;
+            }
+            m.transcript = Some(text);
+            true
+        });
+        match change {
+            Some(Change::Updated { msg, .. }) | Some(Change::New { msg, .. }) => (Some(msg), true),
+            _ => (None, false),
+        }
+    }
+
     /// Texto novo de uma mensagem própria (R32).
     pub fn edit_own(&mut self, chat: &str, id: &str, text: &str) -> Option<Msg> {
         match self.update(chat, id, |m| {
@@ -2068,6 +2180,7 @@ impl Store {
             m.media = None;
             m.quote = None;
             m.file_name = None;
+            m.transcript = None;
             true
         })? {
             Change::Updated { msg, .. } | Change::New { msg, .. } => Some(msg),
@@ -2099,7 +2212,9 @@ impl Store {
                 && !c.archived
                 && c.remind_at.is_none()
         }) && self.msgs_mut(chat).is_empty();
-        empty && self.delete_chat(chat)
+        // As etiquetas ficam: a conversa pode ser a que saiu pelo teto de
+        // conversas e voltou só como "conversa nova" (spec 57).
+        empty && self.forget_chat(chat)
     }
 }
 

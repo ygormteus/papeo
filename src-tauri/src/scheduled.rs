@@ -393,6 +393,16 @@ fn view(sched: &str, item: &Item) -> ScheduledView {
 }
 
 /// Agendados da conta, pela hora (R14).
+/// Algum e-mail agendado está saindo agora: reiniciar o app no meio o
+/// deixaria como "pode ter sido enviado" (spec 10, R11).
+pub fn busy(app: &AppHandle) -> bool {
+    let Ok(s) = queue(app) else {
+        return false;
+    };
+    let q = s.queue.lock().unwrap_or_else(|e| e.into_inner());
+    q.items.values().any(|i| i.sending)
+}
+
 pub fn list(app: &AppHandle, id: &str) -> Result<Vec<ScheduledView>, String> {
     let s = queue(app)?;
     ensure_loaded(app, &s);
@@ -614,7 +624,7 @@ fn local_time(at: u64) -> String {
         .unwrap_or_default()
 }
 
-fn notice(app: &AppHandle, id: &str, body: String) {
+pub(crate) fn notice(app: &AppHandle, id: &str, body: String) {
     let title = app
         .state::<AppState>()
         .lock()

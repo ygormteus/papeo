@@ -177,6 +177,16 @@ const en: Record<string, string> = {
   "Busca global": "Global search",
   "Buscar em e-mails, Talk, documentos, tarefas e anotações…": "Search emails, Talk, documents, tasks and notes…",
   "Procura nas listas guardadas e, com 3 letras ou mais, na Caixa de Entrada e nos Enviados de cada conta de e-mail.": "Searches the saved lists and, with 3 letters or more, the Inbox and Sent folders of each email account.",
+  "Arquivos para enviar": "Files to send",
+  "Imagem colada": "Pasted image",
+  "Enviar {n}": "Send {n}",
+  "Arquivo grande demais (até 100 MB).": "File too large (up to 100 MB).",
+  "Dá para enviar até {n} arquivos de uma vez.": "You can send up to {n} files at once.",
+  "{n} arquivos enviados.": "{n} files sent.",
+  "O texto escrito vai em seguida.": "The text you typed is sent right after.",
+  "O texto escrito vai como legenda.": "The text you typed goes as the caption.",
+  "Espere o envio em andamento terminar.": "Wait for the current upload to finish.",
+  "{n} arquivos não foram enviados: {erro}": "{n} files were not sent: {erro}",
 };
 
 export default en;

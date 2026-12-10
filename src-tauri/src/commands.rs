@@ -279,6 +279,10 @@ pub async fn set_mail_account(
             .as_ref()
             .map(|m| m.signature_html.clone())
             .unwrap_or_default(),
+        aliases: previous
+            .as_ref()
+            .map(|m| m.aliases.clone())
+            .unwrap_or_default(),
     }
     .sanitized()?;
     let secret = input.password.filter(|p| !p.is_empty());
@@ -415,6 +419,10 @@ pub async fn mail_microsoft_login(
         signature_html: previous
             .as_ref()
             .map(|m| m.signature_html.clone())
+            .unwrap_or_default(),
+        aliases: previous
+            .as_ref()
+            .map(|m| m.aliases.clone())
             .unwrap_or_default(),
     }
     .sanitized()?;
@@ -977,8 +985,12 @@ pub async fn set_preferences(
             .chain(crate::pdf::windows(&app))
             .chain(crate::writer::windows(&app))
             .chain(crate::compose_window::windows(&app))
+            .chain(crate::mail_view::windows(&app))
         {
             let _ = window.set_content_protected(v);
+        }
+        if v {
+            crate::mail_view::hide_subjects(&app);
         }
     }
     if prefs.open_links == Some(papeo_core::LinkTarget::Browser) {
@@ -1566,6 +1578,7 @@ pub async fn set_appearance(
         .chain(crate::pdf::windows(&app))
         .chain(crate::writer::windows(&app))
         .chain(crate::compose_window::windows(&app))
+        .chain(crate::mail_view::windows(&app))
     {
         let _ = window.set_theme(crate::window_theme(appearance));
     }
@@ -1587,18 +1600,42 @@ pub async fn install_update(app: AppHandle) -> CmdResult {
     Ok(snapshot(&app))
 }
 
-/// Liga/desliga a verificação automática; também registra que o aviso foi visto.
+/// Liga/desliga a verificação automática e, com `auto`, a instalação
+/// sozinha (spec 10, R8); também registra que o aviso foi visto. Sem
+/// `auto`, a escolha anterior continua. Sem a verificação, nada instala
+/// sozinho.
 #[tauri::command]
-pub async fn set_updates(app: AppHandle, state: State<'_, AppState>, check: bool) -> CmdResult {
+pub async fn set_updates(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    check: bool,
+    auto: Option<bool>,
+) -> CmdResult {
     ensure_unlocked(&app)?;
     state.update(|inner| {
-        inner.config.settings.updates = papeo_core::UpdatePrefs {
-            check,
-            notice_seen: true,
-        };
+        inner.config.settings.updates = inner.config.settings.updates.chosen(check, auto);
         Ok(())
     })?;
     Ok(publish(&app))
+}
+
+/// A interface desta webview tem algo escrito ou anexado ainda não enviado
+/// (`hold`), ou deixou de ter: enquanto houver, nada instala sozinho (spec
+/// 10, R11). Vale por webview; a que fecha sai da conta sozinha.
+#[tauri::command]
+pub async fn set_update_hold(
+    webview: tauri::Webview,
+    state: State<'_, AppState>,
+    hold: bool,
+) -> CmdResult<()> {
+    let label = webview.label().to_owned();
+    let mut inner = state.lock();
+    if hold {
+        inner.update_holds.insert(label);
+    } else {
+        inner.update_holds.remove(&label);
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1944,6 +1981,22 @@ pub async fn mail_open_draft(
     crate::mailbox::open_draft(app, id, folder, uid, validity).await
 }
 
+/// Responde ao pedido de confirmação de leitura de uma mensagem (spec 56):
+/// envia a confirmação (`send`) ou só registra que a pessoa não quis.
+/// Devolve um texto quando o pedido fica respondido com algo a dizer.
+#[tauri::command]
+pub async fn mail_receipt(
+    app: AppHandle,
+    id: String,
+    folder: String,
+    uid: u32,
+    validity: Option<u32>,
+    send: bool,
+) -> CmdResult<Option<String>> {
+    ensure_unlocked(&app)?;
+    crate::mailbox::receipt(app, id, folder, uid, validity, send).await
+}
+
 /// Envio com espera para desfazer (spec 16): confere, guarda e agenda.
 #[tauri::command]
 pub async fn mail_send_later(
@@ -2074,6 +2127,28 @@ pub async fn set_mail_signature(
             .ok_or(tr("Esta conta não tem o e-mail por IMAP configurado."))?;
         mail.signature = text;
         mail.signature_html = html.into();
+        Ok(())
+    })?;
+    Ok(publish(&app))
+}
+
+/// Outros endereços da pessoa naquela conta (spec 09, R20): ficam fora dos
+/// destinatários de "Responder a todos".
+#[tauri::command]
+pub async fn set_mail_aliases(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    aliases: Vec<String>,
+) -> CmdResult {
+    ensure_unlocked(&app)?;
+    state.update(|inner| {
+        let mail = inner
+            .service_mut(&id)?
+            .mail
+            .as_mut()
+            .ok_or(tr("Esta conta não tem o e-mail por IMAP configurado."))?;
+        mail.aliases = papeo_core::mail::normalize_aliases(&aliases, &mail.user);
         Ok(())
     })?;
     Ok(publish(&app))
@@ -2262,6 +2337,17 @@ pub async fn talk_file(
 pub async fn talk_upload(app: AppHandle, id: String, token: String, path: String) -> CmdResult<()> {
     ensure_unlocked(&app)?;
     crate::talk::upload(app, id, token, path).await
+}
+
+/// Envia bytes colados ou arrastados para a conversa (spec 29, R18): o
+/// corpo cru traz o cabeçalho (conta, conversa, nome) e o arquivo.
+#[tauri::command]
+pub async fn talk_upload_bytes(app: AppHandle, request: tauri::ipc::Request<'_>) -> CmdResult<()> {
+    ensure_unlocked(&app)?;
+    let tauri::ipc::InvokeBody::Raw(body) = request.body() else {
+        return Err(tr("Arquivo não encontrado.").into());
+    };
+    crate::talk::upload_bytes(app, body).await
 }
 
 // ---------------------------------------------------------------------------
@@ -2478,6 +2564,188 @@ pub async fn wa_msg_action(
     action: crate::whatsapp::MsgAction,
 ) -> CmdResult<Option<papeo_whatsapp::Msg>> {
     crate::whatsapp::msg_action(&app, &id, &chat, &msg, action).await
+}
+
+/// Etiquetas em mensagens da conta (spec 57, R3).
+#[tauri::command]
+pub async fn wa_labels(app: AppHandle, id: String) -> CmdResult<Vec<papeo_whatsapp::LabelView>> {
+    crate::whatsapp::labels(&app, &id)
+}
+
+/// Põe ou muda a etiqueta de uma mensagem (spec 57, R1, R2).
+#[tauri::command]
+pub async fn wa_label_set(
+    app: AppHandle,
+    id: String,
+    chat: String,
+    msg: String,
+    name: String,
+    note: String,
+) -> CmdResult<papeo_whatsapp::LabelView> {
+    crate::whatsapp::label_set(&app, &id, &chat, &msg, &name, &note).await
+}
+
+/// Tira a etiqueta de uma mensagem (spec 57, R2).
+#[tauri::command]
+pub async fn wa_label_remove(
+    app: AppHandle,
+    id: String,
+    chat: String,
+    msg: String,
+) -> CmdResult<()> {
+    crate::whatsapp::label_remove(&app, &id, &chat, &msg)
+}
+
+/// Se a mensagem etiquetada ainda está guardada na conversa (spec 57, R4).
+#[tauri::command]
+pub async fn wa_label_stored(
+    app: AppHandle,
+    id: String,
+    chat: String,
+    msg: String,
+) -> CmdResult<bool> {
+    crate::whatsapp::label_stored(&app, &id, &chat, &msg)
+}
+
+/// A cópia do áudio de uma mensagem etiquetada, em `data:` (spec 57, R5).
+#[tauri::command]
+pub async fn wa_label_audio(
+    app: AppHandle,
+    id: String,
+    chat: String,
+    msg: String,
+) -> CmdResult<String> {
+    crate::whatsapp::label_audio(&app, &id, &chat, &msg).await
+}
+
+/// Transcreve neste computador o áudio de uma mensagem (spec 58, R4–R6);
+/// devolve o texto.
+#[tauri::command]
+pub async fn wa_transcribe(
+    app: AppHandle,
+    id: String,
+    chat: String,
+    msg: String,
+) -> CmdResult<String> {
+    crate::whatsapp::transcribe(&app, &id, &chat, &msg).await
+}
+
+/// Cancela a transcrição em andamento (spec 58, R4).
+#[tauri::command]
+pub async fn wa_transcribe_cancel(app: AppHandle) -> CmdResult<()> {
+    crate::speech::cancel(&app);
+    Ok(())
+}
+
+/// Mensagens etiquetadas da conta do Talk (spec 60, R3).
+#[tauri::command]
+pub async fn talk_labels(
+    app: AppHandle,
+    id: String,
+) -> CmdResult<Vec<papeo_core::talk_labels::Label>> {
+    ensure_unlocked(&app)?;
+    crate::talk_labels::list(&app, &id)
+}
+
+/// Põe ou muda a etiqueta de uma mensagem do Talk (spec 60, R1 e R2); `msg`
+/// é a cópia que a tela mostra, posta nos limites pelo backend.
+#[tauri::command]
+pub async fn talk_label_set(
+    app: AppHandle,
+    id: String,
+    room: String,
+    room_name: String,
+    name: String,
+    note: String,
+    msg: papeo_core::talk_labels::Kept,
+) -> CmdResult<Vec<papeo_core::talk_labels::Label>> {
+    ensure_unlocked(&app)?;
+    crate::talk_labels::set(&app, &id, &room, &room_name, &name, &note, &msg)
+}
+
+#[tauri::command]
+pub async fn talk_label_remove(
+    app: AppHandle,
+    id: String,
+    room: String,
+    msg: i64,
+) -> CmdResult<Vec<papeo_core::talk_labels::Label>> {
+    ensure_unlocked(&app)?;
+    crate::talk_labels::remove(&app, &id, &room, msg)
+}
+
+/// Transcreve um arquivo de áudio de uma mensagem do Talk (spec 59, R1); o
+/// andamento vai só para a janela que pediu.
+#[tauri::command]
+pub async fn talk_transcribe(
+    app: AppHandle,
+    webview: tauri::Webview,
+    id: String,
+    path: String,
+    ticket: u64,
+) -> CmdResult<String> {
+    ensure_unlocked(&app)?;
+    let who = (webview.label().to_owned(), ticket);
+    crate::talk::transcribe(app, who, id, path).await
+}
+
+/// Cancela o pedido de transcrição `ticket` desta janela (spec 59, R9): em
+/// andamento ou ainda por começar. Não atinge o de outra janela.
+#[tauri::command]
+pub async fn transcribe_cancel(
+    app: AppHandle,
+    webview: tauri::Webview,
+    ticket: u64,
+) -> CmdResult<()> {
+    crate::speech::cancel_for(&app, (webview.label().to_owned(), ticket));
+    Ok(())
+}
+
+/// Transcreve um anexo de áudio de um e-mail (spec 59, R2); o andamento vai
+/// só para a janela que pediu.
+#[tauri::command]
+pub async fn mail_transcribe(
+    webview: tauri::Webview,
+    id: String,
+    folder: String,
+    uid: u32,
+    index: u32,
+    validity: Option<u32>,
+    ticket: u64,
+) -> CmdResult<String> {
+    let app = webview.app_handle().clone();
+    ensure_unlocked(&app)?;
+    let who = (webview.label().to_owned(), ticket);
+    crate::mailbox::transcribe(app, who, id, folder, uid, index, validity).await
+}
+
+/// Modelos de transcrição: o instalado e o download (spec 58, R1).
+#[tauri::command]
+pub async fn speech_state(app: AppHandle) -> CmdResult<crate::speech::StateView> {
+    Ok(crate::speech::state(&app))
+}
+
+/// Baixa um modelo de transcrição, a pedido da pessoa (spec 58, R2).
+#[tauri::command]
+pub async fn speech_download(app: AppHandle, model: String) -> CmdResult<()> {
+    ensure_unlocked(&app)?;
+    crate::speech::download(&app, &model)
+}
+
+/// Cancela o download do modelo ou descarta o que parou no meio (spec 58,
+/// R2).
+#[tauri::command]
+pub async fn speech_download_cancel(app: AppHandle) -> CmdResult<()> {
+    ensure_unlocked(&app)?;
+    crate::speech::download_cancel(&app);
+    Ok(())
+}
+
+/// Apaga o modelo de transcrição instalado (spec 58, R3).
+#[tauri::command]
+pub async fn speech_remove(app: AppHandle) -> CmdResult<()> {
+    ensure_unlocked(&app)?;
+    crate::speech::remove(&app)
 }
 
 /// Encaminhar uma mensagem (R34).

@@ -2,6 +2,7 @@
   import type { Snippet } from "svelte";
   import {
     Archive,
+    AtSign,
     Ban,
     CheckCheck,
     FolderInput,
@@ -53,6 +54,7 @@
     searchInput = $bindable(),
     oncompose,
     onsignature,
+    onaliases,
     onsite,
     onchoosefolder,
     onsearch,
@@ -77,6 +79,7 @@
     grouping = false,
     accountUnread = 0,
     onclickthread = () => {},
+    onpopitem = () => {},
     ontogglethreads = () => {},
     offline = false,
     stored = () => false,
@@ -108,6 +111,7 @@
     searchInput: HTMLInputElement | undefined;
     oncompose: () => void;
     onsignature: () => void;
+    onaliases: () => void;
     onsite: () => void;
     onchoosefolder: (path: string) => void;
     onsearch: (e: SubmitEvent) => void;
@@ -137,6 +141,8 @@
     /** Contador da conta, para a Caixa de Entrada antes da primeira rodada. */
     accountUnread?: number;
     onclickthread?: (e: MouseEvent, t: MailThread) => void;
+    /** Dois cliques numa mensagem: abre em outra janela (spec 55, R1). */
+    onpopitem?: (e: MouseEvent, uid: number) => void;
     ontogglethreads?: () => void;
     /** Sem conexão (spec 42): ações que mudam o servidor desabilitadas (R13)
      * e o aviso no lugar do erro (R9). */
@@ -174,6 +180,7 @@
     </select>
     <button class="icon-btn" onclick={() => oncompose()} aria-label={t("Escrever")} title={t("Escrever")}><PenLine size={15} /></button>
     <button class="icon-btn" onclick={onsignature} aria-label={t("Assinatura")} title={t("Assinatura")}><Signature size={15} /></button>
+    <button class="icon-btn" onclick={onaliases} aria-label={t("Meus endereços")} title={t("Meus endereços")}><AtSign size={15} /></button>
     <button class="icon-btn" onclick={onsite} aria-label={t("Abrir no site")} title={t("Abrir no site")}><Globe size={15} /></button>
   </div>
   <form class="search" onsubmit={onsearch} role="search">
@@ -249,6 +256,7 @@
           ondragstart={(e) => ondragstart(e, m.uid)}
           {ondragend}
           onclick={(e) => onclickitem(e, m.uid)}
+          ondblclick={(e) => onpopitem(e, m.uid)}
         >
           <span class="line">
             <span class="who">{current?.role === "sent" || current?.role === "drafts" ? t("Para: {valor}", { valor: who(m.to[0]) }) : who(m.from)}</span>

@@ -21,6 +21,7 @@ mod lock;
 mod mail;
 mod mail_cache;
 mod mail_offline;
+mod mail_view;
 mod mailbox;
 mod memory;
 #[cfg(target_os = "macos")]
@@ -47,9 +48,12 @@ use tauri_plugin_single_instance as _;
 mod sessions;
 mod sheets;
 mod silence;
+mod speech;
+mod speech_worker;
 mod state;
 mod sync;
 mod talk;
+mod talk_labels;
 mod tray;
 mod updater;
 mod usage;
@@ -481,6 +485,13 @@ pub fn run() {
     {
         std::process::exit(pdf_worker::run());
     }
+    // Trabalhador da transcrição de áudio (spec 58), do mesmo jeito.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == speech_worker::WORKER_ARG)
+    {
+        std::process::exit(speech_worker::run());
+    }
     let builder = tauri::Builder::default();
     // Uma instância só (spec 35 R28; o plugin vem antes dos outros): a
     // segunda execução entrega os argumentos a esta e sai. Arquivo de
@@ -530,8 +541,11 @@ pub fn run() {
             if !writable {
                 store_path = config_dir.join(state::FALLBACK_STORE);
             }
-            let started_hidden =
-                config.settings.start_hidden && std::env::args().any(|a| a == HIDDEN_ARG);
+            // Reaberto por uma instalação sozinha feita com a janela
+            // escondida: volta escondido (spec 10, R13).
+            let returned_hidden = updater::take_hidden_mark(&config_dir);
+            let started_hidden = returned_hidden
+                || (config.settings.start_hidden && std::env::args().any(|a| a == HIDDEN_ARG));
             let protected = config.settings.protect_screen;
             let appearance = config.settings.appearance;
             lang::apply(config.settings.language);
@@ -568,6 +582,7 @@ pub fn run() {
                 state.persist(&inner)?;
             }
             app.manage(state);
+            app.manage(speech::Speech::default());
             build_main_window(handle, !started_hidden, protected, appearance)?;
             // Autoteste: só a janela e a conta de teste; sem chaveiro, bandeja,
             // sincronização ou manutenção.
@@ -663,7 +678,13 @@ pub fn run() {
             commands::talk_avatar,
             commands::talk_preview,
             commands::talk_file,
+            commands::talk_transcribe,
+            commands::talk_labels,
+            commands::talk_label_set,
+            commands::talk_label_remove,
+            commands::transcribe_cancel,
             commands::talk_upload,
+            commands::talk_upload_bytes,
             commands::wa_state,
             commands::wa_link,
             commands::wa_link_cancel,
@@ -681,6 +702,17 @@ pub fn run() {
             commands::wa_react,
             commands::wa_chat_action,
             commands::wa_msg_action,
+            commands::wa_labels,
+            commands::wa_label_set,
+            commands::wa_label_remove,
+            commands::wa_label_audio,
+            commands::wa_label_stored,
+            commands::wa_transcribe,
+            commands::wa_transcribe_cancel,
+            commands::speech_state,
+            commands::speech_download,
+            commands::speech_download_cancel,
+            commands::speech_remove,
             commands::wa_forward,
             commands::wa_new_chat,
             commands::wa_locked,
@@ -758,6 +790,7 @@ pub fn run() {
             cloud_work::cloud_work_discard,
             cloud_work::cloud_work_stay,
             commands::mail_save_attachment,
+            commands::mail_transcribe,
             commands::mail_save_attachments,
             commands::mail_forward_attachments,
             commands::mail_contacts,
@@ -769,8 +802,12 @@ pub fn run() {
             compose_window::mail_compose_start,
             compose_window::mail_compose_close,
             compose_window::mail_compose_dirty,
+            mail_view::mail_view_window,
+            mail_view::mail_view_start,
+            mail_view::mail_view_print,
             commands::mail_discard_draft,
             commands::mail_open_draft,
+            commands::mail_receipt,
             commands::mail_send_later,
             commands::mail_send_cancel,
             commands::mail_send_waiting,
@@ -783,6 +820,7 @@ pub fn run() {
             commands::mail_schedule_now,
             commands::dismiss_silence_summary,
             commands::set_mail_signature,
+            commands::set_mail_aliases,
             commands::mail_show_site,
             commands::mail_reveal_file,
             commands::set_notifications,
@@ -834,6 +872,7 @@ pub fn run() {
             commands::check_update,
             commands::install_update,
             commands::set_updates,
+            commands::set_update_hold,
             organizer::get_organizer,
             organizer::save_task,
             organizer::set_task_done,

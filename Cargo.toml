@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["src-tauri", "crates/papeo-core", "crates/papeo-office", "crates/papeo-pdf", "crates/papeo-whatsapp"]
+members = ["src-tauri", "crates/papeo-core", "crates/papeo-office", "crates/papeo-pdf", "crates/papeo-speech", "crates/papeo-whatsapp"]
 
 [profile.release]
 codegen-units = 1
@@ -9,3 +9,35 @@ lto = "thin"
 opt-level = "s"
 panic = "abort"
 strip = true
+
+# Transcrição de áudio (spec 58): o cálculo do Whisper e o decodificador de
+# Opus rodam otimizados para velocidade (com "s", o tempo por áudio sobe).
+[profile.release.package.papeo-speech]
+opt-level = 3
+[profile.release.package.candle-core]
+opt-level = 3
+[profile.release.package.candle-nn]
+opt-level = 3
+[profile.release.package.candle-transformers]
+opt-level = 3
+[profile.release.package.gemm]
+opt-level = 3
+[profile.release.package.gemm-common]
+opt-level = 3
+[profile.release.package.gemm-f32]
+opt-level = 3
+[profile.release.package.opus-decoder]
+opt-level = 3
+# Leitores de MP3, AAC e WAV (spec 59): o mesmo motivo.
+[profile.release.package.symphonia-core]
+opt-level = 3
+[profile.release.package.symphonia-bundle-mp3]
+opt-level = 3
+[profile.release.package.symphonia-codec-aac]
+opt-level = 3
+[profile.release.package.symphonia-codec-pcm]
+opt-level = 3
+[profile.release.package.symphonia-format-isomp4]
+opt-level = 3
+[profile.release.package.symphonia-format-riff]
+opt-level = 3

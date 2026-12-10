@@ -2,6 +2,7 @@
   import {
     Archive,
     ArrowLeft,
+    AudioLines,
     Ban,
     Download,
     Flag,
@@ -10,9 +11,13 @@
     Image,
     Inbox,
     LoaderCircle,
+    MailCheck,
     MailOpen,
     MailX,
+    Maximize2,
+    PackageCheck,
     Paperclip,
+    Printer,
     HardDriveDownload,
     RefreshCw,
     WifiOff,
@@ -22,9 +27,12 @@
   } from "@lucide/svelte";
   import { locale, t } from "../i18n.svelte";
   import AddressList from "../AddressList.svelte";
-  import { api, type MailAddr, type MailMessage, type MailRole } from "../api";
+  import { api, type MailAddr, type MailDeliveryLine, type MailMessage, type MailRole } from "../api";
   import { addr } from "./compose";
   import { pieces, size, who } from "./format";
+  import { mailCsp } from "./print";
+  import { isAudioFile } from "../audioFile";
+  import TranscriptDialog from "../TranscriptDialog.svelte";
 
   let {
     message,
@@ -53,10 +61,16 @@
     onsaveall,
     onopenattachment,
     onsaveattachment,
+    ontranscribe,
     ontrust,
     onshortcut,
     offline = false,
     onretry = () => {},
+    windowed = false,
+    onwindow = () => {},
+    onprint = () => {},
+    receiptBusy = false,
+    onreceipt = () => {},
   }: {
     message: MailMessage;
     /** Papel da pasta aberta. */
@@ -89,6 +103,8 @@
     onsaveall: () => void;
     onopenattachment: (index: number) => void;
     onsaveattachment: (index: number) => void;
+    /** Transcreve o anexo de áudio neste computador (spec 59). */
+    ontranscribe?: (index: number, ticket: number) => Promise<string>;
     ontrust: (email: string, on: boolean) => void;
     /** Atalhos de teclado valem com o foco no corpo do e-mail também. */
     onshortcut: (e: KeyboardEvent) => void;
@@ -97,6 +113,16 @@
     offline?: boolean;
     /** "Tentar de novo" do aviso da cópia guardada. */
     onretry?: () => void;
+    /** Mensagem em janela própria (spec 55): só responder e imprimir; o
+     * que muda a caixa fica no leitor. */
+    windowed?: boolean;
+    /** "Abrir em outra janela" (só no leitor). */
+    onwindow?: () => void;
+    onprint?: () => void;
+    /** Respondendo ao pedido de confirmação de leitura (spec 56). */
+    receiptBusy?: boolean;
+    /** Enviar (`true`) ou não a confirmação de leitura. */
+    onreceipt?: (send: boolean) => void;
   } = $props();
 
   const noNet = $derived(offline || !!message.offline);
@@ -109,6 +135,20 @@
 
   let frame: HTMLIFrameElement | undefined = $state();
 
+  // Transcrição de anexo de áudio (spec 59): o texto vale enquanto esta
+  // mensagem está aberta.
+  let hearing = $state<{ index: number; name: string } | null>(null);
+  let transcripts = $state<Record<number, string>>({});
+  let transcriptsOf = "";
+  $effect.pre(() => {
+    // O UID se repete entre pastas: a mensagem é a mesma só com o resto igual.
+    const now = `${message.uid}\n${message.messageId}\n${message.date}`;
+    if (transcriptsOf === now) return;
+    transcriptsOf = now;
+    hearing = null;
+    transcripts = {};
+  });
+
   const m = $derived(message);
   const compose = (a: MailAddr) => oncompose(addr(a));
 
@@ -119,10 +159,30 @@
   // fundo e o estilo do `<body>` do e-mail (spec 38).
   const srcdoc = $derived.by(() => {
     if (!message.html) return "";
-    const img = showImages ? "data: https: http:" : "data:";
-    const csp = `default-src 'none'; img-src ${img}; style-src 'unsafe-inline'${showImages ? " https:" : ""}; font-src data:${showImages ? " https:" : ""}`;
+    const csp = mailCsp(showImages);
     return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank"><style>html,body{margin:0;background:#fff;color:#1f2328;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;overflow-wrap:break-word}html{height:100%}body{padding:16px;min-height:100%;box-sizing:border-box}body:has(>.papeo-body){padding:0}.papeo-body{padding:16px;min-height:100%;box-sizing:border-box}img{max-width:100%;height:auto}table{max-width:100%}pre{white-space:pre-wrap}</style></head><body>${message.html}</body></html>`;
   });
+
+  /** Uma linha do relatório de entrega (spec 61, R5), nas palavras do Papeo;
+   * o motivo é o texto do servidor, ou o código quando ele não veio. */
+  function deliveryText(line: MailDeliveryLine): string {
+    const endereco = line.recipient;
+    const motivo = line.detail || line.status;
+    switch (line.action) {
+      case "delivered":
+        return t("Entregue a {endereco}.", { endereco });
+      case "relayed":
+        return t("Repassada a um servidor que não confirma a entrega: {endereco}.", { endereco });
+      case "expanded":
+        return t("Entregue a uma lista: {endereco}.", { endereco });
+      case "delayed":
+        return t("Atrasada para {endereco}: o servidor ainda está tentando.", { endereco });
+      default:
+        return motivo
+          ? t("Não entregue a {endereco}. Motivo informado: {motivo}", { endereco, motivo })
+          : t("Não entregue a {endereco}.", { endereco });
+    }
+  }
 
   function link(href: string | null) {
     if (!href) return;
@@ -158,13 +218,18 @@
 </script>
 
 <div class="toolbar">
-  <button class="icon-btn ghost back" onclick={onclose} aria-label={t("Voltar à lista")}><ArrowLeft size={17} /></button>
+  {#if !windowed}<button class="icon-btn ghost back" onclick={onclose} aria-label={t("Voltar à lista")}><ArrowLeft size={17} /></button>{/if}
   <button class="btn" onclick={() => onreply(false)}><Reply size={15} /> {t("Responder")}</button>
   <button class="icon-btn" onclick={() => onreply(true)} title={t("Responder a todos")} aria-label={t("Responder a todos")}><ReplyAll size={16} /></button>
+  {#if !windowed}
   <button class="icon-btn" onclick={() => onforward()} disabled={forwarding} aria-busy={forwarding} title={t("Encaminhar")} aria-label={t("Encaminhar")}>
     {#if forwarding}<LoaderCircle size={16} class="spin" />{:else}<Forward size={16} />{/if}
   </button>
+  {/if}
   <span class="sep"></span>
+  <button class="icon-btn" onclick={() => onprint()} title={t("Imprimir")} aria-label={t("Imprimir")}><Printer size={16} /></button>
+  {#if !windowed}
+  <button class="icon-btn" onclick={() => onwindow()} title={t("Abrir em outra janela")} aria-label={t("Abrir em outra janela")}><Maximize2 size={16} /></button>
   {#if hasArchive && role !== "archive" && role !== "all"}
     <button class="icon-btn" disabled={noNet} onclick={() => onmove(m.uid, "role:archive", t("Arquivada."))} title={tip(t("Arquivar"))} aria-label={t("Arquivar")}><Archive size={16} /></button>
   {/if}
@@ -197,13 +262,14 @@
   >
     <Flag size={16} />
   </button>
+  {/if}
 </div>
 <div class="scroll">
   {#if m.offline}
     <div class="offline" role="status">
       <WifiOff size={15} />
       <span>{t("Sem conexão — mostrando a cópia guardada em {data}", { data: savedAt })}</span>
-      <button class="link-btn" onclick={() => onretry()}><RefreshCw size={13} /> {t("Tentar de novo")}</button>
+      {#if !windowed}<button class="link-btn" onclick={() => onretry()}><RefreshCw size={13} /> {t("Tentar de novo")}</button>{/if}
     </div>
   {/if}
   <header class="head">
@@ -216,7 +282,7 @@
       </span>
       <span class="date">{m.date ? new Date(m.date * 1000).toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" }) : ""}</span>
     </div>
-    {#if m.unsubscribe}
+    {#if m.unsubscribe && !windowed}
       {@const byMail = /^mailto:/i.test(m.unsubscribe)}
       <button class="link-btn unsubscribe" disabled={noNet && byMail} onclick={() => onunsubscribe(m.unsubscribe!)} title={noNet && byMail ? why : m.unsubscribe}>
         <MailX size={13} /> {t("Descadastrar desta lista")}
@@ -227,6 +293,25 @@
       {#if m.cc.length}<AddressList label={t("Cc:")} list={m.cc} oncompose={compose} {oncopied} />{/if}
     {/key}
   </header>
+  {#if m.receiptTo && !windowed && !noNet}
+    <div class="images receipt" role="group" aria-label={t("Confirmação de leitura")} aria-busy={receiptBusy}>
+      <MailCheck size={15} />
+      <span>{t("{quem} pediu confirmação de leitura. Ela vai para {endereco}.", { quem: who(m.from[0]), endereco: m.receiptTo })}</span>
+      <button class="link-btn" disabled={receiptBusy} onclick={() => onreceipt(true)}>{t("Enviar confirmação")}</button>
+      <button class="link-btn" disabled={receiptBusy} onclick={() => onreceipt(false)}>{t("Não enviar")}</button>
+    </div>
+  {/if}
+  {#if m.delivery?.length}
+    <div class="delivery" role="group" aria-label={t("Relatório de entrega")}>
+      <p class="delivery-title"><PackageCheck size={15} /> {t("Relatório de entrega: o que o servidor informou")}</p>
+      <ul>
+        {#each m.delivery as line, i (i)}
+          <li class:failed={line.action === "failed"}>{deliveryText(line)}</li>
+        {/each}
+      </ul>
+      <p class="delivery-hint">{t("É o que o servidor informou, não uma garantia do Papeo. O relatório original segue abaixo.")}</p>
+    </div>
+  {/if}
   {#if m.attachments.length > 1}
     <div class="all-attachments">
       <span>{t("{n} anexos", { n: m.attachments.length })}</span>
@@ -256,6 +341,17 @@
           >
             <Download size={14} />
           </button>
+          {#if ontranscribe && isAudioFile(a.name, a.mime)}
+            <button
+              class="save"
+              disabled={off}
+              onclick={() => (hearing = { index: a.index, name: a.name })}
+              title={off ? t("Anexo não guardado: precisa de conexão.") : transcripts[a.index] ? t("Ver a transcrição") : t("Transcrever")}
+              aria-label={t("Transcrever {nome}", { nome: a.name })}
+            >
+              <AudioLines size={14} />
+            </button>
+          {/if}
         </li>
       {/each}
     </ul>
@@ -266,11 +362,11 @@
       <div class="images">
         <Image size={15} /> {t("Imagens de fora bloqueadas (protegem você de rastreamento).")}
         <button class="link-btn" disabled={noNet} title={noNet ? why : undefined} onclick={() => (showImages = true)}>{t("Mostrar imagens")}</button>
-        {#if sender}
+        {#if sender && !windowed}
           <button class="link-btn" onclick={() => ontrust(sender, true)}>{t("Sempre mostrar de {endereco}", { endereco: sender })}</button>
         {/if}
       </div>
-    {:else if m.hasRemote && sender && trusted(sender)}
+    {:else if m.hasRemote && sender && !windowed && trusted(sender)}
       <div class="images">
         <Image size={15} /> {t("Imagens de {endereco} sempre aparecem.", { endereco: sender })}
         <button class="link-btn" onclick={() => ontrust(sender, false)}>{t("Parar de mostrar")}</button>
@@ -292,6 +388,18 @@
     </div>
   {/if}
 </div>
+
+{#if hearing && ontranscribe}
+  {@const asked = hearing}
+  {@const transcribe = ontranscribe}
+  <TranscriptDialog
+    name={asked.name}
+    text={transcripts[asked.index] ?? null}
+    run={(ticket) => transcribe(asked.index, ticket)}
+    ondone={(text) => (transcripts = { ...transcripts, [asked.index]: text })}
+    onclose={() => (hearing = null)}
+  />
+{/if}
 
 <style>
   .toolbar {
@@ -446,6 +554,44 @@
     background: var(--bg-subtle);
     color: var(--text-muted);
     font-size: 12.5px;
+  }
+  /* Relatório de entrega (spec 61): uma linha por destinatário. */
+  .delivery {
+    margin: 0 20px 10px;
+    padding: 8px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-subtle);
+    color: var(--text-muted);
+    font-size: 12.5px;
+  }
+  .delivery p {
+    margin: 0;
+  }
+  .delivery-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+  }
+  .delivery ul {
+    margin: 6px 0;
+    padding-left: 23px;
+    list-style: disc;
+    color: var(--text);
+  }
+  .delivery li {
+    overflow-wrap: anywhere;
+  }
+  .delivery li.failed {
+    color: var(--danger);
+  }
+  .delivery-hint {
+    font-size: 12px;
+  }
+  /* O texto fica ao lado do ícone e os botões descem se não couberem. */
+  .receipt span {
+    flex: 1 1 220px;
+    min-width: 0;
   }
   .body-frame {
     flex: 1;

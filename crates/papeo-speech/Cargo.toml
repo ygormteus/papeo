@@ -1,0 +1,31 @@
+[package]
+name = "papeo-speech"
+version = "0.28.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+rust-version = "1.88"
+
+# Transcrição local de áudio (spec 58): Ogg/Opus → texto com o Whisper, só
+# com o processador, sem Tauri e sem rede (os testes rodam em qualquer
+# máquina). O app roda isto num processo separado.
+
+[dependencies]
+# Whisper em Rust puro (MIT/Apache-2.0), sem os recursos de placa de vídeo,
+# MKL ou Accelerate: nenhum compilador C no build. Versão exata: o teste de
+# tempo e de erro da spec foi feito nela.
+candle-core = "=0.11.1"
+candle-nn = "=0.11.1"
+candle-transformers = "=0.11.1"
+# Vocabulário do Whisper (`tokenizer.json`), na versão que o `candle` já
+# usa. Sem os recursos padrão: o `onig` é em C e o download do hub não é
+# usado.
+tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"] }
+# Opus em Rust seguro (MIT/Apache-2.0); conferido com o libopus de referência
+# nos três modos (spec 58, "Teste feito antes").
+opus-decoder = "=0.1.1"
+# `config.json` do modelo.
+serde_json = "1"
+# MP3, AAC (M4A/MP4) e WAV para o áudio que não é Opus (spec 59): Rust puro
+# (MPL-2.0), só com os formatos usados e sem os recursos padrão.
+symphonia = { version = "=0.6.1", default-features = false, features = ["aac", "isomp4", "mp3", "pcm", "wav", "id3v2"] }

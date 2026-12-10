@@ -3,6 +3,7 @@
   import { locale, t } from "./i18n.svelte";
   import MailComposer, { type ComposeStart } from "./MailComposer.svelte";
   import SignatureDialog from "./SignatureDialog.svelte";
+  import MailAliasesDialog from "./MailAliasesDialog.svelte";
   import ContextMenu from "./ContextMenu.svelte";
   import MailDraftTabs from "./mail/MailDraftTabs.svelte";
   import MailFolderBar from "./mail/MailFolderBar.svelte";
@@ -19,6 +20,7 @@
   import {
     api,
     errorMessage,
+    holdUpdate,
     isStaleMail,
     isOfflineMail,
     type MailCache,
@@ -74,6 +76,7 @@
   const PAGE = 50;
   /** Editor da assinatura aberto (spec 16). */
   let signing = $state(false);
+  let aliasing = $state(false);
   let folders = $state<MailFolder[]>([]);
   let folder = $state("INBOX");
   let messages = $state<MailSummary[]>([]);
@@ -96,6 +99,10 @@
   let error = $state("");
   let selected = $state<number | null>(null);
   let message = $state<MailMessage | null>(null);
+  /** Dois cliques na lista: a mensagem abre em outra janela assim que
+   * chegar (spec 55, R1). Vale só para o pedido de abertura em curso
+   * (`seq`): outra abertura, um erro ou fechar a mensagem o desfazem. */
+  let pop: { uid: number; seq: number } | null = null;
   /** Geração da lista de onde `message` foi aberta. */
   let messageGen: MailValidity = null;
   let opening = $state(false);
@@ -157,6 +164,15 @@
   type Draft = { key: number; start: ComposeStart; subject: string; token: string };
   const MAX_DRAFTS = 6;
   let drafts = $state<Draft[]>([]);
+  // E-mail em edição (aba ou painel): o Papeo não se atualiza sozinho no
+  // meio (spec 10, R11). O editor em janela própria segura pelo backend.
+  const editingMail = $derived(drafts.length > 0);
+  const holdKey = $derived(`mail:${service.id}`);
+  $effect(() => {
+    const key = holdKey;
+    holdUpdate(key, editingMail);
+    return () => holdUpdate(key, false);
+  });
   let shown = $state<number | null>(null);
   let draftSeq = 0;
   /** Um editor à vista: os atalhos do leitor ficam quietos. */
@@ -416,6 +432,8 @@
           attachments: d.attachments,
           draftToken: d.draftToken ?? null,
           replaces: d.replaces ?? null,
+          receipt: d.receipt ?? false,
+          delivery: d.delivery ?? false,
           unsaved: true,
         });
       }
@@ -601,6 +619,8 @@
       attachments: d.attachments,
       draftToken: d.draftToken ?? null,
       replaces: d.replaces ?? null,
+      receipt: d.receipt ?? false,
+      delivery: d.delivery ?? false,
       unsaved: true,
       notice: r.notice,
       noticeError: r.error,
@@ -747,6 +767,7 @@
   }
 
   function closeMessage() {
+    pop = null;
     openSeq++;
     selected = null;
     message = null;
@@ -835,6 +856,8 @@
         attachments: d.attachments,
         draftToken: d.draftToken,
         replaces: d.replaces,
+        receipt: d.receipt ?? false,
+        delivery: d.delivery ?? false,
       });
     } catch (err) {
       if (seq !== openSeq) return;
@@ -1107,6 +1130,7 @@
   }
 
   function clickItem(e: MouseEvent, uid: number) {
+    pop = null;
     if (pick(e, uid)) return;
     picked = [];
     void openMessage(uid);
@@ -1217,6 +1241,36 @@
     showImages = on;
   }
 
+  // ---- Confirmação de leitura (spec 56)
+
+  let receiptBusy = $state(false);
+
+  /** Envia (ou não) a confirmação pedida pela mensagem aberta; nos dois
+   * casos o aviso some e o servidor guarda que foi respondido. */
+  async function answerReceipt(send: boolean) {
+    const m = message;
+    if (!m?.receiptTo || receiptBusy) return;
+    const path = folder;
+    const gen = messageGen;
+    const k = keyOf(path, gen, m.uid);
+    receiptBusy = true;
+    try {
+      const notice = await api.mailReceipt(service.id, path, m.uid, gen, send);
+      const kept = cache.get(k);
+      if (kept) cache.set(k, { ...kept, receiptTo: null });
+      if (message?.uid === m.uid && messageGen === gen && folder === path) message = { ...message, receiptTo: null };
+      // Com texto: já estava respondida, ou pode ter saído sem resposta
+      // do servidor. O aviso some nos dois casos.
+      if (notice) ontoast(notice);
+      else if (send) ontoast(t("Confirmação de leitura enviada."));
+    } catch (err) {
+      if (isStaleMail(err)) return invalidate(path, err);
+      ontoast(errorMessage(err));
+    } finally {
+      receiptBusy = false;
+    }
+  }
+
   // ---- Descadastrar (List-Unsubscribe, spec 28)
 
   function unsubscribe(target: string) {
@@ -1260,6 +1314,12 @@
   let viewing = $state<number | null>(null);
 
   /** Abre o anexo na janela de visualização; tipo sem visualização é salvo. */
+  /** Transcreve o anexo de áudio da mensagem aberta (spec 59). */
+  function transcribeAttachment(index: number, ticket: number): Promise<string> {
+    if (!message) return Promise.reject(t("Mensagem não encontrada."));
+    return api.mailTranscribe(service.id, folder, message.uid, index, messageGen, ticket);
+  }
+
   async function openAttachment(index: number) {
     if (!message || viewing !== null) return;
     viewing = index;
@@ -1334,7 +1394,7 @@
 
   function reply(all: boolean) {
     if (!message) return;
-    openEditor(replyStart(message, all, { me, signature, folder, gen: messageGen }));
+    openEditor(replyStart(message, all, { me, aliases: service.mail?.aliases, signature, folder, gen: messageGen }));
   }
 
   let forwarding = $state(false);
@@ -1460,8 +1520,51 @@
     }
   }
 
+  // ---- Mensagem em outra janela e impressão (spec 55)
+
+  /** Abre a mensagem aberta numa janela própria; com `print`, já imprimindo. */
+  async function openWindow(print: boolean) {
+    if (!message) return;
+    try {
+      await api.mailViewWindow(service.id, { folder, gen: messageGen, message, showImages, print });
+    } catch (err) {
+      ontoast(errorMessage(err));
+    }
+  }
+
+  function popItem(e: MouseEvent, uid: number) {
+    // Ctrl ou Shift + clique escolhem mensagens; rascunho continua no editor.
+    if (e.metaKey || e.ctrlKey || e.shiftKey || current?.role === "drafts") return;
+    if (message?.uid === uid && selected === uid) {
+      pop = null;
+      void openWindow(false);
+      return;
+    }
+    // Ainda chegando (o clique já pediu): abre quando esse pedido terminar.
+    pop = selected === uid && opening ? { uid, seq: openSeq } : null;
+  }
+  $effect(() => {
+    const uid = message?.uid;
+    if (uid == null || !pop) return;
+    const wanted = pop;
+    pop = null;
+    if (wanted.uid === uid && wanted.seq === openSeq) void openWindow(false);
+  });
+
+  /** Ctrl+P (⌘P): imprime a mensagem aberta, não a tela do Papeo (R4). Com
+   * a mensagem à vista, a tecla nunca chega à impressão do navegador. */
+  function printKey(e: KeyboardEvent): boolean {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "p") return false;
+    if (!message || composing || e.defaultPrevented) return false;
+    if (document.querySelector("[role='dialog'], dialog[open]")) return false;
+    e.preventDefault();
+    if (!e.repeat) void openWindow(true);
+    return true;
+  }
+
   /** Atalhos de teclado do leitor (spec 28). */
   function shortcut(e: KeyboardEvent) {
+    if (printKey(e)) return;
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
     if (composing || unset || noPassword || moveMenu) return;
     const el = e.target as HTMLElement | null;
@@ -1558,6 +1661,7 @@
       ondragover={dragOver}
       ondrop={drop}
       onsignature={() => (signing = true)}
+      onaliases={() => (aliasing = true)}
       {onsite}
       scheduled={scheduledList.length}
       scheduledOn={showScheduled}
@@ -1602,6 +1706,7 @@
       bind:searchInput
       oncompose={() => compose()}
       onsignature={() => (signing = true)}
+      onaliases={() => (aliasing = true)}
       {onsite}
       onchoosefolder={chooseFolder}
       onsearch={search}
@@ -1621,6 +1726,7 @@
       ondragstart={dragStart}
       ondragend={() => (dropOn = null)}
       onclickitem={clickItem}
+      onpopitem={popItem}
       ontoggleflag={(m) => toggle(m, "flagged")}
       {threads}
       expanded={isExpanded}
@@ -1712,8 +1818,13 @@
           onsaveall={saveAll}
           onopenattachment={openAttachment}
           onsaveattachment={saveAttachment}
+          ontranscribe={transcribeAttachment}
           ontrust={setTrust}
           onshortcut={shortcut}
+          onwindow={() => openWindow(false)}
+          onprint={() => openWindow(true)}
+          {receiptBusy}
+          onreceipt={answerReceipt}
           {offline}
           onretry={() => {
             const uid = message?.uid;
@@ -1738,6 +1849,7 @@
   <ContextMenu x={moveMenu.x} y={moveMenu.y} items={moveMenu.items} maxX={window.innerWidth} onclose={() => (moveMenu = null)} />
 {/if}
 {#if signing}<SignatureDialog {service} onclose={() => (signing = false)} />{/if}
+{#if aliasing}<MailAliasesDialog {service} onclose={() => (aliasing = false)} />{/if}
 <style>
   .reader {
     position: absolute;

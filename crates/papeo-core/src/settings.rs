@@ -389,6 +389,12 @@ pub struct UpdatePrefs {
     /// A pessoa já viu o aviso de que a verificação consulta o GitHub.
     /// Até lá, nenhuma consulta automática é feita.
     pub notice_seen: bool,
+    /// Instala a versão nova sem clique, num momento em que nada se perde
+    /// (spec 10, R8). Desligado por padrão: só com o sim da pessoa.
+    pub auto: bool,
+    /// A pessoa já respondeu se quer a instalação sozinha (no aviso da
+    /// primeira abertura ou na pergunta feita uma vez a quem já usava).
+    pub auto_asked: bool,
 }
 
 impl Default for UpdatePrefs {
@@ -396,6 +402,8 @@ impl Default for UpdatePrefs {
         Self {
             check: true,
             notice_seen: false,
+            auto: false,
+            auto_asked: false,
         }
     }
 }
@@ -404,6 +412,30 @@ impl UpdatePrefs {
     /// A verificação automática pode rodar.
     pub fn auto_check(self) -> bool {
         self.check && self.notice_seen
+    }
+
+    /// A instalação sozinha está valendo (depende da verificação).
+    pub fn auto_install(self) -> bool {
+        self.auto && self.auto_check()
+    }
+
+    /// Falta perguntar a quem já usava o Papeo se quer a instalação
+    /// sozinha: viu o aviso antigo, mantém a verificação e nunca respondeu.
+    pub fn ask_auto(self) -> bool {
+        self.auto_check() && !self.auto_asked
+    }
+
+    /// A escolha da pessoa (aviso, pergunta ou Configurações): `auto`
+    /// ausente mantém o que estava; sem a verificação, nada instala
+    /// sozinho, e religá-la não religa a instalação. Responder com `auto`
+    /// encerra a pergunta.
+    pub fn chosen(self, check: bool, auto: Option<bool>) -> Self {
+        Self {
+            check,
+            notice_seen: true,
+            auto: check && auto.unwrap_or(self.auto),
+            auto_asked: self.auto_asked || auto.is_some(),
+        }
     }
 }
 
@@ -948,6 +980,7 @@ mod tests {
         let seen = UpdatePrefs {
             check: true,
             notice_seen: true,
+            ..UpdatePrefs::default()
         };
         assert!(seen.auto_check());
         assert!(!UpdatePrefs {
@@ -955,5 +988,61 @@ mod tests {
             ..seen
         }
         .auto_check());
+    }
+
+    #[test]
+    fn auto_install_needs_an_explicit_yes() {
+        // Arquivo antigo (só `check` e `noticeSeen`): nada instala sozinho e
+        // a pergunta ainda está por fazer.
+        let old: Settings =
+            serde_json::from_str(r#"{"updates":{"check":true,"noticeSeen":true}}"#).unwrap();
+        assert!(!old.updates.auto && !old.updates.auto_install());
+        assert!(old.updates.ask_auto());
+        // Instalação nova: a pergunta vem no aviso da primeira abertura.
+        assert!(!UpdatePrefs::default().ask_auto());
+        let yes = UpdatePrefs {
+            auto: true,
+            auto_asked: true,
+            ..old.updates
+        };
+        assert!(yes.auto_install() && !yes.ask_auto());
+        // Sem a verificação, a instalação sozinha não vale nem é perguntada.
+        let off = UpdatePrefs {
+            check: false,
+            ..yes
+        };
+        assert!(!off.auto_install());
+        assert!(!UpdatePrefs {
+            check: false,
+            ..old.updates
+        }
+        .ask_auto());
+        let json = serde_json::to_string(&yes).unwrap();
+        assert!(json.contains(r#""auto":true"#) && json.contains(r#""autoAsked":true"#));
+    }
+
+    #[test]
+    fn the_choice_never_turns_auto_on_by_itself() {
+        let fresh = UpdatePrefs::default();
+        // Esc no aviso da primeira abertura: só avisar, pergunta respondida.
+        let notify = fresh.chosen(true, Some(false));
+        assert!(notify.auto_check() && !notify.auto && !notify.ask_auto());
+        assert!(fresh.chosen(true, Some(true)).auto_install());
+        // "Não verificar" com o sim no mesmo pedido: nada instala sozinho.
+        let off = fresh.chosen(false, Some(true));
+        assert!(!off.auto && !off.auto_install() && off.notice_seen);
+        // Sem `auto` no pedido (interface antiga, interruptor da
+        // verificação): a escolha continua e a pergunta fica por fazer.
+        let old = UpdatePrefs {
+            notice_seen: true,
+            ..fresh
+        };
+        let kept = old.chosen(true, None);
+        assert!(!kept.auto && kept.ask_auto());
+        let yes = old.chosen(true, Some(true));
+        assert!(yes.chosen(true, None).auto_install());
+        // Desligar a verificação desliga a instalação; religar não a religa.
+        let back = yes.chosen(false, None).chosen(true, None);
+        assert!(!back.auto && !back.ask_auto());
     }
 }

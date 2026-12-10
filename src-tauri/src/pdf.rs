@@ -108,7 +108,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Job Object do Windows: teto de memória e fim do processo junto com o app.
 #[cfg(windows)]
-mod job {
+pub(crate) mod job {
     use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle;
     use std::process::Child;
@@ -466,7 +466,7 @@ impl Drop for Worker {
     }
 }
 
-fn process_memory(system: &mut System, pid: u32) -> Option<u64> {
+pub(crate) fn process_memory(system: &mut System, pid: u32) -> Option<u64> {
     let pid = Pid::from_u32(pid);
     system.refresh_processes_specifics(
         ProcessesToUpdate::Some(&[pid]),

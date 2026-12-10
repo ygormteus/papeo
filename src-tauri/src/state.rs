@@ -295,6 +295,9 @@ pub struct Health {
     pub logged_out: bool,
     /// Último sinal de vida com chamada ou áudio/vídeo em curso.
     pub media_at: Option<Instant>,
+    /// Último sinal de vida com texto escrito e não enviado num campo da
+    /// página (a instalação sozinha espera; spec 10, R11).
+    pub draft_at: Option<Instant>,
     /// Pontos de apoio do site encontrados na página (spec 14).
     pub probes: papeo_core::probes::ProbeTracker,
 }
@@ -312,6 +315,7 @@ impl Health {
             last_beat: None,
             logged_out: false,
             media_at: None,
+            draft_at: None,
             probes: Default::default(),
         }
     }
@@ -464,6 +468,15 @@ pub struct Inner {
     /// Última verificação de atualização (manual ou automática), em
     /// segundos Unix.
     pub update_checked: Option<u64>,
+    /// Webviews da interface com algo escrito ou anexado e ainda não
+    /// enviado: seguram a instalação sozinha (spec 10, R11).
+    pub update_holds: HashSet<String>,
+    /// Última instalação sozinha que falhou, em segundos Unix (R14).
+    pub update_auto_failed: Option<u64>,
+    /// Última tentativa de instalação sozinha que ficou para depois (R12).
+    pub update_auto_tried: Option<u64>,
+    /// Quedas de rede seguidas na instalação sozinha (R14).
+    pub update_auto_net_fails: u8,
     /// Tarefas e anotações (`organizer.json`).
     pub organizer: Organizer,
     /// Conversa aberta em cada serviço, como o site informa.
@@ -619,6 +632,10 @@ impl Inner {
             unfocused_since: None,
             update: UpdateStatus::Idle,
             update_checked: None,
+            update_holds: HashSet::new(),
+            update_auto_failed: None,
+            update_auto_tried: None,
+            update_auto_net_fails: 0,
             organizer: Organizer::default(),
             current_chat: HashMap::new(),
             organizer_error: None,
@@ -1150,6 +1167,13 @@ pub enum UpdateStatus {
         /// As mesmas notas em inglês (`notesEn` do `latest.json`, spec 20).
         #[serde(rename = "notesEn")]
         notes_en: Option<String>,
+        /// Quando este Papeo viu a versão disponível pela primeira vez, em
+        /// segundos Unix (arquivo `update-seen`): a instalação sozinha
+        /// espera um dia a partir daqui (spec 10, R10).
+        seen: Option<u64>,
+        /// Por que a última instalação sozinha falhou (R14).
+        #[serde(rename = "autoError")]
+        auto_error: Option<String>,
     },
     /// Baixando e instalando; `percent` sem valor se o tamanho é desconhecido.
     Installing {

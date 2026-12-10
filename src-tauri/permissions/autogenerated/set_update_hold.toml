@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-update-hold"
+description = "Enables the set_update_hold command without any pre-configured scope."
+commands.allow = ["set_update_hold"]
+
+[[permission]]
+identifier = "deny-set-update-hold"
+description = "Denies the set_update_hold command without any pre-configured scope."
+commands.deny = ["set_update_hold"]

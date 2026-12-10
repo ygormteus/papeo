@@ -289,7 +289,7 @@ fn hidden_system(kind: &str) -> bool {
         )
 }
 
-fn is_own(m: &Value, uid: &str) -> bool {
+pub(crate) fn is_own(m: &Value, uid: &str) -> bool {
     s(m, "actorType") == "users" && !uid.is_empty() && s(m, "actorId") == uid
 }
 
@@ -312,7 +312,7 @@ pub fn render(m: &Value) -> String {
     text
 }
 
-fn files(m: &Value) -> Vec<FileRef> {
+pub(crate) fn files(m: &Value) -> Vec<FileRef> {
     let Some(params) = m.get("messageParameters").and_then(Value::as_object) else {
         return Vec::new();
     };

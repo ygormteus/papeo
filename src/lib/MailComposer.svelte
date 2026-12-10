@@ -28,6 +28,10 @@
     /** Veio de fora do servidor (desfeito, falha, sobra): conta como não
      * salvo, para fechar guardar nos Rascunhos. */
     unsaved?: boolean;
+    /** Pede confirmação de leitura (spec 56). */
+    receipt?: boolean;
+    /** Pede confirmação de entrega (spec 61). */
+    delivery?: boolean;
   }
 
   /** Tamanho aproximado do conteúdo em base64. */
@@ -59,7 +63,7 @@
 <script lang="ts">
   import AddressInput from "./AddressInput.svelte";
   import MailEditor from "./MailEditor.svelte";
-  import { CalendarClock, CircleAlert, Cloud, ExternalLink, LoaderCircle, Paperclip, Send, Trash2, X } from "@lucide/svelte";
+  import { CalendarClock, CircleAlert, Cloud, ExternalLink, LoaderCircle, MailCheck, PackageCheck, Paperclip, Send, Trash2, X } from "@lucide/svelte";
   import { locale, t, tk } from "./i18n.svelte";
   import { api, errorMessage, type CloudEntry, type MailDraft, type ServiceView } from "./api";
   import ConfirmDialog from "./ConfirmDialog.svelte";
@@ -166,6 +170,12 @@
   );
   // svelte-ignore state_referenced_locally
   let unavailable = $state(start.unavailable ?? []);
+  /** Pedir confirmação de leitura (spec 56): desligado a cada e-mail novo. */
+  // svelte-ignore state_referenced_locally
+  let receipt = $state(start.receipt ?? false);
+  /** Pedir confirmação de entrega (spec 61): desligado a cada e-mail novo. */
+  // svelte-ignore state_referenced_locally
+  let delivery = $state(start.delivery ?? false);
   let sending = $state(false);
   // svelte-ignore state_referenced_locally
   let error = $state(start.noticeError ? (start.notice ?? "") : "");
@@ -199,7 +209,7 @@
   let replaces = $state(start.replaces ?? null);
   /** Estado do editor como foi salvo (ou como abriu): igual = nada a salvar. */
   const contentKey = () =>
-    JSON.stringify([to, cc, bcc, subject, body, rich ? bodyHtml : "", files.map((f) => [f.name, f.size])]);
+    JSON.stringify([to, cc, bcc, subject, body, rich ? bodyHtml : "", files.map((f) => [f.name, f.size]), receipt, delivery]);
   // svelte-ignore state_referenced_locally
   let savedKey = $state(start.unsaved ? "" : contentKey());
   let savedAt = $state<Date | null>(null);
@@ -236,6 +246,8 @@
       attachments: files.map(({ name, mime, data }) => ({ name, mime, data })),
       draftToken: token,
       replaces,
+      receipt,
+      delivery,
     };
   }
 
@@ -382,6 +394,8 @@
       draftToken: token,
       replaces,
       unsaved: contentKey() !== savedKey,
+      receipt,
+      delivery,
     };
   }
 
@@ -770,6 +784,9 @@
       {#if schedError}<p class="error" role="alert">{schedError}</p>{/if}
     </div>
   {/if}
+  {#if delivery}
+    <p class="delivery-note">{t("A confirmação de entrega depende dos servidores e pode nunca chegar. A falta dela não quer dizer que o e-mail não chegou.")}</p>
+  {/if}
   <footer>
     <button type="submit" class="btn btn-primary" disabled={sending || empty}>
       {#if sending}<LoaderCircle size={15} class="spin" /> {t("Enviando…")}{:else}<Send size={15} /> {t("Enviar")}{/if}
@@ -791,6 +808,28 @@
       <Paperclip size={15} /> {t("Anexar")}
     </button>
     <input bind:this={picker} type="file" multiple hidden onchange={(e) => addFiles(e.currentTarget.files)} />
+    <button
+      type="button"
+      class="btn"
+      class:active={receipt}
+      onclick={() => (receipt = !receipt)}
+      disabled={sending}
+      aria-pressed={receipt}
+      title={t("Pedir confirmação de leitura: quem receber decide se confirma que abriu o e-mail.")}
+    >
+      <MailCheck size={15} /> {t("Confirmação de leitura")}
+    </button>
+    <button
+      type="button"
+      class="btn"
+      class:active={delivery}
+      onclick={() => (delivery = !delivery)}
+      disabled={sending}
+      aria-pressed={delivery}
+      title={t("Pedir confirmação de entrega: o servidor avisa quando o e-mail chega à caixa de quem recebe. Depende dos servidores e pode nunca chegar.")}
+    >
+      <PackageCheck size={15} /> {t("Confirmação de entrega")}
+    </button>
     {#if hasCloud}
       <button type="button" class="btn" bind:this={cloudButton} onclick={() => (cloudPicking = true)} disabled={sending}>
         <Cloud size={15} /> {t("Do Nextcloud")}
@@ -1044,6 +1083,19 @@
   }
   footer .btn.active {
     background: var(--bg-hover);
+  }
+  /* O aviso da confirmação de entrega (spec 61, R6), enquanto ligada. */
+  .delivery-note {
+    margin: 0;
+    padding: 6px 16px 0;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+  /* Opção ligada (confirmação de leitura ou de entrega): fica à vista até
+     o envio. */
+  footer .btn[aria-pressed="true"] {
+    border-color: var(--accent);
+    color: var(--accent);
   }
   footer {
     display: flex;
