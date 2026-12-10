@@ -956,6 +956,12 @@ export const api = {
    * 59). `ticket` é o número que a janela dá ao pedido: vem no andamento
    * (`onTranscribe`) e é com ele que se cancela (`transcribeCancel`). */
   talkTranscribe: (id: string, path: string, ticket: number) => invoke<string>("talk_transcribe", { id, path, ticket }),
+  /** Etiquetas em mensagens (spec 60): os três devolvem a lista inteira,
+   *  das postas por último para as primeiras. */
+  talkLabels: (id: string) => invoke<TalkLabel[]>("talk_labels", { id }),
+  talkLabelSet: (id: string, room: string, roomName: string, name: string, note: string, msg: TalkKept) =>
+    invoke<TalkLabel[]>("talk_label_set", { id, room, roomName, name, note, msg }),
+  talkLabelRemove: (id: string, room: string, msg: number) => invoke<TalkLabel[]>("talk_label_remove", { id, room, msg }),
   /** Cancela o pedido `ticket` desta janela, em andamento ou por começar. */
   transcribeCancel: (ticket: number) => invoke<void>("transcribe_cancel", { ticket }),
   talkUpload: (id: string, token: string, path: string) => invoke<void>("talk_upload", { id, token, path }),
@@ -2301,6 +2307,32 @@ export interface TalkMessage {
   parent?: { id: number; author: string; text: string } | null;
   reactions: { emoji: string; count: number; mine: boolean }[];
   replyable: boolean;
+}
+
+/** A cópia que a etiqueta guarda da mensagem (spec 60, R5). */
+export interface TalkKept {
+  id: number;
+  author: string;
+  own: boolean;
+  time: number;
+  text: string;
+  /** Nomes dos arquivos da mensagem. */
+  files: string[];
+  /** Apagada no servidor: a cópia saiu junto. */
+  deleted: boolean;
+}
+
+/** Uma mensagem etiquetada do leitor do Talk (spec 60). */
+export interface TalkLabel {
+  /** Token da conversa. */
+  room: string;
+  /** Nome da conversa quando a etiqueta foi posta. */
+  roomName: string;
+  name: string;
+  note: string;
+  /** Quando a etiqueta foi posta (segundos Unix). */
+  at: number;
+  msg: TalkKept;
 }
 
 export interface TalkChunk {

@@ -14,6 +14,8 @@ import {
   type ServiceView,
   type Settings,
   type Snapshot,
+  type TalkKept,
+  type TalkLabel,
   type Task,
   type UsageView,
 } from "./api";
@@ -141,6 +143,17 @@ export function installDevMock() {
   // `?abrir=svc-d`: começa com a conta aberta; `?dividida`: e-mail e Talk lado a lado;
   // `?dividida=linhas`: um sobre o outro; `?dividida=3`: e-mail, Talk e WhatsApp (spec 44).
   let active: string | null = params.get("abrir");
+  // Etiquetas do Talk (spec 60). `?etiquetas-talk` já traz três: uma numa
+  // mensagem antiga da conversa, uma de conversa que saiu da lista e uma
+  // de mensagem apagada (estas duas mostram a cópia).
+  let talkLabels: TalkLabel[] = params.has("etiquetas-talk")
+    ? [
+        { room: "equipe01", roomName: "Equipe", name: "ISS", note: "pagar dia 10", at: Math.floor(Date.now() / 1000) - 86400, msg: { id: 2, author: "Você", own: true, time: Math.floor(Date.now() / 1000) - 896, text: "Bom dia, @Bia", files: [], deleted: false } },
+        { room: "saiu0001", roomName: "Projeto antigo", name: "Folha de pagamento", note: "", at: Math.floor(Date.now() / 1000) - 3 * 86400, msg: { id: 41, author: "Dani", own: false, time: Math.floor(Date.now() / 1000) - 9 * 86400, text: "Segue a folha de novembro.", files: ["folha-novembro.pdf"], deleted: false } },
+        { room: "carlos01", roomName: "Carlos Lima", name: "ISS", note: "", at: Math.floor(Date.now() / 1000) - 5 * 86400, msg: { id: 5, author: "Carlos Lima", own: false, time: Math.floor(Date.now() / 1000) - 6 * 86400, text: "", files: [], deleted: true } },
+      ]
+    : [];
+  const talkLabelList = () => [...talkLabels].reverse().sort((a, b) => b.at - a.at).map((l) => ({ ...l, msg: { ...l.msg } }));
   const splitParam = params.get("dividida");
   let split: { dir: SplitDir; panes: string[]; ratios: number[] } | null =
     splitParam === null
@@ -1088,6 +1101,34 @@ export function installDevMock() {
           more: true,
         };
       }
+      // Etiquetas do Talk (spec 60): na memória, com os limites do backend.
+      case "talk_labels":
+        return talkLabelList();
+      case "talk_label_set": {
+        const room = String(args.room);
+        const kept = args.msg as TalkKept;
+        const name = String(args.name).replace(/\s+/g, " ").trim().slice(0, 40);
+        if (!name) throw "Dê um nome à etiqueta.";
+        const had = talkLabels.find((l) => l.room === room && l.msg.id === kept.id);
+        if (had) {
+          had.name = name;
+          had.note = String(args.note).trim().slice(0, 500);
+        } else {
+          if (talkLabels.length >= 500) throw "Limite de 500 etiquetas nesta conta. Tire alguma para pôr outra.";
+          talkLabels.push({
+            room,
+            roomName: String(args.roomName),
+            name,
+            note: String(args.note).trim().slice(0, 500),
+            at: Math.floor(Date.now() / 1000),
+            msg: { ...kept, text: kept.text.slice(0, 4000), files: kept.files.slice(0, 10), deleted: false },
+          });
+        }
+        return talkLabelList();
+      }
+      case "talk_label_remove":
+        talkLabels = talkLabels.filter((l) => !(l.room === String(args.room) && l.msg.id === Number(args.msg)));
+        return talkLabelList();
       case "talk_wait":
         return new Promise((r) =>
           setTimeout(() => r({ messages: [], last: Number(args.after), first: Number(args.after), more: false }), 30000),

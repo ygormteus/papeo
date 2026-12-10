@@ -2637,6 +2637,43 @@ pub async fn wa_transcribe_cancel(app: AppHandle) -> CmdResult<()> {
     Ok(())
 }
 
+/// Mensagens etiquetadas da conta do Talk (spec 60, R3).
+#[tauri::command]
+pub async fn talk_labels(
+    app: AppHandle,
+    id: String,
+) -> CmdResult<Vec<papeo_core::talk_labels::Label>> {
+    ensure_unlocked(&app)?;
+    crate::talk_labels::list(&app, &id)
+}
+
+/// Põe ou muda a etiqueta de uma mensagem do Talk (spec 60, R1 e R2); `msg`
+/// é a cópia que a tela mostra, posta nos limites pelo backend.
+#[tauri::command]
+pub async fn talk_label_set(
+    app: AppHandle,
+    id: String,
+    room: String,
+    room_name: String,
+    name: String,
+    note: String,
+    msg: papeo_core::talk_labels::Kept,
+) -> CmdResult<Vec<papeo_core::talk_labels::Label>> {
+    ensure_unlocked(&app)?;
+    crate::talk_labels::set(&app, &id, &room, &room_name, &name, &note, &msg)
+}
+
+#[tauri::command]
+pub async fn talk_label_remove(
+    app: AppHandle,
+    id: String,
+    room: String,
+    msg: i64,
+) -> CmdResult<Vec<papeo_core::talk_labels::Label>> {
+    ensure_unlocked(&app)?;
+    crate::talk_labels::remove(&app, &id, &room, msg)
+}
+
 /// Transcreve um arquivo de áudio de uma mensagem do Talk (spec 59, R1); o
 /// andamento vai só para a janela que pediu.
 #[tauri::command]

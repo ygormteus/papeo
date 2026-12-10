@@ -11,6 +11,7 @@
     label,
     preview,
     names,
+    hint = "",
     busy,
     error,
     onsubmit,
@@ -23,6 +24,8 @@
     preview: string;
     /** Nomes já usados na conta, do mais recente para trás. */
     names: string[];
+    /** O que a etiqueta nova guarda, quando não é o do WhatsApp (spec 60). */
+    hint?: string;
     busy: boolean;
     error: string;
     onsubmit: (name: string, note: string) => void;
@@ -82,7 +85,7 @@
       {#if label}
         {t("Etiquetada em {data}. A data não muda ao editar.", { data: stamp })}
       {:else}
-        {t("O Papeo guarda o dia e a hora da etiqueta e uma cópia do texto (e do áudio) neste computador.")}
+        {hint || t("O Papeo guarda o dia e a hora da etiqueta e uma cópia do texto (e do áudio) neste computador.")}
       {/if}
     </p>
 

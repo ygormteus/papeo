@@ -53,6 +53,7 @@ mod speech_worker;
 mod state;
 mod sync;
 mod talk;
+mod talk_labels;
 mod tray;
 mod updater;
 mod usage;
@@ -678,6 +679,9 @@ pub fn run() {
             commands::talk_preview,
             commands::talk_file,
             commands::talk_transcribe,
+            commands::talk_labels,
+            commands::talk_label_set,
+            commands::talk_label_remove,
             commands::transcribe_cancel,
             commands::talk_upload,
             commands::talk_upload_bytes,

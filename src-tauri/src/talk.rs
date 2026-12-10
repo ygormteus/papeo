@@ -59,6 +59,7 @@ pub struct Talks {
 
 pub fn init(app: &AppHandle) {
     app.manage(Talks::default());
+    app.manage(crate::talk_labels::TalkLabels::default());
     sync(app);
 }
 
@@ -451,6 +452,14 @@ async fn wait_login(
     if let Some(old) = old {
         tauri::async_runtime::spawn(async move { revoke(&old).await });
     }
+    // Outra conta no lugar da anterior: as etiquetas dela saem (spec 60, R7).
+    let owner = crate::talk_labels::owner_of;
+    if let Some(p) = previous.as_ref().filter(|p| owner(p) != owner(&account)) {
+        // Conta gravada antes de haver o id do usuário (valia o nome de
+        // login): mesmo servidor e mesmo login, é a mesma pessoa.
+        let same = p.uid == p.user && p.server == account.server && p.user == account.user;
+        crate::talk_labels::account_changed(app, id, same.then(|| owner(p)));
+    }
     // Site numa janela separada vira leitor: volta à principal (spec 32).
     // Só os arquivos (spec 51, P2): o site continua onde está.
     if !site {
@@ -488,6 +497,8 @@ pub async fn logout(app: AppHandle, id: String) -> Result<(), String> {
         Ok(())
     })?;
     sync(&app);
+    // As etiquetas da conta que saiu somem com ela (spec 60, R7).
+    crate::talk_labels::forget(&app, &id);
     secrets::delete(&app, &id)
 }
 
@@ -524,6 +535,7 @@ pub(crate) fn revoke_all(list: Vec<Revoke>) {
 /// Esquece o que o Talk guarda só na memória (fotos e miniaturas) e
 /// cancela logins em andamento.
 pub(crate) fn forget_memory(app: &AppHandle) {
+    crate::talk_labels::drop_all(app);
     let Some(talks) = app.try_state::<Talks>() else {
         return;
     };
@@ -644,6 +656,8 @@ pub async fn messages(
         ));
     }
     let data = core::ocs_data(&body).ok_or(tr("Resposta inesperada do Nextcloud."))?;
+    // Etiquetas (spec 60, R6): a apagada perde a cópia, a editada atualiza.
+    crate::talk_labels::seen(&app, &id, &token, &data, &c.account);
     Ok(chunk(&data, &c.account.uid))
 }
 
@@ -683,6 +697,7 @@ pub async fn wait(app: AppHandle, id: String, token: String, after: i64) -> Resu
         ));
     }
     let data = core::ocs_data(&body).ok_or(tr("Resposta inesperada do Nextcloud."))?;
+    crate::talk_labels::seen(&app, &id, &token, &data, &c.account);
     let mut out = chunk(&data, &c.account.uid);
     out.last = out.last.max(after);
     Ok(out)
@@ -1497,6 +1512,8 @@ fn sync_with(app: &AppHandle, fresh: Option<&str>) {
     let Some(talks) = app.try_state::<Talks>() else {
         return;
     };
+    // Etiquetas (spec 60): as das contas que saíram deixam a memória.
+    crate::talk_labels::prune(app);
     let state = app.state::<AppState>();
     let mut started = Vec::new();
     {

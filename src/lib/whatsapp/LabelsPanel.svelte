@@ -21,6 +21,8 @@
     hearingText = "",
     ontranscribe,
     oncanceltranscribe,
+    emptyText = "",
+    missingText = "",
     onclose,
   }: {
     labels: WaLabel[];
@@ -40,6 +42,10 @@
     /** Transcreve o áudio da etiqueta; a falha vem como exceção. */
     ontranscribe: (label: WaLabel) => Promise<void>;
     oncanceltranscribe: () => void;
+    /** Textos de quem não é o WhatsApp (spec 60): a lista vazia e o aviso
+     *  de que a mensagem não foi achada na conversa. */
+    emptyText?: string;
+    missingText?: string;
     onclose: () => void;
   } = $props();
 
@@ -146,7 +152,7 @@
           <span class="when">{t("posta em {data}", { data: stamp(shown.at) })}</span>
         </p>
         {#if missing && !shown.msg.revoked}
-          <p class="notice" role="status">{t("Esta mensagem não está mais guardada na conversa. Abaixo, a cópia guardada com a etiqueta.")}</p>
+          <p class="notice" role="status">{missingText || t("Esta mensagem não está mais guardada na conversa. Abaixo, a cópia guardada com a etiqueta.")}</p>
         {/if}
         <p class="from">
           <strong>{title(shown)}</strong>{rest([author(shown), stamp(shown.msg.ts)])}
@@ -257,7 +263,7 @@
             {#if labels.length}
               {t("Nada encontrado.")}
             {:else}
-              {t("Nenhuma mensagem etiquetada ainda. No menu de uma mensagem, escolha \"Etiquetar…\" para marcar o assunto dela; a etiqueta guarda a data e uma cópia do texto ou do áudio.")}
+              {emptyText || t("Nenhuma mensagem etiquetada ainda. No menu de uma mensagem, escolha \"Etiquetar…\" para marcar o assunto dela; a etiqueta guarda a data e uma cópia do texto ou do áudio.")}
             {/if}
           </li>
         {/each}

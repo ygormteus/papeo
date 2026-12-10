@@ -485,6 +485,8 @@ pub(super) fn get(pt: &str) -> Option<&'static str> {
             "Esta mensagem não tem áudio para transcrever." => "This message has no audio to transcribe.",
             "A conta mudou durante a transcrição. Tente de novo." => "The account changed during the transcription. Try again.",
             "O Papeo não encontrou fala neste áudio." => "Papeo found no speech in this audio.",
+            "A conta mudou no meio. Tente de novo." => "The account changed midway. Try again.",
+            "Não deu para gravar a etiqueta ({erro})." => "Couldn't save the label ({erro}).",
         _ => return None,
     })
 }

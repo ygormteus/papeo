@@ -164,6 +164,7 @@ voz do WhatsApp).
 | `selftest.rs` | Autoteste no app de verdade (só com `--features selftest`) |
 | `whatsapp.rs` | WhatsApp pelo leitor do Papeo (spec 52): registro das contas (`Whatsapps`, lock próprio; ordem registro → guarda, nunca com o `AppState::lock()`), uma `Session` por conta vinculada no runtime do Tauri, eventos tratados em ordem num thread por sessão (`run_events`, geração como o IMAP), situação e contador em `Inner.wa` (`MailLive`), avisos por `notify::deliver` com `open = "wa:<jid>"`, comandos `wa_*`, resposta rápida (`quick_reply`) e desvincular |
 | `speech.rs`, `speech_worker.rs` | Transcrição local de áudio (specs 58 e 59; `transcribe_for` serve o Talk e o e-mail: toma a vez, busca o arquivo podendo ser cancelado, avisa o andamento e o fim à janela que pediu, com o número do pedido, e só esse pedido é cancelado por ela): pasta dos modelos (`speech/`), download com retomada e conferência de tamanho e SHA-256, estado para as Configurações (`Speech`, lock próprio, nunca com o `AppState::lock()` nem com o guarda do WhatsApp) e o processo `papeo --speech-worker` (o mesmo executável, sai antes do `Builder`, um trabalho por processo): recebe a pasta do modelo e os bytes do áudio pelos quadros do leitor de PDF e devolve `audio` (a duração já decodificada), `progress`, `text` ou `error`; a vez de transcrever (`speech::begin`) é tomada no mesmo lock que confere o modelo, antes de quem chama buscar o áudio, e as limpezas da pasta dos modelos acontecem com esse lock, sem tirar o modelo instalado, o que a transcrição em andamento usa nem (fora de "Descartar" e de baixar o outro modelo) o download parado no meio; prazo de 10 vezes a duração (mínimo de 2 min, que vale até o processo dizer a duração), teto de memória do modelo (Job Object no Windows, vigia no macOS), prioridade abaixo do normal no Windows; cancelar, bloquear o app e o fim do prazo encerram o processo; o texto devolvido é tratado como dado de fora |
+| `talk_labels.rs` | Etiquetas em mensagens do leitor do Talk (spec 60): o livro de cada conta na memória (`TalkLabels`, mutex próprio que cobre ler, mudar e gravar; a conta — sessão, servidor e id do usuário — é lida do `AppState` dentro dele, por um instante, e conferida de novo depois de gravar: se saiu ou mudou no meio, o que foi gravado é apagado; só bloquear o app no meio não conta), `list`, `set`, `remove`, `seen` (chamado por `talk::messages` e `talk::wait` com a resposta do servidor: a etiquetada apagada perde a cópia, a editada a atualiza) e as limpezas `forget` (sair da conta do Talk: memória e pasta), `account_changed` (o login pôs outra conta no lugar: a pasta da anterior sai), `prune` (a cada `talk::sync`: contas que saíram deixam a memória; com o mutex ocupado, fica para a próxima) e `drop_all` ("Esqueci o PIN"). O formato e as regras ficam em `papeo_core::talk_labels` |
 | `pdf.rs`, `pdf_worker.rs`, `pdf_positions.rs`, `pdf_signatures.rs` | Leitor de PDF (spec 36): posição de leitura por arquivo em `pdf_positions.rs`; assinaturas guardadas do editor (spec 37 R18), cifradas com chave do cofre, em `pdf_signatures.rs`; janela `pdf-<n>` por documento, cada uma com um processo `papeo --pdf-worker` (o mesmo executável, sai antes do `Builder`) que recebe os bytes do PDF e responde por stdin/stdout em quadros `u32 cabeçalho | u32 carga | JSON | bytes` com tetos; um pedido por vez, prazo por pedido, teto de memória (Job Object no Windows, vigia por `sysinfo` no macOS); queda, prazo ou memória encerram o processo e emitem `pdf-worker-failed` à janela. Pedidos: abrir, metadados (com `signed` e `form`), anotações da página, campos de formulário da página, trechos de texto da página (sobre o original com as operações guardadas da última edição; fundo lido da imagem da página mostrada), PNG, texto, busca por faixa (corta o lote acima de 2 000 resultados), sumário, links, edição (spec 37: a lista inteira de operações em JSON, montada sobre o original pelo `papeo-pdf::edit`; o editado passa a ser o mostrado; com operações de páginas o arquivo é reescrito por inteiro), documentos de origem para `insertPages` (`AddSource`, apagados ao abrir outro), páginas extraídas num PDF novo, os documentos de origem juntados num PDF só, bytes do documento mostrado e o mostrado com o formulário achatado (sem mudá-lo), esses três com a proteção escolhida (spec 46); `Unlock { password }` para o PDF cifrado guardado na abertura; respostas grandes vão em JSON no payload. PDF com senha (spec 46): a senha vai no cabeçalho JSON do quadro (buffers zerados, `Debug` redigido), fica só em memória no trabalhador e na `Entry` da janela (para refazer o trabalhador caído) e nunca vai a disco, log, argumento ou variável de ambiente; o `/P` vale por operação no `papeo-pdf` (e na impressão), a cópia só na interface; gravar mantém o algoritmo, as senhas e as permissões do arquivo; inserir e juntar exigem que a fonte permita copiar e montar páginas (ou a senha de dono). Edição por janela (spec 37) com lock próprio, tomado antes do registro e do trabalhador e nunca na thread principal: lista de operações, cursor do desfazer, ponto salvo, bytes originais e os PDFs inseridos (para refazer o trabalhador caído com as operações; inseridos até 256 MB por janela) e tamanho/data do arquivo; "Juntar PDFs…" junta num trabalhador próprio e abre o resultado numa janela nova sem arquivo, marcada como não salva; o registro guarda uma cópia de "modificado" para fechar, sair e atualizar. Salvar grava por temporário e troca e põe de novo a marca de arquivo vindo da internet. Imagens das páginas pelo esquema `papeo-pdf` (`<base>/<rótulo>/<página>/<escala>.png`, escalas 0,25–4, só para a própria webview, `no-store`, 503 com mais de 12 na fila); registro com lock próprio; janelas escondidas no bloqueio |
 
 ### 4.1 Núcleo (`crates/papeo-core/src`)
@@ -185,6 +186,7 @@ voz do WhatsApp).
 | `address_book.rs` | Endereços conhecidos por conta (spec 25): filtro de robôs e da própria conta, busca por começo de nome/endereço, teto de 3.000 |
 | `signature.rs` | Assinatura formatada do leitor (spec 22) e texto com formatação (spec 31): limpeza do HTML (ammonia), versão HTML da mensagem, imagens `cid:` |
 | `util.rs` | `parse_unread`, `safe_file_name`, `unique_path`, `attachment_view`, `clip` |
+| `talk_labels.rs` | Etiquetas em mensagens do leitor do Talk (spec 60): `Book` (as etiquetas de uma conta: `load`, `save`, `set`, `remove`, `sync`), a cópia `Kept` dentro dos limites, o dono `Owner` e `observe` (o que uma resposta do chat diz de cada mensagem, também pela mensagem respondida: como está agora ou apagada) |
 
 O núcleo não tem TLS: recebe um transporte `Read + Write` e o app entra
 com o `native-tls`.
@@ -467,6 +469,7 @@ Todos ficam na pasta de dados do app (`app_config_dir`/`app_data_dir`).
 | `sessions/<session>/` | `sessions.rs` | Dados do site (Windows). No macOS, `WKWebsiteDataStore` pelo identificador da sessão |
 | `sessions/<session>/papeo-whatsapp/` | `whatsapp.rs`, `papeo-whatsapp` | WhatsApp pelo leitor (spec 52), também no macOS: `wa.db` (SQLite da biblioteca: chaves e estado do protocolo, sem cifra, como o IndexedDB do WhatsApp Web), `linked` (marca de conta vinculada), `chats.json` (`chats` com arquivada, fixada, trancada, marcada como não lida, o lembrete local e quando ele voltou, o prazo das temporárias, o tamanho do grupo e `keepMore`, guardar até 10.000 mensagens, spec 54, ausente quando desligado; `lidPn`, `names`, `keepArchived`, ausente até o WhatsApp informar = manter; `contacts`: a agenda que o celular sincroniza, número, LID e nome, até 10.000), `status.json` (status das últimas 24 h, até 500: os dos contatos com "visto", os meus com quem viu, até 5000, e, nos publicados pelo Papeo, para quem foram, em LID, para poder apagar; a mensagem codificada para a mídia nunca vai à tela) e `msgs/<sha256 do jid, 12 bytes em hex>.json` (até 500 mensagens, ou 10.000 com `keepMore`, com a situação das minhas, linhas de chamada da spec 53 — id `call:<código>`, `kind: other` e `call` com vídeo, grupo, resultado e segundos, também na prévia da conversa; `kind` desconhecido vira `other` —, menções, prévia de link, localização, contatos, enquete com votos e o segredo dela, que nunca vai à tela; visualização única sem conteúdo; em grupo de até 256 outros, quem recebeu e quem leu as minhas 20 últimas até todos, nunca na tela) e `media/<sha256 da conversa e do id, 16 bytes em hex>` (mídia já baixada, decifrada, até 500 MB; as menos usadas saem primeiro; arquivo acima de 64 MB não entra), `labels.json` (spec 57: `{v: 1, labels}`, até 500 etiquetas com chave, conversa, nome até 40, anotação até 500, quando foi posta e a cópia enxuta da mensagem — texto até 4.000, sem miniatura, citação nem o que serve para baixar a mídia; arquivo com `v` maior não é lido nem regravado; ilegível vira `labels.json.bad` e, se nem isso der, também não é regravado; entradas são lidas uma a uma, com os mesmos limites de quem grava; com entrada malformada, o arquivo como estava é copiado para `labels.json.bad`; ao abrir, arquivo de `labels/` sem etiqueta sai e cópia que sumiu deixa de constar) e `labels/<chave, 16 bytes em hex>` (cópia decifrada do áudio ou da voz etiquetada, até 16 MB cada e 300 MB por conta). Mensagem de voz ou áudio pode levar `transcript` (spec 58: a transcrição feita neste computador, numa linha, até 20.000 caracteres; ausente quando não há), nos arquivos de `msgs/` e na cópia de `labels.json`, sem mudar a versão. Grava no máximo a cada 2 s e ao sair (as etiquetas, também na hora em que mudam). Sai junto com a pasta da sessão (remover a conta, apagar os dados, "Esqueci o PIN") e ao desvincular; desvinculado pelo celular, apaga chaves e conversas. Fora do backup e da sincronização |
 | `mail-secrets.json` | `secrets.rs` | Só macOS. Senha presa a host, porta e usuário, modo 0600. No Windows, Gerenciador de Credenciais. Também guarda a senha de app do Talk (spec 29): `host` = servidor, `port` 0, `user` = login. Ilegível: vai para `.corrompido` antes de gravar; existindo sem abrir, nada é gravado por cima. "Esqueci o PIN" apaga o arquivo e as cópias |
+| `sessions/<session>/papeo-talk/` | `talk_labels.rs`, `papeo_core::talk_labels` | Etiquetas em mensagens do leitor do Talk (spec 60), também no macOS: `labels.json` (`{v: 1, owner: {server, uid}, labels}`, gravação atômica, até 500 etiquetas com conversa — token —, nome da conversa, nome até 40, anotação até 500, quando foi posta e a cópia da mensagem: número, autor, se é própria, data, texto até 4.000, nomes de até 10 arquivos e `deleted`). Arquivo de outra conta (`owner` diferente) é apagado ao ser lido, com o `labels.json.bad`, e a pasta inteira sai quando o login troca a conta por outra; com `v` maior não é lido nem regravado; ilegível vira `labels.json.bad` e, se nem isso der, também não é regravado; entradas são lidas uma a uma, com os mesmos limites de quem grava, e, com entrada malformada, o arquivo como estava é copiado para `labels.json.bad`. Sai ao desconectar o Talk e com a pasta da sessão (remover a conta, sair da conta, "Esqueci o PIN"). Fora do backup, da sincronização e do diagnóstico |
 | `speech/<modelo>/` e `speech/<modelo>.part/` | `speech.rs` | Modelo de transcrição (spec 58), `base` ou `small`: `config.json`, `tokenizer.json`, `model.safetensors` e `ok` (a revisão; só existe depois de tamanho e SHA-256 conferidos). Só a pasta com o `ok` da revisão do catálogo vale; com duas, a de `ok` mais novo. `<modelo>.part/` é o download em andamento ou parado por falha de rede (continua por `Range`; cancelar apaga). Não é dado da pessoa: fica ao bloquear e em "Esqueci o PIN"; fora do backup e da sincronização |
 | `sync.json` | `sync.rs` | Token do Google, chave derivada e base da junção, modo 0600. Inválido: `.corrompido` e padrões; existindo sem abrir: nada é gravado nesta sessão |
 | `webcrypto-master.key` | `webcrypto.rs` | macOS 15+, 16 bytes, 0600 |
@@ -496,7 +499,7 @@ removido se a gravação falhar.
 
 ### 7.1 Comandos e ACL
 
-Os 344 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
+Os 347 comandos estão em `COMMANDS` (`src-tauri/build.rs`) e em
 `generate_handler!` (`lib.rs`). As duas listas são mantidas à mão. Cada
 janela só chama o que sua capability libera:
 
@@ -530,7 +533,12 @@ mensagem do Talk, baixado pelo WebDAV para a memória, com as guardas de
 (anexo guardado ou do servidor, como `mail_preview_attachment`) e
 `transcribe_cancel(ticket)`. O dono de cada pedido é o rótulo da janela
 que chamou (lido da chamada) mais o `ticket` que ela escolheu: só esse par
-cancela o pedido, mesmo antes de ele começar.
+cancela o pedido, mesmo antes de ele começar. Spec 60: `talk_labels(id)`,
+`talk_label_set(id, room, roomName, name, note, msg)` e
+`talk_label_remove(id, room, msg)` devolvem a lista inteira das etiquetas
+da conta do Talk; a cópia da mensagem (`msg`) vem da tela e o backend
+impõe o formato (token da conversa, número da mensagem) e os limites; numa
+etiqueta que já existe só mudam o nome e a anotação.
 
 ### 7.2 Eventos (backend → interface)
 
@@ -898,6 +906,18 @@ desligado até medir os seletores em conta real
   aberta e não é gravado. O anexo de áudio do e-mail segue o mesmo caminho
   por `mail_transcribe` (anexo guardado ou do servidor), no leitor e na
   janela da mensagem.
+- **Etiquetas em mensagens (spec 60):** cada mensagem ganha "Etiquetar"
+  nas ações (menos a linha do sistema); a etiqueta guarda nome, anotação,
+  a data e a cópia do texto (`talk_label_set`, `lib/talkLabels.ts`), a
+  marca fica na mensagem e a lista "Etiquetas" é a do WhatsApp
+  (`LabelsPanel.svelte`, `LabelDialog.svelte`), com a etiqueta do Talk
+  posta no formato dela. O clique na lista abre a conversa e carrega as
+  anteriores até a mensagem (20 blocos); sem a conversa na lista ou sem
+  achar a mensagem, mostra a cópia. `talk::messages` e `talk::wait`
+  passam a resposta do servidor a `talk_labels::seen`: mensagem
+  etiquetada que voltou apagada (`comment_deleted`, `deleted`, ou alvo de
+  uma linha `message_deleted`) perde a cópia; com outro texto, a cópia
+  acompanha. Desconectar o Talk apaga as etiquetas (a tela avisa antes).
 
 ### 8.5.4 WhatsApp pelo leitor (spec 52)
 
@@ -1197,6 +1217,11 @@ oculta).
   processo é vigiado numa thread de `spawn_blocking` (prazo, cancelar,
   bloqueio do app, memória) a cada 250 ms; a escrita do áudio e a leitura
   das respostas ficam em threads próprias. A vez é devolvida por `Drop`.
+- Etiquetas do Talk (spec 60): `TalkLabels` tem mutex próprio, que cobre
+  ler o arquivo, mudar e gravar (E/S curta). A ordem é `TalkLabels` →
+  `AppState::lock()` (por um instante, para ler a conta); ninguém pega
+  `TalkLabels` com o `AppState::lock()` na mão (`forget`,
+  `account_changed`, `prune` e `drop_all` são chamados fora dele). Nenhum guarda atravessa `.await`.
 - A interface ignora estado atrasado: `Snapshot.rev` cresce a cada mudança
   publicada e `fresher()` só aceita `rev` igual ou maior.
 
@@ -1325,6 +1350,12 @@ qualquer domínio: a tela de visitante (`#body-login`) marca
   e a pessoa baixa de novo; o SHA-256 não é refeito a cada uso) e
   `Msg.transcript` (campo opcional nos arquivos de mensagens e em
   `labels.json`).
+- Etiquetas do Talk (spec 60): `papeo_core::talk_labels` (`Label`, `Kept`,
+  `Owner` e a versão de `labels.json`; mudar um campo muda o arquivo
+  guardado) e `TalkLabel`/`TalkKept` em `api.ts`, que `lib/talkLabels.ts`
+  converte para o `WaLabel` que `LabelsPanel.svelte` e `LabelDialog.svelte`
+  recebem (mudar `WaLabel` ou esses dois componentes afeta os dois
+  leitores).
 - Arquivos cifrados com chave do cofre (`vault_key.rs`): nomes
   `mail-offline`, `mail-scheduled` e `mail-outbox` e os dados associados
   `papeo/mail-offline/v1`, `papeo/mail-scheduled/v1` e
@@ -1347,6 +1378,7 @@ Resumo; os detalhes e o histórico ficam nas especificações.
 | NSIS só (sem MSI) no Windows | O atualizador não mistura formatos | MSI + NSIS |
 | Arquivos do Nextcloud sem sincronização própria | O cliente oficial já sincroniza com arquivos sob demanda (Cloud Files API/File Provider); um motor próprio arriscaria perder dados | Pasta sob demanda feita pelo Papeo |
 | `papeo-core` sem Tauri | Testes rodam em qualquer máquina | Tudo no crate do app |
+| Etiqueta do Talk com cópia própria do texto, vinda da tela (spec 60) | O Talk não guarda mensagens no computador; a cópia vale sem conexão e a janela do app já mostra a mensagem; o servidor só é ouvido para apagar ou atualizar a cópia | Buscar a mensagem no servidor a cada etiqueta; guardar só o número da mensagem |
 | MP3, AAC e WAV pelo `symphonia`, só com esses formatos ligados, e conversão de taxa própria (spec 59) | Rust puro, sem compilador C; lê o que o Talk e o e-mail trazem; a conversão em fluxo mantém a memória fixa | FFmpeg ou bibliotecas em C (compilador no build e no clippy cruzado), um crate de conversão de taxa a mais, aceitar só Opus |
 | Transcrição com Whisper em Rust puro (`candle`), só processador, em processo separado, com o modelo baixado à parte (spec 58) | Nenhum compilador C no build nem no clippy cruzado do macOS; o instalador não carrega centenas de MB de modelo; áudio de fora não derruba o app | `whisper.cpp` (exige `cmake` e `clang`), serviço na nuvem (o áudio sairia do computador), modelo dentro do instalador, placa de vídeo (fica para depois de medir em máquinas reais) |
 | Tradução estilo gettext (frase em português como chave) | Sem inventar nomes de chave para ~1500 frases; sem tradução, mostra o português | Chaves abstratas (`settings.theme.label`), biblioteca de i18n |

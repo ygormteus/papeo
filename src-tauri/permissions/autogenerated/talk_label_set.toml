@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-talk-label-set"
+description = "Enables the talk_label_set command without any pre-configured scope."
+commands.allow = ["talk_label_set"]
+
+[[permission]]
+identifier = "deny-talk-label-set"
+description = "Denies the talk_label_set command without any pre-configured scope."
+commands.deny = ["talk_label_set"]
