@@ -12,16 +12,25 @@
   import { Globe, LoaderCircle, Mic, MicOff, Phone, PhoneOff, Video } from "@lucide/svelte";
   import { t } from "../i18n.svelte";
   import { errorMessage, type WaCallProblem, type WaLiveCall, type WaRing } from "../api";
-  import { acceptCall, callState, endCall, isMicError, muteCall, refreshCalls, rejectCall, watchCalls } from "./calls.svelte";
+  import { acceptCall, callErrorText, callState, endCall, muteCall, refreshCalls, rejectCall, watchCalls } from "./calls.svelte";
   import { callClock } from "./callAudio";
 
   let {
     locked,
+    notice,
+    onnoticedone,
+    onshowing,
     onsite,
     ontoast,
     oncover,
   }: {
     locked: boolean;
+    /** O aviso da janela agora: com a faixa à vista, sai nela (R19). */
+    notice: { text: string; action?: { label: string; run: () => void } } | null;
+    /** A ação do aviso foi usada: o aviso some. */
+    onnoticedone: () => void;
+    /** A faixa apareceu ou sumiu (ela fica onde os avisos da janela saem). */
+    onshowing: (showing: boolean) => void;
     /** Abre o site da conta por cima do leitor (atender pelo site, R4). */
     onsite: (id: string) => void;
     ontoast: (text: string) => void;
@@ -40,6 +49,7 @@
       stop?.();
       clearInterval(clock);
       oncover(false);
+      onshowing(false);
     };
   });
 
@@ -79,6 +89,11 @@
   $effect(() => {
     oncover(listOpen);
   });
+  $effect(() => {
+    onshowing(!!(first || live));
+  });
+  /** O aviso que a faixa mostra (bloqueado, nenhum: pode citar uma conversa). */
+  const shown = $derived(locked ? null : notice);
 
   let root = $state<HTMLDivElement | null>(null);
   let toggle = $state<HTMLButtonElement | null>(null);
@@ -195,8 +210,8 @@
     try {
       await acceptCall(r);
     } catch (e) {
-      if (isMicError(e)) ontoast(t("Sem acesso ao microfone."));
-      else if (!(e instanceof Error && e.message === "busy")) ontoast(errorMessage(e));
+      const text = callErrorText(e);
+      if (text) ontoast(text);
     }
   }
 
@@ -249,6 +264,26 @@
   {/if}
 {/snippet}
 
+<!-- O aviso da janela no lugar da linha de estado (R19). `announce`: fora de
+     uma região que já anuncia as mudanças. -->
+{#snippet noticeLine(announce: boolean)}
+  {#if shown}
+    {@const action = shown.action}
+    <span class="notice-row">
+      <span class="notice" role={announce ? "status" : undefined} title={shown.text}>{shown.text}</span>
+      {#if action}
+        <button
+          class="notice-action"
+          onclick={() => {
+            action.run();
+            onnoticedone();
+          }}>{action.label}</button
+        >
+      {/if}
+    </span>
+  {/if}
+{/snippet}
+
 {#snippet ringCard(r: WaRing, main: boolean)}
   <div class="call ring" role="group" aria-label={`${who(r.name, r.locked)}: ${ringText(r)}`}>
     <span class="icon">{#if r.video}<Video size={14} />{:else}<Phone size={14} />{/if}</span>
@@ -256,7 +291,11 @@
          as da lista já foram anunciadas pelo aviso escondido. -->
     <div class="who" role={main ? "alert" : undefined}>
       <strong>{who(r.name, r.locked)}</strong>
-      <span class="state">{ringText(r)}{r.account ? ` · ${r.account}` : ""}</span>
+      {#if main && shown}
+        {@render noticeLine(false)}
+      {:else}
+        <span class="state">{ringText(r)}{r.account ? ` · ${r.account}` : ""}</span>
+      {/if}
     </div>
     <div class="actions">
       {#if r.answerable && !live}
@@ -285,7 +324,7 @@
 
 {#if first || live}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="calls" class:over-lock={locked} bind:this={root} onkeydown={onRootKey} onfocusin={onFocusIn} onfocusout={onFocusOut}>
+  <div class="calls" class:over-lock={locked} class:wide={shown} bind:this={root} onkeydown={onRootKey} onfocusin={onFocusIn} onfocusout={onFocusOut}>
     {#if live}
       <div class="call live" role="group" aria-label={t("Chamada em andamento")}>
         <span class="icon on"><Phone size={14} /></span>
@@ -295,10 +334,12 @@
                problema, a linha do problema toma o lugar (uma linha só). -->
           <span
             class="state"
-            class:sr-only={callState.trouble && !locked}
+            class:sr-only={(callState.trouble && !locked) || shown}
             aria-live={live.state.state === "active" ? "off" : "polite"}>{stateText(live)}</span
           >
-          {#if callState.trouble && !locked}
+          {#if shown}
+            {@render noticeLine(true)}
+          {:else if callState.trouble && !locked}
             <span class="trouble" role="status" title={problemText(callState.trouble)}>{problemText(callState.trouble)}</span>
           {/if}
         </div>
@@ -351,6 +392,10 @@
   }
   .calls.over-lock {
     z-index: 1000;
+  }
+  /* Com um aviso, a faixa alarga para o texto caber numa linha. */
+  .calls.wide {
+    width: min(760px, calc(100vw - 32px));
   }
   .call {
     display: flex;
@@ -418,6 +463,35 @@
   }
   .trouble {
     color: var(--danger);
+  }
+  .notice-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .notice {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    line-height: 15px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .notice-action {
+    flex: none;
+    padding: 0 4px;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    font-size: 12px;
+    line-height: 15px;
+    font-weight: 600;
+    text-decoration: underline;
+    cursor: pointer;
   }
   .actions {
     display: flex;

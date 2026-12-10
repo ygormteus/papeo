@@ -1054,8 +1054,11 @@ desligado até medir os seletores em conta real
   número quando o par é aprendido.
 - **Chamadas (spec 53):** a oferta vira aviso ("‹Nome› está ligando", sem
   nome em conversa trancada) e a faixa da janela principal
-  (`CallBar.svelte`, por cima de tudo); a da fila e as que param sem
-  atender viram linha na conversa (`Store::add_call`, uma por código).
+  (`CallBar.svelte`, por cima de tudo; como ela fica onde os avisos da
+  janela saem, enquanto está à vista é ela quem os mostra, no lugar da
+  linha de estado: `notice`/`onshowing`, spec 53 R19); a da fila e as que
+  param sem atender viram linha na conversa (`Store::add_call`, uma por
+  código).
   Atender e ligar (voz, individual, uma chamada por vez no app:
   `CallSlot`) abrem o microfone na janela `ui` (`getUserMedia` com
   cancelamento de eco, redução de ruído e ganho do sistema; worklet
