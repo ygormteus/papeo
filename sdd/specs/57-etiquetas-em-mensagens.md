@@ -87,12 +87,13 @@ mensagens guardadas (500, ou 10.000 com "guardar mais").
 
 ## Perguntas
 
-- [ ] Etiquetas no leitor do Talk: o Talk não guarda mensagens no
-  computador nem tem menu por mensagem; seria outro armazenamento. Fazer
-  numa etapa própria? (Ygor)
-- [ ] Levar as etiquetas para o backup e para a sincronização? Elas têm o
+- [x] Etiquetas no leitor do Talk: o Talk não guarda mensagens no
+  computador nem tem menu por mensagem; seria outro armazenamento. Sim,
+  numa etapa própria, em spec nova (Ygor, 2026-12-10).
+- [x] Levar as etiquetas para o backup e para a sincronização? Elas têm o
   texto das mensagens e o endereço da conversa (número de telefone); hoje
-  nada do leitor do WhatsApp sai do computador. (Ygor)
+  nada do leitor do WhatsApp sai do computador. Ficam fora por enquanto
+  (Ygor, 2026-12-10).
 
 ## Design
 

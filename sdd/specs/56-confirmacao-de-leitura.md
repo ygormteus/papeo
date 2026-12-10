@@ -67,12 +67,12 @@ pede a confirmação ao enviar nem responde quando alguém a pede.
 
 ## Perguntas
 
-- [ ] O relato fala em "recibo e leitura". A confirmação de entrega ficou
-  fora (ver "Fora do escopo"). Se o Ygor quiser, vira uma spec à parte,
-  depois de medir quais provedores honram o pedido.
-- [ ] Provedor que guarda sozinho tudo o que sai pelo SMTP (Gmail) guarda
-  também a confirmação nos Enviados; o Papeo não a apaga de lá. Aceitável?
-  (Ygor)
+- [x] O relato fala em "recibo e leitura". A confirmação de entrega ficou
+  fora (ver "Fora do escopo"). Vira uma spec à parte, depois de medir
+  quais provedores honram o pedido (Ygor, 2026-12-10).
+- [x] Provedor que guarda sozinho tudo o que sai pelo SMTP (Gmail) guarda
+  também a confirmação nos Enviados; o Papeo não a apaga de lá. Aceito
+  (Ygor, 2026-12-10).
 
 ## Design
 

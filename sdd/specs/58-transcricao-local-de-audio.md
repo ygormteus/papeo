@@ -92,25 +92,27 @@ montado com sete delas. Medidor e resultados em `work/transcricao-teste/`
 
 ## Perguntas
 
-- [ ] De onde baixar: os repositórios `openai/whisper-base` e
+- [x] De onde baixar: os repositórios `openai/whisper-base` e
   `openai/whisper-small` em `huggingface.co` (licença Apache-2.0), numa
   revisão fixa e com SHA-256 conferido. O Papeo passa a falar com esse
-  servidor quando a pessoa clica em baixar. Aceitável, ou hospedar uma
-  cópia junto das versões do Papeo? (Ygor)
-- [ ] Idioma: o da interface basta, ou vale uma escolha própria (ou
-  detectar pelo áudio, ao custo de mais tempo)? (Ygor)
-- [ ] O instalador cresce (motor e dependências) e o build fica mais
+  servidor quando a pessoa clica em baixar. Aceito assim, sem cópia
+  hospedada junto das versões (Ygor, 2026-12-10). Nenhum modelo vem
+  escolhido: a pessoa clica em "Baixar" no que quiser, e a transcrição
+  usa o que estiver instalado.
+- [x] Idioma: o da interface basta (Ygor, 2026-12-10); sem escolha
+  própria nem detecção pelo áudio.
+- [x] Aceito (Ygor, 2026-12-10): o instalador cresce (motor e dependências) e o build fica mais
   longo. Medido em 2026-12-10: o executável do Windows foi de 34,96 MB
   (0.28.0 publicada) para 37,33 MB (build local com esta spec e as specs
   55 a 57), 2,4 MB a mais (7%); o instalador de 11,4 MB deve crescer na
-  mesma proporção (não medido, nem o do macOS). Se pesar, o motor pode
-  virar um componente baixado à parte. (Ygor)
-- [ ] Áudio sem fala pode render texto inventado: 1,2 s de dois tons
+  mesma proporção (não medido, nem o do macOS). Se um dia pesar, o motor
+  pode virar um componente baixado à parte.
+- [x] Áudio sem fala pode render texto inventado: 1,2 s de dois tons
   viraram "O que é isso?" no `base` (o Whisper faz isso; o corte por
-  "sem fala" do modelo não pegou). O aviso "pode ter erros" cobre, ou
-  vale recusar áudio muito curto ou mostrar a confiança? (Ygor)
-- [ ] Talk e anexos de e-mail: etapa própria, com o decodificador de MP3 e
-  M4A. (Ygor)
+  "sem fala" do modelo não pegou). Fica o aviso "pode ter erros", sem
+  recusar áudio curto nem mostrar a confiança (Ygor, 2026-12-10).
+- [x] Talk e anexos de e-mail: ficam para a próxima etapa, em spec
+  própria, com o decodificador de MP3 e M4A (Ygor, 2026-12-10).
 - [ ] Medir numa máquina comum de escritório antes de publicar: se o
   `base` passar de uma vez a duração do áudio, vale avisar na tela. (Ygor)
 
