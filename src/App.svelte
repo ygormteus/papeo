@@ -33,7 +33,7 @@
   import Home from "./lib/Home.svelte";
   import LockScreen from "./lib/LockScreen.svelte";
   import CallBar from "./lib/whatsapp/CallBar.svelte";
-  import { isMicError, startCall } from "./lib/whatsapp/calls.svelte";
+  import { callErrorText, startCall } from "./lib/whatsapp/calls.svelte";
   import Sidebar from "./lib/Sidebar.svelte";
   import Topbar from "./lib/Topbar.svelte";
   import HomeStats from "./lib/HomeStats.svelte";
@@ -581,6 +581,9 @@
   const menuCovers = $derived(!!menu && collapsed);
   /** A lista das chamadas do WhatsApp que tocam, aberta (spec 53). */
   let callsCover = $state(false);
+  /** A faixa de chamada está à vista: ela fica onde os avisos aparecem, e
+   * por isso é ela quem os mostra (spec 53, R19). */
+  let callsShowing = $state(false);
   const overlay = $derived(modalOpen || menuCovers || !!splitPicker || !!draggingId || callsCover);
 
   $effect(() => {
@@ -600,10 +603,8 @@
     try {
       await startCall(id, chat);
     } catch (e) {
-      if (isMicError(e)) showToast({ text: t("Sem acesso ao microfone.") });
-      // Uma chamada por vez (R11).
-      else if (e instanceof Error && e.message === "busy") showToast({ text: t("Já há uma chamada em andamento.") });
-      else showError(e);
+      // Sem texto próprio: uma chamada por vez (R11).
+      showToast({ text: callErrorText(e) ?? t("Já há uma chamada em andamento.") }, 8000);
     }
   }
 
@@ -1540,7 +1541,10 @@
 <CallBar
   locked={snap.locked}
   onsite={(id) => run(api.mailShowSite(id, true))}
-  ontoast={(text) => showToast({ text }, 6000)}
+  notice={toast}
+  onnoticedone={() => (toast = null)}
+  onshowing={(showing) => (callsShowing = showing)}
+  ontoast={(text) => showToast({ text }, 8000)}
   oncover={(open) => (callsCover = open)}
 />
 
@@ -1556,8 +1560,9 @@
   />
 {/if}
 
-{#if toast}
-  <!-- No topo: a área de conteúdo pode estar coberta pela webview do serviço. -->
+{#if toast && !callsShowing}
+  <!-- No topo: a área de conteúdo pode estar coberta pela webview do serviço.
+       Com a faixa de chamada à vista, o aviso sai nela (ocupa este lugar). -->
   <div class="toast" role="status">
     <span>{toast.text}</span>
     {#if toast.action}

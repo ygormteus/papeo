@@ -97,12 +97,21 @@ o botão abre o site (spec 52, R25).
   conexão com o servidor de chamadas, som que chega mas não toca, som que
   parou de chegar, som que não montou; os que impedem a chamada a
   encerram.
-- **R17.** Sem acesso ao microfone (recusado ou sem aparelho), o Papeo deve
-  avisar "Sem acesso ao microfone." e a chamada continua tocando (dá para
-  atender pelo site ou recusar).
+- **R17.** (alterado) Sem acesso ao microfone (recusado, sem aparelho ou
+  que não abriu), o Papeo deve avisar "Sem acesso ao microfone", com o que
+  o sistema informou: liberar o Papeo nos ajustes de privacidade, nenhum
+  microfone encontrado, ou o nome do erro nos outros casos. A chamada
+  continua tocando (dá para atender pelo site ou recusar).
 - **R18.** A chamada deve acabar quando a conta sair do leitor, for
   desvinculada, a sessão parar ou o app fechar, e quando a janela principal
   deixar de receber o som.
+- **R19.** (novo) Enquanto a faixa de chamada estiver à vista (tocando ou
+  em curso), os avisos da janela devem aparecer na própria faixa, no lugar
+  da linha de estado, com a ação do aviso quando houver. Vale para a falha
+  ao atender, recusar, silenciar e desligar, que fica 8 s. A faixa ocupa o
+  lugar dos avisos e não pode escondê-los. Com o app bloqueado, a faixa não
+  mostra avisos. (Relato do Ygor, 2026-12-10, no Mac: **Atender** não
+  atendia e "nada mudava"; o aviso da falha saía atrás da faixa.)
 
 ## Biblioteca
 
@@ -273,7 +282,9 @@ ao terminar, desvincular no celular e apagar a pasta.
    `whatsapp-rust`).
 3. [x] Etapa 1 (R1–R8) e etapa 2 (R9–R18): sessão, backend, tela, mock,
    testes.
-4. [ ] Respostas de P1–P5 com conta real (Ygor).
+4. [ ] Respostas de P1–P5 com conta real (Ygor). Primeira tentativa no Mac
+   (2026-12-10, 0.29.0): a faixa aparece (P1), **Atender** falha por um
+   motivo ainda não visto, porque o aviso saía atrás da faixa (R19).
 5. [ ] macOS de verdade (microfone, som, WKWebView).
 
 ## Verificação
@@ -288,6 +299,7 @@ ao terminar, desvincular no celular e apagar a pasta.
 | R11 | mock: segunda ligação com uma em curso avisa "Já há uma chamada em andamento."; `claim` do app e da sessão; teste `a_dropped_claim_frees_the_slot` | clippy cruzado | ok (mock e teste) |
 | R14, R15 | `ensure_reader` recusa bloqueado; `ensure_main` em atender, ligar e microfone; só a capability `default`; `calls()` bloqueado sem nome nem conversa (mock igual; não exercitado no navegador) | clippy cruzado | não verificado (app) |
 | R16, R17 | `follow` (problemas de mídia, os terminais encerram); mock sem permissão de microfone: aviso "Sem acesso ao microfone." e a chamada continua tocando | clippy cruzado | ok (mock) |
+| R17 (motivo), R19 | mock no navegador (`call-notice.cjs`, Chromium sem permissão de microfone): antes da correção o aviso ficava inteiro atrás da faixa (`elementFromPoint` em três pontos); depois, "Sem acesso ao microfone. Libere o Papeo nos ajustes de privacidade." aparece na faixa da chamada que toca, some sozinho e a chamada continua tocando; aviso de outra tela e aviso com ação aparecem na faixa da chamada em curso; sem faixa, o aviso de sempre; claro e escuro, 1280 e 960 px, inglês. Sem teste: os outros motivos do microfone (sem aparelho, erro com nome) | não verificado | não verificado (app) |
 | R18 | `drop_call_of` em `sync`, `start_session`, `stop_all`, `stop_quiet`, `unlink` e `forget_remote`; a chamada acaba na biblioteca antes de parar ou desvincular; `plumb` encerra a chamada dos seus canais se a janela não recebe | clippy cruzado | não verificado (app) |
 | R2, R14 (faixa) | mock (`?chamada`, `?chamada=duas`, Chromium sem janela, pt e en, 1280, 601, 600 e 390 px): faixa e barra numa linha de 44 px que termina em y = 50, sem estouro; matriz nos temas claro, escuro e OLED em 1280 e 390 px (tocando, vídeo, lista, em chamada com problema, bloqueado): contraste de texto ≥ 4,5:1 e de ícone ≥ 3:1, foco visível; a mais antiga à vista e "+1" anunciado; Enter abre a lista com `set_overlay(true)`, Tab entra nela, Esc fecha e devolve o foco, clique fora fecha; recusar na lista e atender com outra tocando mantêm o foco na faixa; **Atender pelo site** na lista fecha a lista; problema na mesma linha; chamada que toca com o app bloqueado aparece ao desbloquear | clippy cruzado; WKWebView não verificado | não verificado (app nativo, webview do site por cima) |
 | R18 (recarregar) | mock `?chamada=viva`: a tela que carrega com uma chamada em curso sem som a encerra | clippy cruzado | não verificado (app nativo) |

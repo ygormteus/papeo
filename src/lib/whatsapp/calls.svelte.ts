@@ -3,7 +3,8 @@
 // de ligar das conversas.
 import { Channel } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { api, type WaCallProblem, type WaCalls, type WaRing } from "../api";
+import { api, errorMessage, type WaCallProblem, type WaCalls, type WaRing } from "../api";
+import { t } from "../i18n.svelte";
 import { CallAudio, MicError } from "./callAudio";
 
 export const CALL_EVENT = "papeo://wa-call";
@@ -124,7 +125,16 @@ export async function muteCall(muted: boolean) {
   }
 }
 
-/** Falha ao abrir o microfone (permissão negada, sem aparelho, sem suporte). */
-export function isMicError(e: unknown): boolean {
-  return e instanceof MicError;
+/** O que dizer de uma falha ao atender ou ligar (spec 53, R17); `null`:
+ * nada a dizer (outra chamada já está sendo aberta). */
+export function callErrorText(e: unknown): string | null {
+  if (e instanceof MicError) {
+    // O nome que o navegador dá ao erro (`NotAllowedError`…), quando dá.
+    const name = String((e.cause as { name?: unknown } | null | undefined)?.name ?? "");
+    if (name === "NotAllowedError" || name === "SecurityError") return t("Sem acesso ao microfone. Libere o Papeo nos ajustes de privacidade.");
+    if (name === "NotFoundError" || name === "OverconstrainedError") return t("Sem acesso ao microfone: nenhum microfone encontrado.");
+    return /^[A-Za-z]{1,40}$/.test(name) ? t("Sem acesso ao microfone ({erro}).", { erro: name }) : t("Sem acesso ao microfone.");
+  }
+  if (e instanceof Error && e.message === "busy") return null;
+  return errorMessage(e);
 }
