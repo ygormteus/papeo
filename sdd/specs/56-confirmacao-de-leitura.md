@@ -1,7 +1,7 @@
 # 56 — Confirmação de leitura no e-mail
 
 - **Estado:** implementada (pedido do usuário, 2026-12-09; conferência com contas reais pendente)
-- **Versão:** —
+- **Versão:** 0.29.0
 - **Relacionadas:** 09 (leitor de e-mail), 16 (envio com desfazer), 18
   (rascunhos), 41 (envio agendado), 42 (e-mail sem rede), 55 (mensagem em
   janela)

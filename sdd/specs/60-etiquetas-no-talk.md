@@ -1,7 +1,7 @@
 # 60 — Etiquetas em mensagens no leitor do Talk
 
 - **Estado:** implementada (pedido do usuário, 2026-12-10; conferência no app nativo pendente)
-- **Versão:** —
+- **Versão:** 0.29.0
 - **Relacionadas:** 57 (etiquetas em mensagens no leitor do WhatsApp), 29
   (Talk pelo leitor), 32 (leitor em janela separada), 51 (arquivos do
   Nextcloud), 59 (transcrição no Talk)
