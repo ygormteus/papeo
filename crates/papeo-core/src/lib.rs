@@ -43,13 +43,13 @@ pub use privacy::{
 };
 pub use service::{
     clamp_zoom, normalize_color, normalize_emoji, normalize_name, unique_name, MediaPolicy,
-    Service, ServiceContext, ServiceKind, SLACK_TEAMS_MEASURED, ZOOM_MAX, ZOOM_MIN,
+    MemoryPolicy, Service, ServiceContext, ServiceKind, SLACK_TEAMS_MEASURED, ZOOM_MAX, ZOOM_MIN,
 };
 pub use settings::{
     clean_author, should_notify, AppLock, Appearance, AttachmentMode, ComposeMode, LinkTarget,
-    Mode, ModeChoice, ModeOverride, QuickReply, QuietHours, Settings, UpdatePrefs, VoiceCapture,
-    WorkHours, ANNOTATION_AUTHOR_MAX, DND_FOREVER, LOCK_MAX_MINUTES, MAIL_UNDO_CHOICES,
-    MAIL_UNDO_DEFAULT,
+    MemoryProfile, Mode, ModeChoice, ModeOverride, QuickReply, QuietHours, Settings, UpdatePrefs,
+    VoiceCapture, WorkHours, ANNOTATION_AUTHOR_MAX, DND_FOREVER, LOCK_MAX_MINUTES,
+    MAIL_UNDO_CHOICES, MAIL_UNDO_DEFAULT,
 };
 pub use silence::{SilenceLog, SilenceSummary, SilencedAccount};
 pub use store::{

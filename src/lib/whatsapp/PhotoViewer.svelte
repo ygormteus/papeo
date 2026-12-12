@@ -6,6 +6,7 @@
   import { ChevronLeft, ChevronRight, Download, ExternalLink, LoaderCircle, X } from "@lucide/svelte";
   import { t, locale } from "../i18n.svelte";
   import { errorMessage, type WaMsg } from "../api";
+  import { stringBytes, trimCache } from "../mediaCache";
 
   let {
     photos,
@@ -43,6 +44,11 @@
 
   /** Fotos já carregadas, por id. */
   const cache = new Map<string, string>();
+  function remember(id: string, url: string) {
+    cache.delete(id);
+    cache.set(id, url);
+    trimCache(cache, 3, 24 * 1024 * 1024, stringBytes);
+  }
   let src = $state<string | null>(null);
   let failure = $state<string | null>(null);
   let root = $state<HTMLDivElement | null>(null);
@@ -77,7 +83,7 @@
     let stale = false;
     load(cur).then(
       (url) => {
-        cache.set(cur.id, url);
+        remember(cur.id, url);
         if (stale) return;
         src = url;
         preloadNeighbours();
@@ -96,7 +102,7 @@
     for (const n of [photos[index + 1], photos[index - 1]]) {
       if (!n || cache.has(n.id)) continue;
       load(n).then(
-        (url) => cache.set(n.id, url),
+        (url) => remember(n.id, url),
         () => {},
       );
     }

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { deferBubble } from "./deferBubble";
+  import { observeMedia } from "./mediaCache";
   import {
     ArrowLeft,
     AtSign,
@@ -237,6 +239,7 @@
   function closeRoom() {
     clearTimeout(readTimer);
     chatSeq++;
+    previews = {};
     token = null;
     messages = [];
     chatError = "";
@@ -261,6 +264,7 @@
     if (next === token) return;
     clearTimeout(readTimer);
     const seq = ++chatSeq;
+    previews = {};
     token = next;
     messages = [];
     // Os da conversa anterior não valem para esta.
@@ -873,21 +877,13 @@
   // ---- Arquivos
 
   let previews = $state<Record<string, string>>({});
-  const previewAsked = new Set<string>();
-  function previewOf(node: HTMLElement, f: TalkFile) {
-    const observer = new IntersectionObserver((entries) => {
-      if (!entries.some((e) => e.isIntersecting) || previewAsked.has(f.id)) return;
-      previewAsked.add(f.id);
-      observer.disconnect();
-      api
-        .talkPreview(service.id, f.id)
-        .then((data) => {
-          if (data) previews = { ...previews, [f.id]: data };
-        })
-        .catch(() => {});
+  function previewOf(node: HTMLElement, { file, key }: { file: TalkFile; key: string }) {
+    const seq = chatSeq;
+    return observeMedia(node, () => api.talkPreview(service.id, file.id), (data) => {
+      if (seq !== chatSeq) return;
+      if (data) previews[key] = data;
+      else delete previews[key];
     });
-    observer.observe(node);
-    return { destroy: () => observer.disconnect() };
   }
 
   // Transcrição de arquivo de áudio (spec 59): o texto vale enquanto a
@@ -1115,14 +1111,15 @@
               {:else}
                 <div class="msg" class:own={m.own} class:first={h.author} class:flash={flashId === m.id} data-msg={m.id}>
                   {#if h.author}<span class="author">{m.author}</span>{/if}
-                  <div class="bubble">
+                  <div use:deferBubble class="bubble">
                     {#if m.parent}
                       <button class="quote" onclick={() => jumpTo(m.parent!.id)} title={t("Ir para a mensagem respondida")}><strong>{m.parent.author}</strong> {m.parent.text}</button>
                     {/if}
                     {#each m.files as f (f.id)}
                       {#if f.preview && f.mime.startsWith("image/")}
-                        <button class="image" use:previewOf={f} onclick={() => openFile(f, true)} title={f.name}>
-                          {#if previews[f.id]}<img src={previews[f.id]} alt={f.name} />{:else}<span class="image-wait"><LoaderCircle size={16} class="spin" /></span>{/if}
+                        {@const previewKey = `${m.id}:${f.id}`}
+                        <button class="image" use:previewOf={{ file: f, key: previewKey }} onclick={() => openFile(f, true)} title={f.name}>
+                          {#if previews[previewKey]}<img src={previews[previewKey]} alt={f.name} />{:else}<span class="image-wait"><LoaderCircle size={16} class="spin" /></span>{/if}
                         </button>
                       {:else}
                         <span class="file" class:busy={fileBusy === f.id}>
@@ -1381,6 +1378,8 @@
     color: var(--text-muted);
   }
   .room {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 38px;
     width: 100%;
     display: flex;
     align-items: center;

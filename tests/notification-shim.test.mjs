@@ -121,7 +121,7 @@ docListeners.visibilitychange();
 document.visibilityState = "visible";
 docListeners.visibilitychange();
 const after = calls.filter(([c]) => c === "service_status").length;
-check(after === 3, `sinal de vida ao voltar a ficar visível: ${after}`);
+check(after === 4, `sinal de vida ao esconder e voltar a ficar visível: ${after}`);
 
 // Texto por enviar no campo em foco: o Papeo não se atualiza sozinho (spec
 // 10, R11). Só o sim ou não sai da página.
@@ -141,6 +141,21 @@ document.activeElement = { tagName: "INPUT", value: "busca" };
 timers[0]();
 check(lastDraft() === false, "campo de busca não conta");
 document.activeElement = undefined;
+
+const editor = { tagName: "TEXTAREA", value: "ainda não enviado", isConnected: true };
+docListeners.input({ target: editor });
+document.visibilityState = "hidden";
+docListeners.visibilitychange();
+check(lastDraft() === true && !JSON.stringify(calls.at(-1)).includes(editor.value), "mantém só o sinal de rascunho ao perder o foco");
+editor.value = "";
+timers[0]();
+check(lastDraft() === false, "libera a conta após o envio");
+editor.value = "outro";
+docListeners.input({ target: editor });
+editor.isConnected = false;
+document.visibilityState = "visible";
+docListeners.visibilitychange();
+check(lastDraft() === false, "editor removido não impede a hibernação");
 
 // Mídia em uso: o Papeo não recarrega o serviço
 const lastMedia = () => calls.filter(([c]) => c === "service_status").at(-1)[1].media;

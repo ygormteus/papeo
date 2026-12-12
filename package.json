@@ -2,24 +2,25 @@
   "name": "papeo",
   "private": true,
   "license": "GPL-3.0-or-later",
-  "version": "0.29.1",
+  "version": "0.30.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "perf:ui": "node tests/loading.test.mjs",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "tauri": "tauri",
     "build:local": "tauri build --config src-tauri/tauri.local.conf.json",
-    "test": "node tests/capabilities.test.mjs && node tests/notification-shim.test.mjs && node tests/audio-idle-shim.test.mjs && node tests/voice-enhance.test.mjs && node tests/call-worklet.test.mjs && node tests/email-shim.test.mjs && node tests/probes-shim.test.mjs && node tests/notes.test.mjs && node tests/tasks.test.mjs && node tests/when.test.mjs && node tests/quick-replies.test.mjs && node tests/split-layout.test.mjs && node tests/settings-index.test.mjs && node tests/global-search.test.mjs && node tests/home-cards.test.mjs && node tests/pdf-annot.test.mjs && node tests/pdf-form.test.mjs && node tests/pdf-sign.test.mjs && node tests/pdf-retext.test.mjs && node tests/pdf-pages.test.mjs && node tests/site-reply-shim.test.mjs && node tests/sheet-spill.test.mjs && node tests/writer-model.test.mjs && node tests/writer-edit.test.mjs && node tests/i18n.test.mjs && node tests/mail-threads.test.mjs && node tests/mail-schedule.test.mjs && node tests/mail-forward.test.mjs && node tests/mail-reply.test.mjs && node tests/pending-files.test.mjs && node tests/update-hold.test.mjs && node tests/mail-print.test.mjs && node tests/wa-labels.test.mjs && node tests/audio-file.test.mjs && node tests/talk-labels.test.mjs"
+    "test": "node tests/capabilities.test.mjs && node tests/media-cache.test.mjs && node tests/state-delta.test.mjs && node tests/notification-shim.test.mjs && node tests/audio-idle-shim.test.mjs && node tests/voice-enhance.test.mjs && node tests/call-worklet.test.mjs && node tests/email-shim.test.mjs && node tests/probes-shim.test.mjs && node tests/notes.test.mjs && node tests/tasks.test.mjs && node tests/when.test.mjs && node tests/quick-replies.test.mjs && node tests/split-layout.test.mjs && node tests/settings-index.test.mjs && node tests/global-search.test.mjs && node tests/home-cards.test.mjs && node tests/pdf-annot.test.mjs && node tests/pdf-form.test.mjs && node tests/pdf-sign.test.mjs && node tests/pdf-retext.test.mjs && node tests/pdf-pages.test.mjs && node tests/site-reply-shim.test.mjs && node tests/sheet-spill.test.mjs && node tests/writer-model.test.mjs && node tests/writer-edit.test.mjs && node tests/i18n.test.mjs && node tests/mail-threads.test.mjs && node tests/mail-schedule.test.mjs && node tests/mail-forward.test.mjs && node tests/mail-reply.test.mjs && node tests/pending-files.test.mjs && node tests/update-hold.test.mjs && node tests/mail-print.test.mjs && node tests/wa-labels.test.mjs && node tests/audio-file.test.mjs && node tests/talk-labels.test.mjs"
   },
   "dependencies": {
     "@lucide/svelte": "^1.79.0",
-    "@tauri-apps/api": "^2.12.5",
-    "@tauri-apps/plugin-dialog": "^2.8.4"
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.2",
-    "@tauri-apps/cli": "^2.12.6",
+    "@tauri-apps/cli": "^2.13.0",
     "@tsconfig/svelte": "^5.0.9",
     "svelte": "^5.59.1",
     "svelte-check": "^4.7.8",

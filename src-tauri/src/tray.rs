@@ -365,7 +365,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
     {
         let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png"))?;
-        builder = builder.icon(icon).icon_as_template(true);
+        builder = builder.icon_templated(icon);
     }
     #[cfg(not(target_os = "macos"))]
     if let Some(icon) = app.default_window_icon() {
@@ -454,6 +454,8 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
             if keep {
                 api.prevent_close();
                 let _ = window.hide();
+                #[cfg(windows)]
+                crate::memory::main_visibility(window.app_handle(), false);
                 // Bloqueio "ao esconder a janela": só se nenhuma janela
                 // separada continua à vista ou em uso (spec 05, R12).
                 let app = app.clone();
@@ -514,7 +516,15 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         WindowEvent::Focused(false) if window.label() == crate::popover::POPOVER => {
             crate::popover::on_blur(window);
         }
+        #[cfg(windows)]
+        WindowEvent::Resized(_) if window.label() == MAIN_WINDOW => {
+            crate::memory::main_visibility(window.app_handle(), !crate::memory::hidden(window));
+        }
         WindowEvent::Focused(focused) if window.label() == MAIN_WINDOW => {
+            #[cfg(windows)]
+            if *focused {
+                crate::memory::main_visibility(window.app_handle(), true);
+            }
             crate::notify::on_window_focus(window.app_handle(), *focused);
             // Voltando das configurações do Windows com o PIN do Hello criado:
             // reavalia (só quando ainda não havia autenticação do sistema).

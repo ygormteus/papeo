@@ -1,8 +1,9 @@
 //! Apaga os dados locais (cookies, cache, IndexedDB) de sessões que não são
 //! mais usadas: serviço removido, "sair da conta" ou restos de backups.
 //!
-//! Windows/Linux guardam cada sessão em `sessions/<session>`; o macOS usa um
-//! `WKWebsiteDataStore` identificado pelos 16 bytes da sessão. A webview
+//! Por padrão o Windows e o Linux guardam cada sessão em `sessions/<session>`; o macOS usa um
+//! `WKWebsiteDataStore` identificado pelos 16 bytes da sessão. O experimento
+//! no Windows usa o mesmo identificador para o perfil do WebView2. A webview
 //! recém-fechada ainda pode segurar os arquivos, então a remoção fica numa
 //! lista persistida (`pending_removal`) e é tentada de novo, inclusive na
 //! próxima abertura do app.
@@ -14,7 +15,7 @@ use tauri::{AppHandle, Manager};
 
 const RETRIES: u32 = 5;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 fn session_bytes(session: &str) -> [u8; 16] {
     let mut out = [0u8; 16];
     for (i, byte) in out.iter_mut().enumerate() {
@@ -34,6 +35,37 @@ fn in_use(app: &AppHandle) -> BTreeSet<String> {
         .collect()
 }
 
+/// O Tauri pode renomear a pasta e retornar sucesso mesmo com algum
+/// arquivo preso. Esses resíduos não aparecem em fetch_profile_identifiers.
+/// Só inspecionar a pasta compartilhada, a remoção continua a cargo do Tauri.
+#[cfg(windows)]
+fn profile_remains(app: &AppHandle, session: &str) -> std::io::Result<bool> {
+    #[cfg(feature = "selftest")]
+    let root = {
+        let _ = app;
+        crate::selftest::base_dir().join("ui")
+    };
+    #[cfg(not(feature = "selftest"))]
+    let root = app
+        .path()
+        .app_local_data_dir()
+        .map_err(std::io::Error::other)?;
+    let entries = match std::fs::read_dir(root.join("EBWebView")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let current = format!("wv2profile_{session}");
+    let removed = format!("tauriremovedprofile_{session}_");
+    for entry in entries {
+        let name = entry?.file_name().to_string_lossy().to_ascii_lowercase();
+        if name == current || name.starts_with(&removed) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Tenta apagar os dados de uma sessão. `true` = não resta nada dela.
 async fn erase(app: &AppHandle, session: &str) -> bool {
     // Só o formato gerado pelo app: vira nome de pasta.
@@ -45,16 +77,28 @@ async fn erase(app: &AppHandle, session: &str) -> bool {
         Ok(()) => true,
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     };
+    #[cfg(windows)]
+    let store_gone = match profile_remains(app, session) {
+        Ok(false) => true,
+        Ok(true) if in_use(app).contains(session) => true,
+        Ok(true) => {
+            app.remove_profile(session_bytes(session)).await.is_ok()
+                && matches!(profile_remains(app, session), Ok(false))
+        }
+        Err(_) => false,
+    };
     #[cfg(target_os = "macos")]
     let store_gone = {
         let id = session_bytes(session);
-        match app.fetch_data_store_identifiers().await {
+        match app.fetch_profile_identifiers().await {
             Ok(ids) if !ids.contains(&id) => true,
-            Ok(_) => app.remove_data_store(id).await.is_ok(),
+            // A consulta assíncrona pode ter coincidido com a restauração de um backup.
+            Ok(_) if in_use(app).contains(session) => true,
+            Ok(_) => app.remove_profile(id).await.is_ok(),
             Err(_) => false,
         }
     };
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let store_gone = true;
     dir_gone && store_gone
 }
@@ -130,8 +174,8 @@ pub async fn orphans(app: &AppHandle) -> Vec<String> {
             }
         }
     }
-    #[cfg(target_os = "macos")]
-    if let Ok(ids) = app.fetch_data_store_identifiers().await {
+    #[cfg(any(windows, target_os = "macos"))]
+    if let Ok(ids) = app.fetch_profile_identifiers().await {
         for id in ids {
             let session = papeo_core::session_from_bytes(&id);
             if !used.contains(&session) {

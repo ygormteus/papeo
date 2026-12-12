@@ -257,10 +257,16 @@ pub async fn service_status(
             );
         }
         // Vale mesmo fora do site do serviço: só evita recarregar.
+        if let Some(active) = media {
+            health.media_active = active;
+        }
         if media == Some(true) {
             health.media_at = health.last_beat;
         }
-        // Idem: só atrasa a instalação sozinha de uma versão nova.
+        // Mantém o rascunho mesmo se os timers da página forem congelados.
+        if let Some(active) = draft {
+            health.has_draft = active;
+        }
         if draft == Some(true) {
             health.draft_at = health.last_beat;
         }

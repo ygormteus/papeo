@@ -33,6 +33,18 @@ fn label_of(id: &str) -> Option<String> {
     labels().as_ref().and_then(|m| m.get(id).cloned())
 }
 
+/// Apenas um caminho (fechamento nativo ou devolução pelo app) pode
+/// assumir a janela desta abertura. Um evento antigo nunca remove a nova.
+fn claim_return(id: &str, label: &str) -> bool {
+    let mut map = labels();
+    let Some(m) = map.as_mut() else { return false };
+    if m.get(id).map(String::as_str) != Some(label) {
+        return false;
+    }
+    m.remove(id);
+    true
+}
+
 fn window_of(app: &AppHandle, id: &str) -> Option<tauri::Window> {
     app.get_window(&label_of(id)?)
 }
@@ -55,6 +67,28 @@ fn inner_size(window: &tauri::Window) -> Option<LogicalSize<f64>> {
     Some(window.inner_size().ok()?.to_logical::<f64>(scale))
 }
 
+/// O Wry segura o mutex da janela da webview durante reparent. Se feito
+/// em outra thread, um evento de foco/tamanho na UI pode precisar do
+/// mesmo mutex antes de processar a transferência. Enfileira a operação
+/// inteira, sem o lock do AppState. Na UI, run_on_main_thread é imediato.
+fn move_view(view: &Webview, window: &tauri::Window) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let target = window.clone();
+    let webview = view.clone();
+    view.app_handle()
+        .run_on_main_thread(move || {
+            // No Mac o rótulo pode sobreviver à janela nativa. O Wry perde
+            // a resposta de reparent se o destino já foi destruído.
+            let live = !cfg!(target_os = "macos") || target.inner_size().is_ok();
+            let moved = live
+                && (webview.window().label() == target.label()
+                    || webview.reparent(&target).is_ok());
+            let _ = tx.send(moved);
+        })
+        .is_ok()
+        && rx.recv().unwrap_or(false)
+}
+
 /// Põe a webview do site da conta na janela separada, ocupando-a toda.
 /// Conta pelo leitor: nada (a janela tem a própria tela do leitor; o site,
 /// se carregado para os avisos, fica escondido na principal).
@@ -62,13 +96,14 @@ fn fit(app: &AppHandle, id: &str) {
     if app.state::<AppState>().lock().reader(id) {
         if let Some(webview) = app.get_webview(id) {
             let _ = webview.hide();
+            crate::memory::background(&webview, true);
         }
         return;
     }
     let (Some(window), Some(webview)) = (window_of(app, id), app.get_webview(id)) else {
         return;
     };
-    if webview.window().label() != window.label() && webview.reparent(&window).is_err() {
+    if webview.window().label() != window.label() && !move_view(&webview, &window) {
         return;
     }
     if let Some(size) = inner_size(&window) {
@@ -76,6 +111,7 @@ fn fit(app: &AppHandle, id: &str) {
         let _ = webview.set_size(size);
     }
     let _ = webview.show();
+    crate::memory::background(&webview, crate::memory::hidden(&window));
 }
 
 /// Webview nova da conta (recarregar, acordar da hibernação): se a conta
@@ -95,7 +131,8 @@ fn return_webview(app: &AppHandle, id: &str) {
     };
     if webview.window().label() != MAIN_WINDOW {
         let _ = webview.hide();
-        let _ = webview.reparent(&main);
+        crate::memory::background(&webview, true);
+        move_view(&webview, &main);
     }
 }
 
@@ -123,6 +160,7 @@ pub fn detach(app: &AppHandle, id: &str) -> Result<Snapshot, String> {
                     other.as_str() != id
                         && !inner.detached.contains(other.as_str())
                         && inner.service(other).is_ok()
+                        && (inner.reader(other) || app.get_webview(other).is_some())
                 })
                 .max_by_key(|(_, at)| **at)
                 .map(|(other, _)| other.clone())
@@ -164,6 +202,9 @@ pub fn detach(app: &AppHandle, id: &str) -> Result<Snapshot, String> {
     if locked {
         if let Some(window) = window_of(app, id) {
             let _ = window.hide();
+            if let Some(view) = app.get_webview(id) {
+                crate::memory::background(&view, true);
+            }
         }
         state.lock().detached_hidden = true;
     }
@@ -177,6 +218,41 @@ pub fn detach(app: &AppHandle, id: &str) -> Result<Snapshot, String> {
         }
     }
     Ok(snap)
+}
+
+// O Tao identifica cada NSWindow pelo endereço. Manter o objeto até o
+// evento Destroyed evita que uma abertura concorrente herde o endereço
+// enquanto o evento da janela anterior ainda está na fila do macOS.
+#[cfg(target_os = "macos")]
+thread_local! {
+    static NATIVE: std::cell::RefCell<HashMap<String, objc2::rc::Retained<objc2::runtime::AnyObject>>> = std::cell::RefCell::default();
+}
+
+#[cfg(target_os = "macos")]
+fn keep_native_identity(window: &tauri::Window) {
+    let target = window;
+    let Ok(ptr) = target.ns_window() else { return };
+    // SAFETY: a NSWindow obtida na thread principal continua viva aqui.
+    // A referência é mantida e liberada somente nessa mesma thread.
+    let native = unsafe { objc2::rc::Retained::retain(ptr.cast::<objc2::runtime::AnyObject>()) };
+    if let Some(native) = native {
+        NATIVE.with(|windows| {
+            windows
+                .borrow_mut()
+                .insert(target.label().to_owned(), native)
+        });
+    }
+    // Só expor a janela ao usuário depois de proteger sua identidade.
+    let _ = target.show();
+}
+
+// O evento global também cobre a janela fechada antes de um listener local
+// entrar na fila do Wry. O rótulo é único a cada abertura.
+#[cfg(target_os = "macos")]
+pub fn release_native_identity(label: &str) {
+    if label.starts_with(WINDOW_PREFIX) {
+        NATIVE.with(|windows| windows.borrow_mut().remove(label));
+    }
 }
 
 fn build_window(
@@ -195,20 +271,45 @@ fn build_window(
     labels()
         .get_or_insert_with(HashMap::new)
         .insert(id.clone(), label.clone());
-    let window = tauri::window::WindowBuilder::new(app, &label)
-        .title(&service.name)
-        .inner_size(area.width.max(520.0), area.height.max(420.0))
-        .min_inner_size(420.0, 320.0)
-        .content_protected(protected)
-        .theme(crate::window_theme(appearance))
-        .visible(true)
-        .build()
-        .map_err(|e| {
-            if let Some(m) = labels().as_mut() {
+    let owner = app.clone();
+    let name = service.name.clone();
+    let window_label = label.clone();
+    let build = move || {
+        tauri::window::WindowBuilder::new(&owner, &window_label)
+            .title(&name)
+            .inner_size(area.width.max(520.0), area.height.max(420.0))
+            .min_inner_size(420.0, 320.0)
+            .content_protected(protected)
+            .theme(crate::window_theme(appearance))
+            .visible(!cfg!(target_os = "macos"))
+            .build()
+            .map_err(|e| e.to_string())
+    };
+    #[cfg(not(target_os = "macos"))]
+    let built = build();
+    // Criar e reter na mesma tarefa impede que um comando concorrente
+    // destrua a janela no intervalo entre a criação e a retenção.
+    #[cfg(target_os = "macos")]
+    let built = {
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.run_on_main_thread(move || {
+            let result = build();
+            if let Ok(window) = &result {
+                keep_native_identity(window);
+            }
+            let _ = tx.send(result);
+        })
+        .map_err(|e| e.to_string())
+        .and_then(|()| rx.recv().map_err(|e| e.to_string()))
+        .and_then(|result| result)
+    };
+    let window = built.inspect_err(|_| {
+        if let Some(m) = labels().as_mut() {
+            if m.get(&id) == Some(&label) {
                 m.remove(&id);
             }
-            e.to_string()
-        })?;
+        }
+    })?;
     if reader {
         // O leitor tem rótulo fixo por conta: o de uma janela fechada há
         // pouco pode ainda existir (o `Destroyed` chega depois). Fecha e
@@ -255,7 +356,23 @@ fn build_window(
     }
     let app2 = app.clone();
     window.on_window_event(move |event| match event {
-        tauri::WindowEvent::Resized(_) => fit(&app2, &id),
+        // O X pode chegar depois de a devolução reservar o rótulo, antes
+        // de sua tarefa rodar na UI. Salvar somente a página desta janela.
+        tauri::WindowEvent::CloseRequested { .. } => {
+            if app2
+                .get_webview(&id)
+                .is_some_and(|view| view.window().label() == label)
+            {
+                return_webview(&app2, &id);
+            }
+        }
+        _ if label_of(&id).as_deref() != Some(&label) => {}
+        tauri::WindowEvent::Resized(_) => {
+            let attached = app2.state::<AppState>().lock().detached.contains(&id);
+            if attached {
+                fit(&app2, &id);
+            }
+        }
         tauri::WindowEvent::Focused(focused) => {
             let changed = {
                 let state = app2.state::<AppState>();
@@ -278,8 +395,6 @@ fn build_window(
                 publish(&app2);
             }
         }
-        // Antes de a janela sumir, a página volta (não é destruída com ela).
-        tauri::WindowEvent::CloseRequested { .. } => return_webview(&app2, &id),
         tauri::WindowEvent::Destroyed => {
             let app = app2.clone();
             let id = id.clone();
@@ -295,28 +410,32 @@ fn build_window(
 /// Janela separada fechada: a conta volta a ser da janela principal (só se
 /// for a janela atual dela).
 fn forget(app: &AppHandle, id: &str, label: &str) {
-    {
-        let mut map = labels();
-        let Some(m) = map.as_mut() else { return };
-        if m.get(id).map(String::as_str) != Some(label) {
-            return;
-        }
-        m.remove(id);
+    if claim_return(id, label) && finish_return(app, id) {
+        apply_layout(app);
+        publish(app);
     }
-    let was = {
-        let state = app.state::<AppState>();
-        let mut inner = state.lock();
-        if inner.detached_focus.as_deref() == Some(id) {
-            inner.detached_focus = None;
-        }
-        inner.detached.remove(id)
-    };
-    if !was {
-        return;
-    }
+}
+
+/// Manter a conta separada até a página voltar impede uma nova abertura
+/// durante a transferência. Nenhum lock é mantido ao chamar a UI.
+fn finish_return(app: &AppHandle, id: &str) -> bool {
     return_webview(app, id);
-    apply_layout(app);
-    publish(app);
+    let state = app.state::<AppState>();
+    let mut inner = state.lock();
+    if inner.detached_focus.as_deref() == Some(id) {
+        inner.detached_focus = None;
+    }
+    mark_returned(&mut inner, id)
+}
+
+fn mark_returned(inner: &mut crate::state::Inner, id: &str) -> bool {
+    if !inner.detached.remove(id) {
+        return false;
+    }
+    inner
+        .last_used
+        .insert(id.to_owned(), std::time::Instant::now());
+    true
 }
 
 /// Traz a janela separada da conta para a frente (nunca com o app
@@ -332,29 +451,38 @@ pub fn focus(app: &AppHandle, id: &str) {
     }
 }
 
+/// O macOS pode reutilizar o endereço da NSWindow antes de o Tao entregar
+/// Destroyed. Finalizar a devolução na thread de trabalho só depois do evento
+/// evita que o fechamento antigo alcance a próxima janela. Nunca esperar na UI.
+fn destroy_detached(window: &tauri::Window) {
+    #[cfg(target_os = "macos")]
+    if objc2::MainThreadMarker::new().is_none() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        window.on_window_event(move |event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                let _ = tx.send(());
+            }
+        });
+        if window.destroy().is_ok() {
+            let _ = rx.recv_timeout(std::time::Duration::from_secs(1));
+        }
+        return;
+    }
+    let _ = window.destroy();
+}
+
 /// Devolve a conta à janela principal (fecha a janela separada).
 /// `false` se ela não estava separada.
 pub fn attach_quiet(app: &AppHandle, id: &str) -> bool {
-    let was = {
-        let state = app.state::<AppState>();
-        let mut inner = state.lock();
-        if inner.detached_focus.as_deref() == Some(id) {
-            inner.detached_focus = None;
-        }
-        inner.detached.remove(id)
+    let Some(window) = window_of(app, id) else {
+        return false;
     };
-    if !was {
+    if !claim_return(id, window.label()) {
         return false;
     }
-    return_webview(app, id);
-    let window = window_of(app, id);
-    if let Some(m) = labels().as_mut() {
-        m.remove(id);
-    }
-    if let Some(window) = window {
-        let _ = window.destroy();
-    }
-    true
+    let was = finish_return(app, id);
+    destroy_detached(&window);
+    was
 }
 
 /// Todas as contas voltam à janela principal (restaurar backup, "Esqueci o
@@ -400,8 +528,12 @@ pub fn sync_lock(app: &AppHandle) {
         if let Some(window) = window_of(app, &id) {
             if hide {
                 let _ = window.hide();
+                if let Some(view) = app.get_webview(&id) {
+                    crate::memory::background(&view, true);
+                }
             } else if show {
                 let _ = window.show();
+                fit(app, &id);
             }
         }
     }
@@ -418,5 +550,27 @@ pub fn close_windows(app: &AppHandle) {
         if let Some(window) = app.get_window(&label) {
             let _ = window.destroy();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_current_window_can_be_returned_once() {
+        let id = "svc-0123456789ab";
+        let register = |label: &str| {
+            labels()
+                .get_or_insert_with(HashMap::new)
+                .insert(id.to_owned(), label.to_owned());
+        };
+        register("win-first");
+        assert!(claim_return(id, "win-first"));
+        assert!(!claim_return(id, "win-first"));
+        register("win-next");
+        assert!(!claim_return(id, "win-first"));
+        assert_eq!(label_of(id).as_deref(), Some("win-next"));
+        assert!(claim_return(id, "win-next"));
     }
 }

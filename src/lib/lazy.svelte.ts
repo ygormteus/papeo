@@ -14,7 +14,7 @@ export interface Lazy<P extends Record<string, unknown>> {
   load(quiet?: boolean): Promise<void>;
 }
 
-const all: Lazy<never>[] = [];
+const queue: (() => Promise<void> | undefined)[] = [];
 let onFail: (err: unknown) => void = () => {};
 
 /** Quem mostra o erro e fecha o diálogo que não carregou (`App.svelte`). */
@@ -24,6 +24,7 @@ export function onLazyError(fn: (err: unknown) => void): void {
 
 export function lazy<P extends Record<string, unknown>>(
   importer: () => Promise<{ default: Component<P> }>,
+  whenIdle: (() => boolean) | false = () => true,
 ): Lazy<P> {
   let component = $state<Component<P> | null>(null);
   let pending: Promise<void> | null = null;
@@ -51,7 +52,8 @@ export function lazy<P extends Record<string, unknown>>(
     },
     load,
   };
-  all.push(item as unknown as Lazy<never>);
+  // A conta pode ter mudado de modo ou janela desde a montagem.
+  if (whenIdle) queue.push(() => (whenIdle() ? load(true) : undefined));
   return item;
 }
 
@@ -60,8 +62,8 @@ export function preloadWhenIdle(): void {
   const idle = (fn: () => void) =>
     "requestIdleCallback" in window ? requestIdleCallback(fn, { timeout: 5000 }) : setTimeout(fn, 2000);
   const next = (i: number) => {
-    if (i >= all.length) return;
-    idle(() => void all[i].load(true).finally(() => next(i + 1)));
+    if (i >= queue.length) return;
+    idle(() => void Promise.resolve(queue[i]()).finally(() => next(i + 1)));
   };
   next(0);
 }

@@ -31,6 +31,34 @@ fn known_cards(ids: Vec<String>) -> Vec<String> {
     out
 }
 
+/// O padrão conserva a abertura e os avisos das configurações antigas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MemoryProfile {
+    #[default]
+    Performance,
+    Balanced,
+    Economy,
+}
+
+impl MemoryProfile {
+    pub fn web_limit(self) -> usize {
+        match self {
+            Self::Performance => usize::MAX,
+            Self::Balanced => 5,
+            Self::Economy => 3,
+        }
+    }
+
+    pub fn idle_minutes(self) -> u32 {
+        match self {
+            Self::Performance => 0,
+            Self::Balanced => 30,
+            Self::Economy => 15,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -57,6 +85,9 @@ pub struct Settings {
     /// Recarrega um serviço em segundo plano que passar deste uso de
     /// memória, em MB (o WhatsApp Web cresce com o tempo). 0 = desligado.
     pub reload_above_mb: u32,
+    pub memory_profile: MemoryProfile,
+    /// Meta global aproximada em MiB. Zero mantém só as regras por conta.
+    pub memory_budget_mb: u32,
     /// Onde abrem os links que os sites mandam abrir fora.
     pub open_links: LinkTarget,
     /// O que fazer com os anexos baixados nos serviços.
@@ -493,6 +524,8 @@ impl Default for Settings {
             appearance: Appearance::System,
             updates: UpdatePrefs::default(),
             reload_above_mb: RELOAD_DEFAULT_MB,
+            memory_profile: MemoryProfile::default(),
+            memory_budget_mb: 0,
             open_links: LinkTarget::Browser,
             attachments: AttachmentMode::Save,
             voice_capture: VoiceCapture::Instant,
@@ -592,6 +625,9 @@ impl Settings {
         if !MAIL_UNDO_CHOICES.contains(&self.mail_undo_secs) {
             self.mail_undo_secs = MAIL_UNDO_DEFAULT;
         }
+        if self.memory_budget_mb != 0 {
+            self.memory_budget_mb = self.memory_budget_mb.clamp(512, 65536);
+        }
         if self.reload_above_mb != 0 {
             self.reload_above_mb = self.reload_above_mb.clamp(RELOAD_MIN_MB, RELOAD_MAX_MB);
         }
@@ -624,6 +660,25 @@ pub fn should_notify(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn memory_settings_accept_old_files_and_bound_positive_budgets() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.memory_profile, MemoryProfile::Performance);
+        assert_eq!(old.memory_budget_mb, 0);
+        for (mb, expected) in [(0, 0), (1, 512), (2048, 2048), (u32::MAX, 65536)] {
+            let value = serde_json::json!({"memoryProfile":"balanced","memoryBudgetMb":mb});
+            let saved = serde_json::from_value::<Settings>(value)
+                .unwrap()
+                .sanitized();
+            assert_eq!(saved.memory_profile, MemoryProfile::Balanced);
+            assert_eq!(saved.memory_budget_mb, expected);
+            assert_eq!(
+                serde_json::to_value(saved).unwrap()["memoryProfile"],
+                "balanced"
+            );
+        }
+    }
 
     #[test]
     fn mail_global_search_defaults_to_true() {

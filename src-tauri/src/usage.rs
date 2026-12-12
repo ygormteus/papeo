@@ -210,7 +210,7 @@ pub fn tick(app: &AppHandle, n: u64, slept: bool, main_visible: bool) {
         let now = usage.started.elapsed().as_secs();
         usage.record(forgets, now, day, usage_tick(&probe));
     }
-    if n % SAVE_EVERY == 0 {
+    if n.is_multiple_of(SAVE_EVERY) {
         if !enabled {
             usage.prune(day);
         }

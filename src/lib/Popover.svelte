@@ -65,7 +65,7 @@
 
   onMount(() => {
     api.getState().then((s) => (snap = fresher(s, snap)));
-    const off = onState((s) => (snap = fresher(s, snap)));
+    const off = onState(() => snap, (s) => (snap = fresher(s, snap)));
     const offOrg = onOrganizer((o) => {
       if (!snap.locked) org = o;
     });

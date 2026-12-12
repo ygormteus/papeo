@@ -335,6 +335,8 @@ export function installDevMock() {
   // Leitor de e-mail simulado: contas que pediram o site e a caixa de exemplo.
   const siteView = new Set<string>();
   const mailSetup = new Set<string>();
+  const usesReader = (s: ServiceView) =>
+    !siteView.has(s.id) && (!!s.mail || (!!s.talk && !s.talk.site) || !!s.whatsappReader || mailSetup.has(s.id));
   const mailbox = mockMailbox();
   // Geração (UIDVALIDITY) de cada pasta. `papeoMockRecreate("INBOX")` no
   // console simula a pasta recriada no servidor: ações da lista antiga
@@ -389,7 +391,7 @@ export function installDevMock() {
     const list = structuredClone(services).map((s) => ({
       ...s,
       inMode: inMode(s, mode),
-      reader: (!!s.mail || (!!s.talk && !s.talk.site) || !!s.whatsappReader || mailSetup.has(s.id)) && !siteView.has(s.id),
+      reader: usesReader(s),
     }));
     const hidden = new Set(list.filter((s) => !s.inMode).map((s) => s.id));
     return {
@@ -930,9 +932,17 @@ export function installDevMock() {
         s.zoom = Math.round(Math.min(2, Math.max(0.5, target)) * 10) / 10;
         return snap();
       }
-      case "set_hibernation":
-        find().hibernateAfterMinutes = Number(args.minutes);
+      case "set_hibernation": {
+        const s = find();
+        s.hibernateAfterMinutes = Number(args.minutes);
+        if (args.policy) s.memoryPolicy = args.policy as ServiceView["memoryPolicy"];
+        if (args.policy === "always" && !s.loaded && !usesReader(s)) {
+          s.loaded = true;
+          s.status = "ok";
+          s.idleMinutes = 0;
+        }
         return snap();
+      }
       case "mail_folders":
         needNet();
         return mailbox.folders;
@@ -1732,6 +1742,7 @@ function mk(
     url,
     session: id,
     hibernateAfterMinutes: 0,
+    memoryPolicy: "automatic",
     notifications: true,
     zoom: 1,
     loaded,

@@ -255,7 +255,7 @@
       .then((s) => (snap = fresher(s, snap)))
       .catch(() => {});
     load();
-    const unlisten = onState((s) => (snap = fresher(s, snap)));
+    const unlisten = onState(() => snap, (s) => (snap = fresher(s, snap)));
     return () => {
       systemDark.removeEventListener("change", onScheme);
       void unlisten.then((off) => off());

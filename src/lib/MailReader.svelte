@@ -1,6 +1,7 @@
 <script lang="ts">
   import { CircleAlert, Folder, Globe, LoaderCircle, Mail } from "@lucide/svelte";
   import { locale, t } from "./i18n.svelte";
+  import { stringBytes, trimCache } from "./mediaCache";
   import MailComposer, { type ComposeStart } from "./MailComposer.svelte";
   import SignatureDialog from "./SignatureDialog.svelte";
   import MailAliasesDialog from "./MailAliasesDialog.svelte";
@@ -788,7 +789,8 @@
   function remember(view: MailMessage, k: string) {
     cache.delete(k);
     cache.set(k, view);
-    while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value!);
+    // Conta os corpos sem serializar novamente todas as mensagens a cada abertura.
+    trimCache(cache, CACHE_MAX, 16 * 1024 * 1024, (item) => stringBytes(item.text) + stringBytes(item.html ?? ""));
   }
   let prefetching = false;
   // Adiantamento em curso: abrir a mesma mensagem espera por ele em vez de

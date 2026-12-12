@@ -141,7 +141,7 @@ voz do WhatsApp).
 | `downloads.rs`, `attachment.rs`, `preview.rs` | Downloads, visualização de anexos dos sites e do leitor de e-mail (Quick Look ou webview; spec 21), prévia de links |
 | `lock.rs` | Bloqueio com Touch ID/Windows Hello ou PIN do Papeo |
 | `sessions.rs` | Pastas de sessão; remoção adiada com novas tentativas |
-| `memory.rs`, `idle.rs` | Memória por conta (footprint no macOS, árvore de processos no Windows); tempo ocioso e tela apagada |
+| `memory.rs`, `memory/webview2.rs`, `idle.rs` | Memória por conta (footprint no macOS, memória residente dos processos do ambiente WebView2 no Windows, árvore por compatibilidade), tempo ocioso e tela apagada |
 | `mail.rs` | Vigia IMAP por conta (IDLE, avisos, contador, site hibernado) |
 | `mailbox.rs` | Leitor de e-mail (conexão de leitura por conta) e envio por SMTP (lettre) |
 | `silence.rs` | Saída do não perturbe/horário silencioso: resumo e notificação (spec 17) |
@@ -161,7 +161,7 @@ voz do WhatsApp).
 | `docs.rs` | Documentos recentes (spec 35 R30, R31): `recent-docs.json`, comandos `docs_*`, evento `papeo://docs`; camada `docs-<n>` sobre a área de conteúdo na tela Documentos, com o soltar de arquivos nativo (posicionada por `apply_layout`) |
 | `sheets.rs` | Planilhas (spec 35): janela `sheet-<n>` por documento; o `Workbook` (`papeo-office`) vive numa thread própria por documento, que executa as tarefas dos comandos em ordem; registro com lock próprio; desfazer/refazer (conteúdo anterior ou reconstrução a partir da última gravação), copiar/colar, salvar por temporário e troca, pergunta ao fechar ou sair, janelas escondidas no bloqueio; `.csv` aberto pela conversão do crate e gravado pela extensão do caminho: `sheet_save(sheet, csvOk, force?)`/`sheet_save_as(sheet)` recebem a aba ativa e, num `.csv` ainda não confirmado na janela, falham com `csvConfirm` guardando o caminho para o salvar confirmado (R26); arquivo mudado no disco desde a abertura ou a última gravação falha com `changedOnDisk` (repetir com `force`), e nome completado que já existe, com `exists` |
 | `writer.rs` | Documentos de texto (spec 50): janela `writer-<n>` por documento, registro `rótulo → sessão` com lock próprio (nunca junto do `AppState::lock()` nem durante criar janela); a sessão guarda o `Document` aberto (imutável), a última edição aceita (`writer_apply` valida gravando na memória), as imagens inseridas (`new:<n>`), caminho, data de modificação no disco (R17) e se é anexo em modo leitura (R19); abrir, salvar e gravar por temporário e troca fora da thread principal; pergunta ao fechar ou sair pelo mesmo fluxo das planilhas (`sheets::all_documents`/`continue_quit`); esconde as janelas no bloqueio; no Windows, o `.docx` de um anexo sem visualização abre aqui só para leitura e a janela fica com o temporário; exportar e imprimir em PDF (R18) gravam o `.docx` atual na memória, reabrem e paginam no crate, e imprimir abre o PDF no leitor por `pdf::open_generated` |
-| `selftest.rs` | Autoteste no app de verdade (só com `--features selftest`) |
+| `selftest.rs`, `selftest/perf.rs` | Autoteste no app de verdade (só com `--features selftest`). O processo pai cria e limpa o perfil temporário após a saída do app. `--perf` mede abertura, CPU, RAM e consultas de memória com páginas locais. |
 | `whatsapp.rs` | WhatsApp pelo leitor do Papeo (spec 52): registro das contas (`Whatsapps`, lock próprio; ordem registro → guarda, nunca com o `AppState::lock()`), uma `Session` por conta vinculada no runtime do Tauri, eventos tratados em ordem num thread por sessão (`run_events`, geração como o IMAP), situação e contador em `Inner.wa` (`MailLive`), avisos por `notify::deliver` com `open = "wa:<jid>"`, comandos `wa_*`, resposta rápida (`quick_reply`) e desvincular |
 | `speech.rs`, `speech_worker.rs` | Transcrição local de áudio (specs 58 e 59; `transcribe_for` serve o Talk e o e-mail: toma a vez, busca o arquivo podendo ser cancelado, avisa o andamento e o fim à janela que pediu, com o número do pedido, e só esse pedido é cancelado por ela): pasta dos modelos (`speech/`), download com retomada e conferência de tamanho e SHA-256, estado para as Configurações (`Speech`, lock próprio, nunca com o `AppState::lock()` nem com o guarda do WhatsApp) e o processo `papeo --speech-worker` (o mesmo executável, sai antes do `Builder`, um trabalho por processo): recebe a pasta do modelo e os bytes do áudio pelos quadros do leitor de PDF e devolve `audio` (a duração já decodificada), `progress`, `text` ou `error`; a vez de transcrever (`speech::begin`) é tomada no mesmo lock que confere o modelo, antes de quem chama buscar o áudio, e as limpezas da pasta dos modelos acontecem com esse lock, sem tirar o modelo instalado, o que a transcrição em andamento usa nem (fora de "Descartar" e de baixar o outro modelo) o download parado no meio; prazo de 10 vezes a duração (mínimo de 2 min, que vale até o processo dizer a duração), teto de memória do modelo (Job Object no Windows, vigia no macOS), prioridade abaixo do normal no Windows; cancelar, bloquear o app e o fim do prazo encerram o processo; o texto devolvido é tratado como dado de fora |
 | `talk_labels.rs` | Etiquetas em mensagens do leitor do Talk (spec 60): o livro de cada conta na memória (`TalkLabels`, mutex próprio que cobre ler, mudar e gravar; a conta — sessão, servidor e id do usuário — é lida do `AppState` dentro dele, por um instante, e conferida de novo depois de gravar: se saiu ou mudou no meio, o que foi gravado é apagado; só bloquear o app no meio não conta), `list`, `set`, `remove`, `seen` (chamado por `talk::messages` e `talk::wait` com a resposta do servidor: a etiquetada apagada perde a cópia, a editada a atualiza) e as limpezas `forget` (sair da conta do Talk: memória e pasta), `account_changed` (o login pôs outra conta no lugar: a pasta da anterior sai), `prune` (a cada `talk::sync`: contas que saíram deixam a memória; com o mutex ocupado, fica para a próxima) e `drop_all` ("Esqueci o PIN"). O formato e as regras ficam em `papeo_core::talk_labels` |
@@ -350,7 +350,11 @@ blocos mudados são redesenhados e o corpo vai ao backend como edição
 `ContextMenu`, `ConfirmDialog`) e o atalho de teclado global. Leitores,
 Configurações, Tarefas, Documentos e os diálogos maiores vêm por
 `lazy()` (`lazy.svelte.ts`): carregam na primeira vez que aparecem ou com
-o app ocioso. O leitor do WhatsApp (spec 52) é `WhatsAppReader.svelte`,
+o app ocioso. A fila antecipa leitores só para contas que os usam no modo
+atual e na janela principal. `DetachedReader` importa o leitor da conta
+quando recebe o estado, sem pré-carregar os outros. Configurações verifica
+o índice de versões e só o fluxo de exibição importa o histórico de notas.
+O leitor do WhatsApp (spec 52) é `WhatsAppReader.svelte`,
 com os textos em `whatsapp/format.ts` e o mock de `pnpm dev` em
 `whatsapp/mock.ts`. `MailReader` se divide em `src/lib/mail/` e `Settings` em
 `src/lib/settings/` (uma seção por arquivo). Também há
@@ -548,7 +552,7 @@ etiqueta que já existe só mudam o nome e a anotação.
 
 | Evento | Conteúdo |
 |---|---|
-| `papeo://state` | `Snapshot` completo (com `rev`), para `ui` e `popover` |
+| `papeo://state` | `Snapshot` completo ou `{baseRev, rev, changes}` para a interface, leitores destacados e popover visível. O delta exige a revisão exata. Em lacunas a UI consulta `get_state`. Bloqueio e desbloqueio sempre enviam o estado completo. |
 | `papeo://organizer` | tarefas e contatos |
 | `papeo://command` | ação pedida pelo menu, pela bandeja ou por uma notificação (ir para, buscar…) |
 | `papeo://download` | andamento de download |
@@ -598,13 +602,15 @@ O shim substitui `window.Notification`, `permissions.query`,
 - `service_notify {title, body, silent}`, um por notificação do site;
 - `service_status {loggedOut, media, draft, chat, list, unread, probes, focus}`: sinal de
   vida a cada 20 s, mudança conferida a cada 5 s, troca de conversa com
-  espera de 400 ms, e também ao carregar e ao ficar visível. `probes` é o
+  espera de 400 ms, ao carregar e nas mudanças de visibilidade. `probes` é o
   diagnóstico dos sites (spec 14): presença (`true`/`false`/`null`) de cada
   ponto de apoio, a partir de 30 s depois da carga e fora da tela de login.
   `focus: true` (só com `loggedOut`) vai quando a página ganha foco: na
   tela dividida, essa metade fica em foco (spec 30).
-  `draft` diz só se há texto no campo em foco (nunca o texto): segura a
-  instalação sozinha de uma versão nova (spec 10, R11).
+  `draft` indica somente a presença de texto em um editor em foco ou já
+  editado e ainda conectado ao documento. Inibe a instalação automática
+  (spec 10, R11), a hibernação e a recarga automáticas (spec 12).
+  O conteúdo do rascunho fica na página.
 
 As tabelas de seletores dos mensageiros são indexadas por
 `messengerHost()` (domínio do WhatsApp/Telegram, ou `slack`/`teams` quando
@@ -645,8 +651,8 @@ mostra um aviso na barra do topo.
 1. `setup` lê `services.json` (`load_guarded`) e `organizer.json`, cria o
    `AppState` e a janela `main` com a webview `ui`. A janela é escondida
    quando o autostart passa `--hidden` com `start_hidden`.
-2. Inicia os subsistemas: WebCrypto (macOS), contas que estavam abertas
-   (`restore_open`: a primeira na hora, as demais a cada 3 s), bloqueio,
+2. Inicia os subsistemas: WebCrypto (macOS), contas escolhidas por
+   `economy::restore_ids` (fixas primeiro, intervalo de 0,5 a 3 s), bloqueio,
    limpeza de anexos, remoção pendente de sessões, sincronização, segredos,
    vigias de e-mail, leitor, notificações, bandeja e menu.
 3. Começa `spawn_maintenance`.
@@ -1196,8 +1202,35 @@ oculta).
 
 ### 8.6 Laço de manutenção (a cada 15 s)
 
-- Hiberna por tempo parado, por estar fora do modo ou pelo e-mail com site
-  dormindo, nunca com download em curso.
+- `economy.rs` aplica inatividade, modo, IMAP e limite de sites, do
+  menos recente para o mais recente. A cada minuto aproveita o relatório
+  da recarga para aplicar a meta global (processo do app e sites medidos).
+  A coleta ocorre fora do lock. Para hibernar ou recarregar por RAM,
+  a thread de manutenção confere o site ocioso e retira seu rótulo
+  sob o lock. O Wry enfileira o fechamento no loop da janela. A
+  recarga manual e a retomada do repouso também podem afetar janelas
+  em transferência e fecham fora do lock. A transferência executa na
+  thread da interface e a criação ocorre sem o lock. Antes de hibernar,
+  o Papeo reconfere
+  uso, painel, janela separada, download, conversa pendente,
+  rascunho e mídia. O último sinal positivo do editor ou da mídia
+  continua valendo se os temporizadores do site forem congelados.
+  `Inner.sleeping_mail` registra na sessão os sites que dormiram com
+  IMAP conectado. Assim, desligar a meta depois da hibernação preserva
+  o retorno do site em caso de falha do IMAP, salvo em Sob demanda.
+- No Windows, o controlador WebView2 19 recebe o nível Low para sites
+  ocultos e Normal ao exibir. Sem essa interface, o ciclo de vida segue
+  normalmente. O Tauri 2.13 cria um perfil nomeado por sessão apenas para
+  contas novas com adesão por `PAPEO_EXPERIMENTAL_PROFILES=1` e WebView2 ≥ 102.
+  O campo opcional `Service.webviewProfile` vale falso na ausência. Sem
+  migração, o app confirma o nome com a página em branco antes de navegar.
+  A remoção usa a fila persistente e protege sessões em uso. A medição
+  agrupa por PID do navegador, deduplica processos e rateia os bytes.
+- `resources.rs` acompanha a carga física do Windows no ciclo de 15 s.
+  Com pelo menos 90% em uso e menos de 1,5 GiB disponíveis por duas
+  leituras, Equilibrado e Economia podem hibernar um site automático
+  elegível após três minutos de inatividade. O prazo personalizado tem
+  prioridade. O intervalo entre intervenções adicionais é de pelo menos 60 s.
 - Atualiza o estado das contas: desconectada, ou "não responde" (só a
   visível, com a janela focada, sem sinal há 75 s).
 - Bloqueio automático por tempo ou ao esconder a janela.
@@ -1207,7 +1240,7 @@ oculta).
   10 min, no máximo 1 vez por hora, sem mídia).
 - **Volta do repouso:** salto de ≥ 5 min no relógio de parede. Espera a
   pessoa presente e a rede, e então reabre as contas (`webviews::restart`),
-  uma a cada 3 s.
+  com pausa de 0,5 a 3 s conforme a prontidão do site anterior e a carga do Windows.
 
 ## 9. Concorrência
 
@@ -1294,7 +1327,7 @@ qualquer domínio: a tela de visitante (`#body-login`) marca
 
 | Assunto | macOS | Windows |
 |---|---|---|
-| Webview | WKWebView, sessão por `data_store_identifier` | WebView2, sessão por pasta (um processo de navegador por conta) |
+| Webview | WKWebView, sessão por `profile_identifier` | WebView2, pasta por sessão ou perfil nomeado experimental |
 | User-agent | Safari (o WhatsApp recusa o WKWebView sem o token "Safari") | o do Edge/WebView2 |
 | Notificação | `UNUserNotificationCenter` (dentro do `.app`), senão o plugin | toast WinRT com `<input>` |
 | Bloqueio | `LAPolicy::DeviceOwnerAuthentication` | Windows Hello; PIN do Papeo sem Hello |
@@ -1309,6 +1342,12 @@ qualquer domínio: a tela de visitante (`#body-login`) marca
 
 - Comandos e ACL: `src-tauri/build.rs`, `src-tauri/capabilities/`,
   `src/lib/api.ts`, `src/lib/devMock.ts`.
+- Memória (spec 12). `set_preferences` e o arquivo de configuração aceitam
+  `memoryProfile` (performance, balanced, economy) e `memoryBudgetMb`
+  (zero desliga, senão 512 a 65536 MiB). `Service.memoryPolicy` aceita
+  automatic, always e onDemand. `set_hibernation` mantém `minutes` e aceita
+  `policy` opcional. Zero minutos segue o perfil. Arquivos antigos usam
+  performance, zero e automatic. Nenhum comando ou permissão adicional.
 - Estado e locks: `state.rs`, `webviews.rs`, `notify.rs`, `tray.rs`,
   `downloads.rs`, `sheets.rs` (registro dos documentos e saída do app).
 - `Snapshot.split` (`SplitView {dir, panes, ratios, collapsed}`, spec 44)

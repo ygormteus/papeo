@@ -564,6 +564,7 @@ fn recover_local(app: &AppHandle) -> Result<(Vec<String>, Vec<crate::talk::Revok
     inner.current_chat.clear();
     inner.pending_chat.clear();
     inner.last_used.clear();
+    inner.sleeping_mail.clear();
     inner.downloads.clear();
     inner.locked = false;
     inner.unfocused_since = None;

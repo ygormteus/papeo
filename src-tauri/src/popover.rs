@@ -141,7 +141,7 @@ pub fn toggle(app: &AppHandle, icon: Rect) {
     let _ = app.emit_to(
         POPOVER,
         crate::state::STATE_EVENT,
-        crate::state::snapshot(app),
+        crate::state::publish(app),
     );
     let _ = window.show();
     let _ = window.set_focus();

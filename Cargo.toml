@@ -41,3 +41,11 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.symphonia-format-riff]
 opt-level = 3
+
+# Caminhos frequentes de estado, leitores e serialização. Manter o restante compacto.
+[profile.release.package.papeo]
+opt-level = 2
+[profile.release.package.papeo-core]
+opt-level = 2
+[profile.release.package.serde_json]
+opt-level = 3

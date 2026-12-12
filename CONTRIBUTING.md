@@ -4,7 +4,7 @@ O Papeo é feito em Rust com [Tauri 2](https://tauri.app) e interface em Svelte 
 
 ## Pré-requisitos
 
-- [Rust](https://rustup.rs) estável
+- [Rust](https://rustup.rs) estável, versão 1.92 ou superior
 - Node 24 e pnpm 10
 - macOS: Xcode Command Line Tools (`xcode-select --install`)
 - Windows: [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) e WebView2
@@ -33,7 +33,54 @@ cargo test -p papeo-office      # planilhas: leitura e gravação sem perdas (ro
 pnpm check                      # tipos do frontend (svelte-check)
 pnpm test                       # shim de notificações injetado nos sites
 pnpm build                      # build da interface
+pnpm perf:ui                    # política de pré-carga e JS por janela no build
 ```
+
+### Medir desempenho no Windows
+
+Depois de `pnpm build`, rode `cargo run -p papeo --features selftest -- --perf`.
+O autoteste usa a interface de produção, um perfil temporário e páginas HTTP
+locais. Deixe a janela visível, sem interagir. Não precisa de conta real.
+
+- `interface_ms` vai da entrada do aplicativo até detectar a interface montada.
+  A detecção por consulta periódica pode acrescentar cerca de 150 ms.
+- `abrir_lote_ms` mede a abertura das contas adicionais até as páginas
+  carregarem. Os lotes acrescentam 1, 4 e 5 contas, chegando a 1, 5 e 10.
+- Após 2 s de estabilização, `cpu_pct` mede 5 s de repouso (100% equivale
+  a um núcleo lógico, processos encerrados antes da segunda leitura ficam
+  fora da estimativa). `ram_mib` soma a memória residente da árvore do
+  autoteste, incluindo a interface. Páginas compartilhadas podem contar
+  mais de uma vez.
+- `mediana_relatorio_us` é a mediana de sete consultas do relatório do app,
+  em microssegundos. O autoteste falha se faltar a medição de alguma conta.
+
+O `--perf` também testa o descarte de sites pelo Equilibrado e pelo
+Economia e a reabertura de um site. Adianta em 65 s apenas o último uso
+das contas de teste. No Windows, lê os níveis de memória dos controladores
+e confere que um site oculto executa JavaScript. Também separa e devolve
+uma conta ativa e outra hibernada. Confere se o site sob demanda ficou
+adormecido até sua abertura explícita e se a inatividade recomeçou.
+
+No Windows, compare `--profiles-separate` e `--profiles` em execuções
+separadas do mesmo binário de autoteste. Ambas usam o fluxo do Tauri 2.13
+com dez contas temporárias na mesma origem local. A primeira abre dez pastas
+e a segunda usa perfis nomeados no mesmo ambiente do WebView2. O teste
+confere os processos, a memória, cookies, localStorage e IndexedDB antes
+e depois de reabrir uma conta e de remover apenas uma sessão.
+
+Para experimentar os perfis no Windows, defina `PAPEO_EXPERIMENTAL_PROFILES=1`
+somente no processo do Papeo. A opção afeta contas novas com WebView2 102
+ou superior. Remova a variável para voltar a criar contas com pasta própria.
+O campo `webviewProfile` guarda a escolha de cada conta. Os dados existentes
+permanecem onde estão. Uma conta criada com perfil nomeado exige um runtime
+compatível e confirmação do nome antes de carregar o site. O rateio de RAM
+entre os perfis é aproximado. Use o total da árvore para comparar os modos.
+
+Compare rodadas no mesmo computador e perfil de compilação, sem builds
+concorrentes. Páginas locais isolam o custo do Papeo e do WebView2. Sites
+com sessões reais têm cargas próprias. Deixe `PAPEO_SELFTEST_ID` sem
+definir. O autoteste usa essa variável internamente para distinguir o
+processo filho que abre o app do pai que cria e remove a pasta temporária.
 
 ## Design e especificações
 

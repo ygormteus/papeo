@@ -75,6 +75,8 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { tab: "sistema", label: "Abrir com o sistema", keywords: "iniciar inicialização login autostart" },
   { tab: "sistema", label: "Começar escondido na bandeja", keywords: "minimizado menu bar oculto" },
   { tab: "sistema", label: "Fechar a janela mantém o Papeo na bandeja", keywords: "sair fechar segundo plano" },
+  { tab: "sistema", label: "Perfil de memória", keywords: "ram economia desempenho equilibrado hibernar" },
+  { tab: "sistema", label: "Meta de memória do Papeo", keywords: "ram orçamento limite global gb" },
   { tab: "sistema", label: "Recarregar serviço pesado", keywords: "memória ram limite gb" },
   { tab: "arquivos", label: "Abrir links", keywords: "navegador prévia link" },
   { tab: "arquivos", label: "Anexos", keywords: "arquivos visualizar pdf planilha quick look" },

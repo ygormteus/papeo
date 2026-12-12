@@ -219,9 +219,8 @@ fn sync_with(app: &AppHandle, fresh: Option<&str>) {
             let before = inner.mail.get(&id);
             // Acabou de ficar sem senha: o site volta a avisar (uma vez, não
             // a cada sincronização, que desfaria uma hibernação manual).
-            let sleeps = wanted.get(&id).is_some_and(|(a, _)| a.sleep_site);
             if status == MailStatus::NoPassword
-                && sleeps
+                && crate::economy::mail_fallback(&inner, &id)
                 && before.is_none_or(|b| b.status != MailStatus::NoPassword)
             {
                 fallback.push(id.clone());
@@ -256,15 +255,19 @@ fn sync_with(app: &AppHandle, fresh: Option<&str>) {
 /// por ele. `only_if_sleeping`: só se a conta pede o site hibernado (o
 /// IMAP é quem o tinha feito dormir).
 pub fn site_fallback(app: &AppHandle, id: &str, only_if_sleeping: bool) {
-    if only_if_sleeping {
-        let sleeps = app
-            .state::<AppState>()
-            .lock()
-            .service(id)
-            .is_ok_and(|s| s.mail.as_ref().is_some_and(|m| m.sleep_site));
-        if !sleeps {
-            return;
+    let allow = {
+        let state = app.state::<AppState>();
+        let inner = state.lock();
+        if only_if_sleeping {
+            crate::economy::mail_fallback(&inner, id)
+        } else {
+            inner
+                .service(id)
+                .is_ok_and(|s| s.memory_policy != papeo_core::MemoryPolicy::OnDemand)
         }
+    };
+    if !allow {
+        return;
     }
     if crate::webviews::load_hidden(app, id) {
         crate::webviews::apply_layout(app);

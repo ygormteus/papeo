@@ -30,12 +30,17 @@ dividida dentro dela).
   desfeita ao fechar.
 - **R3.** Fechar a janela separada, ou "Voltar para a janela principal",
   devolve a conta à janela principal (pelo site, a página continua
-  carregada).
+  carregada). No macOS, devolver e separar outra conta imediatamente
+  deve preservar as duas páginas, inclusive ao acordar uma conta hibernada.
+  Uma devolução só pode mover a página e fechar a janela da abertura que
+  a iniciou. Eventos atrasados não podem interferir em uma nova abertura.
 - **R4.** Na janela principal, escolher a conta separada (barra lateral,
   aviso, busca) traz a janela dela para a frente; a conta separada sai da
   tela dividida e não entra nela.
 - **R5.** A conta separada conta como "na tela" (não hiberna sozinha); com
-  a janela dela em foco, não há aviso da conversa aberta nela.
+  a janela dela em foco, não há aviso da conversa aberta nela. Ao devolver,
+  o tempo de inatividade recomeça. Ao separar, a janela principal pode
+  mostrar um leitor ou site já carregado, sem acordar sites hibernados.
 - **R6.** Com o Papeo bloqueado, as janelas separadas somem e voltam ao
   desbloquear. Proteção de tela e tema valem para elas também.
 - **R7.** Remover, hibernar ou apagar os dados da conta fecha a janela
@@ -53,8 +58,16 @@ dividida dentro dela).
   aviso some com a principal em foco (`in_main`) ou a janela separada da
   conta em foco (`notify.rs`). `ServiceView.detached`.
 - **Módulo** `src-tauri/src/detach.rs`: janela `win-<id>-<n>` (número
-  novo a cada abertura); site: a webview da conta passa para ela com `Webview::reparent` (e volta antes de a
-  janela fechar); leitor: webview local `rd-<id>` com a interface montando
+  novo a cada abertura). O site passa para ela e volta antes de a janela
+  fechar. `move_view` executa `Webview::reparent` na thread da interface,
+  sem o lock de estado, para que a espera pela transferência não impeça
+  a própria interface de processar eventos de foco ou tamanho. No macOS,
+  a devolução programática observa o evento de destruição da janela antes
+  de concluir na thread de trabalho, com prazo limitado e sem esperar na UI.
+  A janela nativa permanece retida até o evento de destruição, inclusive
+  ao fechar pelo sistema, para impedir a reutilização prematura de seu
+  endereço pelo identificador do Tao.
+  O leitor usa uma webview local `rd-<id>` com a interface montando
   só o leitor (`DetachedReader.svelte`, `__PAPEO_VIEW = "reader"`).
   `create_service_webview` entrega a webview nova (recarregar, acordar) à
   janela separada (`adopt`).
@@ -76,4 +89,7 @@ dividida dentro dela).
 |---|---|---|---|
 | R1–R8 | não verificado no app | — | — |
 | Concorrência, ACL | revisão crítica independente: sem deadlock; `rd-*` não fica ao alcance de sites (ids de serviço são `svc-` + hex). Corrigidos: restaurar backup e "Esqueci o PIN" fecham as janelas separadas; trocar site/leitor (IMAP, Talk) volta à principal; rótulo novo a cada janela (o fechamento atrasado de uma não desfaz a nova); limite de memória não recarrega conta separada; bloqueio durante a abertura; site do leitor escondido; desfaz a abertura se falhar; janela principal fechada de vez fecha as separadas | — | — |
+| R3, R5 | `--perf` separa e devolve um site ativo e outro hibernado e verifica que a outra conta sob demanda continua fechada | Release em 12/12/2026, 13 de 14 rodadas passaram. Uma falha em `Webview::reparent` ao devolver a conta hibernada. | Três rodadas em release passaram. |
+| R3, R5 | Estresse local de 100 ciclos de trocas imediatas, conferindo o destino das duas páginas a cada ciclo. | **Falhou** com `RecvError` nos ciclos 14, 10 e 8. O lote anterior também falhou. Aguardar `WindowEvent::Destroyed` somente no teste permitiu 300 ciclos completos. Em 12/12/2026, a correção inicial passou nos 100 ciclos imediatos sem espera na sonda. A proteção adicional do endereço nativo ainda precisa de nova execução no Mac. | 100 ciclos completos, sem espera adicional. |
+| R3, R5 | Em 2026-12-12, a cópia de teste sobrepôs `Restart::Resume` à separação e à devolução. Conferiu o destino e uma resposta HTTP da página local após cada operação. | não verificado | 24/24 transferências, 19 reinícios e 5 retomadas dispensadas. Sem suspender o computador. |
 | R9, R10 | `DetachedReader.svelte`, `detach::build_window`, `homeState.onScreen` | não verificado no app | não verificado |

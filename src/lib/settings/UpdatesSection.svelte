@@ -4,7 +4,7 @@
   import type { Run } from "./types";
   import { RefreshCw } from "@lucide/svelte";
   import Switch from "../Switch.svelte";
-  import { notesHistory } from "../bundledNotes";
+  import { noteVersions } from "../noteVersions";
 
   let {
     snap,
@@ -17,7 +17,7 @@
   } = $props();
   const settings = $derived(snap.settings);
 
-  const hasNotes = $derived(notesHistory(snap.appVersion).length > 0);
+  const hasNotes = $derived(noteVersions(snap.appVersion).length > 0);
   // O que a instalação sozinha fará com a versão disponível (R16). O
   // relógio anda sozinho: "a partir de…" vira "quando o computador estiver
   // parado" com a tela aberta.

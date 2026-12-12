@@ -692,7 +692,9 @@ pub async fn call_mute(app: &AppHandle, muted: bool) -> Result<(), String> {
 pub fn call_mic(app: &AppHandle, webview: &tauri::Webview, body: &[u8]) -> Result<(), String> {
     ensure_main(webview)?;
     let frame_bytes = CALL_FRAME * 2;
-    if body.is_empty() || body.len() % frame_bytes != 0 || body.len() / frame_bytes > MIC_FRAMES_MAX
+    if body.is_empty()
+        || !body.len().is_multiple_of(frame_bytes)
+        || body.len() / frame_bytes > MIC_FRAMES_MAX
     {
         return Err(tr("Áudio inválido.").into());
     }
@@ -704,8 +706,11 @@ pub fn call_mic(app: &AppHandle, webview: &tauri::Webview, body: &[u8]) -> Resul
     };
     for chunk in body.chunks_exact(frame_bytes) {
         let frame: Vec<i16> = chunk
-            .chunks_exact(2)
-            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(i16::from_le_bytes)
             .collect();
         // Fila cheia: sai o bloco mais velho (atraso nunca cresce).
         let _ = mic.force_send(frame);

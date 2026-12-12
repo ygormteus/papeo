@@ -397,6 +397,8 @@
     border-bottom: 1px solid var(--border);
   }
   .item {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 58px;
     width: 100%;
     display: flex;
     flex-direction: column;

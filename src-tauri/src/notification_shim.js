@@ -701,19 +701,28 @@
     }
     return out;
   };
-  // Texto escrito e ainda não enviado no campo em foco (mensagem, e-mail):
-  // o Papeo não se atualiza sozinho no meio (spec 10, R11). Só diz se há
-  // texto; o texto não sai da página.
+  // Só informa presença de rascunho. A troca de conta tira o foco do
+  // editor antes de esconder a página. Lembra os campos que receberam
+  // edição, sem copiar o texto nem reter a árvore após a remoção.
+  const editors = new Set();
+  const hasText = (el) => {
+    if (!el || el.isConnected === false) return false;
+    const value = el.isContentEditable ? el.textContent : el.tagName === "TEXTAREA" ? el.value : "";
+    return (value || "").replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").trim().length > 0;
+  };
+  document.addEventListener("input", (event) => {
+    const field = event.target;
+    if (field?.isContentEditable || field?.tagName === "TEXTAREA") editors.add(field);
+  }, true);
   const drafting = () => {
     try {
-      const el = document.activeElement;
-      if (!el) return false;
-      // Editores vazios costumam guardar um caractere invisível.
-      const written = (s) => (s || "").replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").trim().length > 0;
-      if (el.isContentEditable) return written(el.textContent);
-      if (el.tagName === "TEXTAREA") return written(el.value);
-    } catch (_) {}
-    return false;
+      for (const field of editors) {
+        if (!hasText(field)) editors.delete(field);
+      }
+      return editors.size > 0 || hasText(document.activeElement);
+    } catch (_) {
+      return false;
+    }
   };
   let lastList = "";
   // Lê a página uma vez só por tique: lista, não lidas e conversa aberta.
@@ -785,9 +794,8 @@
     true,
   );
   window.addEventListener("load", () => setTimeout(heartbeat, 4000));
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") heartbeat();
-  });
+  // Último estado de mídia e rascunhos antes de o motor reduzir os timers.
+  document.addEventListener("visibilitychange", heartbeat);
 
   // Abrir conversa a pedido do Papeo (barra de menus, busca ⌘K): preenche a
   // busca do próprio site e abre a conversa quando não há dúvida: nome exato

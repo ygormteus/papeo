@@ -17,9 +17,11 @@
   } from "./api";
 
   let {
+    preferReader,
     onclose,
     onsubmit,
   }: {
+    preferReader: boolean;
     onclose: () => void;
     /** `reader`: conta de e-mail aberta no leitor do Papeo (IMAP) em vez do
      *  site; `mail`: servidor e usuário para configurar em seguida. */
@@ -56,9 +58,9 @@
   let error = $state("");
   let busy = $state(false);
   /** E-mail: abrir pelo site ou pelo leitor do Papeo (a pessoa escolhe). */
-  /** WhatsApp começa no site (o leitor é experimental, spec 52 R7); os
-   *  outros esperam a escolha. */
-  const openAsFor = (k: ServiceKind): "site" | null => (k === "whatsapp" ? "site" : null);
+  // O WhatsApp experimental continua exigindo uma escolha explícita.
+  const openAsFor = (k: ServiceKind): "site" | "reader" | null =>
+    k === "whatsapp" ? "site" : preferReader && ["gmail", "outlook", "email", "nextcloud"].includes(k) ? "reader" : null;
   let openAs = $state<"site" | "reader" | null>(openAsFor("whatsapp"));
   const isMail = $derived(kind === "gmail" || kind === "outlook" || kind === "email");
   /** Pode abrir no leitor do Papeo (e-mail por IMAP, Talk pela API,
@@ -303,6 +305,9 @@
     {#if offersReader}
       <fieldset class="account open-as">
         <legend>{t("Abrir como")}</legend>
+        {#if preferReader}
+          <p class="note">{t("O leitor usa menos memória porque dispensa o site aberto.")}</p>
+        {/if}
         <label class="choice">
           <input type="radio" name="open-as" value="site" bind:group={openAs} />
           <span>

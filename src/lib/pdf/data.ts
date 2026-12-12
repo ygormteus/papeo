@@ -68,7 +68,7 @@ export function createPageData(max = 60): (page: number) => Promise<PageData> {
       links: await pdfApi.links(page).catch(() => [] as PdfLink[]),
     }));
     cache.set(page, p);
-    p.catch(() => cache.delete(page));
+    p.catch(() => { if (cache.get(page) === p) cache.delete(page); });
     while (cache.size > max) {
       const oldest = cache.keys().next();
       if (oldest.done) break;

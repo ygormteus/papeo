@@ -47,9 +47,39 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+const TEST_ID: &str = "PAPEO_SELFTEST_ID";
+
 /// Pasta temporária com tudo deste autoteste (nada dos dados reais).
 pub fn base_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("papeo-selftest-{}", std::process::id()))
+    let id = std::env::var(TEST_ID).expect("identificador do autoteste");
+    assert!(id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()));
+    std::env::temp_dir().join(format!("papeo-selftest-{id}"))
+}
+
+/// O WebView2 mantém arquivos abertos até depois de sair do laço de eventos.
+/// Só quem criou a pasta a remove, após o término do processo do app.
+pub fn prepare() -> Instant {
+    if std::env::var_os(TEST_ID).is_some() {
+        return Instant::now();
+    }
+    let id = papeo_core::new_item_id();
+    let dir = std::env::temp_dir().join(format!("papeo-selftest-{id}"));
+    std::fs::create_dir(&dir).expect("criar pasta exclusiva do autoteste");
+    let status =
+        std::process::Command::new(std::env::current_exe().expect("executável do autoteste"))
+            .args(std::env::args_os().skip(1))
+            .env(TEST_ID, id)
+            .status();
+    wait_for(
+        "remover o perfil do autoteste",
+        Duration::from_secs(5),
+        || match std::fs::remove_dir_all(&dir) {
+            Ok(()) => true,
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        },
+    )
+    .expect("limpar perfil temporário");
+    std::process::exit(status.expect("executar autoteste").code().unwrap_or(1));
 }
 
 /// Raiz (PEM) dos servidores de e-mail falsos; o IMAP e o SMTP do app
@@ -2620,11 +2650,23 @@ fn mail_scheduled_case(app: &AppHandle, bed: &MailBed) -> Result<(), String> {
     Ok(())
 }
 
+mod perf;
+#[cfg(windows)]
+mod profiles;
+
 /// Roda o autoteste numa thread e fecha o app com o resultado.
-pub fn start(app: &AppHandle) {
+pub fn start(app: &AppHandle, started: Instant) {
     let app = app.clone();
     std::thread::spawn(move || {
-        let code = match run(&app) {
+        let result = match std::env::args().nth(1).as_deref() {
+            Some("--perf") => perf::run(&app, started),
+            #[cfg(windows)]
+            Some("--profiles") => profiles::run(&app, true),
+            #[cfg(windows)]
+            Some("--profiles-separate") => profiles::run(&app, false),
+            _ => run(&app),
+        };
+        let code = match result {
             Ok(()) => {
                 println!("SELFTEST passou");
                 0
@@ -2634,7 +2676,6 @@ pub fn start(app: &AppHandle) {
                 1
             }
         };
-        let _ = std::fs::remove_dir_all(base_dir());
         app.exit(code);
     });
 }

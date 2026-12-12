@@ -1,6 +1,6 @@
 <script lang="ts">
   import { t } from "../i18n.svelte";
-  import { RELOAD_OPTIONS, api, type Snapshot } from "../api";
+  import { RELOAD_OPTIONS, api, type Settings, type Snapshot } from "../api";
   import type { Run } from "./types";
   import { MemoryStick, Power } from "@lucide/svelte";
   import Switch from "../Switch.svelte";
@@ -46,8 +46,44 @@
   </div>
 </section>
 
-<section class="card sset" aria-labelledby="s-memory">
+<section class="card sset memory" aria-labelledby="s-memory">
   <h2 id="s-memory"><MemoryStick size={18} /> {t("Memória")}</h2>
+  <div class="row">
+    <div class="text">
+      <span class="label">{t("Perfil de memória")}</span>
+      <span class="hint">
+        {#if settings.memoryProfile === "performance"}
+          {t("Reabre os sites usados na última sessão e respeita os tempos de cada conta.")}
+        {:else if settings.memoryProfile === "balanced"}
+          {t("Reabre até 5 sites automáticos e hiberna após 30 min sem uso.")}
+        {:else}
+          {t("Abre sites automáticos sob demanda, mantém até 3 e hiberna após 15 min sem uso.")}
+        {/if}
+        {t("Sites hibernados deixam de avisar. Em Serviços, escolha Sempre ativa para as contas essenciais.")}
+      </span>
+    </div>
+    <select class="select" aria-label={t("Perfil de memória")} value={settings.memoryProfile}
+      onchange={(e) => run(api.setPreferences({ memoryProfile: e.currentTarget.value as Settings["memoryProfile"] }))}>
+      <option value="performance">{t("Desempenho")}</option>
+      <option value="balanced">{t("Equilibrado")}</option>
+      <option value="economy">{t("Economia")}</option>
+    </select>
+  </div>
+
+  <div class="row">
+    <div class="text">
+      <span class="label">{t("Meta de memória do Papeo")}</span>
+      <span class="hint">{t("Acima da meta, hiberna primeiro os sites há mais tempo sem uso. A medição é aproximada. Contas em uso ou sempre ativas podem ultrapassar a meta.")}</span>
+    </div>
+    <select class="select" aria-label={t("Meta de memória do Papeo")} value={settings.memoryBudgetMb}
+      onchange={(e) => run(api.setPreferences({ memoryBudgetMb: Number(e.currentTarget.value) }))}>
+      <option value={0}>{t("Sem limite")}</option>
+      {#each [1024, 1536, 2048, 3072, 4096, 6144, 8192] as mb}
+        <option value={mb}>{mb / 1024} GB</option>
+      {/each}
+    </select>
+  </div>
+
   <div class="row">
     <div class="text">
       <span class="label">{t("Recarregar serviço pesado")}</span>
@@ -79,3 +115,18 @@
     />
   </div>
 </section>
+
+<style>
+  .memory {
+    container-type: inline-size;
+    min-width: 216px;
+  }
+
+  @container (max-width: 420px) {
+    .memory .row:has(> select) {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 8px;
+    }
+  }
+</style>

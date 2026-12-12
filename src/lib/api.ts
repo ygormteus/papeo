@@ -1,3 +1,4 @@
+import { stateReceiver, type StateEvent } from "./stateDelta";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { Component } from "svelte";
@@ -42,7 +43,9 @@ export interface ServiceView {
   name: string;
   url: string;
   session: string;
+  webviewProfile?: boolean;
   hibernateAfterMinutes: number;
+  memoryPolicy: "automatic" | "always" | "onDemand";
   /** Repassa as notificações do site como notificações nativas. */
   notifications: boolean;
   /** Silenciado até este instante (segundos Unix). */
@@ -337,6 +340,8 @@ export interface Settings {
   updates: { check: boolean; noticeSeen: boolean; auto: boolean; autoAsked: boolean };
   /** Recarrega serviço em segundo plano acima deste uso (MB); 0 = desligado. */
   reloadAboveMb: number;
+  memoryProfile: "performance" | "balanced" | "economy";
+  memoryBudgetMb: number;
   /** Links que os sites abrem fora: navegador padrão ou prévia do Papeo. */
   openLinks: LinkTarget;
   /** Anexos baixados nos serviços: salvar direto ou visualizar antes. */
@@ -557,6 +562,8 @@ export const EMPTY_SNAPSHOT: Snapshot = {
     appearance: "system",
     updates: { check: true, noticeSeen: false, auto: false, autoAsked: false },
     reloadAboveMb: 2048,
+    memoryProfile: "performance",
+    memoryBudgetMb: 0,
     openLinks: "browser",
     attachments: "save",
     voiceCapture: "instant",
@@ -612,8 +619,8 @@ export const api = {
     context: ServiceContext | null,
   ) => invoke<Snapshot>("customize_service", { id, name, color, emoji, context }),
   moveService: (id: string, to: number) => invoke<Snapshot>("move_service", { id, to }),
-  setHibernation: (id: string, minutes: number) =>
-    invoke<Snapshot>("set_hibernation", { id, minutes }),
+  setHibernation: (id: string, minutes: number, policy?: ServiceView["memoryPolicy"]) =>
+    invoke<Snapshot>("set_hibernation", { id, minutes, policy }),
   setMailAccount: (id: string, account: MailInput | null) =>
     invoke<Snapshot>("set_mail_account", { id, account }),
   /** Abre o login da Microsoft no navegador e liga os avisos do Outlook. */
@@ -1078,6 +1085,8 @@ export const api = {
         | "notificationPreview"
         | "protectScreen"
         | "reloadAboveMb"
+        | "memoryProfile"
+        | "memoryBudgetMb"
         | "openLinks"
         | "attachments"
         | "voiceCapture"
@@ -2388,8 +2397,10 @@ export function fresher(next: Snapshot, current: Snapshot): Snapshot {
   return next.rev >= current.rev ? next : current;
 }
 
-export function onState(cb: (s: Snapshot) => void): Promise<UnlistenFn> {
-  return listen<Snapshot>("papeo://state", (e) => cb(e.payload));
+export async function onState(current: () => Snapshot, cb: (s: Snapshot) => void): Promise<UnlistenFn> {
+  const receiver = stateReceiver(current, cb, api.getState);
+  const stop = await listen<StateEvent>("papeo://state", (e) => receiver.receive(e.payload));
+  return () => { receiver.dispose(); stop(); };
 }
 
 export function onCommand(cb: (cmd: string) => void): Promise<UnlistenFn> {
@@ -2641,7 +2652,7 @@ export const UNDO_OPTIONS = [
 ];
 
 export const HIBERNATE_OPTIONS = [
-  { minutes: 0, label: tk("Nunca") },
+  { minutes: 0, label: tk("Seguir perfil") },
   { minutes: 15, label: tk("15 min") },
   { minutes: 30, label: tk("30 min") },
   { minutes: 60, label: tk("1 hora") },

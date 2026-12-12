@@ -98,7 +98,6 @@ const en: Record<string, string> = {
   "Estado": "Status",
   "Memória": "Memory",
   "Notificações": "Notifications",
-  "Hibernar após": "Hibernate after",
   "Ações": "Actions",
   "Avisos por IMAP": "IMAP alerts",
   "Notificações de {nome}": "{nome} notifications",

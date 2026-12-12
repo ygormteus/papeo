@@ -16,7 +16,11 @@ abas ou navegadores e mistura logins.
 ## Requisitos
 
 - **R1.** O Papeo deve abrir cada conta numa webview própria, com sessão
-  isolada (cookies e armazenamento separados).
+  isolada (cookies e armazenamento separados). No modo de perfis experimentais
+  do Windows, a página provisória não pode receber a URL do site nem ser
+  reutilizada por outra abertura antes da confirmação do perfil. Se a
+  confirmação falhar, a seleção anterior deve ser preservada mesmo após
+  cliques repetidos na mesma conta.
 - **R2.** Quando a pessoa adicionar um tipo que já existe, o Papeo deve
   criar outra conta com sessão nova e nome único ("WhatsApp 2").
 - **R3.** O Papeo deve aceitar os tipos WhatsApp, Telegram, Discord, Gmail,
@@ -31,8 +35,9 @@ abas ou navegadores e mistura logins.
   por uma conta atual.
 - **R6.** Onde o sistema for macOS, o Papeo deve se identificar como Safari
   (o WhatsApp recusa o WKWebView sem esse token).
-- **R7.** Quando o app abrir, o Papeo deve reabrir as contas que estavam
-  carregadas, a primeira na hora e as demais espaçadas.
+- **R7.** Quando o app abrir, o Papeo deve restaurar os sites segundo a
+  política da spec 12, R11–R14 e R19, o primeiro na hora e os demais espaçados.
+  Em Desempenho, contas automáticas reabrem se estavam carregadas.
 - **R8.** Se uma conta mostrar a tela de login, então o Papeo deve marcá-la
   como desconectada.
 - **R9.** Se a conta visível, com a janela focada, ficar 75 s sem sinal do
@@ -44,7 +49,7 @@ abas ou navegadores e mistura logins.
 ## Design
 
 - `papeo_core::service` (modelo e validação), `webviews.rs` (criação,
-  `data_directory` ou `data_store_identifier`), `sessions.rs` (remoção
+  `data_directory` ou `profile_identifier`), `sessions.rs` (remoção
   adiada em `pending_removal`), `notify.rs` (`service_status`) e
   `state::status_of`.
 - Sinal de vida do shim a cada 20 s; a contagem recomeça ao ativar a conta
@@ -55,7 +60,8 @@ abas ou navegadores e mistura logins.
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
 | R1–R2 | testes de `service.rs` (`unique_name`), uso real com 2 WhatsApp | ok | não verificado |
+| R1 | Autoteste `--profiles` em 12/12/2026, com nova ativação durante a verificação de perfil e falha simulada | — | Dez perfis isolados, reabertura e remoção passaram. A falha preservou a seleção anterior e nenhuma página provisória recebeu o endereço do site. |
 | R4 | testes de `normalize_color`/`normalize_emoji`/zoom | ok | — |
 | R5 | `pending_removal` em teste; remoção real no Mac | ok | não verificado (pasta presa no WebView2) |
-| R7 | uso real (2 contas reabertas) | ok | — |
+| R7 | `economy::tests` e restauração nativa de oito sites locais em 2026-12-12 | uso anterior com 2 contas, restauração dos novos perfis não verificada | A fixa abriu primeiro. Reabriram 0, 5 e 6 automáticas em Economia, Equilibrado e Desempenho. Sob demanda só abriu por ação explícita. |
 | R8–R9 | testes do shim (sessão) | parcial | — |

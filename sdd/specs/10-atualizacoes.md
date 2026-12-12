@@ -16,9 +16,8 @@ chamada, de um e-mail escrito pela metade ou de um documento por salvar.
 - Guardar e restaurar o que estava escrito e não enviado (por isso a
   instalação sozinha espera).
 - Atualizar sozinho sem o sim da pessoa.
-- Nos sites, enxergar texto por enviar fora do campo em foco (outro campo,
-  quadro dentro da página, arquivo sendo enviado pelo site): o que o site
-  guarda como rascunho é com ele.
+- Nos sites, detectar rascunhos fora do documento observado, em arquivos
+  ou editores que o site removeu da página.
 - No macOS, saber que outro programa está em tela cheia (filme,
   apresentação): só o Windows informa.
 
@@ -67,7 +66,8 @@ chamada, de um e-mail escrito pela metade ou de um documento por salvar.
   agendado); e nada escrito ou anexado por enviar: na interface (mensagem,
   arquivo, gravação, edição ou enquete, grupo e perfil em preenchimento no
   leitor do WhatsApp; mensagem ou arquivo no do Talk; e-mail aberto no
-  editor) e, nos sites, texto no campo em foco nos últimos 3 minutos.
+  editor) e, nos sites, texto no editor em foco ou em campo editado
+  ainda presente na página nos últimos 3 minutos (spec 12, R13).
 - **R12.** (novo) Depois de baixar, o Papeo deve conferir R11 de novo; se o
   momento passou, ou se a rede caiu na consulta ou no download, a
   instalação fica para a próxima vez, sem contar como falha, e a próxima
@@ -168,6 +168,7 @@ sistema), `WhatsNew.svelte`, `notes.ts`, `release.yml`
 | R5 | `notes.test.mjs` | ok | — |
 | R6 | teste de `updates` no núcleo | — | — |
 | R8, R9 | testes `auto_install_needs_an_explicit_yes`, `the_choice_never_turns_auto_on_by_itself`, `updates_wait_for_notice` (núcleo); mock no navegador (aviso com três escolhas, pergunta única, Configurações) | não verificado no app | não verificado no app |
+| R11, editor sem foco | `tests/notification-shim.test.mjs` verifica perda de foco, limpeza e remoção | teste JS | teste JS |
 | R10–R12, R14 | `remembers_when_a_version_was_first_seen` (app); testes de `papeo_core::update` (`installs_only_when_everything_is_quiet`, `waits_a_day_after_seeing_the_release`, `needs_an_idle_computer_or_a_dark_screen`, `a_failure_waits_before_trying_again`); `tests/update-hold.test.mjs`; `tests/notification-shim.test.mjs` (texto no campo em foco de um site). Sem teste: a leitura dos fatos (`updater::facts`), a queda de rede e a tela cheia no Windows | não verificado (atualização real) | não verificado (atualização real) |
 | R13 | teste `hidden_mark_is_only_good_for_a_while` | não verificado | não verificado |
 | R15 | leitura do código (`auto_install_now` usa o mesmo `Update` do plugin) | não verificado | não verificado |

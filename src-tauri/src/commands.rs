@@ -1,7 +1,7 @@
 //! Comandos chamados pela interface (webview `ui`). Os sites dos serviços não
 //! alcançam nenhum deles (ver `capabilities/`).
 
-use crate::state::{now_secs, publish, snapshot, AppState, Area, LockMethod, Snapshot};
+use crate::state::{now_secs, publish, AppState, Area, LockMethod, Snapshot};
 use crate::webviews::{activate, apply_layout, close_all, hibernate};
 use papeo_core::i18n::{tr, trf};
 use papeo_core::{
@@ -28,7 +28,7 @@ fn ensure_unlocked(app: &AppHandle) -> CmdResult<()> {
 
 #[tauri::command]
 pub async fn get_state(app: AppHandle) -> Snapshot {
-    snapshot(&app)
+    publish(&app)
 }
 
 #[tauri::command]
@@ -43,10 +43,15 @@ pub async fn add_service(
     ensure_unlocked(&app)?;
     let auto_name = name.as_deref().is_none_or(|n| n.trim().is_empty());
     let mut service = Service::new(kind, name, url)?;
+    #[cfg(windows)]
+    {
+        service.webview_profile = crate::profiles::for_new_account();
+    }
     if !auto_name {
         service.name = papeo_core::normalize_name(&service.name)?;
     }
     let id = service.id.clone();
+    let session = service.session.clone();
     state.update(|inner| {
         if auto_name {
             // Segunda conta do mesmo mensageiro: "WhatsApp 2", "WhatsApp 3"…
@@ -70,7 +75,36 @@ pub async fn add_service(
         Ok(())
     })?;
     crate::whatsapp::sync(&app);
-    activate(&app, Some(id))
+    let result = activate(&app, Some(id.clone()));
+    if result.is_err() {
+        // A criação falhou antes de abrir o site. Não deixar uma conta
+        // duplicada quando a pessoa tentar de novo.
+        let removed = state.update(|inner| {
+            if inner.config.open.contains(&id)
+                || inner.detached.contains(&id)
+                || !inner.service(&id).is_ok_and(|s| s.session == session)
+            {
+                return Ok(false);
+            }
+            inner.leave_split(&id);
+            if inner.active.as_ref() == Some(&id) {
+                inner.active = None;
+            }
+            inner.config.services.retain(|s| s.id != id);
+            inner.last_used.remove(&id);
+            inner.mail_setup.remove(&id);
+            inner.health.remove(&id);
+            inner.unread.remove(&id);
+            Ok(true)
+        });
+        if matches!(removed, Ok(true)) {
+            crate::sessions::remove_later(&app, vec![session]);
+            crate::whatsapp::sync(&app);
+        }
+        apply_layout(&app);
+        publish(&app);
+    }
+    result
 }
 
 #[tauri::command]
@@ -96,6 +130,7 @@ pub async fn remove_service(app: AppHandle, state: State<'_, AppState>, id: Stri
             inner.active = None;
         }
         inner.last_used.remove(&id);
+        inner.sleeping_mail.remove(&id);
         inner.forget_recent(&id);
         // A cota da conta sai da preferência (spec 49, R15).
         inner
@@ -173,11 +208,21 @@ pub async fn set_hibernation(
     state: State<'_, AppState>,
     id: String,
     minutes: u32,
+    policy: Option<papeo_core::MemoryPolicy>,
 ) -> CmdResult {
+    ensure_unlocked(&app)?;
     state.update(|inner| {
-        inner.service_mut(&id)?.hibernate_after_minutes = minutes.min(24 * 60);
+        let service = inner.service_mut(&id)?;
+        service.hibernate_after_minutes = minutes.min(24 * 60);
+        if let Some(policy) = policy {
+            service.memory_policy = policy;
+        }
         Ok(())
     })?;
+    let wake = policy == Some(papeo_core::MemoryPolicy::Always) && !state.lock().reader(&id);
+    if wake && crate::webviews::load_hidden(&app, &id) {
+        apply_layout(&app);
+    }
     Ok(publish(&app))
 }
 
@@ -661,12 +706,12 @@ pub async fn show_app(app: AppHandle, id: Option<String>, chat: Option<String>) 
     crate::popover::hide(&app);
     crate::tray::show_main(&app);
     if app.state::<AppState>().lock().locked {
-        return Ok(snapshot(&app));
+        return Ok(publish(&app));
     }
     match (id, chat) {
         (Some(id), Some(chat)) => crate::webviews::open_chat(&app, &id, &chat, true),
         (Some(id), None) => activate(&app, Some(id)),
-        _ => Ok(snapshot(&app)),
+        _ => Ok(publish(&app)),
     }
 }
 
@@ -699,6 +744,14 @@ pub async fn hibernate_service(
     state: State<'_, AppState>,
     id: String,
 ) -> CmdResult {
+    if state
+        .lock()
+        .downloads
+        .iter()
+        .any(|d| d.service_id == id && d.state == crate::state::DownloadState::Downloading)
+    {
+        return Err(tr("Espere o download terminar antes de hibernar a conta.").into());
+    }
     crate::detach::attach_quiet(&app, &id);
     let (was_active, other) = {
         let mut inner = state.lock();
@@ -844,6 +897,8 @@ pub struct Preferences {
     notification_preview: Option<NotificationPreview>,
     protect_screen: Option<bool>,
     reload_above_mb: Option<u32>,
+    memory_profile: Option<papeo_core::MemoryProfile>,
+    memory_budget_mb: Option<u32>,
     open_links: Option<papeo_core::LinkTarget>,
     attachments: Option<papeo_core::AttachmentMode>,
     sleep_outside_mode: Option<bool>,
@@ -958,8 +1013,16 @@ pub async fn set_preferences(
                 .collect();
             s.mail_offline_quota = v.sanitized(&ids);
         }
+        if let Some(v) = prefs.memory_profile {
+            s.memory_profile = v;
+        }
+        if let Some(v) = prefs.memory_budget_mb {
+            s.memory_budget_mb = v;
+        }
         if let Some(v) = prefs.reload_above_mb {
             s.reload_above_mb = v;
+        }
+        if prefs.memory_budget_mb.is_some() || prefs.reload_above_mb.is_some() {
             *s = std::mem::take(s).sanitized();
         }
         Ok(())
@@ -1293,6 +1356,7 @@ pub async fn import_config(app: AppHandle, state: State<'_, AppState>, path: Str
         let old_config = std::mem::replace(&mut inner.config, config);
         let staged_config = state.stage(&inner);
         inner.last_used.clear();
+        inner.sleeping_mail.clear();
         inner.unread.clear();
         inner.page_unread.clear();
         inner.current_chat.clear();
@@ -1460,7 +1524,7 @@ pub async fn set_lock(
 #[tauri::command]
 pub async fn lock_now(app: AppHandle) -> CmdResult {
     crate::lock::lock_app(&app);
-    Ok(snapshot(&app))
+    Ok(publish(&app))
 }
 
 /// Cria, troca (`current` = PIN atual) ou remove (`pin` = None) o PIN do
@@ -1530,7 +1594,7 @@ pub async fn open_signin_settings(app: AppHandle) -> CmdResult<()> {
 #[tauri::command]
 pub async fn unlock(app: AppHandle, state: State<'_, AppState>, pin: Option<String>) -> CmdResult {
     if !state.lock().locked {
-        return Ok(snapshot(&app));
+        return Ok(publish(&app));
     }
     crate::lock::confirm(&app, tr("desbloquear o Papeo"), pin).await?;
     {
@@ -1589,7 +1653,7 @@ pub async fn set_appearance(
 #[tauri::command]
 pub async fn check_update(app: AppHandle) -> CmdResult {
     crate::updater::check(&app).await?;
-    Ok(snapshot(&app))
+    Ok(publish(&app))
 }
 
 /// Instala a versão nova e reinicia o app. Só por clique na interface.
@@ -1597,7 +1661,7 @@ pub async fn check_update(app: AppHandle) -> CmdResult {
 pub async fn install_update(app: AppHandle) -> CmdResult {
     ensure_unlocked(&app)?;
     crate::updater::install(&app).await?;
-    Ok(snapshot(&app))
+    Ok(publish(&app))
 }
 
 /// Liga/desliga a verificação automática e, com `auto`, a instalação

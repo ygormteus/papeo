@@ -153,13 +153,22 @@ No leitor de e-mail, os anexos aparecem no topo da mensagem: clique para ver, ou
 
 ## Sobre o uso de memória
 
-Cada conta do WhatsApp é, por dentro, o **WhatsApp Web** — o mesmo que você abriria no navegador. Ele costuma usar de **1 a 2 GB de memória por conta**, e isso vem do próprio WhatsApp, não do Papeo (que sozinho usa uns 50 MB).
+Em **Configurações → Sistema → Memória**, escolha um perfil para os sites das contas.
 
-Para economizar:
+- **Desempenho** é o padrão. Reabre os sites da última sessão e mantém os tempos que você escolheu.
+- **Equilibrado** reabre até cinco sites automáticos e hiberna os que ficam 30 minutos sem uso.
+- **Economia** carrega os sites automáticos quando você os abre, mantém até três e hiberna após 15 minutos sem uso.
 
-- **Use o leitor do Papeo** no e-mail e no Talk: ele não carrega o site, gasta bem menos memória e continua avisando das mensagens novas.
-- **Durma o que não está usando:** botão direito → **Hibernar agora**, ou escolha em quanto tempo cada conta dorme sozinha. Conta aberta pelo site, dormindo, **não recebe notificações**.
-- **Recarregar automático:** em **Configurações → Sistema**, o Papeo recarrega uma conta que ficou pesada enquanto você não está olhando para ela. As notificações continuam.
+Em **Serviços → Uso de memória**, marque **Sempre ativa** nas contas que precisam continuar avisando. Use **Sob demanda** para abrir um site apenas quando precisar dele e hibernar após um minuto sem uso. Em **Automática**, escolha um tempo próprio ou **Seguir perfil**. O tempo próprio substitui o tempo de inatividade do perfil. Os limites coletivos continuam valendo.
+
+**Enquanto o site está hibernado, os avisos dele param.** Os leitores conectados de e-mail e Talk funcionam sem o site. O leitor de WhatsApp é experimental e só se conecta se você escolher vinculá-lo.
+
+A **Meta de memória do Papeo** é opcional. Quando a estimativa passa da meta, o Papeo hiberna primeiro os sites automáticos há mais tempo sem uso. Ele preserva contas sempre ativas, telas em uso e atividades detectadas, como chamadas, reprodução, downloads e rascunhos. Isso pode deixar o consumo acima da meta. **Recarregar serviço pesado** continua valendo por conta.
+
+No Windows com WebView2 compatível, o Papeo também pede ao navegador que reduza a memória dos sites ocultos sem suspender os scripts.
+Em **Equilibrado** ou **Economia**, se o Windows continuar com pouca RAM disponível, o Papeo pode hibernar um site automático inativo por vez. Contas em uso, com rascunhos, mídia ou downloads ativos, sempre ativas ou com prazo personalizado ficam protegidas dessa antecipação.
+Ao reabrir várias contas, o Papeo prioriza as fixas e ajusta a pausa de acordo com a resposta dos sites e a carga do computador. Os leitores configurados têm prioridade na pré-carga.
+O [modo experimental com perfis WebView2](CONTRIBUTING.md) só afeta contas novas quando ativado explicitamente.
 
 ## Atalhos de teclado
 

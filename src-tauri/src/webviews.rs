@@ -6,7 +6,7 @@ use crate::state::{
 };
 use papeo_core::i18n::tr;
 use papeo_core::{MediaPolicy, Service};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tauri::webview::{
     NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse, WebviewBuilder,
 };
@@ -134,10 +134,20 @@ pub fn create_service_webview(
     service: &Service,
     area: Area,
 ) -> Result<Webview, String> {
+    #[cfg(windows)]
+    let _opening = crate::profiles::reserve(Some(service))?;
+    build_service_webview(app, service, area)
+}
+
+fn build_service_webview(
+    app: &AppHandle,
+    service: &Service,
+    area: Area,
+) -> Result<Webview, String> {
     let window = app
         .get_window(MAIN_WINDOW)
         .ok_or(tr("Janela principal indisponível."))?;
-    let url = service
+    let url: tauri::Url = service
         .url
         .parse()
         .map_err(|_| tr("URL inválida.").to_owned())?;
@@ -145,8 +155,22 @@ pub fn create_service_webview(
     let voice = state.lock().config.settings.voice_capture;
     let kind = service.kind;
 
-    let mut builder = WebviewBuilder::new(&service.id, WebviewUrl::External(url))
-        .data_directory(state.sessions_dir.join(&service.session))
+    #[cfg(windows)]
+    let named = service.webview_profile;
+    #[cfg(not(windows))]
+    let named = false;
+    #[cfg(windows)]
+    if named && !crate::profiles::supported() {
+        return Err(crate::profiles::unavailable());
+    }
+    let initial = if named {
+        tauri::Url::parse("about:blank").expect("about:blank")
+    } else {
+        url.clone()
+    };
+    let health = Health::new();
+    let page_loaded = health.page_loaded.clone();
+    let mut builder = WebviewBuilder::new(&service.id, WebviewUrl::External(initial))
         .initialization_script(voice_script(voice))
         .initialization_script(SERVICE_SCRIPT)
         // O script de inicialização guarda o modo de quando a webview nasceu;
@@ -154,6 +178,9 @@ pub fn create_service_webview(
         // A limpeza escolhida depois da criação também entra a cada página.
         .on_page_load(move |webview, payload| {
             if payload.event() == PageLoadEvent::Finished {
+                if matches!(payload.url().scheme(), "http" | "https") {
+                    page_loaded.store(true, std::sync::atomic::Ordering::Release);
+                }
                 let mode = webview
                     .state::<AppState>()
                     .lock()
@@ -197,9 +224,20 @@ pub fn create_service_webview(
             }
         });
 
+    if !named {
+        builder = builder.data_directory(state.sessions_dir.join(&service.session));
+    }
     #[cfg(target_os = "macos")]
     {
-        builder = builder.data_store_identifier(service.session_bytes());
+        builder = builder.profile_identifier(service.session_bytes());
+    }
+    #[cfg(windows)]
+    if named {
+        builder = builder.profile_identifier(service.session_bytes());
+        #[cfg(feature = "selftest")]
+        {
+            builder = builder.data_directory(crate::selftest::base_dir().join("ui"));
+        }
     }
 
     if wants_enhance(kind, voice) {
@@ -223,6 +261,11 @@ pub fn create_service_webview(
         // Outra thread criou a mesma conta ao mesmo tempo (ex.: clique
         // durante a abertura escalonada): usa a dela.
         Err(err) => {
+            // Um perfil ainda em fechamento pode continuar registrado.
+            // Não reutilizar uma página que falhou na verificação.
+            if named {
+                return Err(err.to_string());
+            }
             let webview = app
                 .get_webview(&service.id)
                 .ok_or_else(|| err.to_string())?;
@@ -230,6 +273,15 @@ pub fn create_service_webview(
             return Ok(webview);
         }
     };
+    #[cfg(windows)]
+    if named {
+        if let Err(error) = crate::profiles::verify(&webview, &service.session)
+            .and_then(|()| webview.navigate(url).map_err(|e| e.to_string()))
+        {
+            let _ = webview.close();
+            return Err(error);
+        }
+    }
     #[cfg(target_os = "macos")]
     crate::webcrypto::attach(&webview);
     if (service.zoom - 1.0).abs() > f64::EPSILON {
@@ -237,7 +289,8 @@ pub fn create_service_webview(
     }
     // Lembra que o serviço está carregado, para reabri-lo ao iniciar o app.
     let _ = state.update(|inner| {
-        inner.health.insert(service.id.clone(), Health::new());
+        inner.sleeping_mail.remove(&service.id);
+        inner.health.insert(service.id.clone(), health);
         if !inner.config.open.contains(&service.id) {
             inner.config.open.push(service.id.clone());
         }
@@ -248,27 +301,20 @@ pub fn create_service_webview(
     Ok(webview)
 }
 
-/// Intervalo entre as contas reabertas ao iniciar.
-pub const RESTORE_GAP: Duration = Duration::from_secs(3);
+/// Só na thread de restauração. A interação direta não entra na fila.
+pub fn wait_for_restore(app: &AppHandle, previous: &str) {
+    crate::resources::wait_for_slot(|| {
+        app.state::<AppState>()
+            .lock()
+            .health
+            .get(previous)
+            .is_none_or(|h| h.page_loaded.load(std::sync::atomic::Ordering::Acquire))
+    });
+}
 
-/// Ao iniciar, recarrega (escondidos) os serviços que estavam carregados
-/// quando o app foi fechado, para as notificações continuarem chegando.
-/// A primeira conta da barra lateral abre na hora; as outras, uma a uma em
-/// seguida, para não disputarem a abertura do app.
+/// Restaura primeiro as contas fixas e depois as permitidas pelo perfil.
 pub fn restore_open(app: &AppHandle) {
-    let ids: Vec<String> = {
-        let state = app.state::<AppState>();
-        let inner = state.lock();
-        inner
-            .config
-            .services
-            .iter()
-            .filter(|s| inner.config.open.contains(&s.id))
-            // Leitor de e-mail: o site só abre quando pedido.
-            .filter(|s| !inner.reader(&s.id))
-            .map(|s| s.id.clone())
-            .collect()
-    };
+    let ids = crate::economy::restore_ids(&app.state::<AppState>().lock());
     let Some((first, rest)) = ids.split_first() else {
         return;
     };
@@ -278,11 +324,13 @@ pub fn restore_open(app: &AppHandle) {
         return;
     }
     let app = app.clone();
+    let mut previous = first.clone();
     let rest = rest.to_vec();
     std::thread::spawn(move || {
         for id in rest {
-            std::thread::sleep(RESTORE_GAP);
+            wait_for_restore(&app, &previous);
             if restore_one(&app, &id) {
+                previous = id;
                 apply_layout(&app);
                 publish(&app);
             }
@@ -292,15 +340,8 @@ pub fn restore_open(app: &AppHandle) {
 
 /// Cria a webview de uma conta a reabrir, se ainda fizer sentido.
 fn restore_one(app: &AppHandle, id: &str) -> bool {
-    // Hibernada enquanto esperava.
-    let open = app
-        .state::<AppState>()
-        .lock()
-        .config
-        .open
-        .iter()
-        .any(|o| o == id);
-    open && load_hidden(app, id)
+    let restore = crate::economy::restore_ids(&app.state::<AppState>().lock());
+    restore.iter().any(|item| item == id) && load_hidden(app, id)
 }
 
 /// Carrega a conta escondida (fora de vista), se ainda não está aberta.
@@ -366,12 +407,36 @@ pub fn reload(app: &AppHandle, id: &str) -> Result<bool, String> {
 /// preso na tela de carregamento, sem nunca conectar.
 /// Com download em curso, só recarrega a página (fechar o interromperia).
 pub fn restart(app: &AppHandle, id: &str) -> Result<bool, String> {
-    if app.get_webview(id).is_none() {
-        return Ok(false);
-    }
+    restart_inner(app, id, Restart::Manual)
+}
+
+pub enum Restart {
+    Manual,
+    Resume(Instant),
+    Memory { bytes: u64, away: bool },
+}
+
+/// A retomada também alcança janelas separadas. Fecha fora do lock,
+/// como o comando manual, para não concorrer com o reparent da janela.
+pub fn restart_inner(app: &AppHandle, id: &str, reason: Restart) -> Result<bool, String> {
     let state = app.state::<AppState>();
     let (service, area, shown, focus) = {
         let mut inner = state.lock();
+        let Some(old) = app.get_webview(id) else {
+            return Ok(false);
+        };
+        match reason {
+            Restart::Resume(started)
+                if crate::economy::busy(&inner, id)
+                    || inner.last_used.get(id).is_some_and(|t| *t > started) =>
+            {
+                return Ok(false)
+            }
+            Restart::Memory { bytes, away } if !crate::reload_due(&inner, id, bytes, away) => {
+                return Ok(false)
+            }
+            _ => {}
+        }
         let downloading = inner
             .downloads
             .iter()
@@ -381,6 +446,11 @@ pub fn restart(app: &AppHandle, id: &str) -> Result<bool, String> {
             return reload(app, id);
         }
         let service = inner.service(id)?.clone();
+        if matches!(reason, Restart::Memory { .. }) {
+            // Fora da thread principal, close só enfileira e retira o label
+            // do registro Tauri. A ativação seguinte já verá o site fechado.
+            old.close().map_err(|e| e.to_string())?;
+        }
         // Na janela principal (a separada recebe a webview pelo `adopt`).
         let shown = inner.shown_in_main(id) && !inner.overlay && !inner.locked;
         // A página nova volta a informar o contador (ou o título).
@@ -395,8 +465,10 @@ pub fn restart(app: &AppHandle, id: &str) -> Result<bool, String> {
             focus,
         )
     };
-    if let Some(old) = app.get_webview(id) {
-        let _ = old.close();
+    if !matches!(reason, Restart::Memory { .. }) {
+        if let Some(old) = app.get_webview(id) {
+            old.close().map_err(|e| e.to_string())?;
+        }
     }
     // Escondida, nasce fora de vista (o layout decide se aparece).
     let area = if shown {
@@ -446,6 +518,9 @@ pub fn apply_layout(app: &AppHandle) {
         let docs_area = (!overlay && inner.active.is_none()).then_some(inner.area);
         (ids, overlay, docs_area)
     };
+    let hidden = app
+        .get_window(MAIN_WINDOW)
+        .is_some_and(|w| crate::memory::hidden(&w));
     for (id, reader, pane) in ids {
         let Some(webview) = app.get_webview(&id) else {
             continue;
@@ -454,8 +529,10 @@ pub fn apply_layout(app: &AppHandle) {
             let _ = webview.set_position(LogicalPosition::new(area.x, area.y));
             let _ = webview.set_size(LogicalSize::new(area.width, area.height));
             let _ = webview.show();
+            crate::memory::background(&webview, hidden);
         } else {
             let _ = webview.hide();
+            crate::memory::background(&webview, true);
         }
     }
     crate::detach::sync_lock(app);
@@ -486,14 +563,29 @@ pub fn activate(app: &AppHandle, id: Option<String>) -> Result<Snapshot, String>
         }
     }
     let state = app.state::<AppState>();
-    let (to_create, area) = {
+    #[cfg(windows)]
+    let _opening;
+    let (to_create, area, rollback) = {
         let mut inner = state.lock();
         let service = match &id {
             Some(id) => Some(inner.service(id)?.clone()),
             None => None,
         };
+        #[cfg(windows)]
+        {
+            let site = service.as_ref().filter(|s| !inner.reader(&s.id));
+            _opening = crate::profiles::reserve(site)?;
+            if site.is_some_and(|s| {
+                s.webview_profile
+                    && !inner.health.contains_key(&s.id)
+                    && app.get_webview(&s.id).is_some()
+            }) {
+                return Err(crate::profiles::unavailable());
+            }
+        }
         let now = Instant::now();
         let prev = inner.active.take();
+        let rollback = (prev.clone(), inner.split.clone(), inner.overlay, now);
         // Tela dividida: conta fora da divisão troca o painel em foco; uma
         // dos painéis só muda o foco; o Início fecha a divisão.
         match (&id, inner.split.as_mut()) {
@@ -522,11 +614,35 @@ pub fn activate(app: &AppHandle, id: Option<String>) -> Result<Snapshot, String>
             .as_deref()
             .and_then(|id| inner.pane_area(id))
             .unwrap_or(inner.area);
-        (to_create, area)
+        (to_create, area, rollback)
     };
     // Sem o lock: add_child espera a thread principal, que também usa o estado.
     if let Some(service) = to_create {
-        create_service_webview(app, &service, area)?;
+        if let Err(error) = build_service_webview(app, &service, area) {
+            // A seleção muda antes de add_child. Não deixar o site anterior
+            // visível sob o nome da conta que falhou nem desfazer outro clique.
+            let (previous, split, overlay, started) = rollback;
+            {
+                let mut inner = state.lock();
+                if inner.active == id && inner.last_used.get(&service.id) == Some(&started) {
+                    let valid = |other: &String| {
+                        other != &service.id
+                            && inner.service(other).is_ok()
+                            && !inner.detached.contains(other)
+                    };
+                    let restored = previous.filter(&valid);
+                    let prior = split.filter(|s| {
+                        s.panes.iter().all(valid) && restored.as_deref().is_some_and(|v| s.has(v))
+                    });
+                    inner.split = prior;
+                    inner.active = restored;
+                    inner.overlay |= overlay;
+                }
+            }
+            apply_layout(app);
+            publish(app);
+            return Err(error);
+        }
     }
     apply_layout(app);
     // Bloqueado: o teclado não vai para a conversa escondida.
@@ -829,7 +945,48 @@ pub fn hibernate(app: &AppHandle, id: &str) {
         let _ = webview.close();
     }
     let state = app.state::<AppState>();
-    let mut inner = state.lock();
+    let staged = mark_closed(&state, &mut state.lock(), id);
+    if let Some(staged) = staged {
+        let _ = state.write(staged);
+    }
+}
+
+/// A manutenção e o autoteste rodam fora da thread principal. No Wry,
+/// close nessa thread apenas envia o evento, sem esperar a janela. Assim
+/// a última conferência e a retirada do label são atômicas para activate.
+/// Nunca criar uma webview nem esperar pela thread principal neste trecho.
+pub fn hibernate_idle(app: &AppHandle, id: &str, planned: Instant) -> bool {
+    let state = app.state::<AppState>();
+    let staged = {
+        let mut inner = state.lock();
+        if !crate::economy::still_idle(&inner, id, planned) {
+            return false;
+        }
+        let Some(view) = app.get_webview(id) else {
+            return false;
+        };
+        if view.close().is_err() {
+            return false;
+        }
+        if inner.config.settings.memory_profile != papeo_core::MemoryProfile::Performance {
+            inner.site_view.remove(id);
+        }
+        if inner.mail_live(id) && inner.service(id).is_ok_and(|s| s.mail.is_some()) {
+            inner.sleeping_mail.insert(id.to_owned());
+        }
+        mark_closed(&state, &mut inner, id)
+    };
+    if let Some(staged) = staged {
+        let _ = state.write(staged);
+    }
+    true
+}
+
+fn mark_closed(
+    state: &AppState,
+    inner: &mut crate::state::Inner,
+    id: &str,
+) -> Option<crate::state::Staged> {
     inner.unread.remove(id);
     inner.page_unread.remove(id);
     inner.health.remove(id);
@@ -842,7 +999,7 @@ pub fn hibernate(app: &AppHandle, id: &str) {
         .position(|s| s == id)
         .and_then(|pos| {
             inner.config.open.remove(pos);
-            state.stage(&inner).ok()
+            state.stage(inner).ok()
         });
     // Downloads em andamento são interrompidos junto com a webview.
     for d in inner.downloads.iter_mut() {
@@ -850,10 +1007,7 @@ pub fn hibernate(app: &AppHandle, id: &str) {
             d.state = DownloadState::Failed;
         }
     }
-    drop(inner);
-    if let Some(staged) = staged {
-        let _ = state.write(staged);
-    }
+    staged
 }
 
 /// Hiberna tudo e volta ao Início (usado ao restaurar um backup).

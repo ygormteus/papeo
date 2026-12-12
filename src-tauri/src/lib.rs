@@ -13,6 +13,7 @@ mod diag;
 mod docs;
 mod downloads;
 mod drive;
+mod economy;
 #[cfg(any(test, feature = "selftest"))]
 mod fake_smtp;
 mod idle;
@@ -45,6 +46,9 @@ mod selftest;
 // O autoteste não registra a instância única (ver `run`).
 #[cfg(all(windows, feature = "selftest"))]
 use tauri_plugin_single_instance as _;
+#[cfg(windows)]
+mod profiles;
+mod resources;
 mod sessions;
 mod sheets;
 mod silence;
@@ -127,9 +131,10 @@ fn resume_restart(app: &AppHandle, ids: Vec<String>) {
         let active = app.state::<AppState>().lock().active.clone();
         let (first, rest): (Vec<_>, Vec<_>) =
             ids.into_iter().partition(|id| Some(id) == active.as_ref());
-        for (n, id) in first.into_iter().chain(rest).enumerate() {
-            if n > 0 {
-                std::thread::sleep(webviews::RESTORE_GAP);
+        let mut previous: Option<String> = None;
+        for id in first.into_iter().chain(rest) {
+            if let Some(last) = &previous {
+                webviews::wait_for_restore(&app, last);
                 if GENERATION.load(std::sync::atomic::Ordering::SeqCst) != generation {
                     return;
                 }
@@ -143,7 +148,10 @@ fn resume_restart(app: &AppHandle, ids: Vec<String>) {
                     continue;
                 }
             }
-            if webviews::restart(&app, &id).unwrap_or(false) {
+            previous = Some(id.clone());
+            if webviews::restart_inner(&app, &id, webviews::Restart::Resume(started))
+                .unwrap_or(false)
+            {
                 publish(&app);
             }
         }
@@ -198,7 +206,7 @@ fn reachable(app: &AppHandle, ids: &[String]) -> bool {
 }
 
 /// Contas carregadas que podem ser recarregadas na volta do repouso: todas,
-/// menos as com download em curso.
+/// menos as com atividade ou rascunhos.
 fn resume_due(app: &AppHandle) -> Vec<String> {
     let state = app.state::<AppState>();
     let inner = state.lock();
@@ -208,65 +216,32 @@ fn resume_due(app: &AppHandle) -> Vec<String> {
         .iter()
         .map(|s| s.id.clone())
         .filter(|id| app.get_webview(id).is_some())
-        .filter(|id| {
-            !inner
-                .downloads
-                .iter()
-                .any(|d| &d.service_id == id && d.state == state::DownloadState::Downloading)
-        })
+        .filter(|id| !economy::busy(&inner, id))
         .collect()
 }
 
 /// Serviços acima do limite de memória que podem ser recarregados sem
 /// atrapalhar: fora de vista, parados há um tempo e sem download em curso.
 /// `away`: computador sem uso; o limite cai para a metade (mínimo 1 GB).
-fn reload_due(app: &AppHandle, window_visible: bool, away: bool) -> Vec<String> {
-    let state = app.state::<AppState>();
-    let limit_mb = state.lock().config.settings.reload_above_mb;
-    if limit_mb == 0 {
-        return Vec::new();
-    }
-    // Fora do lock: a medição espera a thread principal.
-    let report = memory::report(app);
+fn reload_due(inner: &Inner, id: &str, bytes: u64, away: bool) -> bool {
+    let limit_mb = inner.config.settings.reload_above_mb;
     let mut limit = u64::from(limit_mb) * 1024 * 1024;
     if away {
         limit = limit.min((limit / 2).max(AWAY_RELOAD_FLOOR));
     }
-    let inner = state.lock();
-    report
-        .services
-        .into_iter()
-        .filter(|(_, bytes)| *bytes > limit)
-        .map(|(id, _)| id)
-        // Janela separada: em uso mesmo com a principal escondida.
-        .filter(|id| !inner.detached.contains(id))
-        .filter(|id| !window_visible || !inner.on_screen(id))
-        .filter(|id| {
-            inner
-                .last_used
-                .get(id)
-                .is_none_or(|t| t.elapsed() >= RELOAD_IDLE)
-        })
-        .filter(|id| {
-            inner
-                .last_reload
-                .get(id)
-                .is_none_or(|t| t.elapsed() >= RELOAD_COOLDOWN)
-        })
-        .filter(|id| {
-            inner
-                .health
-                .get(id)
-                .and_then(|h| h.media_at)
-                .is_none_or(|t| t.elapsed() >= MEDIA_GRACE)
-        })
-        .filter(|id| {
-            !inner
-                .downloads
-                .iter()
-                .any(|d| &d.service_id == id && d.state == state::DownloadState::Downloading)
-        })
-        .collect()
+    limit_mb != 0
+        && bytes > limit
+        && !inner.on_screen(id)
+        && !economy::busy(inner, id)
+        && !inner.pending_chat.contains_key(id)
+        && inner
+            .last_used
+            .get(id)
+            .is_none_or(|t| t.elapsed() >= RELOAD_IDLE)
+        && inner
+            .last_reload
+            .get(id)
+            .is_none_or(|t| t.elapsed() >= RELOAD_COOLDOWN)
 }
 
 /// A cada 15 s: hiberna serviços parados, reavalia "não responde", aplica o
@@ -282,6 +257,7 @@ fn spawn_maintenance(app: AppHandle) {
         let mut last_mode = None;
         let mut tick: u64 = 0;
         let mut wall = std::time::SystemTime::now();
+        let mut pressure = resources::Pressure::default();
         let mut resume_pending = false;
         // Voltas com a pessoa presente esperando a rede para reabrir.
         let mut resume_waited: u32 = 0;
@@ -312,7 +288,15 @@ fn spawn_maintenance(app: AppHandle) {
             // Saída do não perturbe/horário silencioso: resumo (spec 17).
             silence::check(&app);
             let state = app.state::<AppState>();
-            let (due, status, mode) = {
+            // Uma medição por minuto compartilhada pelas duas políticas.
+            // Fora do lock: o relatório espera pela thread principal.
+            let measure = tick.is_multiple_of(4) && {
+                let inner = state.lock();
+                let settings = &inner.config.settings;
+                settings.memory_budget_mb > 0 || settings.reload_above_mb > 0
+            };
+            let report = measure.then(|| memory::report(&app));
+            let (status, mode) = {
                 let mut inner = state.lock();
                 // A troca manual do automático acaba quando o expediente
                 // começa ou termina.
@@ -323,41 +307,6 @@ fn spawn_maintenance(app: AppHandle) {
                     inner.mode_override = None;
                 }
                 let mode = inner.current_mode();
-                let sleep_outside = inner.config.settings.sleep_outside_mode;
-                // Conta com o IMAP avisando e pedindo para o site dormir.
-                let mail_sleeps = |s: &papeo_core::Service| {
-                    s.mail.as_ref().is_some_and(|m| m.sleep_site)
-                        && inner.mail_live(&s.id)
-                        && inner
-                            .last_used
-                            .get(&s.id)
-                            .is_none_or(|t| t.elapsed() >= mail::SLEEP_SITE_AFTER)
-                };
-                let due: Vec<String> = inner
-                    .config
-                    .services
-                    .iter()
-                    .filter(|s| !inner.on_screen(&s.id))
-                    .filter(|s| {
-                        mail_sleeps(s)
-                            || (sleep_outside && !mode.allows(s.context))
-                            || (s.hibernate_after_minutes > 0
-                                && inner.last_used.get(&s.id).is_some_and(|t| {
-                                    t.elapsed()
-                                        >= Duration::from_secs(
-                                            u64::from(s.hibernate_after_minutes) * 60,
-                                        )
-                                }))
-                    })
-                    .filter(|s| app.get_webview(&s.id).is_some())
-                    // Hibernar interromperia o download.
-                    .filter(|s| {
-                        !inner.downloads.iter().any(|d| {
-                            d.service_id == s.id && d.state == state::DownloadState::Downloading
-                        })
-                    })
-                    .map(|s| s.id.clone())
-                    .collect();
                 let status: HashMap<String, _> = inner
                     .config
                     .services
@@ -367,11 +316,13 @@ fn spawn_maintenance(app: AppHandle) {
                         (s.id.clone(), status_of(&inner, &s.id, loaded))
                     })
                     .collect();
-                (due, status, mode)
+                (status, mode)
             };
-            for id in &due {
-                webviews::hibernate(&app, id);
-            }
+            let due = economy::enforce(
+                &app,
+                report.as_ref(),
+                pressure.observe(resources::low_memory()),
+            );
             if !due.is_empty() || status != last_status || Some(mode) != last_mode {
                 last_status = status;
                 last_mode = Some(mode);
@@ -408,16 +359,17 @@ fn spawn_maintenance(app: AppHandle) {
             }
             // Tempo de uso por conta (spec 33).
             usage::tick(&app, tick, just_slept, visible);
-            if tick % 4 == 0 {
+            if let Some(report) = &report {
                 let away = idle::system_idle().is_some_and(|t| t >= AWAY_AFTER);
                 // Reabrir do zero: a recarga simples mantém o processo do
                 // site, e a memória quase não baixa.
-                for id in reload_due(&app, visible, away) {
-                    if webviews::restart(&app, &id).unwrap_or(false) {
-                        state
-                            .lock()
-                            .last_reload
-                            .insert(id, std::time::Instant::now());
+                for (id, &bytes) in &report.services {
+                    if !due.contains(id) {
+                        let _ = webviews::restart_inner(
+                            &app,
+                            id,
+                            webviews::Restart::Memory { bytes, away },
+                        );
                     }
                 }
             }
@@ -464,14 +416,13 @@ fn build_main_window(
     let size = window
         .inner_size()?
         .to_logical::<f64>(window.scale_factor()?);
-    window.add_child(
-        WebviewBuilder::new(UI_WEBVIEW, WebviewUrl::App(Default::default()))
-            .auto_resize()
-            // Arrastar para reordenar usa o drag and drop do HTML.
-            .disable_drag_drop_handler(),
-        LogicalPosition::new(0.0, 0.0),
-        size,
-    )?;
+    let ui = WebviewBuilder::new(UI_WEBVIEW, WebviewUrl::App(Default::default()))
+        .auto_resize()
+        // Arrastar para reordenar usa o drag and drop do HTML.
+        .disable_drag_drop_handler();
+    #[cfg(all(windows, feature = "selftest"))]
+    let ui = ui.data_directory(selftest::base_dir().join("ui"));
+    window.add_child(ui, LogicalPosition::new(0.0, 0.0), size)?;
     Ok(())
 }
 
@@ -492,6 +443,8 @@ pub fn run() {
     {
         std::process::exit(speech_worker::run());
     }
+    #[cfg(feature = "selftest")]
+    let started = selftest::prepare();
     let builder = tauri::Builder::default();
     // Uma instância só (spec 35 R28; o plugin vem antes dos outros): a
     // segunda execução entrega os argumentos a esta e sai. Arquivo de
@@ -525,7 +478,7 @@ pub fn run() {
             MacosLauncher::LaunchAgent,
             Some(vec![HIDDEN_ARG]),
         ))
-        .setup(|app| {
+        .setup(move |app| {
             diag::init();
             let handle = app.handle();
             // Autoteste: tudo numa pasta temporária, nada dos dados reais.
@@ -587,7 +540,7 @@ pub fn run() {
             // Autoteste: só a janela e a conta de teste; sem chaveiro, bandeja,
             // sincronização ou manutenção.
             #[cfg(feature = "selftest")]
-            selftest::start(handle);
+            selftest::start(handle, started);
             #[cfg(not(feature = "selftest"))]
             {
                 // Chave do WebCrypto fora das Chaves do macOS (antes de qualquer
@@ -988,10 +941,30 @@ pub fn run() {
             usage::get_usage,
             usage::clear_usage,
         ])
-        .build(tauri::generate_context!())
+        .build({
+            let context = tauri::generate_context!();
+            #[cfg(all(windows, feature = "selftest"))]
+            let context = {
+                // Isolar também o diretório padrão consultado pelas APIs de perfis.
+                let mut context = context;
+                context.config_mut().identifier =
+                    format!("org.papeo.selftest.{}", papeo_core::new_item_id());
+                context
+            };
+            context
+        })
         .expect("erro ao iniciar o Papeo");
 
     app.run(|_app, _event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::WindowEvent {
+            label,
+            event: tauri::WindowEvent::Destroyed,
+            ..
+        } = &_event
+        {
+            detach::release_native_identity(label);
+        }
         // ⌘Q (macOS) com planilhas modificadas: pergunta antes (spec 35
         // R15). `app.exit` traz código e passa direto.
         if let tauri::RunEvent::ExitRequested {

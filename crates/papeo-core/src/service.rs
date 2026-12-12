@@ -139,6 +139,15 @@ pub enum ServiceContext {
 pub const ZOOM_MIN: f64 = 0.5;
 pub const ZOOM_MAX: f64 = 2.0;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MemoryPolicy {
+    #[default]
+    Automatic,
+    Always,
+    OnDemand,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Service {
@@ -150,7 +159,12 @@ pub struct Service {
     /// 32 caracteres hexadecimais que identificam a sessão isolada
     /// (cookies, armazenamento local) deste serviço. Vira nome de pasta.
     pub session: String,
-    /// Minutos sem uso até hibernar; 0 desativa a hibernação automática.
+    /// No Windows, a sessão usa um perfil nomeado do WebView2 em vez de pasta própria.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub webview_profile: bool,
+    #[serde(default)]
+    pub memory_policy: MemoryPolicy,
+    /// Minutos sem uso até hibernar. Zero segue o perfil.
     #[serde(default)]
     pub hibernate_after_minutes: u32,
     /// Repassa as notificações do site como notificações nativas.
@@ -247,7 +261,9 @@ impl Service {
             name,
             url,
             session,
+            webview_profile: false,
             hibernate_after_minutes: 0,
+            memory_policy: MemoryPolicy::default(),
             notifications: true,
             muted_until: None,
             color: None,
@@ -787,6 +803,15 @@ mod tests {
         let s: Service = serde_json::from_str(json).unwrap();
         assert!(s.notifications);
         assert_eq!(s.hibernate_after_minutes, 0);
+        assert_eq!(s.memory_policy, MemoryPolicy::Automatic);
+        let mut saved = serde_json::to_value(&s).unwrap();
+        saved["memoryPolicy"] = serde_json::json!("onDemand");
+        assert_eq!(
+            serde_json::from_value::<Service>(saved)
+                .unwrap()
+                .memory_policy,
+            MemoryPolicy::OnDemand
+        );
         assert_eq!(s.zoom, 1.0);
         assert_eq!(s.media_policy(), MediaPolicy::Allow);
     }
@@ -841,6 +866,23 @@ mod tests {
         let mut old = s.clone();
         old.name = "x".repeat(60);
         assert_eq!(old.sanitized().unwrap().name.chars().count(), NAME_MAX);
+    }
+
+    #[test]
+    fn named_profile_is_explicit_and_preserves_legacy_sessions() {
+        let mut account = Service::new(ServiceKind::Whatsapp, None, None).unwrap();
+        let original = serde_json::to_value(&account).unwrap();
+        assert!(original.get("webviewProfile").is_none());
+        assert!(
+            !serde_json::from_value::<Service>(original)
+                .unwrap()
+                .webview_profile
+        );
+        account.webview_profile = true;
+        let restored =
+            serde_json::from_value::<Service>(serde_json::to_value(&account).unwrap()).unwrap();
+        assert_eq!(restored.session, account.session);
+        assert!(restored.webview_profile);
     }
 
     #[test]

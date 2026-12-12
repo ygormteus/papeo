@@ -2,9 +2,8 @@
   // Leitor de uma conta em janela separada (spec 32): a mesma interface,
   // montando só o leitor (`src/main.ts`, `__PAPEO_VIEW = "reader"`).
   import { onMount } from "svelte";
-  import MailReader from "./MailReader.svelte";
-  import TalkReader from "./TalkReader.svelte";
-  import WhatsAppReader from "./WhatsAppReader.svelte";
+  import { lazy, onLazyError } from "./lazy.svelte";
+  import { readerKind } from "./readerKind";
   import { setLang, t } from "./i18n.svelte";
   import {
     api,
@@ -19,6 +18,11 @@
   } from "./api";
 
   const id = (window as { __PAPEO_READER?: string }).__PAPEO_READER ?? "";
+  const mail = lazy(() => import("./MailReader.svelte"), false);
+  const talk = lazy(() => import("./TalkReader.svelte"), false);
+  const whatsapp = lazy(() => import("./WhatsAppReader.svelte"), false);
+  let loadError = $state<string | null>(null);
+  onLazyError((err) => (loadError = errorMessage(err)));
 
   let snap = $state<Snapshot>(EMPTY_SNAPSHOT);
   $effect(() => setLang(snap.lang));
@@ -69,7 +73,7 @@
       .then((s) => (snap = fresher(s, snap)))
       .catch(() => {});
     const unlisten = [
-      onState((s) => (snap = fresher(s, snap))),
+      onState(() => snap, (s) => (snap = fresher(s, snap))),
       onMailReveal((r) => {
         if (r.id === id) mailReveal = { ...r, n: (mailReveal?.n ?? 0) + 1 };
       }),
@@ -95,22 +99,27 @@
          são desmontados; spec 38). -->
     <div class="reader-zoom" style:zoom={service.zoom} style:visibility={snap.locked ? "hidden" : undefined}>
       {#key service.id}
-        {#if service.kind === "nextcloud"}
-          <TalkReader
+        {#if loadError}
+          <p class="note" role="alert">
+            {loadError}
+            <button class="btn" onclick={() => (loadError = null)}>{t("Tentar de novo")}</button>
+          </p>
+        {:else if readerKind(service.kind) === "talk"}
+          <talk.component
             {service}
             reveal={talkReveal}
             onsite={() => void run(api.mailShowSite(id, true))}
             ontoast={(text, action) => showToast({ text, action }, action ? 8000 : 4000)}
           />
-        {:else if service.kind === "whatsapp"}
-          <WhatsAppReader
+        {:else if readerKind(service.kind) === "whatsapp"}
+          <whatsapp.component
             {service}
             reveal={waReveal}
             onsite={() => void run(api.mailShowSite(id, true))}
             ontoast={(text, action) => showToast({ text, action }, action ? 8000 : 4000)}
           />
         {:else}
-          <MailReader
+          <mail.component
             {service}
             reveal={mailReveal}
             undoSecs={snap.settings.mailUndoSecs}

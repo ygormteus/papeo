@@ -39,6 +39,7 @@
   import HomeStats from "./lib/HomeStats.svelte";
   import { home, watchMemory } from "./lib/homeState.svelte";
   import { lazy, onLazyError, preloadWhenIdle } from "./lib/lazy.svelte";
+  import { needsReader, readerKind } from "./lib/readerKind";
   import {
     SPLIT_GAP,
     dragRatio,
@@ -55,17 +56,18 @@
     type SplitSide,
   } from "./lib/splitLayout";
   // Telas e diálogos carregados sob demanda (spec 39).
+  // Os leitores configurados têm prioridade na fila de pré-carga ociosa.
+  const mailReader = lazy(() => import("./lib/MailReader.svelte"), () => needsReader(snap.services, "mail"));
+  const talkReader = lazy(() => import("./lib/TalkReader.svelte"), () => needsReader(snap.services, "talk"));
+  const whatsappReader = lazy(() => import("./lib/WhatsAppReader.svelte"), () => needsReader(snap.services, "whatsapp"));
   const addServiceDialog = lazy(() => import("./lib/AddServiceDialog.svelte"));
   const tasksPage = lazy(() => import("./lib/Tasks.svelte"));
   const documentsPage = lazy(() => import("./lib/Documents.svelte"));
   const filesPage = lazy(() => import("./lib/files/CloudFiles.svelte"));
   const customizeDialog = lazy(() => import("./lib/CustomizeDialog.svelte"));
   const mailDialog = lazy(() => import("./lib/MailDialog.svelte"));
-  const mailReader = lazy(() => import("./lib/MailReader.svelte"));
-  const talkReader = lazy(() => import("./lib/TalkReader.svelte"));
-  const whatsappReader = lazy(() => import("./lib/WhatsAppReader.svelte"));
   const settingsPage = lazy(() => import("./lib/Settings.svelte"));
-  const whatsNewDialog = lazy(() => import("./lib/WhatsNew.svelte"));
+  const whatsNewDialog = lazy(() => import("./lib/WhatsNew.svelte"), false);
   const diagnosticDialog = lazy(() => import("./lib/DiagnosticDialog.svelte"));
   import {
     EMPTY_ORGANIZER,
@@ -1022,7 +1024,7 @@
     });
     preloadWhenIdle();
     const unlisten = [
-      onState((s) => (snap = fresher(s, snap))),
+      onState(() => snap, (s) => (snap = fresher(s, snap))),
       onOrganizer((o) => {
         if (!snap.locked) org = o;
       }),
@@ -1088,14 +1090,14 @@
         if (s.appVersion && store.get("papeo.notesSeen") !== s.appVersion) {
           const version = s.appVersion;
           store.set("papeo.notesSeen", version);
-          loadNotes()
-            .then((bundledNotes) => {
-              const notes = bundledNotes(version);
-              if (notes && s.settings.updates.noticeSeen) {
-                whatsNew = { version, notes, notesEn: bundledNotes(version, "en"), mode: "installed" };
-              }
-            })
-            .catch(showError);
+          if (s.settings.updates.noticeSeen) {
+            loadNotes()
+              .then((bundledNotes) => {
+                const notes = bundledNotes(version);
+                if (notes) whatsNew = { version, notes, notesEn: bundledNotes(version, "en"), mode: "installed" };
+              })
+              .catch(showError);
+          }
         }
       })
       .catch(showError);
@@ -1210,14 +1212,14 @@
         {#key service.id}
         <!-- Zoom da conta também no leitor (letras e tudo, como no site). -->
         <div class="reader-zoom" style:zoom={service.zoom}>
-        {#if service.kind === "nextcloud"}
+        {#if readerKind(service.kind) === "talk"}
         <talkReader.component
           {service}
           reveal={talkReveal?.id === service.id ? talkReveal : null}
           onsite={() => run(api.mailShowSite(service.id, true))}
           ontoast={(text, action) => showToast({ text, action }, action ? 8000 : 4000)}
         />
-        {:else if service.kind === "whatsapp"}
+        {:else if readerKind(service.kind) === "whatsapp"}
         <whatsappReader.component
           {service}
           reveal={waReveal?.id === service.id ? waReveal : null}
@@ -1393,7 +1395,7 @@
 {/if}
 
 {#if addOpen}
-  <addServiceDialog.component onclose={() => (addOpen = false)} onsubmit={addService} />
+  <addServiceDialog.component preferReader={snap.settings.memoryProfile !== "performance"} onclose={() => (addOpen = false)} onsubmit={addService} />
 {/if}
 
 <PasswordAsk />

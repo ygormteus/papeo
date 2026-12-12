@@ -92,6 +92,8 @@
   import { tick, untrack } from "svelte";
   import { open as pickFile } from "@tauri-apps/plugin-dialog";
   import { locale, t, tk } from "./i18n.svelte";
+  import { deferBubble } from "./deferBubble";
+  import { observeMedia, photoPreview, stringBytes, trimCache } from "./mediaCache";
   import { pieces, size, when } from "./mail/format";
   import { callLabel, chatTitle, duration, ephemeralLabel, kindLabel, phoneOf, preview, summary, withMentions } from "./whatsapp/format";
   import {
@@ -503,7 +505,6 @@
     audio = {};
     videos = {};
     visuals = {};
-    visualAsked.clear();
     typingNow = null;
     online = null;
     clearTimeout(typingTimer);
@@ -1635,13 +1636,10 @@
   /** Foto em tamanho cheio: a da conversa, se já veio, ou do aparelho. */
   async function loadPhoto(m: WaMsg): Promise<string> {
     const current = chatId;
-    if (visuals[m.id]) return visuals[m.id];
+    const cached = visuals[m.id];
+    if (cached && !cached.startsWith("blob:")) return cached;
     if (!current) throw t("A conversa foi fechada.");
     const data = await api.waMedia(service.id, current, m.id, "data");
-    if (current === chatId) {
-      visualAsked.add(m.id);
-      visuals = { ...visuals, [m.id]: data };
-    }
     return data;
   }
   // As fotos do visualizador, sem as apagadas (para todos ou só aqui) desde
@@ -1665,14 +1663,28 @@
   }
 
   // Áudio e mensagem de voz tocam no leitor (`data:` só desta conversa).
+  function boundedPlayers(values: Record<string, string>, keep?: string) {
+    const protectedIds = new Set<string>(keep ? [keep] : []);
+    scroller?.querySelectorAll<HTMLMediaElement>("audio[data-media-id], video[data-media-id]").forEach((el) => {
+      if (!el.paused && !el.ended && el.dataset.mediaId) protectedIds.add(el.dataset.mediaId);
+    });
+    const entries = new Map(Object.entries(values));
+    trimCache(entries, 8, 48 * 1024 * 1024, stringBytes, protectedIds);
+    return Object.fromEntries(entries);
+  }
+  function prunePlayers() {
+    audio = boundedPlayers(audio);
+    videos = boundedPlayers(videos);
+  }
   let audio = $state<Record<string, string>>({});
   async function playAudio(m: WaMsg) {
     if (!chatId || fileBusy || !m.hasMedia) return;
     const current = chatId;
+    const seq = chatSeq;
     fileBusy = m.id;
     try {
       const data = await api.waMedia(service.id, current, m.id, "data");
-      if (current === chatId) audio = { ...audio, [m.id]: data };
+      if (seq === chatSeq && current === chatId) audio = boundedPlayers({ ...audio, [m.id]: data }, m.id);
     } catch (err) {
       ontoast(errorMessage(err));
     } finally {
@@ -1722,10 +1734,11 @@
     if (!chatId || fileBusy || !m.hasMedia) return;
     if (m.size && m.size > 16 * 1024 * 1024) return void openMedia(m, "view");
     const current = chatId;
+    const seq = chatSeq;
     fileBusy = m.id;
     try {
       const data = await api.waMedia(service.id, current, m.id, "data");
-      if (current === chatId) videos = { ...videos, [m.id]: data };
+      if (seq === chatSeq && current === chatId) videos = boundedPlayers({ ...videos, [m.id]: data }, m.id);
     } catch (err) {
       ontoast(errorMessage(err));
     } finally {
@@ -1751,25 +1764,20 @@
   // (R39): a miniatura embutida pode faltar ou ser pequena demais. O backend
   // guarda o que baixou e pede de novo ao celular o que expirou.
   let visuals = $state<Record<string, string>>({});
-  const visualAsked = new Set<string>();
   function visualOf(node: HTMLElement, m: WaMsg) {
     const current = chatId;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (!entries.some((e) => e.isIntersecting) || !current || !m.hasMedia || visualAsked.has(m.id)) return;
-        visualAsked.add(m.id);
-        api
-          .waMedia(service.id, current, m.id, "data")
-          .then((data) => {
-            if (current === chatId) visuals = { ...visuals, [m.id]: data };
-          })
-          // Sem conexão agora: tenta de novo quando voltar à tela.
-          .catch(() => visualAsked.delete(m.id));
-      },
-      { rootMargin: "200px 0px" },
-    );
-    observer.observe(node);
-    return { destroy: () => observer.disconnect() };
+    const seq = chatSeq;
+    if (!current || !m.hasMedia) return;
+    return observeMedia(node, async () => {
+      const original = await api.waMedia(service.id, current, m.id, "data");
+      if (seq !== chatSeq || current !== chatId) return null;
+      return m.kind === "image" && m.width && m.height
+        ? photoPreview(original, m.width, m.height) : original;
+    }, (data) => {
+      if (seq !== chatSeq || current !== chatId) return;
+      if (data) visuals[m.id] = data;
+      else delete visuals[m.id];
+    }, "200px 0px");
   }
 
   /** Proporção da foto para reservar o espaço enquanto baixa. */
@@ -3017,7 +3025,7 @@
                 oncontextmenu={(e) => !m.pending && openMenu(e, msgMenu(m))}
               >
                 {#if h.author}<span class="author">{author(m)}</span>{/if}
-                <div class="bubble" class:sticker={m.kind === "sticker" && !m.revoked}>
+                <div use:deferBubble class="bubble" class:sticker={m.kind === "sticker" && !m.revoked}>
                   {#if chatLabels.has(m.id)}
                     {@const l = chatLabels.get(m.id)!}
                     <button
@@ -3039,10 +3047,10 @@
                     {#if m.viewOnce}
                       <span class="media once"><EyeOff size={14} /> {kindLabel(m.kind)} · {t("Visualização única: abra no celular.")}</span>
                     {:else if m.kind === "sticker"}
-                      {#if visuals[m.id]}
-                        <img class="sticker-img" src={visuals[m.id]} alt={kindLabel(m.kind)} />
-                      {:else if m.hasMedia}
-                        <span class="sticker-img wait" use:visualOf={m} aria-label={kindLabel(m.kind)}></span>
+                      {#if m.hasMedia}
+                        <span use:visualOf={m}>
+                          {#if visuals[m.id]}<img class="sticker-img" src={visuals[m.id]} alt={kindLabel(m.kind)} />{:else}<span class="sticker-img wait" aria-label={kindLabel(m.kind)}></span>{/if}
+                        </span>
                       {:else}
                         <span class="media">{kindLabel(m.kind)}</span>
                       {/if}
@@ -3071,7 +3079,7 @@
                     {:else if m.kind === "video"}
                       {#if videos[m.id]}
                         <!-- svelte-ignore a11y_media_has_caption -->
-                        <video class="video" controls autoplay src={videos[m.id]} onerror={() => videoFailed(m)}></video>
+                        <video class="video" controls autoplay data-media-id={m.id} src={videos[m.id]} onpause={prunePlayers} onended={prunePlayers} onerror={() => videoFailed(m)}></video>
                       {:else if m.thumb || m.hasMedia}
                         <button
                           class="thumb"
@@ -3089,7 +3097,7 @@
                     {:else if m.kind === "voice" || m.kind === "audio"}
                       {#if audio[m.id]}
                         <!-- svelte-ignore a11y_media_has_caption -->
-                        <audio class="player" controls autoplay src={audio[m.id]} onerror={() => audioFailed(m)}></audio>
+                        <audio class="player" controls autoplay data-media-id={m.id} src={audio[m.id]} onpause={prunePlayers} onended={prunePlayers} onerror={() => audioFailed(m)}></audio>
                       {:else}
                         <span class="file" class:busy={fileBusy === m.id}>
                           <button class="file-open" onclick={() => playAudio(m)} disabled={!m.hasMedia} title={t("Tocar")}>
@@ -3784,6 +3792,8 @@
     color: var(--text-muted);
   }
   .room {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 38px;
     width: 100%;
     display: flex;
     align-items: center;

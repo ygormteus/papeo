@@ -35,7 +35,10 @@ Gmail e Outlook não oferecem API de leitura sem auditoria paga.
   domínio do endereço.
 - **R6.** Se a conexão falhar, então o Papeo deve tentar de novo com espera
   crescente (5 s a 5 min). Com senha recusada, esperar 1 h. Depois de 3
-  falhas, reabrir o site.
+  falhas, reabrir o site se os avisos estavam a cargo do IMAP. Quando o
+  perfil ou orçamento permite hibernar o site, a falta de senha também
+  deve acionar essa alternativa. Sob demanda não abre em segundo plano
+  (spec 12, R12–R14).
 - **R7.** O Papeo deve guardar a senha presa a host, porta e usuário, em
   arquivo 0600 (macOS) ou no Gerenciador de Credenciais (Windows).
 - **R8.** No Gmail, o contador deve considerar só a aba Principal, salvo a
@@ -103,6 +106,7 @@ contador e assunto por site (spec 14).
 |---|---|---|---|
 | R1 | `email-shim.test.mjs` | parcial | não verificado |
 | R3, R6 | servidor IMAP falso nos testes do núcleo | Outlook e Hostinger reais | não verificado |
+| R6, economia | `mail_fallback_only_sleeps_when_reader_can_notify` | não verificado | política local, sem servidor real |
 | R4 (STARTTLS) | testes (sem rebaixamento) | não verificado (servidor real) | — |
 | R9–R12 | testes do leitor e do envio; Hostinger real (ler, enviar, Enviados) | ok | não verificado |
 | R12 (Outlook `SMTP.Send`), Gmail com senha de app | — | não verificado | não verificado |

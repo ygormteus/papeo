@@ -485,6 +485,7 @@
         </button>
         <button class="close" onclick={closeServices} aria-label={t("Fechar")}><X size={18} /></button>
       </header>
+      <p class="memory-hint">{t("Sob demanda abre só quando você acessa e hiberna após 1 min sem uso. Sites hibernados não enviam avisos.")}</p>
       <div class="table-wrap" id="services-body">
       <table>
         <thead>
@@ -494,7 +495,7 @@
             <th class="num">{t("Memória")}</th>
             <th class="num c-unread">{t("Não lidas")}</th>
             <th class="c-notif">{t("Notificações")}</th>
-            <th class="c-hib">{t("Hibernar após")}</th>
+            <th class="c-hib">{t("Uso de memória")}</th>
             <th><span class="sr-only">{t("Ações")}</span></th>
           </tr>
         </thead>
@@ -544,16 +545,22 @@
                 />
               </td>
               <td class="c-hib">
-                <select
-                  class="select"
-                  aria-label={t("Hibernar {nome} após", { nome: service.name })}
-                  value={service.hibernateAfterMinutes}
-                  onchange={(e) => run(api.setHibernation(service.id, Number(e.currentTarget.value)))}
-                >
-                  {#each HIBERNATE_OPTIONS as opt (opt.minutes)}
-                    <option value={opt.minutes}>{t(opt.label)}</option>
-                  {/each}
+                <select class="select" aria-label={t("Uso de memória de {nome}", { nome: service.name })}
+                  value={service.memoryPolicy}
+                  onchange={(e) => run(api.setHibernation(service.id, service.hibernateAfterMinutes, e.currentTarget.value as ServiceView["memoryPolicy"]))}>
+                  <option value="automatic">{t("Automática")}</option>
+                  <option value="always">{t("Sempre ativa")}</option>
+                  <option value="onDemand">{t("Sob demanda")}</option>
                 </select>
+                {#if service.memoryPolicy === "automatic"}
+                  <select class="select" aria-label={t("Hibernar {nome} após", { nome: service.name })}
+                    value={service.hibernateAfterMinutes}
+                    onchange={(e) => run(api.setHibernation(service.id, Number(e.currentTarget.value)))}>
+                    {#each HIBERNATE_OPTIONS as opt (opt.minutes)}
+                      <option value={opt.minutes}>{t(opt.label)}</option>
+                    {/each}
+                  </select>
+                {/if}
               </td>
               <td>
                 <div class="actions">
@@ -1069,9 +1076,6 @@
     font-size: 13px;
   }
 
-  /* A tabela acompanha a largura disponível: some primeiro o "hibernar após"
-     e as notificações (também no botão direito da conta); se ainda faltar
-     espaço, ela rola na horizontal em vez de cortar. */
   /* Modal "Serviços": cabeçalho fixo e tabela rolando por baixo. */
   .services {
     container-type: inline-size;
@@ -1168,10 +1172,21 @@
     overflow-x: auto;
   }
 
-  @container (max-width: 980px) {
-    .c-hib {
-      display: none;
-    }
+  .memory-hint {
+    margin: 0;
+    padding: 8px 24px;
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+
+  .c-hib .select {
+    display: block;
+    width: 100%;
+    min-width: 138px;
+  }
+
+  .c-hib .select + .select {
+    margin-top: 4px;
   }
 
   @container (max-width: 820px) {

@@ -288,13 +288,17 @@ impl Split {
 }
 
 // Sinais de vida enviados pelo site (via `notification_shim.js`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Health {
+    /// Apenas a navegação real termina o intervalo de restauração.
+    pub page_loaded: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub created: Instant,
     pub last_beat: Option<Instant>,
     pub logged_out: bool,
     /// Último sinal de vida com chamada ou áudio/vídeo em curso.
     pub media_at: Option<Instant>,
+    pub media_active: bool,
+    pub has_draft: bool,
     /// Último sinal de vida com texto escrito e não enviado num campo da
     /// página (a instalação sozinha espera; spec 10, R11).
     pub draft_at: Option<Instant>,
@@ -311,10 +315,13 @@ impl Health {
 
     pub fn new() -> Self {
         Self {
+            page_loaded: Default::default(),
             created: Instant::now(),
             last_beat: None,
             logged_out: false,
             media_at: None,
+            media_active: false,
+            has_draft: false,
             draft_at: None,
             probes: Default::default(),
         }
@@ -432,6 +439,8 @@ pub struct Inner {
     pub window_focused: bool,
     pub autostart: bool,
     pub last_used: HashMap<String, Instant>,
+    /// Sites hibernados pela manutenção com avisos a cargo do IMAP.
+    pub sleeping_mail: HashSet<String>,
     pub unread: HashMap<String, u32>,
     /// Serviços cuja página informa as não lidas (Gmail, Roundcube): o
     /// título deixa de valer (o Gmail tira o número ao abrir um e-mail).
@@ -610,6 +619,7 @@ impl Inner {
             window_focused: true,
             autostart: false,
             last_used: HashMap::new(),
+            sleeping_mail: HashSet::new(),
             unread: HashMap::new(),
             page_unread: HashSet::new(),
             last_notified: HashMap::new(),
@@ -1482,6 +1492,48 @@ fn silence_view(inner: &Inner, mode: Mode) -> Option<papeo_core::SilenceSummary>
     Some(summary)
 }
 
+/// Comparar na forma serializada evita duplicar todos os tipos do estado.
+/// Publicar o estado completo ao travar/destravar também elimina referências
+/// a conteúdo do estado anterior em todas as janelas locais.
+fn state_event<'a>(previous: &str, body: &'a str, rev: u64) -> std::borrow::Cow<'a, str> {
+    use serde_json::value::RawValue;
+    use std::borrow::Cow;
+    use std::collections::BTreeMap;
+    type Fields<'a> = BTreeMap<&'a str, &'a RawValue>;
+    if previous.is_empty() || rev < 2 {
+        return Cow::Borrowed(body);
+    }
+    let (Ok(old), Ok(mut fields)) = (
+        serde_json::from_str::<Fields>(previous),
+        serde_json::from_str::<Fields>(body),
+    ) else {
+        return Cow::Borrowed(body);
+    };
+    if old.get("locked").is_none_or(|v| v.get() != "false")
+        || fields.get("locked").is_none_or(|v| v.get() != "false")
+        || old.get("rev").and_then(|v| v.get().parse::<u64>().ok()) != Some(rev - 1)
+        || old.keys().any(|k| !fields.contains_key(k))
+    {
+        return Cow::Borrowed(body);
+    }
+    fields.retain(|k, v| *k != "rev" && old.get(k).is_none_or(|prior| prior.get() != v.get()));
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Delta<'a> {
+        base_rev: u64,
+        rev: u64,
+        changes: Fields<'a>,
+    }
+    match serde_json::to_string(&Delta {
+        base_rev: rev - 1,
+        rev,
+        changes: fields,
+    }) {
+        Ok(delta) if delta.len() < body.len() => Cow::Owned(delta),
+        _ => Cow::Borrowed(body),
+    }
+}
+
 /// Envia o estado à interface e atualiza badge e bandeja.
 /// Só envia se o estado mudou desde o último envio: a interface não refaz a
 /// tela à toa (muitos avisos do site não mudam nada visível). Convertido
@@ -1500,19 +1552,21 @@ pub fn publish(app: &AppHandle) -> Snapshot {
     let body = serde_json::to_string(&snap).unwrap_or_default();
     if body != *last {
         snap.rev = REV.fetch_add(1, Ordering::SeqCst) + 1;
-        *last = serde_json::to_string(&snap).unwrap_or_default();
-        if let Ok(raw) = serde_json::value::RawValue::from_string(last.clone()) {
-            let _ = app.emit_to(UI_WEBVIEW, STATE_EVENT, &raw);
+        let next = serde_json::to_string(&snap).unwrap_or_default();
+        let message = state_event(&last, &next, snap.rev);
+        if let Ok(raw) = serde_json::from_str::<&serde_json::value::RawValue>(&message) {
+            let _ = app.emit_to(UI_WEBVIEW, STATE_EVENT, raw);
             // Leitores em janela separada (spec 32).
             for s in snap.services.iter().filter(|s| s.detached && s.reader) {
                 let label = format!("{}{}", crate::detach::READER_PREFIX, s.service.id);
-                let _ = app.emit_to(label.as_str(), STATE_EVENT, &raw);
+                let _ = app.emit_to(label.as_str(), STATE_EVENT, raw);
             }
             // Fechada, a mini janela recebe o estado atual ao abrir.
             if crate::popover::is_shown() {
-                let _ = app.emit_to(crate::popover::POPOVER, STATE_EVENT, &raw);
+                let _ = app.emit_to(crate::popover::POPOVER, STATE_EVENT, raw);
             }
         }
+        *last = next;
     }
     drop(last);
     crate::tray::refresh(app, &snap, seq);
@@ -1928,5 +1982,26 @@ mod tests {
         // Outra conta com o mesmo nome não é afetada.
         let other = "svc-outraconta0".to_owned();
         assert!(!inner.apply_chat_list(&other, &list));
+    }
+}
+
+#[cfg(test)]
+mod wire_tests {
+    use super::*;
+    #[test]
+    fn only_changed_fields_cross_the_bridge() {
+        let first = r#"{"rev":7,"services":[{"name":"Messenger","loaded":true}],"locked":false,"active":null}"#;
+        let next = first.replace(":7", ":8").replace("null", r#""svc""#);
+        let event = state_event(first, &next, 8);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&event).unwrap(),
+            serde_json::json!({"baseRev":7,"rev":8,"changes":{"active":"svc"}})
+        );
+        assert!(event.len() < next.len());
+        assert_eq!(state_event("", &next, 8), next);
+        assert_eq!(state_event(first, &next, 9), next);
+        let locked = next.replace("false", "true");
+        assert_eq!(state_event(first, &locked, 8), locked);
+        assert_eq!(state_event(&first.replace("false", "true"), &next, 8), next);
     }
 }

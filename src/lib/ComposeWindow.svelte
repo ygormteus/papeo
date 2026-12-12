@@ -148,7 +148,7 @@
       })
       .catch((err) => (failed = errorMessage(err)));
     const unlisten = [
-      onState((s) => (snap = fresher(s, snap))),
+      onState(() => snap, (s) => (snap = fresher(s, snap))),
       // Fechar pela barra da janela (ou sair do app): o "Fechar" do
       // editor, que salva antes; com o envio na espera, fecha já.
       listen(MAIL_COMPOSE_CLOSE, async () => {
