@@ -236,3 +236,7 @@ O Papeo é criado e mantido por **[Ygor Moura](https://github.com/ygormteus)**. 
 Inclui o [RNNoise](https://gitlab.xiph.org/xiph/rnnoise) (BSD-3-Clause, Xiph.Org e colaboradores), compilado para WebAssembly pelo [Jitsi](https://github.com/jitsi/rnnoise-wasm) (Apache-2.0), usado na limpeza das mensagens de voz. Licenças e origem em [`src-tauri/vendor/rnnoise`](src-tauri/vendor/rnnoise).
 
 Inclui as fontes [Noto Sans](https://github.com/notofonts/latin-greek-cyrillic) (The Noto Project Authors) e [Dancing Script](https://github.com/googlefonts/DancingScript) (The Dancing Script Project Authors), ambas sob a SIL Open Font License 1.1, usadas no texto e na assinatura gravados pelo editor de PDF. Licenças em [`crates/papeo-pdf/fonts`](crates/papeo-pdf/fonts).
+
+## Integração contínua
+
+O check `Qualidade` roda nos PRs e sob demanda no Linux. Verifica os tipos, os testes e o build da interface e os testes de `papeo-core`. Os autotestes de release continuam separados.
