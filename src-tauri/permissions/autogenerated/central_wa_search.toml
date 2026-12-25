@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-central-wa-search"
+description = "Enables the central_wa_search command without any pre-configured scope."
+commands.allow = ["central_wa_search"]
+
+[[permission]]
+identifier = "deny-central-wa-search"
+description = "Denies the central_wa_search command without any pre-configured scope."
+commands.deny = ["central_wa_search"]

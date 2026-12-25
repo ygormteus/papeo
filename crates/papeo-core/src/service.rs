@@ -251,6 +251,12 @@ impl Service {
             .map(|n| n.trim().to_owned())
             .filter(|n| !n.is_empty())
             .or_else(|| kind.default_name().map(str::to_owned))
+            .or_else(|| {
+                (kind == ServiceKind::Custom)
+                    .then(|| crate::social::default_name(&url))
+                    .flatten()
+                    .map(str::to_owned)
+            })
             .or_else(|| url::Url::parse(&url).ok()?.host_str().map(str::to_owned))
             .map(|n| fit_name(&n))
             .unwrap_or_else(|| "Serviço".to_owned());

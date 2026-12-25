@@ -1934,7 +1934,7 @@ fn recovery_case(app: &AppHandle, id: &str) -> Result<(), String> {
     crate::mailbox::init(app);
     crate::address_book::init(app, base.join("mail-contacts.json"));
     crate::outbox::init(app, &base);
-    crate::mail_cache::init(app, base.join("mail-cache"));
+    crate::mail_cache::init_test(app, base.join("mail-cache"));
     crate::mail_offline::init_test(app, base.join("mail-offline"));
     crate::talk::init(app);
     // Conta de e-mail sintética (porta fechada: nenhum servidor responde).
@@ -2175,7 +2175,7 @@ fn mail_bed(app: &AppHandle) -> Result<MailBed, String> {
         crate::mailbox::init(app);
     }
     if app.try_state::<crate::mail_cache::MailCaches>().is_none() {
-        crate::mail_cache::init(app, base.join("mail-cache"));
+        crate::mail_cache::init_test(app, base.join("mail-cache"));
     }
     if app
         .try_state::<crate::address_book::MailContacts>()
@@ -2351,12 +2351,18 @@ fn mail_counts_case(app: &AppHandle, bed: &MailBed) -> Result<(), String> {
 /// Spec 47: a busca global olha a Caixa de Entrada e os Enviados (não o
 /// Arquivo) e nada achado volta vazio.
 fn mail_search_case(app: &AppHandle, bed: &MailBed) -> Result<(), String> {
+    let readers = app.state::<crate::mailbox::MailReaders>();
+    let scope = crate::mailbox::sender_scope(app, &bed.id)?;
     let search = |q: &str| {
-        tauri::async_runtime::block_on(crate::mailbox::search_global(
+        let ticket = readers.search.begin();
+        let result = tauri::async_runtime::block_on(crate::mailbox::search_global(
             app.clone(),
-            bed.id.clone(),
+            scope.clone(),
             q.into(),
-        ))
+            ticket,
+        ));
+        readers.search.end(ticket);
+        result
     };
     let found = search("relatorio")?;
     let hits: Vec<(&str, String, u32)> = found
@@ -2643,8 +2649,9 @@ fn mail_scheduled_case(app: &AppHandle, bed: &MailBed) -> Result<(), String> {
         ));
     }
     bed.smtp.set_fail(Fail::Nothing);
+    let owner = crate::mailbox::sender_scope(app, id)?;
     for (sched, _) in &plan {
-        let _ = scheduled::cancel(app, sched);
+        let _ = scheduled::take_draft(app, sched, owner.clone());
     }
     println!("SELFTEST ok   e-mail: dúvida depois do corpo vira \"pode ter sido enviado\" e recusa vira falha (spec 41)");
     Ok(())

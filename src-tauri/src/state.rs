@@ -496,6 +496,11 @@ pub struct Inner {
     pub mode_override: Option<ModeOverride>,
     /// Avisos por IMAP de cada conta de e-mail que os usa.
     pub mail: HashMap<String, MailLive>,
+    /// Operações interativas ainda aguardando cofre, conexão ou fila.
+    mail_access: papeo_core::communication::MailAccess,
+    /// Identidade permanente das mensagens em janela própria. Sobrevive ao
+    /// PIN e à pausa do modo, mas não à troca e restauração do login.
+    pub mail_windows: papeo_core::communication::MailAccess,
     /// Vigia do Talk pela API (spec 29): situação e não lidas, como no IMAP.
     pub talk: HashMap<String, MailLive>,
     /// WhatsApp pelo leitor (spec 52): situação da conexão e não lidas.
@@ -590,6 +595,44 @@ impl Inner {
         }
     }
 
+    pub fn mail_permit(
+        &mut self,
+        scope: &papeo_core::communication::Scope,
+    ) -> Result<papeo_core::communication::MailPermit, String> {
+        let s = self.service(&scope.id)?;
+        if s.mail.is_none()
+            || !self.reader(&scope.id)
+            || !scope.permits(s, self.locked, self.current_mode().allows(s.context))
+        {
+            return Err(tr("Conta inválida.").into());
+        }
+        Ok(self.mail_access.grant(scope))
+    }
+
+    /// Sob o mesmo lock que muda o acesso, antes de devolver a mão a outro
+    /// comando. Voltar ao mesmo modo nunca reativa um clique anterior.
+    pub fn refresh_mail_access(&mut self) {
+        self.mail_windows.retain(|scope| {
+            self.config.services.iter().any(|s| {
+                s.id == scope.id
+                    && s.mail.is_some()
+                    && *scope == papeo_core::communication::Scope::of(s)
+            })
+        });
+        if self.mail_access.is_empty() {
+            return;
+        }
+        let mode = self.current_mode();
+        self.mail_access.retain(|scope| {
+            !self.site_view.contains(&scope.id)
+                && self.config.services.iter().any(|s| {
+                    s.id == scope.id
+                        && s.mail.is_some()
+                        && scope.permits(s, self.locked, mode.allows(s.context))
+                })
+        });
+    }
+
     pub fn reader(&self, id: &str) -> bool {
         !self.site_view.contains(id)
             && (self.mail_setup.contains(id)
@@ -651,6 +694,8 @@ impl Inner {
             organizer_error: None,
             mode_override: None,
             mail: HashMap::new(),
+            mail_access: Default::default(),
+            mail_windows: Default::default(),
             talk: HashMap::new(),
             wa: HashMap::new(),
             site_view: HashSet::new(),
@@ -1084,7 +1129,9 @@ impl AppState {
     pub fn update<T>(&self, f: impl FnOnce(&mut Inner) -> Result<T, String>) -> Result<T, String> {
         let (out, staged) = {
             let mut inner = self.lock();
-            let out = f(&mut inner)?;
+            let out = f(&mut inner);
+            inner.refresh_mail_access();
+            let out = out?;
             let staged = self.stage(&inner)?;
             (out, staged)
         };
@@ -1226,6 +1273,9 @@ pub struct ServiceView {
     /// Avisos por IMAP (só contas que os usam).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mail_status: Option<MailStatus>,
+    /// Não é persistida. Um novo login invalida salas e ações já abertas.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub talk_generation: Option<u64>,
     /// Tem assinatura formatada (spec 22); o HTML dela fica fora do estado
     /// publicado (`mail_signature`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -1330,6 +1380,7 @@ pub fn snapshot(app: &AppHandle) -> Snapshot {
     let downloads_dir = crate::downloads::downloads_dir(app);
     let mut inner = state.lock();
     inner.mark_seen();
+    inner.refresh_mail_access();
     let mode = inner.current_mode();
     let services = inner
         .config
@@ -1344,6 +1395,7 @@ pub fn snapshot(app: &AppHandle) -> Snapshot {
                 None => false,
             };
             ServiceView {
+                talk_generation: inner.talk.get(&s.id).map(|live| live.generation),
                 service,
                 signature_rich,
                 loaded,
@@ -1550,6 +1602,7 @@ pub fn publish(app: &AppHandle) -> Snapshot {
     static TRAY_SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = TRAY_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     let body = serde_json::to_string(&snap).unwrap_or_default();
+    let mut views = Vec::new();
     if body != *last {
         snap.rev = REV.fetch_add(1, Ordering::SeqCst) + 1;
         let next = serde_json::to_string(&snap).unwrap_or_default();
@@ -1561,6 +1614,12 @@ pub fn publish(app: &AppHandle) -> Snapshot {
                 let label = format!("{}{}", crate::detach::READER_PREFIX, s.service.id);
                 let _ = app.emit_to(label.as_str(), STATE_EVENT, raw);
             }
+            // Abertas fora da janela principal, a mensagem e a composição
+            // também precisam das pausas de modo, de leitor e de bloqueio.
+            views = crate::mail_view::labels();
+            for label in views.iter().chain(crate::compose_window::labels().iter()) {
+                let _ = app.emit_to(label.as_str(), STATE_EVENT, raw);
+            }
             // Fechada, a mini janela recebe o estado atual ao abrir.
             if crate::popover::is_shown() {
                 let _ = app.emit_to(crate::popover::POPOVER, STATE_EVENT, raw);
@@ -1569,6 +1628,9 @@ pub fn publish(app: &AppHandle) -> Snapshot {
         *last = next;
     }
     drop(last);
+    if !views.is_empty() {
+        crate::mail_view::sync_access(app);
+    }
     crate::tray::refresh(app, &snap, seq);
     snap
 }

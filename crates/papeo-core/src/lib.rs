@@ -3,11 +3,14 @@
 //! para ser testado em qualquer máquina.
 
 pub mod address_book;
+pub mod assistant;
 pub mod cloud_files;
+pub mod communication;
 pub mod diagnostic;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake_imap;
 pub mod i18n;
+pub mod invitation;
 pub mod mail;
 pub mod mail_cache;
 pub mod mail_offline;
@@ -23,6 +26,7 @@ mod service;
 mod settings;
 pub mod signature;
 pub mod silence;
+pub mod social;
 mod store;
 pub mod sync;
 pub mod talk;

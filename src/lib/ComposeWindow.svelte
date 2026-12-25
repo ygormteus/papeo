@@ -5,12 +5,15 @@
   import { onMount } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import { Send } from "@lucide/svelte";
+  import { matchesScope, sameIdentity } from "./communication/records";
   import MailComposer, { type ComposeStart } from "./MailComposer.svelte";
   import { setLang, t } from "./i18n.svelte";
   import { api, EMPTY_SNAPSHOT, errorMessage, fresher, MAIL_COMPOSE_CLOSE, onState, type Snapshot } from "./api";
   import { outbox, releaseReturned, startOutbox, takeReturned, undoSend } from "./outbox.svelte";
 
+  import { provideWindowLock } from "./communication/windowLock";
   let snap = $state<Snapshot>(EMPTY_SNAPSHOT);
+  provideWindowLock(() => snap.locked);
   $effect(() => setLang(snap.lang));
 
   let id = $state("");
@@ -20,6 +23,7 @@
   let failed = $state("");
   let composer = $state<MailComposer>();
   const service = $derived(snap.services.find((s) => s.id === id) ?? null);
+  const paused = $derived(snap.locked || !service?.inMode || !service.reader);
 
   const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
   let systemIsDark = $state(systemDark.matches);
@@ -72,13 +76,14 @@
     // por ela, que pode chegar depois do aviso de mudança na espera).
     if (!queued || waiting.length || undoing) return;
     const mine = undone ? outbox.returned.find((x) => x.holdId === holdId) : undefined;
-    const r = mine ? takeOwn(mine.holdId) : null;
+    const r = mine && service && (!mine.draft.owner || matchesScope(service,mine.draft.owner)) ? takeOwn(mine.holdId) : null;
     if (!r) {
       done();
       return;
     }
     const d = r.draft;
     start = {
+      owner:d.owner,
       to: d.to.join(", "),
       cc: d.cc.join(", "),
       bcc: d.bcc.join(", "),
@@ -136,10 +141,11 @@
     const onScheme = (e: MediaQueryListEvent) => (systemIsDark = e.matches);
     systemDark.addEventListener("change", onScheme);
     void startOutbox();
-    api
-      .getState()
+    const stateEvents = onState(() => snap, (s) => (snap = fresher(s, snap)));
+    void stateEvents
+      .then(() => api.getState())
       .then((s) => (snap = fresher(s, snap)))
-      .catch(() => {});
+      .catch((err) => (failed = errorMessage(err)));
     api
       .mailComposeStart()
       .then((o) => {
@@ -148,7 +154,7 @@
       })
       .catch((err) => (failed = errorMessage(err)));
     const unlisten = [
-      onState(() => snap, (s) => (snap = fresher(s, snap))),
+      stateEvents,
       // Fechar pela barra da janela (ou sair do app): o "Fechar" do
       // editor, que salva antes; com o envio na espera, fecha já.
       listen(MAIL_COMPOSE_CLOSE, async () => {
@@ -170,9 +176,14 @@
 <main class="compose-window" inert={snap.locked} style:visibility={snap.locked ? "hidden" : undefined}>
   {#if failed}
     <p class="note" role="alert">{failed}</p>
+  {:else if start?.owner && (!service || !sameIdentity(service, start.owner))}
+    <p class="note" role="alert">{t("A conta original mudou ou saiu deste modo. O envio e o salvamento estão bloqueados.")}</p>
   {:else if start && service?.mail}
+    {#if paused && !snap.locked}
+      <p class="note" role="alert">{t("A conta original mudou ou saiu deste modo. O envio e o salvamento estão bloqueados.")}</p>
+    {/if}
     {#if queued}
-      <ul class="sending" aria-label={t("Envios em espera")}>
+      <ul style:visibility={paused ? "hidden" : undefined} inert={paused} class="sending" aria-label={t("Envios em espera")}>
         {#each waiting as p (p.holdId)}
           <li role="status">
             <Send size={14} />
@@ -183,7 +194,7 @@
         {/each}
       </ul>
     {:else}
-      <div class="zoom" style:zoom={service.zoom}>
+      <div class="zoom" inert={paused} style:visibility={paused ? "hidden" : undefined} style:zoom={service.zoom}>
         {#key round}
           <MailComposer
             bind:this={composer}
@@ -212,7 +223,7 @@
   {/if}
 </main>
 
-{#if toast}
+{#if toast && !paused}
   <div class="toast" role="status"><span>{toast}</span></div>
 {/if}
 

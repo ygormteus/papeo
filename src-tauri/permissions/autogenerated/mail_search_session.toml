@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mail-search-session"
+description = "Enables the mail_search_session command without any pre-configured scope."
+commands.allow = ["mail_search_session"]
+
+[[permission]]
+identifier = "deny-mail-search-session"
+description = "Denies the mail_search_session command without any pre-configured scope."
+commands.deny = ["mail_search_session"]

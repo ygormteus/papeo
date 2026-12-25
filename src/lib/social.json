@@ -1,0 +1,9 @@
+[
+  { "name": "Instagram Direct", "url": "https://www.instagram.com/direct/inbox/", "mark": "IG", "color": "#bd376b" },
+  { "name": "Messenger", "url": "https://www.facebook.com/messages/", "mark": "M", "color": "#315eee" },
+  { "name": "LinkedIn", "url": "https://www.linkedin.com/messaging/", "mark": "in", "color": "#0967a6" },
+  { "name": "Meta Business Suite", "url": "https://business.facebook.com/latest/inbox/all", "mark": "MB", "color": "#3564ac" },
+  { "name": "Google Chat", "url": "https://chat.google.com/", "mark": "GC", "color": "#147c55" },
+  { "name": "Bluesky", "url": "https://bsky.app/messages", "mark": "BS", "color": "#1174cc" },
+  { "name": "Element / Matrix", "url": "https://app.element.io/", "mark": "El", "color": "#147d72" }
+]

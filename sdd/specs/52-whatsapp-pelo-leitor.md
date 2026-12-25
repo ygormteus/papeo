@@ -104,7 +104,10 @@ explícita, com aviso, e o site continua o padrão.
 - **R17.** Remover a conta ou "Desvincular" deve desvincular o aparelho no
   WhatsApp (melhor esforço) e apagar a pasta da conta. Se o celular
   desvincular o Papeo, o leitor deve apagar as chaves e pedir para vincular
-  de novo.
+  de novo. A [spec 62](62-central-e-comunicacao.md) mantém uma reserva
+  para registrar a revogação se não for possível criar um arquivo.
+  Se todos os meios falharem, o leitor deve avisar que o vínculo pode
+  continuar ativo, ocultar os dados e permitir repetir a remoção.
 - **R18.** Com o app bloqueado (spec 05), nada de prévia sai do backend
   (lista, mensagens, avisos com texto), como no Talk.
 
@@ -153,7 +156,9 @@ dois sentidos):
 - **R29.** Marcar como não lida e como lida.
 - **R30.** Silenciar pelo Papeo (8 horas, 1 semana, sempre) e reativar.
 - **R31.** Apagar a conversa (sai da lista daqui e do celular) e limpar a
-  conversa (as mensagens saem, a conversa fica), com confirmação.
+  conversa (a conversa e as favoritas ficam), com confirmação.
+  Se uma origem estiver ilegível, o leitor deve aguardar a recuperação
+  para filtrar as favoritas sem descartar as mensagens novas.
 
 Minhas mensagens:
 
@@ -355,7 +360,9 @@ Do Papeo (o que o WhatsApp não faz):
   sem as chaves). Pasta `sessions/<session>/papeo-whatsapp/` (dentro da
   pasta da sessão da conta, também no macOS) com `wa.db` (chaves e estado
   do protocolo, da biblioteca), `linked` (marca de conta vinculada) e
-  `chats.json` + `msgs/<hash>.json` (conversas e mensagens do Papeo). Fora
+  `chats.json` + `msgs/<hash>.json` (conversas e mensagens do Papeo). Acima
+  de 128 mensagens, a spec 62 grava um manifesto e blocos em
+  `msgs/<hash>.parts/`. A versão anterior pode não ler os blocos. Fora
   do backup e da sincronização. Sai junto com a pasta da sessão
   (`sessions::remove_later`: remover a conta, apagar os dados, "Esqueci o
   PIN") e ao desvincular.

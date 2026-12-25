@@ -130,8 +130,8 @@ decisão anotada no item.
 - **E-mail:** a busca por servidor é a de `papeo_core::mailbox`
   (`Reader::list_from` / `search`, `QUERY_MAX` 200, `PAGE_SIZE` 50) via
   `mail_list` com `query`; em `src-tauri/src/mailbox.rs` a função `list`
-  só pasta a pasta. Proposta: um comando novo `mail_search_global(id, query)`
-  que reaproveita `with_reader` e devolve até 5 resumos por pasta com
+  só pasta a pasta. A spec 62 atualiza `mail_search_global(scope, query, ticket)`,
+  que usa `with_reader_idle` e devolve até 5 resumos por pasta com
   `validity`, sem chamar `mail_cache::put_list` (nada gravado) e sem
   `address_book::note` (a busca não ensina endereços). Lista guardada:
   `mail_cached` (`papeo_core::mail_cache`).
@@ -148,12 +148,12 @@ decisão anotada no item.
   `true`; arquivo antigo lê `true`; entra no backup e na sincronização como
   as outras preferências; `set_preferences` aceita). Nada mais em disco
   (R17).
-- **Comandos e permissões:** `mail_search_global` e `mail_reveal` em
+- **Comandos e permissões:** `mail_search_session`, `mail_search_global` e `mail_reveal` em
   `COMMANDS` (`src-tauri/build.rs`) e capability `default` (só `ui`); com
   `ensure_unlocked`; `api.ts` e `devMock.ts`. `talk_rooms` e `docs_recent`
   já existem. Atualizar `sdd/arquitetura.md` (§7.1).
 - **Concorrência:** a busca IMAP usa a conexão do leitor da conta
-  (`with_reader`) em `spawn_blocking` (`blocking` em `mailbox.rs`), sem
+  (`with_reader_idle`) em `spawn_blocking` (`blocking` em `mailbox.rs`), sem
   `AppState::lock()` durante a espera; semáforo de 2 buscas (R12) no
   backend (`Mutex` + `Condvar` próprios) e fila de 2 na paleta, que
   descarta o que não começou ao fechar. Nenhum `add_child`, webview ou

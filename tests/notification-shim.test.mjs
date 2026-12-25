@@ -106,10 +106,10 @@ check((await navigator.permissions.query({ name: "notifications" })).state === "
 check((await navigator.permissions.query({ name: "camera" })).state === "prompt", "outras permissões intactas");
 
 // Sinal de vida e sessão desconectada
-check(timers.length === 2, "timers: sinal de vida e leitura da lista de conversas");
-timers[0]();
+check(timers.length === 1, "um relógio para lista e sinal de vida");
+docListeners.visibilitychange();
 qrVisible = true;
-timers[0]();
+docListeners.visibilitychange();
 const status = calls.filter(([c]) => c === "service_status").map(([, a]) => a.loggedOut);
 check(JSON.stringify(status) === "[false,true]", `sinal de vida/deslogado: ${JSON.stringify(status)}`);
 const media = calls.filter(([c]) => c === "service_status").map(([, a]) => a.media);
@@ -128,17 +128,17 @@ check(after === 4, `sinal de vida ao esconder e voltar a ficar visível: ${after
 const lastDraft = () => calls.filter(([c]) => c === "service_status").at(-1)[1].draft;
 check(lastDraft() === false, "sem campo em foco, nada por enviar");
 document.activeElement = { isContentEditable: true, textContent: " \u200B\uFEFF \n" };
-timers[0]();
+docListeners.visibilitychange();
 check(lastDraft() === false, "campo em foco vazio não segura");
 document.activeElement = { isContentEditable: true, textContent: "Oi, tudo" };
-timers[0]();
+docListeners.visibilitychange();
 check(lastDraft() === true, "mensagem escrita no campo em foco segura");
 check(!JSON.stringify(calls.at(-1)).includes("Oi, tudo"), "o texto escrito não sai da página");
 document.activeElement = { tagName: "TEXTAREA", value: "rascunho" };
-timers[0]();
+docListeners.visibilitychange();
 check(lastDraft() === true, "texto num textarea em foco segura");
 document.activeElement = { tagName: "INPUT", value: "busca" };
-timers[0]();
+docListeners.visibilitychange();
 check(lastDraft() === false, "campo de busca não conta");
 document.activeElement = undefined;
 
@@ -148,7 +148,7 @@ document.visibilityState = "hidden";
 docListeners.visibilitychange();
 check(lastDraft() === true && !JSON.stringify(calls.at(-1)).includes(editor.value), "mantém só o sinal de rascunho ao perder o foco");
 editor.value = "";
-timers[0]();
+docListeners.visibilitychange();
 check(lastDraft() === false, "libera a conta após o envio");
 editor.value = "outro";
 docListeners.input({ target: editor });
@@ -160,10 +160,10 @@ check(lastDraft() === false, "editor removido não impede a hibernação");
 // Mídia em uso: o Papeo não recarrega o serviço
 const lastMedia = () => calls.filter(([c]) => c === "service_status").at(-1)[1].media;
 const firstMic = await navigator.mediaDevices.getUserMedia({ audio: true });
-timers[0]();
+docListeners.visibilitychange();
 check(lastMedia() === true, "microfone em uso conta como mídia");
 micLive = false;
-timers[0]();
+docListeners.visibilitychange();
 firstMic.track.stop();
 check(lastMedia() === false, "microfone encerrado deixa de contar");
 
@@ -286,16 +286,16 @@ const gif = new FakeMedia();
 gif.muted = true;
 gif.volume = 1;
 await gif.play();
-timers[0]();
+docListeners.visibilitychange();
 check(lastMedia() === false, "vídeo mudo (GIF) não conta");
 const voice = new FakeMedia();
 voice.muted = false;
 voice.volume = 1;
 await voice.play();
-timers[0]();
+docListeners.visibilitychange();
 check(lastMedia() === true, "áudio fora da página conta");
 voice.paused = true;
-timers[0]();
+docListeners.visibilitychange();
 check(lastMedia() === false, "áudio pausado deixa de contar");
 
 // Conversa aberta no cabeçalho (painel do contato)
@@ -303,7 +303,7 @@ const lastChat = () => calls.filter(([c]) => c === "service_status").at(-1)[1].c
 check(lastChat() === "", `sem conversa aberta: ${JSON.stringify(lastChat())}`);
 const header = '#main header span[title], #main header span[dir="auto"]';
 dom[header] = { getAttribute: (a) => (a === "title" ? "  Ana   Souza " : null) };
-timers[0]();
+docListeners.visibilitychange();
 check(lastChat() === "Ana Souza", `conversa aberta: ${JSON.stringify(lastChat())}`);
 check(typeof docListeners.click === "function", "troca de conversa por clique é percebida");
 delete dom[header];
@@ -416,18 +416,28 @@ dom["#pane-side"] = {
     row("", "2 mensagens não lidas"),
   ],
 };
-timers[0]();
+docListeners.visibilitychange();
 const sentList = calls.filter(([c]) => c === "service_status").at(-1)[1].list;
 check(
   JSON.stringify(sentList) === '[["Ana Souza",3],["Bruno",0],["Grupo",1234]]',
   `lista de conversas: ${JSON.stringify(sentList)}`,
 );
 const beforeTick = calls.length;
-timers[1]();
+timers[0]();
 check(calls.length === beforeTick, "lista igual: não envia de novo");
 dom["#pane-side"] = { querySelectorAll: () => [row("Bruno", "1 mensagem não lida")] };
-timers[1]();
+timers[0]();
 check(calls.length === beforeTick + 1, "lista mudou: envia");
+const onBeat = calls.length;
+for (let tick = 0; tick < 3; tick++) timers[0]();
+check(calls.length === onBeat, "sem verificação repetida no intervalo");
+timers[0]();
+check(calls.length === onBeat + 1, "sinal completo mesmo sem mudança na lista");
+const realNow = Date.now;
+Date.now = () => realNow() + 65000;
+timers[0]();
+Date.now = realNow;
+check(calls.length === onBeat + 2, "tique atrasado informa mídia e rascunho mesmo oculto");
 delete dom["#pane-side"];
 
 // Página ganhou foco: avisa (a tela dividida põe esta metade em foco).

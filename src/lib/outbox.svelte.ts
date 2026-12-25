@@ -89,9 +89,10 @@ export function startOutbox() {
 }
 
 /** Confere e agenda; erro de validação sobe para o editor. Devolve o
- * identificador do envio na espera. */
-export async function queueSend(id: string, draft: MailDraft): Promise<string> {
+ * identificador do envio na espera, ou null quando o editor foi pausado. */
+export async function queueSend(id: string, draft: MailDraft, active: () => boolean): Promise<string | null> {
   await startOutbox();
+  if (!active()) return null;
   watched.add(id);
   const hold = await api.mailSendLater(id, draft);
   if (finished.has(hold.holdId) || outbox.pending.some((p) => p.holdId === hold.holdId)) return hold.holdId;
@@ -150,8 +151,8 @@ function maybeSentNotice(error: string): string {
 }
 
 /** Tira o próximo e-mail devolvido da conta, se houver. */
-export function takeReturned(id: string): Returned | null {
-  const i = outbox.returned.findIndex((r) => r.id === id);
+export function takeReturned(id: string, allow:(r:Returned)=>boolean=()=>true): Returned | null {
+  const i = outbox.returned.findIndex((r) => r.id === id && allow(r));
   if (i < 0) return null;
   const [r] = outbox.returned.splice(i, 1);
   inEditor.add(r.holdId);

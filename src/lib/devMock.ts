@@ -1,6 +1,8 @@
 // Simula o backend no navegador comum (`pnpm dev` fora do Tauri) para
 // desenvolver a interface sem o app nativo. Nunca entra no app empacotado.
 // Mantém os mesmos padrões do backend (URLs, nomes numerados, validações).
+import { fingerprint, type Item, type AccountScope } from "./communication/records";
+import { destination, isChannel, networks } from "./social";
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import notes020 from "../../release-notes/0.2.0.md?raw";
@@ -48,6 +50,7 @@ const DEFAULT_NAME: Record<string, string> = {
 const MB = 1024 ** 2;
 
 export function installDevMock() {
+  const talkChanges = new Map<string,string|null>();
   const services: ServiceView[] = [
     mk("svc-a", "whatsapp", "WhatsApp", DEFAULT_URL.whatsapp, true, 3),
     mk("svc-b", "telegram", "Telegram", DEFAULT_URL.telegram, false, 0),
@@ -74,6 +77,7 @@ export function installDevMock() {
       mail: { host: "imap.gmail.com", port: 993, user: "voce@exemplo.com", sleepSite: true },
       mailStatus: { state: "ok" },
     });
+    const interrupted = ["waInterrompido", "waIndisponivel", "waLimpezaPendente"].some((key) => new URLSearchParams(location.search).has(key));
     services.push(
       Object.assign(mk("svc-f", "nextcloud", "Talk da empresa", "https://nuvem.exemplo.com.br/apps/spreed", true, 2), {
         talk: { server: "https://nuvem.exemplo.com.br", user: "voce", uid: "voce" },
@@ -85,12 +89,20 @@ export function installDevMock() {
         context: undefined,
       }),
       // WhatsApp pelo leitor do Papeo, já vinculado (spec 52).
-      Object.assign(mk("svc-h", "whatsapp", "WhatsApp leve", DEFAULT_URL.whatsapp, false, 3), {
+      Object.assign(mk("svc-h", "whatsapp", "WhatsApp leve", DEFAULT_URL.whatsapp, false, interrupted ? 0 : 3), {
         whatsappReader: true,
-        mailStatus: { state: "ok" },
+        mailStatus: { state: interrupted ? "noPassword" : "ok" },
         context: undefined,
       }),
     );
+    if (new URLSearchParams(location.search).has("central")) {
+      services.push(...["contato", "offline"].map((name, n) => Object.assign(
+        mk("svc-hub" + n, "email", "Equipe", "https://webmail.example.org/", false, n ? 0 : 1),
+        { mail: { host: "imap.example.org", port: 993, user: name+"@example.org", sleepSite: true },
+          mailStatus: { state: n ? "offline" as const : "ok" as const } },
+      )));
+      services.push(mk("svc-dc", "discord", "Discord", DEFAULT_URL.discord, true, 0));
+    }
     // `?modos`: contas marcadas como trabalho/pessoal.
     if (new URLSearchParams(location.search).has("modos")) {
       services[0].context = "personal";
@@ -386,12 +398,25 @@ export function installDevMock() {
   const checkGen = (args: Record<string, unknown>) => {
     if ((args.validity ?? null) !== gen(args.folder)) throw "papeo-stale:A pasta mudou no servidor; a lista foi atualizada.";
   };
+  let mailView: { owner: AccountScope; automatic: boolean; seq: number; printing: boolean } | null = null;
+  function refreshMailView() {
+    if (!mailView) return;
+    const s = services.find((s) => s.id === mailView?.owner.id);
+    if (!s?.mail || fingerprint(s) !== JSON.stringify(mailView.owner)) {
+      mailView = null;
+    } else if (locked || !usesReader(s) || !inMode(s, currentMode())) {
+      mailView.automatic = false;
+      mailView.printing = false;
+    }
+  }
   const snap = (): Snapshot => {
+    refreshMailView();
     const mode = currentMode();
     const list = structuredClone(services).map((s) => ({
       ...s,
       inMode: inMode(s, mode),
       reader: usesReader(s),
+      talkGeneration: s.talk && !s.talk.site ? 1 : undefined,
     }));
     const hidden = new Set(list.filter((s) => !s.inMode).map((s) => s.id));
     return {
@@ -502,6 +527,7 @@ export function installDevMock() {
       const s = services.find((x) => x.id === id);
       if (!s) return;
       s.mailStatus = { state } as ServiceView["mailStatus"];
+      if (state === "noPassword") s.unread = 0;
       void emit("papeo://state", snap());
     },
     () => ({ method: pin !== null ? "pin" : systemAuth ? "system" : "none", pin, locked }),
@@ -749,8 +775,33 @@ export function installDevMock() {
     throw `comando desconhecido: ${cmd}`;
   };
 
+  const relays = new Map<string,import("./api").MailRelay>();
+  const boards = new Map<string, Item[]>();
+  let boardRevision = 0;
+  let searchSession = 0;
   mockIPC((cmd, payload) => {
     const args = (payload ?? {}) as Record<string, unknown>;
+    const draftCommand = ["mail_send", "mail_send_later", "mail_schedule", "mail_save_draft"].includes(cmd);
+    if (draftCommand || cmd === "mail_compose_window" ||
+        ["mail_folders", "mail_cached", "mail_list", "mail_open", "mail_set_flag", "mail_move",
+        "mail_delete", "mail_mark_all_read", "mail_open_draft", "mail_discard_draft", "mail_receipt",
+        "mail_preview_attachment", "mail_save_attachment", "mail_save_attachments", "mail_forward_attachments",
+        "mail_transcribe", "mail_view_window", "mail_scheduled", "mail_schedule_now",
+        "mail_schedule_edit", "mail_schedule_cancel"].includes(cmd)) {
+      const start = draftCommand ? args.draft : cmd === "mail_compose_window" ? args.start : null;
+      const scope = (start ? (start as {owner?: AccountScope}).owner : args.scope) as AccountScope | undefined;
+      const current = services.find(s => s.id === scope?.id);
+      if (locked || !current?.mail || !usesReader(current) || !inMode(current, currentMode())
+          || (start && current.id !== args.id) || fingerprint(current) !== JSON.stringify(scope)) throw "Conta inválida.";
+      args.id = current.id;
+    }
+    if (["talk_rooms", "talk_messages", "talk_change"].includes(cmd)) {
+      const scope = args.scope as AccountScope | undefined;
+      const current = services.find(s => s.id === scope?.id);
+      if (locked || args.generation !== 1 || !current?.talk || current.talk.site || !usesReader(current)
+        || !inMode(current, currentMode()) || fingerprint(current) !== JSON.stringify(scope)) throw "Conta inválida.";
+      args.id = current.id;
+    }
     if (cmd.startsWith("sheet_")) return sheetMock(cmd, args);
     if (cmd.startsWith("pdf_")) return pdfMock(cmd, args);
     if (cmd.startsWith("writer_")) return writerMock(cmd);
@@ -779,6 +830,101 @@ export function installDevMock() {
     switch (cmd) {
       case "get_state":
         return snap();
+      case "mail_relay": {
+        const s = services.find((x) => x.id === (args.scope as AccountScope).id);
+        if (locked || !s?.mail || s.mail.auth==="microsoft" || !inMode(s,currentMode()) || fingerprint(s) !== JSON.stringify(args.scope)) throw "Conta inválida.";
+        const key = fingerprint(s);
+        const p = args.action as import("./api").RelayAction;
+        const auto = {host:s.mail.host.replace(/^imap[.]/,"smtp."),port:465,starttls:false,user:s.mail.user};
+        if (p.kind === "automatic") relays.delete(key);
+        if (p.kind === "save" || p.kind === "test") {
+          if (p.relay && (!p.relay.host || (p.relay.port === 465 && p.relay.starttls) || (p.relay.port === 587 && !p.relay.starttls))) throw "Confira a porta SMTP.";
+          if (p.relay && !p.password && JSON.stringify(p.relay) !== JSON.stringify(relays.get(key))) throw "Informe a senha.";
+          if (p.kind === "save") relays.set(key,{...p.relay});
+        }
+        return {automatic:auto,custom:relays.get(key) ?? null};
+      }
+      case "central_workspace": {
+        const scopes = args.scopes as AccountScope[];
+        if (locked || scopes.length < 2 || scopes.length > 3 || new Set(scopes.map(s=>s.id)).size !== scopes.length ||
+            scopes.some((v) => !services.some((s) => inMode(s,currentMode()) && !s.detached && fingerprint(s) === JSON.stringify(v)))) throw "Conta inválida.";
+        active = scopes[0].id;
+        split = {dir:args.vertical ? "rows" : "columns", panes:scopes.map((s) => s.id), ratios:scopes.slice(1).map((_,i) => (i+1)/scopes.length)};
+        return snap();
+      }
+      case "central_review":
+      case "central_open_chat": {
+        const s = services.find((x) => x.id === (args.scope as AccountScope).id);
+        if (locked || !s || !inMode(s,currentMode()) || fingerprint(s) !== JSON.stringify(args.scope)) throw "Conta inválida.";
+        if (cmd === "central_review") return {
+          scheduled:scheduled.filter((x) => x.id === s.id).map((x) => ({...x.view,to:[],error:null})),
+          returned:s.id === "svc-d" && params.has("central") ?
+            [{holdId:"demo",subject:"Revisão do pedido",maybeSent:true,failed:false}] : [], waiting:[],
+        };
+        const o = args.origin as import("./communication/records").Origin;
+        active = s.id;
+        if (o.kind === "whatsapp") emit("papeo://wa-reveal", {id:s.id,chat:o.chat,message:o.message,owner:args.scope});
+        if (o.kind === "talk") emit("papeo://talk-reveal", {id:s.id,token:o.room,message:o.message,owner:args.scope});
+        return snap();
+      }
+      case "central_wa_search": {
+        const s = services.find((x) => x.id === (args.scope as AccountScope).id);
+        if (locked || !s?.whatsappReader || !inMode(s,currentMode()) || fingerprint(s) !== JSON.stringify(args.scope)) throw "Conta inválida.";
+        return waMock(cmd,{...args, id:s.id});
+      }
+      case "local_assist": {
+        const request=args.request as import("./communication/assist").Ask;
+        if(request.kind==="cancel")return {kind:"cancelled"};
+        const s=services.find(x=>x.id===(args.scope as AccountScope).id);
+        if(!request.consent||locked||!s||!inMode(s,currentMode())||fingerprint(s)!==JSON.stringify(args.scope))throw "Conta inválida.";
+        if(params.has("assistOff"))throw "O Ollama local não respondeu.";
+        if(request.kind==="list")return {kind:"models",models:params.has("semModelo")?[]:[{name:"modelo-simulado:1b",digest:"a".repeat(64)}]};
+        if(!request.text.trim()||request.text.length>6000)throw "Trecho inválido.";
+        return new Promise(resolve=>setTimeout(()=>resolve({kind:"result",limited:false,text:{
+          summary:"O grupo combinou revisar o relatório antes da reunião.",
+          reply:"Obrigado! Vou conferir o relatório e retorno com os pontos para revisão.",
+          tasks:"- Conferir o relatório\n- Marcar a reunião",
+          translate:request.language==="en"?"Let us review the report.":"Vamos revisar o relatório.",
+        }[request.operation]}),params.has("assistLongo")?2500:120));
+      }
+      case "central_deadlines":
+      case "central_list":
+      case "central_change": {
+        const s = services.find((x) => x.id === (args.scope as AccountScope).id);
+        if (locked || !s || !inMode(s, currentMode()) || fingerprint(s) !== JSON.stringify(args.scope)) throw "Conta inválida.";
+        const rows = boards.get(fingerprint(s)) ?? [];
+        if(cmd==="central_deadlines")return rows.flatMap(r=>r.data.kind==="follow"&&r.data.state!=="done"&&r.data.due!=null?[r.data.due]:[]);
+        if (cmd === "central_change") {
+          const item: Item = JSON.parse(JSON.stringify(args.item));
+          const pos = rows.findIndex((i) => i.key === item.key);
+          if ((pos < 0 && (args.remove || item.revision !== 0)) ||
+              (pos >= 0 && rows[pos].revision !== item.revision)) throw "Este item mudou. Reabra a central antes de continuar.";
+          if (!args.remove && item.data.kind === "workspace") {
+            const panes = item.data.panes;
+            if (panes.length < 2 || panes.length > 3 || panes[0].id !== s.id || new Set(panes.map(p=>p.id)).size !== panes.length ||
+              panes.some(p => !services.some(v => !v.detached && inMode(v,currentMode()) && fingerprint(v) === JSON.stringify(p)))) throw "Conta inválida.";
+          }
+          if (item.data.kind === "bookmark" && (s.kind !== "discord" || !isChannel(item.data.url))) throw "URL inválida.";
+          item.revision = ++boardRevision;
+          if (args.remove) rows.splice(pos, 1);
+          else if (pos >= 0) rows[pos] = item;
+          else rows.push(item);
+          boards.set(fingerprint(s), rows);
+          emit("papeo://central-changed", s.id);
+        }
+        const visible = structuredClone(rows);
+        for (const r of visible) {
+          if (r.data.kind === "workspace" && r.data.panes.some(p =>
+            !services.some(v => !v.detached && inMode(v,currentMode()) && fingerprint(v) === JSON.stringify(p)))) r.data.panes = [];
+        }
+        return visible;
+      }
+      case "social_open": {
+        const s = find();
+        if (locked || !inMode(s,currentMode()) || active !== s.id || s.session !== args.session || !destination(s) ||
+          (args.channel && (s.kind !== "discord" || !isChannel(String(args.channel))))) throw "URL inválida.";
+        return;
+      }
       case "open_chat": {
         const s = find();
         active = s.id;
@@ -847,6 +993,7 @@ export function installDevMock() {
       }
       case "detach_service":
       case "attach_service":
+        find().detached = cmd === "detach_service";
         return snap();
       case "split_close":
         split = null;
@@ -887,7 +1034,7 @@ export function installDevMock() {
         const kind = args.kind as ServiceView["kind"];
         if ((kind === "custom" || kind === "email") && !args.url) throw "Informe a URL do serviço.";
         const id = `svc-${Math.random().toString(16).slice(2, 8)}`;
-        const base = (args.name as string) || DEFAULT_NAME[kind] || String(args.url);
+        const base = (args.name as string) || DEFAULT_NAME[kind] || networks.find((n) => n.url === args.url)?.name || String(args.url);
         let name = base;
         for (let n = 2; !args.name && services.some((s) => s.name === name); n++) name = `${base} ${n}`;
         services.push(mk(id, kind, name, (args.url as string) || DEFAULT_URL[kind] || "", true, 0));
@@ -965,12 +1112,21 @@ export function installDevMock() {
           folders: mailbox.folders,
           lists: [{ path: "INBOX", total: mailbox.messages("INBOX").length, messages: mailbox.messages("INBOX").slice(0, 50), validity: gen("INBOX") }],
         };
+      case "mail_search_session": {
+        if (args.end == null) {
+          if (locked) throw "Desbloqueie o Papeo primeiro.";
+          return ++searchSession;
+        }
+        if (args.end === searchSession) searchSession++;
+        return 0;
+      }
       case "mail_search_global": {
         // Busca global (spec 47): demora um pouco, como o servidor; `?alertas`
         // simula a conta de e-mail sem conexão.
         if (locked) throw "Desbloqueie o Papeo primeiro.";
-        const s = find();
-        if (!s.mail || !s.reader) return { state: "noReader", hits: [] };
+        const s = services.find(x => fingerprint(x) === JSON.stringify(args.scope));
+        if (!s?.mail || !usesReader(s) || !inMode(s,currentMode())) return { state: "noReader", hits: [] };
+        if (args.ticket !== searchSession) return { state: "off", hits: [] };
         if (!settings.mailGlobalSearch) return { state: "off", hits: [] };
         if (params.has("alertas") && s.kind === "email") return { state: "offline", hits: [] };
         const q = String(args.query ?? "").toLowerCase();
@@ -979,12 +1135,14 @@ export function installDevMock() {
           .filter((m) => `${m.subject} ${m.from.name} ${m.preview}`.toLowerCase().includes(q))
           .slice(0, 5)
           .map((message) => ({ folder: "INBOX", role: "inbox", validity: gen("INBOX"), message }));
-        return new Promise((r) => setTimeout(() => r({ state: "ok", hits }), 600));
+        return new Promise((r) => setTimeout(() => r(args.ticket !== searchSession || locked || !inMode(s,currentMode())
+          ? { state: "off", hits: [] } : { state: "ok", hits }), 600));
       }
       case "mail_reveal": {
         const s = find();
+        if (locked || (args.scope && (!inMode(s,currentMode()) || fingerprint(s)!==JSON.stringify(args.scope)))) throw "Conta inválida.";
         active = s.id;
-        void emit("papeo://mail-reveal", { id: s.id, query: args.subject, uid: args.uid, validity: args.validity, folder: args.folder });
+        void emit("papeo://mail-reveal", { id: s.id, query: args.subject, uid: args.uid, validity: args.validity, folder: args.folder, owner: args.scope });
         return snap();
       }
       case "mail_open": {
@@ -1079,6 +1237,14 @@ export function installDevMock() {
         return undefined;
       case "talk_logout":
         return snap();
+      case "talk_change": {
+        const {id,room,action}=args.change as {id:number;room:string;action:{kind:string;text:string}};
+        if (action.kind !== "inspect") {
+          talkChanges.set([(args.scope as {id:string}).id,room,id].join("/"),action.kind === "delete" ? null : action.text);
+        }
+        const allowed = !new URLSearchParams(location.search).has("talkLegado");
+        return {edit:allowed,delete:allowed};
+      }
       case "talk_rooms":
         return [
           { token: "equipe01", name: "Equipe", kind: 2, unread: 2, mention: true, favorite: true, activity: Date.now() / 1000, last: { author: "Bia", text: "Subi o relatório", own: false }, lastId: 3, readOnly: false, hasCall: false, avatarVersion: "" },
@@ -1106,7 +1272,10 @@ export function installDevMock() {
           };
         return {
           messages: [
-            ...filler(50, 98),
+            ...filler(50, 98).flatMap(m=>{
+              const text=talkChanges.get([args.id,args.token,m.id].join("/"));
+              return text===null?[]:[{...m,text:text??m.text}];
+            }),
             { id: 99, author: "Bia", authorId: "bia", own: false, time: now - 60, text: "Subi o relatório", system: false, files: [{ id: "77", name: "relatorio.pdf", path: "Talk/relatorio.pdf", mime: "application/pdf", size: 120000, preview: false }, { id: "78", name: "Talk recording from 2026-12-10 09-12-33 (Bia).mp3", path: "Talk/gravacao.mp3", mime: "audio/mpeg", size: 96000, preview: false }], parent: { id: 2, author: "Você", text: "Bom dia, @Bia" }, reactions: [], replyable: true },
           ],
           last: 99,
@@ -1236,17 +1405,39 @@ export function installDevMock() {
       case "mail_view_window":
         // No navegador, a janela da mensagem é `#mailview` numa aba nova.
         if (locked) throw "O Papeo está bloqueado.";
-        localStorage.setItem("papeo.mailview", JSON.stringify({ ...(args.opening as object), id: args.id }));
+        localStorage.setItem("papeo.mailview", JSON.stringify({ ...(args.opening as object), id: args.id, owner: args.scope }));
         window.open(`${location.pathname}${location.search}#mailview`, "_blank");
         return undefined;
       case "mail_view_start": {
         const saved = localStorage.getItem("papeo.mailview");
         if (!saved) throw "Não deu para abrir a mensagem.";
-        return JSON.parse(saved);
+        const opening = JSON.parse(saved) as import("./api").MailViewOpening;
+        const account = services.find((s) => s.id === opening.id);
+        if (!account?.mail || fingerprint(account) !== JSON.stringify(opening.owner)) throw "Conta inválida.";
+        if (locked || !usesReader(account) || !inMode(account, currentMode())) {
+          return { waitingFor: opening.id };
+        }
+        localStorage.removeItem("papeo.mailview");
+        mailView = { owner: opening.owner, automatic: true, seq: 0, printing: false };
+        return opening;
       }
-      case "mail_view_print":
-        window.print();
-        return undefined;
+      case "mail_view_print": {
+        refreshMailView();
+        const view = mailView;
+        const account = services.find((s) => s.id === view?.owner.id);
+        if (!view || locked || !account || !usesReader(account) || !inMode(account, currentMode())) return false;
+        const seq = Number(args.seq);
+        if (args.step === "finish") {
+          if (!view.printing || view.seq !== seq) return false;
+          view.printing = false;
+          if (navigator.userAgent.includes("Mac")) window.print();
+          return true;
+        }
+        if (seq <= view.seq || (args.step === "automatic" && !view.automatic)) return false;
+        view.seq = seq;
+        view.printing = true;
+        return true;
+      }
       case "mail_compose_close":
         window.close();
         return undefined;
@@ -1300,13 +1491,18 @@ export function installDevMock() {
         return item.view;
       }
       case "mail_scheduled":
-        return scheduled.filter((x) => x.id === args.id).map((x) => x.view).sort((a, b) => a.at - b.at);
+        return scheduled.filter((x) => x.id === args.id &&
+          (!x.draft.owner || JSON.stringify(x.draft.owner) === JSON.stringify(args.scope)))
+          .map((x) => x.view).sort((a, b) => a.at - b.at);
       case "mail_schedule_cancel":
       case "mail_schedule_edit":
       case "mail_schedule_now": {
         const i = scheduled.findIndex((x) => x.view.schedId === args.schedId);
         if (i < 0) throw "Este e-mail agendado não existe mais.";
+        if (scheduled[i].id !== args.id || (scheduled[i].draft.owner &&
+            JSON.stringify(scheduled[i].draft.owner) !== JSON.stringify(args.scope))) throw "Conta inválida.";
         const [item] = scheduled.splice(i, 1);
+        item.draft.owner = args.scope as AccountScope;
         void emit("papeo://mail-scheduled", { id: item.id });
         if (cmd === "mail_schedule_edit") return item.draft;
         if (cmd === "mail_schedule_now") return startHold(item.id, item.draft);
@@ -1674,6 +1870,7 @@ export function installDevMock() {
         };
         if (args.id) Object.assign(taskById(args.id), fields);
         else addTask(fields);
+        emit("papeo://organizer",visible());
         return visible();
       }
       case "set_task_done": {
@@ -1790,6 +1987,7 @@ function mockMailbox() {
       preview: "Olá! Segue o que combinamos. Qualquer dúvida, me avise que eu explico melhor.",
       hasAttachments: i % 4 === 1,
       messageId: `<m${1000 - i}@exemplo.com>`,
+      cc: [],
     })),
   );
   // Uma conversa de 3 mensagens (spec 40): 993 → 997 → 1000.
@@ -1902,6 +2100,8 @@ function mockMailbox() {
             ? `<div style="font-family:Georgia,serif"><h2 style="color:#2563eb">${m.subject}</h2><p>Olá!</p><p>Segue o que combinamos. <a href="https://example.com">Veja aqui</a>.</p><img src="https://example.com/logo.png" alt="logo"></div>`
             : null,
         hasRemote: uid % 2 === 0,
+        invitation: uid===999 ? {title:"Revisão da proposta",location:"Sala 2",recurring:false,cancelled:false,
+          start:"20270106T130000Z",end:"20270106T141500Z",zone:"",endZone:""}:null,
         text: `Olá!\n\nSegue o que combinamos.\n\n${m.from.name}`,
         // Múltiplos de 3 têm também um vídeo grande (acima de 10 MB: não é
         // guardado para ler sem rede; encaminhar sem rede o mostra indisponível).

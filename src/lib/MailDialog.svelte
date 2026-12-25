@@ -2,6 +2,10 @@
   import { CircleAlert, CircleCheck, KeyRound, LoaderCircle, LogIn, WifiOff } from "@lucide/svelte";
   import { t } from "./i18n.svelte";
   import Modal from "./Modal.svelte";
+  import { lazy } from "./lazy.svelte";
+  import { fingerprint } from "./communication/records";
+  const smtpDialog = lazy(() => import("./communication/SmtpDialog.svelte"),false);
+  let smtpFor = $state("");
   import SignatureDialog from "./SignatureDialog.svelte";
   import Switch from "./Switch.svelte";
   import {
@@ -250,8 +254,12 @@
           </span>
         {/if}
       </div>
-      {#if service.mailSmtp}
-        <p class="smtp">{microsoft ? t("Envio pelo servidor {servidor}, com o mesmo login.", { servidor: service.mailSmtp }) : t("Envio pelo servidor {servidor}, com a mesma senha.", { servidor: service.mailSmtp })}</p>
+      {#if microsoft && service.mailSmtp}
+        <p class="smtp">{t("Envio pelo servidor {servidor}, com o mesmo login.", { servidor: service.mailSmtp })}</p>
+      {:else if service.mail && service.inMode}
+        <button class="btn" type="button" disabled={busy} onclick={() => smtpFor = fingerprint(service)}>
+          {t("Servidor de envio (SMTP)")}
+        </button>
       {/if}
     {/if}
 
@@ -453,6 +461,9 @@
     </div>
   </form>
 </Modal>
+{#if smtpFor && service.inMode && smtpFor === fingerprint(service)}
+  <smtpDialog.component {service} onclose={() => smtpFor = ""}/>
+{/if}
 
 
 {#if signing}<SignatureDialog {service} onclose={() => (signing = false)} />{/if}

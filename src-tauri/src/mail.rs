@@ -296,8 +296,10 @@ pub fn forget(app: &AppHandle, id: &str) -> Result<(), String> {
     let results = [
         crate::outbox::forget(app, id),
         crate::scheduled::forget(app, id),
+        crate::relay::forget(app, id),
         secrets::delete(app, id),
         crate::address_book::forget(app, id),
+        crate::communication::forget(app, id),
         crate::mail_cache::forget(app, id),
         crate::mail_offline::forget(app, id),
     ];

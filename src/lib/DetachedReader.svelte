@@ -1,6 +1,7 @@
 <script lang="ts">
   // Leitor de uma conta em janela separada (spec 32): a mesma interface,
   // montando só o leitor (`src/main.ts`, `__PAPEO_VIEW = "reader"`).
+  import { editingAccount, fingerprint } from "./communication/records";
   import { onMount } from "svelte";
   import { lazy, onLazyError } from "./lazy.svelte";
   import { readerKind } from "./readerKind";
@@ -24,9 +25,12 @@
   let loadError = $state<string | null>(null);
   onLazyError((err) => (loadError = errorMessage(err)));
 
+  import { provideWindowLock } from "./communication/windowLock";
   let snap = $state<Snapshot>(EMPTY_SNAPSHOT);
+  provideWindowLock(() => snap.locked);
   $effect(() => setLang(snap.lang));
   const service = $derived(snap.services.find((s) => s.id === id) ?? null);
+  const paused = $derived(snap.locked || !service?.inMode || !service.reader);
 
   const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
   let systemIsDark = $state(systemDark.matches);
@@ -36,9 +40,9 @@
       appearance === "system" ? (systemIsDark ? "dark" : "light") : appearance;
   });
 
-  let mailReveal = $state<{ id: string; query: string; uid?: number | null; validity?: number | null; folder?: string | null; n: number } | null>(null);
-  let talkReveal = $state<{ id: string; token: string; n: number } | null>(null);
-  let waReveal = $state<{ id: string; chat: string; n: number } | null>(null);
+  let mailReveal = $state<{ id: string; query: string; uid?: number | null; validity?: number | null; folder?: string | null; owner?: import("./communication/records").AccountScope | null; n: number } | null>(null);
+  let talkReveal = $state<{ id: string; token: string; message?: number | null; owner?: import("./communication/records").AccountScope; n: number } | null>(null);
+  let waReveal = $state<{ id: string; chat: string; message?: string | null; owner?: import("./communication/records").AccountScope; n: number } | null>(null);
 
   type Toast = { text: string; action?: { label: string; run: () => void } };
   let toast = $state<Toast | null>(null);
@@ -92,13 +96,13 @@
   });
 </script>
 
-<main class="detached" inert={snap.locked}>
-  {#if service?.reader}
+<main class="detached" inert={paused}>
+  {#if service && (service.reader || (service.mail && editingAccount(service.id, service)))}
     <!-- Zoom da conta também aqui (como na janela principal). Bloqueado: a
          janela some e o leitor fica montado, inerte (os editores em aba não
          são desmontados; spec 38). -->
-    <div class="reader-zoom" style:zoom={service.zoom} style:visibility={snap.locked ? "hidden" : undefined}>
-      {#key service.id}
+    <div class="reader-zoom" style:zoom={service.zoom} style:visibility={paused ? "hidden" : undefined}>
+      {#key fingerprint(service) + "|" + (service.talkGeneration ?? "")}
         {#if loadError}
           <p class="note" role="alert">
             {loadError}
@@ -121,6 +125,8 @@
         {:else}
           <mail.component
             {service}
+            {paused}
+            focused={!paused}
             reveal={mailReveal}
             undoSecs={snap.settings.mailUndoSecs}
             composeMode={snap.settings.mailCompose}
@@ -140,7 +146,7 @@
   {/if}
 </main>
 
-{#if toast}
+{#if toast && !paused}
   <div class="toast" role="status">
     <span>{toast.text}</span>
     {#if toast.action}
@@ -167,6 +173,7 @@
   }
 
   .reader-zoom {
+    container: reader / inline-size;
     position: absolute;
     inset: 0;
   }

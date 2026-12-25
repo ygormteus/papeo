@@ -346,16 +346,27 @@ fn restore_one(app: &AppHandle, id: &str) -> bool {
 
 /// Carrega a conta escondida (fora de vista), se ainda não está aberta.
 pub fn load_hidden(app: &AppHandle, id: &str) -> bool {
+    load_hidden_if(app, id, |_, _| true).is_some()
+}
+
+/// A operação que pediu a abertura pode exigir que a sessão e o modo
+/// continuem os mesmos. Retorna o instante para desfazer só esta preparação.
+pub(crate) fn load_hidden_if(
+    app: &AppHandle,
+    id: &str,
+    allowed: impl FnOnce(&crate::state::Inner, &Service) -> bool,
+) -> Option<Instant> {
     let state = app.state::<AppState>();
     let (service, area) = {
         let inner = state.lock();
         // Já aberta pelo usuário enquanto esperava.
         if app.get_webview(id).is_some() {
-            return false;
+            return None;
         }
-        let Ok(service) = inner.service(id).cloned() else {
-            return false;
-        };
+        let service = inner.service(id).ok()?.clone();
+        if !allowed(&inner, &service) {
+            return None;
+        }
         (service, inner.area)
     };
     // Nasce fora de vista (o layout decide se aparece): não cobre a tela atual.
@@ -364,9 +375,7 @@ pub fn load_hidden(app: &AppHandle, id: &str) -> bool {
         ..area
     };
     // Sem o lock: add_child espera a thread principal.
-    if create_service_webview(app, &service, offscreen).is_err() {
-        return false;
-    }
+    create_service_webview(app, &service, offscreen).ok()?;
     let mut inner = state.lock();
     // Removida, com os dados apagados ou trocada por um backup durante a
     // criação: desfaz.
@@ -376,11 +385,50 @@ pub fn load_hidden(app: &AppHandle, id: &str) -> bool {
         if let Some(webview) = app.get_webview(&service.id) {
             let _ = webview.close();
         }
-        return false;
+        return None;
     }
     // Conta como usado agora, para a hibernação automática esperar.
-    inner.last_used.insert(service.id, Instant::now());
-    true
+    let started = Instant::now();
+    inner.last_used.insert(service.id, started);
+    Some(started)
+}
+
+/// Desfaz apenas páginas abertas por uma tentativa que não se completou.
+/// Um clique, outra sessão ou um download em andamento têm precedência.
+pub(crate) fn discard_prepared(
+    app: &AppHandle,
+    owner: &papeo_core::communication::Scope,
+    at: Instant,
+) {
+    let state = app.state::<AppState>();
+    let id = &owner.id;
+    let staged = {
+        let mut inner = state.lock();
+        if inner.last_used.get(id) != Some(&at)
+            || inner.on_screen(id)
+            || inner.detached.contains(id)
+            || inner.reader(id)
+            || !inner
+                .service(id)
+                .is_ok_and(|s| *owner == papeo_core::communication::Scope::of(s))
+            || inner
+                .downloads
+                .iter()
+                .any(|d| d.service_id == *id && d.state == DownloadState::Downloading)
+        {
+            return;
+        }
+        let Some(view) = app.get_webview(id) else {
+            return;
+        };
+        if view.close().is_err() {
+            return;
+        }
+        mark_closed(&state, &mut inner, id)
+    };
+    if let Some(staged) = staged {
+        let _ = state.write(staged);
+    }
 }
 
 /// Recarrega o site do serviço (zera a memória acumulada pela página).
@@ -544,6 +592,27 @@ pub fn apply_layout(app: &AppHandle) {
     crate::docs::sync_view(app, docs_area);
 }
 
+/// A criação e o layout podem ter cedido a vez a outro clique ou modal.
+/// Só o painel ainda visível pode receber o teclado e nunca sob o PIN.
+pub(crate) fn focus_active(app: &AppHandle) {
+    let target = {
+        let state = app.state::<AppState>();
+        let inner = state.lock();
+        if inner.overlay {
+            return;
+        }
+        inner
+            .active
+            .clone()
+            .filter(|id| !inner.locked && !inner.reader(id))
+    };
+    if let Some(webview) = target.and_then(|id| app.get_webview(&id)) {
+        let _ = webview.set_focus();
+    } else if let Some(ui) = app.get_webview(UI_WEBVIEW) {
+        let _ = ui.set_focus();
+    }
+}
+
 /// Mostra um serviço (criando a webview se estiver hibernado) ou o Início.
 pub fn activate(app: &AppHandle, id: Option<String>) -> Result<Snapshot, String> {
     // Conta em janela separada: a janela dela vem para a frente (spec 32).
@@ -645,19 +714,7 @@ pub fn activate(app: &AppHandle, id: Option<String>) -> Result<Snapshot, String>
         }
     }
     apply_layout(app);
-    // Bloqueado: o teclado não vai para a conversa escondida.
-    let locked = state.lock().locked;
-    let reader = id.as_deref().is_some_and(|id| state.lock().reader(id));
-    let focus = if locked || reader {
-        None
-    } else {
-        id.as_deref()
-    };
-    if let Some(webview) = focus.and_then(|id| app.get_webview(id)) {
-        let _ = webview.set_focus();
-    } else if let Some(ui) = app.get_webview(UI_WEBVIEW) {
-        let _ = ui.set_focus();
-    }
+    focus_active(app);
     Ok(publish(app))
 }
 
@@ -885,6 +942,7 @@ pub fn show_site(app: &AppHandle, id: &str, site: bool) -> Result<Snapshot, Stri
         if site {
             inner.site_view.insert(id.to_owned());
             inner.mail_setup.remove(id);
+            inner.refresh_mail_access();
         } else {
             inner.site_view.remove(id);
             if talk_setup {

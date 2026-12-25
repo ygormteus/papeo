@@ -193,9 +193,8 @@ decisão anotada no item.
   (mesmo limite da spec 37). Aceitável? **Recomendação:** sim, com o mesmo
   aviso: a cifra protege a cópia isolada de um arquivo, não quem lê a pasta
   de dados inteira. O Windows usa o Gerenciador de Credenciais.
-- [x] Cifrar também a lista guardada da spec 27 (`mail-cache`, hoje sem cifra)
-  para ficar coerente? **Recomendação:** não nesta especificação; abrir
-  outra para migrar com `version` 2 se a pessoa quiser a mesma proteção.
+- [x] Cifrar também a lista guardada da spec 27? A spec 62 cifra a
+  lista com chave própria e mantém a leitura do formato anterior.
 - [x] Sem rede, "Responder" abre o editor (R14) ou fica desabilitado?
   **Recomendação:** abre o editor: escrever a resposta no trem e enviar ao
   voltar a rede é o uso real; o envio já falha com segurança e volta ao
