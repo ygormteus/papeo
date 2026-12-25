@@ -20,13 +20,45 @@
 
   let dialog: HTMLDialogElement;
 
+  // Algumas webviews deslocam o foco para a barra do navegador ou o body
+  // nas bordas de um diálogo. Nos demais controles o Tab continua nativo.
+  function wrapTab(e: KeyboardEvent) {
+    if (e.key !== "Tab" || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey ||
+      !(e.target instanceof Element) || e.target.closest("dialog") !== dialog) return;
+    const targets = dialog.querySelectorAll<HTMLElement>(
+      'a[href],button,input,textarea,select,summary,iframe,[tabindex],[contenteditable="true"]',
+    );
+    const stop = (fromEnd: boolean) => {
+      for (let n = 0; n < targets.length; n++) {
+        const el = targets[fromEnd ? targets.length - 1 - n : n];
+        if (el.tabIndex < 0 || el.matches(":disabled") || el.closest("[inert]") ||
+            el.closest("dialog") !== dialog || !el.getClientRects().length || getComputedStyle(el).visibility !== "visible") continue;
+        if (el instanceof HTMLInputElement && el.type === "radio" && el.name && !el.checked) {
+          const radios = [...dialog.querySelectorAll<HTMLInputElement>('input[type="radio"]')].filter((r) =>
+            r.name === el.name && r.form === el.form && !r.disabled && r.getClientRects().length);
+          if (radios.some((r) => r.checked)) continue;
+        }
+        return el;
+      }
+    };
+    const boundary = stop(!e.shiftKey);
+    if (!boundary || document.activeElement === boundary || document.activeElement === dialog) {
+      e.preventDefault();
+      stop(e.shiftKey)?.focus();
+    }
+  }
+
   $effect(() => {
     dialog.showModal();
-    return () => dialog.close();
+    dialog.addEventListener("keydown",wrapTab);
+    return () => {
+      dialog.removeEventListener("keydown",wrapTab);
+      dialog.close();
+    };
   });
 </script>
 
-<!-- O <dialog> nativo cuida do foco preso e da tecla Esc. -->
+<!-- O <dialog> nativo mantém o fundo inerte e trata Esc. -->
 <dialog
   bind:this={dialog}
   class:top

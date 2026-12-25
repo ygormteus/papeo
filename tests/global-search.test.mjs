@@ -37,6 +37,11 @@ const cache = {
   ],
 };
 const local = gs.mailFromCache("svc-1", cache, "PROPOSTA");
+const prepared = gs.prepareMail("svc-1", cache);
+for (const query of ["PROPOSTA", "Ana", "orcamento", "carlos", "  ", "x".repeat(300), "FotosSegue", "voce@"]) {
+  check(JSON.stringify(prepared(query)) === JSON.stringify(gs.mailFromCache("svc-1", cache, query)), "índice local: " + query);
+}
+check(prepared("Fotos")[0].message === cache.lists[0].messages[1], "índice sem cópia da mensagem");
 check(local.length === 3 && local.every((h) => h.source === "cache"), `cache: prévia e assunto (${local.length})`);
 check(gs.mailFromCache("svc-1", cache, "carlos").length === 1, "cache: destinatário");
 check(gs.mailFromCache("svc-1", cache, "orcamento")[0]?.validity === 9, "cache: geração da lista");

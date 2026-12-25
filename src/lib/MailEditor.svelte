@@ -189,6 +189,19 @@
     sel?.addRange(range);
   }
 
+  /** Acrescenta texto puro antes da mensagem, sem substituir seleção,
+   * formatação, citação nem a assinatura. */
+  export function insertTemplate(value: string) {
+    if (!editor || !value.trim()) return;
+    focus(true);
+    const markup = textHtml(value + "\n");
+    if (!document.execCommand("insertHTML",false,markup)) {
+      editor.insertAdjacentHTML("afterbegin",markup);
+    }
+    sync();
+    keepSelection();
+  }
+
   /** Insere um link (ex.: do Nextcloud) onde estava o cursor ou, sem ele,
    * no fim do texto, antes da assinatura. */
   export function insertLink(url: string) {

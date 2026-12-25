@@ -224,13 +224,24 @@ function sample(): { chats: WaChat[]; msgs: Map<string, WaMsg[]>; labels: Stored
 /** Comandos `wa_*` do mock. `setStatus` muda o `mailStatus` da conta. */
 export function createWaMock(setStatus: (id: string, state: string) => void, lock: WaMockLock) {
   const accounts = new Map<string, Account>();
+  const demo = new URLSearchParams(location.search);
+  let refuseCleanup = demo.has("waFalhaAoLimpar");
+  const cleanupError = "A desvinculação não terminou. O vínculo pode continuar ativo. Verifique o disco, tente desvincular novamente e confira Aparelhos conectados no celular.";
   const get = (id: string): Account => {
     let a = accounts.get(id);
     if (!a) {
       // Contas da demonstração já vêm vinculadas; as novas, não.
       const linked = id === "svc-h";
       a = { link: { phase: linked ? "connected" : "unlinked", expired: false, loggedOut: false }, chats: [], msgs: new Map() };
-      if (linked) Object.assign(a, sample());
+      if (linked && demo.has("waLimpezaPendente")) {
+        a.link.phase = "unavailable";
+        a.link.error = cleanupError;
+      } else if (linked && demo.has("waIndisponivel")) {
+        a.link.phase = "unavailable";
+        a.link.error = "Não foi possível ler o índice protegido do WhatsApp. Verifique o disco e reabra o Papeo.";
+      } else if (linked && demo.has("waInterrompido")) {
+        a.link.phase = "interrupted";
+      } else if (linked) Object.assign(a, sample());
       accounts.set(id, a);
     }
     return a;
@@ -730,6 +741,8 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
     const id = String(args.id);
     const a = get(id);
     const chat = String(args.chat ?? "");
+    if ((a.link.phase === "interrupted" || a.link.phase === "verifying" || a.link.phase === "unavailable") &&
+        !["wa_state", "wa_link", "wa_link_cancel", "wa_unlink"].includes(cmd)) throw "Conta inválida.";
     switch (cmd) {
       case "wa_state": {
         const call = new URLSearchParams(location.search).get("chamada");
@@ -742,6 +755,23 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
       }
       case "wa_link": {
         clearTimeout(a.timer);
+        if (args.verify === true) {
+          if (a.link.phase !== "interrupted" || args.phone) throw "Conta inválida.";
+          a.link = { phase: "verifying", expired: false, loggedOut: false };
+          push(id, a);
+          a.timer = setTimeout(() => {
+            if (new URLSearchParams(location.search).has("waFalha")) {
+              a.link = { phase: "interrupted", expired: false, loggedOut: false, error: "Sem conexão com o WhatsApp." };
+            } else {
+              Object.assign(a, sample());
+              a.link = { phase: "connected", expired: false, loggedOut: false };
+              setStatus(id, "ok");
+            }
+            push(id, a);
+          }, 1200);
+          return undefined;
+        }
+        if (a.link.phase !== "unlinked" && a.link.phase !== "linking") throw "Conta inválida.";
         a.link = args.phone
           ? { phase: "linking", code: "ABCD-1234", expired: false, loggedOut: false }
           : { phase: "linking", qr: QR, expired: false, loggedOut: false };
@@ -757,12 +787,20 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
         return undefined;
       }
       case "wa_link_cancel":
+        if (a.link.phase !== "linking" && a.link.phase !== "verifying") return undefined;
         clearTimeout(a.timer);
-        a.link = { phase: "unlinked", expired: false, loggedOut: false };
+        a.link = { phase: a.link.phase === "verifying" ? "interrupted" : "unlinked", expired: false, loggedOut: false };
         push(id, a);
         return undefined;
       case "wa_unlink":
         clearTimeout(a.timer);
+        if (refuseCleanup) {
+          refuseCleanup = false;
+          a.link = { phase: "unavailable", expired: false, loggedOut: false, error: cleanupError };
+          setStatus(id, "noPassword");
+          push(id, a);
+          throw cleanupError;
+        }
         a.link = { phase: "unlinked", expired: false, loggedOut: false };
         a.chats = [];
         a.msgs.clear();
@@ -862,6 +900,15 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
         m.poll.votes = (m.poll.votes ?? []).filter((v) => v.voter !== "");
         if (options.length) m.poll.votes.push({ voter: "", options });
         return structuredClone(m);
+      }
+      case "central_wa_search": {
+        const list = a.chats.filter((c) => !c.locked);
+        const skip = Number(args.skip);
+        const q = String(args.query).trim().toLowerCase();
+        const results = list.slice(skip, skip+12).map((c) => [c, q.length < 2 ? [] : (a.msgs.get(c.id) ?? [])
+          .filter((m) => !m.revoked && (m.text || m.transcript || m.fileName || "").toLowerCase().includes(q))
+          .reverse().slice(0,4).map((m) => ({id:m.id,ts:m.ts,fromMe:m.fromMe,kind:m.kind,text:(m.text || m.transcript || "").slice(0,120)}))]);
+        return structuredClone({results,next:skip+12<list.length ? skip+12 : null});
       }
       case "wa_search": {
         guard(a, chat);
@@ -1137,6 +1184,12 @@ export function createWaMock(setStatus: (id: string, state: string) => void, loc
         if (!m?.hasMedia) throw "Esta mensagem não tem arquivo para baixar.";
         // Visualizador de fotos (spec 54): `?foto=lenta` demora, `?foto=falha` falha.
         const foto = new URLSearchParams(location.search).get("foto");
+        if (args.mode === "binary") {
+          if (m.kind === "image" && foto === "falha") throw "Não foi possível baixar o arquivo.";
+          const data = m.kind === "voice" || m.kind === "audio" ? silentWav() : photoSvg(m.id);
+          // O mock gera SVG e WAV locais. Uma string só é aceita em dev.
+          return foto === "lenta" ? new Promise((r) => setTimeout(() => r(data), 2500)) : data;
+        }
         if (args.mode === "data" && m.kind === "image" && foto === "falha") return Promise.reject("Não foi possível baixar o arquivo.");
         if (args.mode === "data" && m.kind === "image" && foto === "lenta") return new Promise((r) => setTimeout(() => r(photoSvg(m.id)), 2500));
         if (args.mode === "data") return m.kind === "voice" || m.kind === "audio" ? silentWav() : photoSvg(m.id);

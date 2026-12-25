@@ -51,10 +51,30 @@ export function mailFromCache(serviceId: string, cache: MailCache, rawQuery: str
   return cache.lists.flatMap((list) =>
     list.messages
       .filter((m) =>
-        matches(q, m.subject, m.preview, m.from.name, m.from.email, ...m.to.flatMap((a) => [a.name, a.email])),
+        matches(q, m.subject, m.preview, m.from.name, m.from.email, ...[...m.to, ...(m.cc ?? [])].flatMap((a) => [a.name, a.email])),
       )
       .map((message) => ({ serviceId, folder: list.path, validity: list.validity ?? null, message, source: "cache" as const })),
   );
+}
+
+/** Índice efêmero para uma única versão do cache. Os campos ficam
+ * separados para uma consulta não começar no assunto e acabar na prévia.
+ * A função retém as referências originais, sem copiar corpos nem anexos. */
+export function prepareMail(serviceId: string, cache: MailCache) {
+  const rows = cache.lists.flatMap(({ path, validity, messages }) =>
+    messages.map((message) => ({
+      hit: { serviceId, folder: path, validity: validity ?? null, message, source: "cache" as const },
+      fields: [message.subject, message.preview, message.from.name, message.from.email,
+        ...[...message.to, ...(message.cc ?? [])].flatMap((a) => [a.name, a.email])].filter(Boolean).map(normalize),
+    })),
+  );
+  return (raw: string): MailHit[] => {
+    const q = normalize(clipQuery(raw));
+    if (!q) return [];
+    const hits: MailHit[] = [];
+    for (const row of rows) if (row.fields.some((field) => field.includes(q))) hits.push(row.hit);
+    return hits;
+  };
 }
 
 /** Junta local e servidor sem repetir (o do servidor vale: geração mais

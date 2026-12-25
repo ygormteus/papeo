@@ -9,6 +9,7 @@
   import MailDraftTabs from "./mail/MailDraftTabs.svelte";
   import MailFolderBar from "./mail/MailFolderBar.svelte";
   import MailList from "./mail/MailList.svelte";
+  import { scopeOf, matchesScope, type AccountScope } from "./communication/records";
   import MailMessageView from "./mail/MailMessage.svelte";
   import MailSending from "./mail/MailSending.svelte";
   import MailScheduledList from "./mail/MailScheduled.svelte";
@@ -17,6 +18,7 @@
   import { ROLE_ICON, folderName } from "./mail/folders";
   import { who } from "./mail/format";
   import { group, type MailThread } from "./mail/threads";
+  import { fingerprint, protectEditor } from "./communication/records";
   import { loadUnsent, outbox, releaseReturned, startOutbox, takeReturned, trackHold, undoSend } from "./outbox.svelte";
   import {
     api,
@@ -50,11 +52,12 @@
     onsite,
     onconfigure,
     ontoast,
+    paused = false,
     focused = true,
   }: {
     service: ServiceView;
     /** Assunto a procurar (clique num aviso); muda a cada pedido. */
-    reveal: { query: string; n: number; uid?: number | null; validity?: MailValidity; folder?: string | null } | null;
+    reveal: { query: string; n: number; uid?: number | null; validity?: MailValidity; folder?: string | null; owner?: AccountScope | null } | null;
     /** Espera para desfazer o envio (spec 16); 0 envia na hora. */
     undoSecs: number;
     /** Onde abrir o editor (spec 38): abas aqui ou janela própria. */
@@ -71,6 +74,7 @@
     onconfigure: () => void;
     ontoast: (text: string, action?: { label: string; run: () => void }) => void;
     /** Tela dividida: só a metade em foco atende os atalhos de teclado. */
+    paused?: boolean;
     focused?: boolean;
   } = $props();
 
@@ -105,7 +109,7 @@
    * (`seq`): outra abertura, um erro ou fechar a mensagem o desfazem. */
   let pop: { uid: number; seq: number } | null = null;
   /** Geração da lista de onde `message` foi aberta. */
-  let messageGen: MailValidity = null;
+  let messageGen = $state<MailValidity>(null);
   let opening = $state(false);
   let openError = $state("");
   /** A última abertura falhou por falta de conexão e não havia cópia (R8). */
@@ -117,6 +121,7 @@
   let storedKeys = $state<Set<string>>(new Set());
   let storedSeq = 0;
   async function loadStored() {
+    if (paused) return;
     const id = service.id;
     const seq = ++storedSeq;
     if (!mailOffline) {
@@ -135,16 +140,23 @@
   $effect(() => () => {
     readerGone = true;
   });
-  const hidden = () => typeof document !== "undefined" && document.hidden;
+  const hidden = () => paused || (typeof document !== "undefined" && document.hidden);
   async function prefetchInbox() {
     if (!mailOffline || prefetchingInbox || offline || hidden()) return;
     const id = service.id;
     prefetchingInbox = true;
     try {
       let skip = 0;
+      let changed = false;
+      let lastSync = 0;
       while (mailOffline && !offline && !readerGone && !hidden() && id === service.id) {
         const step = await api.mailPrefetch(id, skip);
-        if (step.saved && id === service.id) void loadStored();
+        changed ||= step.saved > 0;
+        if (changed && id === service.id && !readerGone && (step.next == null || Date.now() - lastSync > 5000)) {
+          lastSync = Date.now();
+          changed = false;
+          void loadStored();
+        }
         if (step.next == null) break;
         skip = step.next;
       }
@@ -168,11 +180,17 @@
   // E-mail em edição (aba ou painel): o Papeo não se atualiza sozinho no
   // meio (spec 10, R11). O editor em janela própria segura pelo backend.
   const editingMail = $derived(drafts.length > 0);
+  const editorOwner = $derived(fingerprint(service));
   const holdKey = $derived(`mail:${service.id}`);
   $effect(() => {
     const key = holdKey;
+    const id = service.id;
     holdUpdate(key, editingMail);
-    return () => holdUpdate(key, false);
+    protectEditor(id, editingMail ? editorOwner : null);
+    return () => {
+      holdUpdate(key, false);
+      protectEditor(id, null);
+    };
   });
   let shown = $state<number | null>(null);
   let draftSeq = 0;
@@ -181,6 +199,11 @@
 
   /** Abre um editor novo: em aba ou, no modo janela, numa janela própria. */
   function openEditor(start: ComposeStart, inTab = composeMode === "tab") {
+    if(start.owner && !matchesScope(service,start.owner)){
+      ontoast(t("A conta original mudou ou saiu deste modo. O envio e o salvamento estão bloqueados."));
+      return;
+    }
+    start = {...start,owner:start.owner ?? scopeOf(service)};
     if (!inTab) {
       void popOut(start);
       return;
@@ -247,8 +270,9 @@
   let openSeq = 0;
 
   async function loadFolders(refresh = false) {
+    if (paused) return;
     try {
-      const list = await api.mailFolders(service.id, refresh);
+      const list = await api.mailFolders(service, refresh);
       // O número já mostrado continua até a próxima rodada (spec 40, R7).
       const before = new Map(folders.map((f) => [f.path, f.unseen]));
       folders = list.map((f) => (f.unseen == null && before.get(f.path) != null ? { ...f, unseen: before.get(f.path) } : f));
@@ -265,6 +289,7 @@
   const COUNTS_EVERY = 5 * 60_000;
   /** Uma rodada curta no servidor; erro ou conexão ocupada: nada muda (R6, R8). */
   async function loadCounts() {
+    if (paused) return;
     if (typeof document !== "undefined" && document.hidden) return;
     const id = service.id;
     try {
@@ -276,9 +301,9 @@
       // Sem número nesta rodada; a lista e as mensagens seguem.
     }
   }
-  // A cada 5 min enquanto o leitor está à vista (montado só desbloqueado).
+  // A cada 5 min enquanto o leitor estiver à vista.
   $effect(() => {
-    if (unset || noPassword) return;
+    if (paused || unset || noPassword) return;
     const timer = setInterval(() => void loadCounts(), COUNTS_EVERY);
     return () => clearInterval(timer);
   });
@@ -293,7 +318,8 @@
   // ---- Conversas (spec 40)
 
   /** Agrupada só na lista de uma pasta, sem busca nem filtro (R9, R15). */
-  const threads = $derived<MailThread[] | null>(mailThreads && !searched && filter === "all" ? group(messages, validity) : null);
+  const threads = $derived<MailThread[] | null>(mailThreads && !searched && filter === "all"
+    ? group(messages, validity, [service.mail?.user ?? "", ...(service.mail?.aliases ?? [])]) : null);
   /** Expandidas: por geração e UID (outra geração nunca reaproveita, R18). */
   let expandedSet = $state(new Set<string>());
   const expKey = (uid: number) => `${validity ?? ""}:${uid}`;
@@ -359,6 +385,8 @@
   $effect(() => {
     if (mailThreads === threadsWere) return;
     threadsWere = mailThreads;
+    picked = [];
+    expandedSet = new Set();
     if (mailThreads && !unset && !noPassword) void loadList(true);
   });
 
@@ -371,15 +399,16 @@
   const schedWarn = $derived(!autostart || scheduledList.some((s) => s.state !== "waiting" && s.state !== "sending"));
   let schedSeq = 0;
   async function loadScheduled() {
-    const id = service.id;
+    if (paused) return;
+    const owner = scopeOf(service);
     const seq = ++schedSeq;
-    const list = await api.mailScheduled(id).catch(() => null);
-    if (!list || seq !== schedSeq || id !== service.id) return;
+    const list = await api.mailScheduled(service).catch(() => null);
+    if (!list || paused || seq !== schedSeq || !matchesScope(service, owner)) return;
     scheduledList = list;
     if (!list.length) showScheduled = false;
   }
   $effect(() => {
-    if (unset || noPassword) return;
+    if (paused || unset || noPassword) return;
     const id = service.id;
     void loadScheduled();
     let stop: (() => void) | undefined;
@@ -408,17 +437,18 @@
     schedBusy = s.schedId;
     try {
       if (kind === "cancel") {
-        await api.mailScheduleCancel(s.schedId);
+        await api.mailScheduleCancel(service, s.schedId);
         ontoast(t("Agendamento cancelado."));
       } else if (kind === "now") {
-        const hold = await api.mailScheduleNow(s.schedId);
+        const hold = await api.mailScheduleNow(service, s.schedId);
         await trackHold(service.id, s.subject, hold);
       } else {
-        const d = await api.mailScheduleEdit(s.schedId);
+        const d = await api.mailScheduleEdit(service, s.schedId);
         showScheduled = false;
         // Mesmo token do rascunho no servidor: agendar de novo não cria
         // outro rascunho (R16).
         openEditor({
+          owner:d.owner,
           to: d.to.join(", "),
           cc: d.cc.join(", "),
           bcc: d.bcc.join(", "),
@@ -482,6 +512,7 @@
 
   /** `true` se esta resposta ainda é a atual (não trocaram de pasta). */
   async function loadList(quiet = false): Promise<boolean> {
+    if (paused) return false;
     const seq = ++listSeq;
     // Geração nova: uma leva pendente da anterior não segura a paginação
     // (ela sai sem limpar `more`, porque a sequência mudou).
@@ -493,7 +524,7 @@
     const path = folder;
     const plain = !searched && filter === "all";
     try {
-      const result = await api.mailList(service.id, path, 0, searched, filter);
+      const result = await api.mailList(service, path, 0, searched, filter);
       if (seq !== listSeq) return false;
       const fresh = result.messages;
       // Atualização sozinha com mais levas na tela: troca só as mais novas e
@@ -537,7 +568,7 @@
     more = true;
     moreError = "";
     try {
-      const result = await api.mailList(service.id, path, messages.length, searched, filter, validity);
+      const result = await api.mailList(service, path, messages.length, searched, filter, validity);
       if (seq !== listSeq) return;
       // Mensagem nova no meio empurra as outras: a repetida não entra.
       const have = new Set(messages.map((m) => m.uid));
@@ -571,7 +602,7 @@
     picked = [];
     closeMessage();
     void (async () => {
-      const stored = await api.mailCached(id).catch(() => null);
+      const stored = await api.mailCached(service).catch(() => null);
       if (loadedFor !== id) return;
       if (stored?.folders.length && !folders.length) {
         folders = stored.folders;
@@ -600,12 +631,13 @@
     loadUnsent(id).catch(() => {});
   });
   $effect(() => {
-    if (drafts.length >= MAX_DRAFTS || !outbox.returned.some((r) => r.id === service.id)) return;
-    const r = takeReturned(service.id);
+    if (paused || drafts.length >= MAX_DRAFTS || !outbox.returned.some((r) => r.id === service.id)) return;
+    const r = takeReturned(service.id,x=>!x.draft.owner||matchesScope(service,x.draft.owner));
     if (!r) return;
     const d = r.draft;
     // Devolvido (desfeito, falhou): sempre numa aba daqui (spec 38, R4).
     openEditor({
+      owner:d.owner,
       to: d.to.join(", "),
       cc: d.cc.join(", "),
       bcc: d.bcc.join(", "),
@@ -631,7 +663,7 @@
   let sentSeen = outbox.sent?.n ?? 0;
   $effect(() => {
     const done = outbox.sent;
-    if (!done || done.n === sentSeen) return;
+    if (paused || !done || done.n === sentSeen) return;
     sentSeen = done.n;
     if (done.id !== service.id) return;
     ontoast(t("E-mail enviado."));
@@ -640,7 +672,7 @@
   const waiting = $derived(outbox.pending.filter((p) => p.id === service.id));
   let now = $state(Date.now());
   $effect(() => {
-    if (!waiting.length) return;
+    if (paused || !waiting.length) return;
     now = Date.now();
     const t = setInterval(() => (now = Date.now()), 250);
     return () => clearInterval(t);
@@ -663,6 +695,10 @@
   let lastUnread: number | null = null;
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => {
+    if (paused) {
+      clearTimeout(refreshTimer);
+      return;
+    }
     const unread = service.unread;
     if (lastUnread !== null && unread !== lastUnread && !searched) {
       clearTimeout(refreshTimer);
@@ -679,8 +715,10 @@
   /** Pasta do último pedido (não reativa): a primeira carga não a troca. */
   let revealFolder: string | null = null;
   $effect(() => {
-    if (!reveal || reveal.n === revealed || noPassword || unset) return;
+    if (paused || !reveal || reveal.n === revealed || noPassword || unset) return;
     revealed = reveal.n;
+    const owner = reveal.owner;
+    if (owner && !matchesScope(service, owner)) return;
     const inbox = reveal.folder || (folders.find((f) => f.role === "inbox")?.path ?? "INBOX");
     revealFolder = reveal.folder || null;
     const subject = reveal.query;
@@ -690,6 +728,12 @@
     picked = [];
     shown = null;
     const bySubject = () => {
+      // Uma pendência aponta para um UID específico. Se a geração mudou,
+      // jamais ler outra mensagem só porque o assunto é igual.
+      if (owner) {
+        if (matchesScope(service, owner)) error = t("A mensagem mudou ou saiu da pasta. Atualize a central e escolha a mensagem novamente.");
+        return;
+      }
       query = searched = subject;
       void loadList().then((current) => {
         if (current && messages[0]) void openMessage(messages[0].uid);
@@ -710,6 +754,7 @@
         // frente desta: então espera a dela com mais uma leitura.
         if (!(await loadList()) && revealed === n) await loadList();
         if (revealed !== n || folder !== inbox || searched || filter !== "all") return;
+        if (owner && !matchesScope(service,owner)) return;
         if (validity !== gen) return bySubject();
         const result = await openMessage(uid, gen);
         if (revealed === n && (result === "error" || result === "stale")) bySubject();
@@ -758,7 +803,7 @@
   async function markAllRead() {
     const path = folder;
     try {
-      await api.mailMarkAllRead(service.id, path);
+      await api.mailMarkAllRead(service, path);
       if (path === folder) messages = messages.map((m) => ({ ...m, seen: true }));
       bump(path, -(folders.find((f) => f.path === path)?.unseen ?? 0));
       ontoast(t("Todas marcadas como lidas."));
@@ -807,7 +852,7 @@
     const gen = validity;
     prefetching = true;
     const k = key(next.uid);
-    const request = api.mailOpen(service.id, path, next.uid, gen, true, next.size);
+    const request = api.mailOpen(service, path, next.uid, gen, true, next.size);
     inflight.set(k, request);
     try {
       remember(await request, k);
@@ -838,7 +883,7 @@
     opening = true;
     const path = folder;
     try {
-      const d = await api.mailOpenDraft(service.id, path, uid, gen);
+      const d = await api.mailOpenDraft(service, path, uid, gen);
       if (seq !== openSeq) return;
       // Rascunho do Papeo que já está numa aba (mesmo token): mostra a aba.
       const same = d.draftToken ? drafts.find((x) => x.token === d.draftToken) : undefined;
@@ -916,7 +961,7 @@
       if (summary && !summary.seen && !offline) {
         messages = messages.map((m) => (m.uid === uid ? { ...m, seen: true } : m));
         bump(path, -1);
-        api.mailSetFlag(service.id, path, [uid], "seen", true, gen).catch((err) => {
+        api.mailSetFlag(service, path, [uid], "seen", true, gen).catch((err) => {
           if (isStaleMail(err)) invalidate(path, err);
         });
       }
@@ -926,7 +971,7 @@
     message = null;
     opening = true;
     try {
-      const view = await api.mailOpen(service.id, path, uid, gen, false, summary?.size);
+      const view = await api.mailOpen(service, path, uid, gen, false, summary?.size);
       // Cópia guardada (sem rede, R7): não fica no adiantamento da tela nem
       // marca como lida (R15).
       if (!view.offline) remember(view, k);
@@ -1010,7 +1055,7 @@
           label: t("Desfazer"),
           run: () => {
             api
-              .mailMove(service.id, back, moved.uids, path, moved.validity ?? null)
+              .mailMove(service, back, moved.uids, path, moved.validity ?? null)
               .then(() => {
                 if (folder === path) void loadList(true);
               })
@@ -1056,7 +1101,7 @@
     const path = folder;
     void removeFromList(
       uids,
-      (gen) => api.mailDelete(service.id, path, uids, gen),
+      (gen) => api.mailDelete(service, path, uids, gen),
       permanent
         ? n > 1 ? t("{n} excluídas de vez.", { n }) : t("Excluída de vez.")
         : n > 1 ? t("{n} movidas para a Lixeira.", { n }) : t("Movida para a Lixeira."),
@@ -1068,7 +1113,7 @@
     const uids = targets(uid);
     if (!uids.length) return;
     const path = folder;
-    void removeFromList(uids, (gen) => api.mailMove(service.id, path, uids, target, gen), done, target);
+    void removeFromList(uids, (gen) => api.mailMove(service, path, uids, target, gen), done, target);
   }
 
   /** "Mover para…": menu com as outras pastas. */
@@ -1151,7 +1196,7 @@
       bump(path, on ? -changed : changed);
     }
     try {
-      await api.mailSetFlag(service.id, path, uids, flag, on, gen);
+      await api.mailSetFlag(service, path, uids, flag, on, gen);
     } catch (err) {
       if (isStaleMail(err)) return invalidate(path, err);
       // Volta só a marca destas (o que chegou ou mudou no meio tempo fica).
@@ -1197,7 +1242,7 @@
       const path = folder;
       void removeFromList(
         uids,
-        (gen) => api.mailMove(service.id, path, uids, f.path, gen),
+        (gen) => api.mailMove(service, path, uids, f.path, gen),
         t("Movida para {pasta}.", { pasta: folderName(f) }),
         f.path,
         validity,
@@ -1257,7 +1302,7 @@
     const k = keyOf(path, gen, m.uid);
     receiptBusy = true;
     try {
-      const notice = await api.mailReceipt(service.id, path, m.uid, gen, send);
+      const notice = await api.mailReceipt(scopeOf(service), path, m.uid, gen, send);
       const kept = cache.get(k);
       if (kept) cache.set(k, { ...kept, receiptTo: null });
       if (message?.uid === m.uid && messageGen === gen && folder === path) message = { ...message, receiptTo: null };
@@ -1291,7 +1336,7 @@
     if (inList && flag === "seen") bump(path, on ? -1 : 1);
     if (message?.uid === m.uid && messageGen === gen && flag === "flagged") message = { ...message, flagged: on };
     try {
-      await api.mailSetFlag(service.id, path, [m.uid], flag, on, gen);
+      await api.mailSetFlag(service, path, [m.uid], flag, on, gen);
     } catch (err) {
       if (isStaleMail(err)) return invalidate(path, err);
       if (inList && folder === path && validity === gen) {
@@ -1319,7 +1364,7 @@
   /** Transcreve o anexo de áudio da mensagem aberta (spec 59). */
   function transcribeAttachment(index: number, ticket: number): Promise<string> {
     if (!message) return Promise.reject(t("Mensagem não encontrada."));
-    return api.mailTranscribe(service.id, folder, message.uid, index, messageGen, ticket);
+    return api.mailTranscribe(scopeOf(service), folder, message.uid, index, messageGen, ticket);
   }
 
   async function openAttachment(index: number) {
@@ -1327,7 +1372,7 @@
     viewing = index;
     const path = folder;
     try {
-      const shown = await api.mailPreviewAttachment(service.id, path, message.uid, index, messageGen);
+      const shown = await api.mailPreviewAttachment(scopeOf(service), path, message.uid, index, messageGen);
       if (!shown) await saveAttachment(index);
     } catch (err) {
       failed(path, err);
@@ -1353,7 +1398,7 @@
     if (!message) return;
     const from = folder;
     try {
-      const path = await api.mailSaveAttachment(service.id, from, message.uid, index, messageGen);
+      const path = await api.mailSaveAttachment(scopeOf(service), from, message.uid, index, messageGen);
       const name = path.split(/[\\/]/).pop() ?? path;
       ontoast(t("Anexo salvo: {nome}", { nome: name }), { label: t("Mostrar na pasta"), run: () => void api.mailRevealFile(path) });
     } catch (err) {
@@ -1371,7 +1416,7 @@
     try {
       const m = message;
       const indices = m.attachments.map((a) => a.index);
-      const dir = await api.mailSaveAttachments(service.id, from, m.uid, indices, m.subject, messageGen);
+      const dir = await api.mailSaveAttachments(scopeOf(service), from, m.uid, indices, m.subject, messageGen);
       const name = dir.split(/[\\/]/).pop() ?? dir;
       ontoast(t("{n} anexos salvos em {pasta}", { n: m.attachments.length, pasta: name }), {
         label: t("Mostrar na pasta"),
@@ -1394,9 +1439,11 @@
   // Assinatura acima do texto citado (spec 16, R10).
   const signature = $derived(service.mail?.signature ? `\n\n-- \n${service.mail.signature}` : "");
 
-  function reply(all: boolean) {
+  function reply(all: boolean, suggestion = "") {
     if (!message) return;
-    openEditor(replyStart(message, all, { me, aliases: service.mail?.aliases, signature, folder, gen: messageGen }));
+    const start=replyStart(message, all, { me, aliases: service.mail?.aliases, signature, folder, gen: messageGen });
+    if(suggestion)start.body=suggestion+(start.body??"");
+    openEditor(start);
   }
 
   let forwarding = $state(false);
@@ -1417,17 +1464,17 @@
     forwarding = true;
     // A conta pode mudar durante a busca (a mesma tela serve a outra conta):
     // o resultado da anterior é descartado.
-    const id = service.id;
+    const owner = scopeOf(service);
     try {
       // Pelo tamanho conhecido: o que passaria de 25 MB nem é pedido.
       const { indices, tooBig } = forwardPick(m.attachments, FORWARD_MAX_BYTES);
-      const got = indices.length ? await api.mailForwardAttachments(id, folder, m.uid, indices, messageGen) : [];
-      if (id !== service.id) return;
+      const got = indices.length ? await api.mailForwardAttachments(owner, folder, m.uid, indices, messageGen) : [];
+      if (!matchesScope(service, owner)) return;
       const big = t("Os anexos passam de 25 MB.");
       const all = [...got, ...tooBig.map((index) => ({ index, name: null, data: null, missing: big }))];
-      openEditor(forwardStart(m, signature, forwardFiles(m.attachments, all, errorMessage, t("Anexo não encontrado."))));
+      openEditor({ ...forwardStart(m, signature, forwardFiles(m.attachments, all, errorMessage, t("Anexo não encontrado."))), owner });
     } catch (err) {
-      if (id !== service.id) return;
+      if (!matchesScope(service, owner)) return;
       const reason = errorMessage(err);
       openEditor(forwardStart(m, signature, { unavailable: m.attachments.map((a) => ({ name: a.name, reason })) }));
     } finally {
@@ -1528,7 +1575,7 @@
   async function openWindow(print: boolean) {
     if (!message) return;
     try {
-      await api.mailViewWindow(service.id, { folder, gen: messageGen, message, showImages, print });
+      await api.mailViewWindow(scopeOf(service), { folder, gen: messageGen, message, showImages, print });
     } catch (err) {
       ontoast(errorMessage(err));
     }
@@ -1734,6 +1781,7 @@
       expanded={isExpanded}
       {threadOn}
       grouping={mailThreads}
+      account={service.mail?.user ?? service.name}
       accountUnread={service.unread}
       onclickthread={clickThread}
       ontogglethreads={toggleThreads}
@@ -1792,6 +1840,7 @@
         {@const m = message}
         <MailMessageView
           message={m}
+          follow={messageGen ? {service, folder, validity: messageGen} : undefined}
           role={current?.role}
           {hasArchive}
           {hasJunk}
@@ -1960,12 +2009,12 @@
     }
   }
   /* Janela estreita: pastas somem; lista ou mensagem ocupam a tela. */
-  @media (max-width: 980px) {
+  @container reader (max-width: 980px) {
     .reader {
       grid-template-columns: minmax(240px, 320px) 1fr;
     }
   }
-  @media (max-width: 700px) {
+  @container reader (max-width: 700px) {
     .reader {
       grid-template-columns: 1fr;
     }

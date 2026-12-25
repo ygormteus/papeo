@@ -29,6 +29,9 @@
   import type { MailFilter, MailFolder, MailSummary } from "../api";
   import { folderName, unseenOf } from "./folders";
   import { when, who } from "./format";
+  import HistoryMode from "../HistoryMode.svelte";
+  import HistoryRow from "../HistoryRow.svelte";
+  let fullHistory = $state(false);
   import type { MailThread } from "./threads";
 
   let {
@@ -77,6 +80,7 @@
     expanded = () => false,
     threadOn = null,
     grouping = false,
+    account,
     accountUnread = 0,
     onclickthread = () => {},
     onpopitem = () => {},
@@ -140,6 +144,8 @@
     grouping?: boolean;
     /** Contador da conta, para a Caixa de Entrada antes da primeira rodada. */
     accountUnread?: number;
+    /** Endereço da única conta que receberá as ações da seleção. */
+    account: string;
     onclickthread?: (e: MouseEvent, t: MailThread) => void;
     /** Dois cliques numa mensagem: abre em outra janela (spec 55, R1). */
     onpopitem?: (e: MouseEvent, uid: number) => void;
@@ -200,8 +206,8 @@
       class:active={grouping}
       onclick={ontogglethreads}
       aria-pressed={grouping}
-      aria-label={t("Agrupar em conversas")}
-      title={t("Agrupar em conversas")}
+      aria-label={grouping ? t("Desagrupar conversas") : t("Agrupar em conversas")}
+      title={grouping ? t("Desagrupar conversas") : t("Agrupar em conversas")}
     >
       <ListTree size={15} />
     </button>
@@ -217,7 +223,7 @@
   {#if picked.length}
     <div class="bulk" role="toolbar" aria-label={t("Selecionadas")}>
       <button class="icon-btn ghost" onclick={() => (picked = [])} aria-label={t("Cancelar a seleção")} title={t("Cancelar a seleção")}><X size={15} /></button>
-      <span class="count">{t("{n} selecionadas", { n: picked.length })}</span>
+      <span class="count">{t("{n} selecionadas", { n: picked.length })} · <bdi>{account}</bdi></span>
       {#if hasArchive && current?.role !== "archive" && current?.role !== "all"}
         <button class="icon-btn" disabled={offline} onclick={() => onmove("role:archive", t("{n} arquivadas.", { n: picked.length }))} title={tip(t("Arquivar"))} aria-label={t("Arquivar")}><Archive size={15} /></button>
       {/if}
@@ -234,6 +240,7 @@
       {#if confirmDelete}<span class="confirm">{permanent ? t("Clique de novo para excluir de vez") : wholeThread ? t("Clique de novo para excluir a conversa inteira") : t("Clique de novo para excluir as {n} mensagens", { n: picked.length })}</span>{/if}
     </div>
   {/if}
+  {#if messages.length > 150}<HistoryMode bind:full={fullHistory} />{/if}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <ul class="items" tabindex="0" {onkeydown} aria-busy={loading}>
@@ -247,6 +254,7 @@
     {/if}
     {#snippet row(m: MailSummary, nested: boolean)}
       <li class:nested>
+        <HistoryRow enabled={messages.length > 150 && !fullHistory} keep={m.uid === selected}>
         <button
           class="item"
           class:unread={!m.seen}
@@ -279,6 +287,7 @@
         >
           <Star size={14} />
         </button>
+        </HistoryRow>
       </li>
     {/snippet}
     {#if threads}
@@ -549,6 +558,8 @@
     color: var(--primary);
   }
   .bulk .count {
+    min-width: 0;
+    overflow-wrap: anywhere;
     margin-right: auto;
     font-weight: 600;
   }
@@ -620,12 +631,12 @@
   .list :global(.draft-tabs) {
     display: none;
   }
-  @media (max-width: 980px) {
+  @container reader (max-width: 980px) {
     .narrow-bar {
       display: flex;
     }
   }
-  @media (max-width: 700px) {
+  @container reader (max-width: 700px) {
     /* Com a lista à vista, as abas dos editores ficam embaixo dela. */
     .list :global(.draft-tabs) {
       display: flex;

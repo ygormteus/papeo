@@ -57,7 +57,11 @@ Relato de quem usa o leitor de e-mail (0.22.1):
   ficar escondidas e não abrir nem imprimir (uma impressão que ainda
   esperava as imagens não sai); a janela que nasceu bloqueada mostra a
   mensagem ao desbloquear. Apagar os dados ou restaurar um backup as
-  fecha.
+  fecha. A [spec 62](62-central-e-comunicacao.md) restringe a leitura,
+  a resposta, a impressão e os anexos à identidade da abertura. A janela
+  oculta a mensagem fora do modo da conta e a descarta se o login mudar.
+  Se a primeira leitura coincidir com uma pausa de modo, site ou PIN, a
+  janela pede de novo a mensagem ao recuperar o acesso, uma vez por vez.
 - **R7.** Se a mensagem for grande demais para passar à janela (40 MB com
   as imagens embutidas), então o Papeo deve avisar e não abrir.
 
@@ -75,8 +79,8 @@ Relato de quem usa o leitor de e-mail (0.22.1):
 
 - **Módulos:**
   - `src-tauri/src/mail_view.rs` (novo): janelas `mv-N` (a mesma
-    interface, `__PAPEO_VIEW = "mailview"`), registro `rótulo → conteúdo
-    inicial` com lock próprio, nos moldes do `compose_window.rs`;
+    interface, `__PAPEO_VIEW = "mailview"`), registro `rótulo → identidade e conteúdo
+    inicial de uso único` com lock próprio, nos moldes do `compose_window.rs`;
     `sync_lock`, `close_all`, `windows`.
   - `src/lib/MailWindow.svelte` (novo): monta `mail/MailMessage.svelte` em
     modo janela (`windowed`: só Responder, Responder a todos e Imprimir) e
@@ -88,14 +92,21 @@ Relato de quem usa o leitor de e-mail (0.22.1):
     `MailList.svelte`: dois cliques; `MailReader.svelte`: Ctrl+P.
 - **Dados persistidos:** nenhum. A mensagem vai da interface ao backend e à
   janela nova uma vez, só na memória.
-- **Comandos e permissões:** `mail_view_window(id, opening)`,
-  `mail_view_start()` (só a janela que chama, uma vez) e
-  `mail_view_print()` (só janelas `mv-*`), em `COMMANDS`, na capability
+- **Comandos e permissões:** `mail_view_window(scope, opening)`,
+  `mail_view_start()` (entrega única à janela que chama) e
+  `mail_view_print(step, seq)` (só janelas `mv-*`), em `COMMANDS`, na capability
   `default`, que passa a incluir as webviews `mv-*`; `api.ts` e
   `devMock.ts` (no navegador, a janela é `#mailview` numa aba nova).
 - **Concorrência:** o registro tem lock próprio, nunca segurado junto do
   `AppState::lock()` nem durante chamadas de janela (criar, esconder,
-  imprimir).
+  imprimir). Se o leitor estiver temporariamente inacessível durante a
+  abertura, `mail_view_start` devolve apenas `waitingFor` com o id local.
+  A janela confere o estado uma vez nessa pausa e aguarda a volta da
+  conta mesmo que só receba o estado final. A troca de identidade encerra
+  a janela. A impressão manual ou automática reserva uma autorização
+  vinculada à conta. A conclusão a consome uma só vez, depois de carregar
+  as imagens. Uma pausa na conta de origem invalida o pedido mesmo que o
+  acesso volte nesse intervalo. Alterar outra conta preserva o pedido.
 - **Segurança e privacidade:** o corpo continua num quadro `sandbox` sem
   scripts, com a mesma CSP (`default-src 'none'`). O quadro de impressão
   leva `allow-modals` para o diálogo de imprimir abrir; sem

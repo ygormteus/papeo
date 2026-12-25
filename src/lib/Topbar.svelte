@@ -1,6 +1,8 @@
 <script lang="ts">
   import { t } from "./i18n.svelte";
   import {
+    Inbox,
+    MessagesSquare,
     AppWindow,
     Circle,
     Columns2,
@@ -40,6 +42,9 @@
     appearance,
     ontogglesidebar,
     onsearch,
+    onhub,
+    dueCount=0,
+    onsocial,
     ontheme,
     onreload,
     onhibernate,
@@ -65,6 +70,9 @@
     appearance: Appearance;
     ontogglesidebar: () => void;
     onsearch: () => void;
+    onhub?: () => void;
+    dueCount?:number;
+    onsocial?: () => void;
     ontheme: () => void;
     onreload: () => void;
     onhibernate: () => void;
@@ -119,6 +127,21 @@
     <span>{t("Buscar")}</span>
     <kbd>{modKey} K</kbd>
   </button>
+
+  {#if onhub}
+    <button class="icon-btn central" onclick={onhub} aria-label={t("Central de comunicação")}
+      aria-describedby={dueCount?"central-deadlines":undefined}
+      title={dueCount?t("Pendências no prazo ou atrasadas: {n}",{n:dueCount}):t("Central de comunicação")}>
+      <Inbox size={18} />
+      {#if dueCount}<span class="due" aria-hidden="true">{dueCount>99?"99+":dueCount}</span>{/if}
+    </button>
+    {#if dueCount}<span id="central-deadlines" hidden>{t("Pendências no prazo ou atrasadas: {n}",{n:dueCount})}</span>{/if}
+  {/if}
+  {#if onsocial}
+    <button class="icon-btn" onclick={onsocial} aria-label={t("Mensagens da conta")} title={t("Mensagens da conta")}>
+      <MessagesSquare size={17} />
+    </button>
+  {/if}
 
   {#if extra}
     <span class="divider" aria-hidden="true"></span>
@@ -309,8 +332,13 @@
 </header>
 
 <style>
+  .central {position:relative}
+  .due {position:absolute;inset:-5px -6px auto auto;min-width:16px;line-height:16px;padding:0 4px;font-size:10px;font-weight:700;color:var(--bg);background:var(--text);border-radius:10px}
   .topbar {
     display: flex;
+    /* Barras compridas continuam navegáveis com zoom e em janelas pequenas. */
+    overflow-x: auto;
+    scrollbar-width: thin;
     align-items: center;
     gap: 8px;
     height: var(--topbar-h);

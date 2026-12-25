@@ -97,7 +97,11 @@ Pedidos de usuários do leitor de e-mail do Papeo:
   anexos em base64) fica num mapa `rótulo → (conta, início)` com lock
   próprio, nunca junto do `AppState::lock()`; a janela o busca uma vez com
   `mail_compose_start` (identificada pelo rótulo da webview).
-  `mail_compose_window(id, start)` exige conta com leitor e desbloqueio.
+  `mail_compose_window(id, start)` exige conta com leitor, modo permitido,
+  identidade em `start.owner` e desbloqueio. A [spec 62](62-central-e-comunicacao.md)
+  estende a pausa aos editores em aba. O PIN e a saída do modo interrompem
+  ações interativas que ainda esperam leituras de arquivos ou salvamentos.
+  Envios já aceitos pela fila mantêm suas verificações próprias.
   Fechar pela barra da janela: `CloseRequested` impede e pede à interface
   (`mail-compose-close`), que roda o "Fechar" do editor e chama
   `mail_compose_close`. A interface informa o texto não salvo

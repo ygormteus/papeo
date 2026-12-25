@@ -2,6 +2,8 @@
   import { ArrowLeft, Check, CirclePlus, X } from "@lucide/svelte";
   import { tick } from "svelte";
   import Modal from "./Modal.svelte";
+  import { discord, networks, type Network } from "./social";
+  import ServiceFeatures from "./ServiceFeatures.svelte";
   import ServiceAvatar from "./ServiceAvatar.svelte";
   import { t } from "./i18n.svelte";
   import {
@@ -50,6 +52,15 @@
 
   const kinds: ServiceKind[] = ["whatsapp", "telegram", "discord", "slack", "teams", "nextcloud", "gmail", "outlook", "email", "custom"];
   let kind = $state<ServiceKind>("whatsapp");
+  let social = $state<Network | null>(null);
+  let direct = $state(true);
+
+  function chooseNetwork(network: Network) {
+    social = network;
+    kind = "custom";
+    openAs = null;
+    void next();
+  }
   let name = $state("");
   let url = $state("");
   /** Outlook de trabalho ou escola (Microsoft 365) em vez do pessoal. */
@@ -87,7 +98,13 @@
     error = "";
     busy = false;
     await tick();
-    content?.querySelector<HTMLElement>("input[name=kind]:checked")?.focus();
+    if (social) {
+      const previous = social.name;
+      social = null;
+      const socialButton = [...(content?.querySelectorAll<HTMLButtonElement>("[data-network]") ?? [])]
+        .find((button) => button.dataset.network === previous);
+      socialButton?.focus();
+    } else content?.querySelector<HTMLElement>("input[name=kind]:checked")?.focus();
   }
 
   async function submit(e: SubmitEvent) {
@@ -124,14 +141,14 @@
       }
       return;
     }
-    if (needsUrl(kind) && !url.trim()) {
+    if (!social && needsUrl(kind) && !url.trim()) {
       error = t("Informe o endereço do site.");
       return;
     }
     busy = true;
     error = "";
     try {
-      const site = needsUrl(kind)
+      const site = social ? social.url : kind === "discord" && direct ? discord.url : needsUrl(kind)
         ? url.trim()
         : kind === "outlook" && outlookWork
           ? OUTLOOK_WORK_URL
@@ -156,10 +173,10 @@
           <p>{t("Cada serviço tem sessão própria: dá para ter duas contas do mesmo mensageiro.")}</p>
         </div>
       {:else}
-        <span class="head-avatar" aria-hidden="true"><ServiceAvatar service={{ kind }} size={40} /></span>
+        <span class="head-avatar" aria-hidden="true"><ServiceAvatar service={{ kind, url: social?.url }} size={40} /></span>
         <div class="head-text">
-          <h2>{t("Adicionar {tipo}", { tipo: t(KIND_META[kind].label) })}</h2>
-          <p>{t(KIND_META[kind].hint)}</p>
+          <h2>{t("Adicionar {tipo}", { tipo: social?.name ?? t(KIND_META[kind].label) })}</h2>
+          <p>{social ? t("Mensagens no site oficial") : t(KIND_META[kind].hint)}</p>
         </div>
       {/if}
       <button type="button" class="close" onclick={onclose} aria-label={t("Fechar")}><X size={18} /></button>
@@ -203,9 +220,25 @@
         </label>
       {/each}
     </fieldset>
+    <div class="network-head"><strong>{t("Redes e mensagens")}</strong><span>{t("Em teste")}</span></div>
+    <div class="kinds">
+      {#each networks as network (network.url)}
+        <button type="button" class="kind network" data-network={network.name} onclick={() => chooseNetwork(network)}>
+          <ServiceAvatar service={{ kind: "custom", url: network.url }} size={28} />
+          <span class="kind-label">{network.name}</span>
+        </button>
+      {/each}
+    </div>
     {:else}
 
-    {#if kind === "email"}
+    {#if social}
+      <div class="network-info">
+        <strong>{social.url}</strong>
+        <p>{t("Entre no site oficial. Se ele não aceitar o login aqui, use Abrir no navegador no menu de mensagens.")}</p>
+      </div>
+    {:else if kind === "discord"}
+      <label class="choice"><input type="checkbox" bind:checked={direct} /> {t("Abrir nas mensagens diretas")}</label>
+    {:else if kind === "email"}
       <div class="field">
         <label for="svc-address">{t("Seu e-mail")}</label>
         <!-- svelte-ignore a11y_autofocus -->
@@ -348,13 +381,14 @@
       </fieldset>
     {/if}
 
+    <ServiceFeatures {kind} reader={openAs === "reader"} pilot={!!social} />
     <div class="field">
       <label for="svc-name">{t("Nome")} <span class="muted">{t("(opcional)")}</span></label>
       <input
         id="svc-name"
         class="input"
         bind:value={name}
-        placeholder={kind === "custom"
+        placeholder={social ? social.name : kind === "custom"
           ? t("Ex.: Slack da empresa")
           : kind === "email"
             ? t("Ex.: E-mail da empresa")
@@ -480,6 +514,11 @@
       background 0.12s;
   }
 
+  .network-head { margin: 20px 0 10px; display: flex; gap: 9px; align-items: center; font-size: 13px; }
+  .network-head span { color: var(--text-muted); font-size: 11px; }
+  .network { align-items: center; flex-direction: row; gap: 8px; padding: 10px; text-align: left; background: transparent; color: inherit; font: inherit; }
+  .network-info { font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+  .network-info p { color: var(--text-muted); margin: 4px 0; }
   .kind:hover {
     background: var(--bg-hover);
   }

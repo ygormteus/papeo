@@ -9,6 +9,7 @@ const msg = (uid, extra = {}) => ({
   uid,
   from: { name: "A", email: "a@x" },
   to: [],
+  cc: [],
   subject: "Assunto",
   date: base + uid * 60,
   seen: true,
@@ -67,6 +68,35 @@ const uidsOf = (threads) => threads.map((t) => t.uids.join(","));
   // Mensagem com In-Reply-To não entra pela regra do assunto.
   const t2 = th.group([msg(2, { subject: "Re: Fatura", inReplyTo: "<nao@carregada>" }), msg(1, { subject: "Fatura" })]);
   check(t2.length === 2, "groups_by_subject_within_30_days: só sem cabeçalhos");
+}
+
+// O assunto sozinho não identifica o cliente. Nomes, aliases próprios e
+// encaminhamentos não devem produzir uma seleção coletiva acidental.
+{
+  const ana = { name: "Ana", email: "ana@example.com" };
+  const outra = { ...ana, email: "ana@outro.example" };
+  const eu = { name: "Eu", email: "eu@example.com" };
+  const alias = { ...eu, email: "loja@example.com" };
+  const own = [eu.email, alias.email];
+  const original = msg(1, { subject: "Orçamento", from: ana, to: [eu] });
+  const count = (extra) => th.group([msg(2, { ...original, uid: 2, messageId: "<b@x>", ...extra }), original], 5, own).length;
+  check(count({ from: outra }) === 2, "separa clientes homônimos");
+  check(count({ from: alias, to: [ana], subject: "Re: Orçamento" }) === 1, "resposta pelo alias");
+  check(count({ from: alias, to: [outra] }) === 2, "separa enviados a clientes distintos");
+  check(count({ to: [eu, outra] }) === 2, "não junta listas de destinatários diferentes");
+  check(count({ from: { name: "Ana", email: "" } }) === 2, "sem endereço confiável");
+  check(count({ subject: "Enc: Orçamento" }) === 2, "encaminhamento sem vínculo");
+  check(count({ incompleteParticipants: true }) === 2, "não mistura remetentes com coautores diferentes");
+  check(count({ incompleteParticipants: true, inReplyTo: original.messageId }) === 1, "coautoria preserva referências explícitas");
+  check(count({ cc: [outra] }) === 2, "a pessoa em cópia mudou");
+  check(count({ cc: [alias] }) === 1, "cópia para o próprio alias");
+  check(count({ cc: undefined }) === 2, "lista antiga sem Cc não presume participantes");
+  check(count({ cc: new Array(100).fill(ana) }) === 2, "Cc no limite pode ter sido cortado");
+  for (const prefix of ["Re[2]: Fwd:", "RE：RES[3]：enc：", "Antw: WG:", "Re: Sv: Tr [9]:"]) {
+    check(count({ subject: prefix + " Orçamento" }) === 2, "encaminhamento combinado " + prefix);
+    check(th.normalizeSubject(prefix + " Orçamento") === "orçamento", "normalização " + prefix);
+  }
+  check(count({ from: outra, inReplyTo: original.messageId }) === 1, "referência explícita tem precedência");
 }
 
 // empty_subject_never_groups.

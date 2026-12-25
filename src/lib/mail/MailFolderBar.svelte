@@ -182,7 +182,7 @@
     outline-offset: -2px;
   }
   /* Janela estreita: pastas somem; lista ou mensagem ocupam a tela. */
-  @media (max-width: 980px) {
+  @container reader (max-width: 980px) {
     .folders {
       display: none;
     }

@@ -5,7 +5,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use mail_parser::{AddressList, MessageParser};
@@ -353,6 +353,62 @@ pub struct Opened {
     pub raw: Option<Vec<u8>>,
 }
 
+/// Um único campo de busca global na janela principal. Um fechamento
+/// atrasado de uma consulta não pode cancelar o que veio depois dela.
+#[derive(Default)]
+pub struct SearchSession(AtomicU64);
+
+impl SearchSession {
+    pub fn begin(&self) -> u64 {
+        self.0.fetch_add(1, Ordering::AcqRel) + 1
+    }
+    pub fn active(&self, ticket: u64) -> bool {
+        ticket != 0 && self.0.load(Ordering::Acquire) == ticket
+    }
+    pub fn end(&self, ticket: u64) {
+        let _ = self.0.compare_exchange(
+            ticket,
+            ticket.wrapping_add(1),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+    pub fn invalidate(&self) {
+        self.0.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// Em uma caixa com milhares de acertos, ordena apenas a página pedida.
+/// UID SEARCH pode responder fora de ordem e pular números.
+fn uid_window(uids: &mut [u32], skip: usize, limit: usize) -> &[u32] {
+    let n = uids.len().saturating_sub(skip).min(limit);
+    if n == 0 {
+        return &[];
+    }
+    // Se o servidor já enviou os UIDs em ordem,
+    // basta recortar a faixa e, se necessário, inverter só essa página.
+    if uids.is_sorted() {
+        let end = uids.len() - skip;
+        let page = &mut uids[end - n..end];
+        page.reverse();
+        return page;
+    }
+    if uids.is_sorted_by(|a, b| a >= b) {
+        return &uids[skip..skip + n];
+    }
+    let newest = |a: &u32, b: &u32| b.cmp(a);
+    if skip > 0 {
+        uids.select_nth_unstable_by(skip, newest);
+    }
+    let tail = &mut uids[skip..];
+    if n < tail.len() {
+        tail.select_nth_unstable_by(n, newest);
+    }
+    let page = &mut tail[..n];
+    page.sort_unstable_by(newest);
+    page
+}
+
 /// Números de sequência (de, até) das até `PAGE_SIZE` mensagens depois das
 /// `skip` mais novas de uma pasta com `exists`; `None` se já passou do fim.
 fn seq_range(exists: u32, skip: u32) -> Option<(u32, u32)> {
@@ -573,6 +629,14 @@ pub struct Summary {
     pub uid: u32,
     pub from: Addr,
     pub to: Vec<Addr>,
+    /// None: lista antiga ou cópias não interpretáveis. Só uma lista
+    /// conhecida (inclusive vazia) permite agrupar por assunto.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cc: Option<Vec<Addr>>,
+    /// O leitor só exibe o primeiro autor. Não assuma que ele identifica
+    /// todos os participantes quando há coautores ou campos repetidos.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete_participants: bool,
     pub subject: String,
     /// Segundos desde 1970 (UTC).
     pub date: i64,
@@ -593,6 +657,10 @@ pub struct Summary {
     /// `X-GM-THRID` do Gmail (número do servidor, como texto).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thread: Option<String>,
+    /// None: os cabeçalhos não foram pedidos ou a lista é antiga. Somente
+    /// Some(false) pode ser proposta como resposta de uma pessoa.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automated: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -625,6 +693,26 @@ fn has_flag(flags: Option<&&Tok>, flag: &str) -> bool {
 }
 
 /// Monta o resumo de uma resposta de FETCH.
+fn automated(header: &[u8]) -> bool {
+    let field = |name| {
+        header_field(header, name)
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+    };
+    !matches!(field("Auto-Submitted").as_str(), "" | "no")
+        || !field("X-Autoreply").is_empty()
+        || !field("X-Autorespond").is_empty()
+        || matches!(field("Precedence").as_str(), "bulk" | "list" | "junk")
+        || [
+            "multipart/report",
+            "message/disposition-notification",
+            "message/delivery-status",
+        ]
+        .iter()
+        .any(|v| field("Content-Type").starts_with(v))
+}
+
 fn summary(items: &HashMap<String, &Tok>) -> Option<Summary> {
     let uid = items.get("UID")?.number()?;
     // Aviso solto do servidor (`* n FETCH (UID x FLAGS ...)`, marcação
@@ -655,11 +743,32 @@ fn summary(items: &HashMap<String, &Tok>) -> Option<Summary> {
         ..Default::default()
     };
     if let Some(message) = &message {
-        out.from = addresses(message.from().as_ref())
-            .into_iter()
-            .next()
-            .unwrap_or_default();
-        out.to = addresses(message.to().as_ref());
+        let from = message.from();
+        let to = message.to();
+        let copies = message.cc();
+        // O iterador de caixas omite grupos vazios (por exemplo,
+        // "Undisclosed recipients:;"). Confira antes de achatar os campos.
+        let incomplete = [&from, &to, &copies].into_iter().flatten().any(|list| {
+            list.groups()
+                .any(|(_, mut members)| members.next().is_none())
+                || list
+                    .mailboxes()
+                    .any(|m| m.address().is_none_or(|a| a.trim().is_empty()))
+        });
+        let authors = addresses(from.as_ref());
+        out.from = authors.first().cloned().unwrap_or_default();
+        out.to = addresses(to.as_ref());
+        let fields = message.headers();
+        out.incomplete_participants = incomplete
+            || authors.len() != 1
+            || ["From", "To", "Cc"]
+                .iter()
+                .any(|name| fields.all(*name).nth(1).is_some())
+            || (out.to.is_empty() && fields.contains("To"));
+        let cc = addresses(copies.as_ref());
+        if !cc.is_empty() || header_field(header, "Cc").is_none() {
+            out.cc = Some(cc);
+        }
         out.subject = crate::clip(&subject_of(message, &raw), 300);
         out.date = message.date().map(|d| d.to_timestamp()).unwrap_or(0);
         out.preview = body_preview(message, PREVIEW_CHARS * 2)
@@ -1133,6 +1242,8 @@ pub struct Attachment {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MessageView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invitation: Option<crate::invitation::Invitation>,
     pub uid: u32,
     pub subject: String,
     pub from: Vec<Addr>,
@@ -1332,6 +1443,15 @@ pub fn message_view(uid: u32, raw: &[u8]) -> MessageView {
     view.unsubscribe = header_field(raw, "List-Unsubscribe").and_then(|v| unsubscribe_target(&v));
     view.receipt_to = receipt_request(raw);
     view.delivery = delivery_report(&message);
+    view.invitation = message
+        .parts()
+        .filter(|p| {
+            p.is_content_type("text", "calendar")
+                || p.attachment_name()
+                    .is_some_and(|n| n.to_ascii_lowercase().ends_with(".ics"))
+        })
+        .take(3)
+        .find_map(|p| crate::invitation::parse(&p.decoded()));
 
     // Imagens embutidas: `cid:` vira `data:` (só imagem, com teto).
     let mut inline: HashMap<String, String> = HashMap::new();
@@ -2258,14 +2378,8 @@ impl<S: Transport> Reader<S> {
             return Ok(self.page(messages, exists));
         }
         let mut uids = self.search(query, filter)?;
-        uids.sort_unstable_by(|a, b| b.cmp(a));
         let total = uids.len() as u32;
-        let start = (skip as usize).min(uids.len());
-        let chunk: Vec<u32> = uids
-            .into_iter()
-            .skip(start)
-            .take(PAGE_SIZE as usize)
-            .collect();
+        let chunk = uid_window(&mut uids, skip as usize, PAGE_SIZE as usize);
         if chunk.is_empty() {
             return Ok(self.page(Vec::new(), total));
         }
@@ -2283,15 +2397,32 @@ impl<S: Transport> Reader<S> {
     /// que batem com `query` (o mesmo `UID SEARCH` do leitor), sem paginar
     /// e baixando só os resumos delas. Texto vazio: nada.
     pub fn search_top(&mut self, path: &str, query: &str, limit: usize) -> ImapResult<Page> {
+        self.search_top_while(path, query, limit, || true)
+    }
+
+    /// Libera a conexão no limite de um comando IMAP. Nunca deixa uma
+    /// resposta pela metade para a próxima operação do leitor.
+    pub fn search_top_while(
+        &mut self,
+        path: &str,
+        query: &str,
+        limit: usize,
+        mut current: impl FnMut() -> bool,
+    ) -> ImapResult<Page> {
         let query = query.trim();
-        if query.is_empty() || limit == 0 {
+        if query.is_empty() || limit == 0 || !current() {
             return Ok(Page::default());
         }
         self.select(path)?;
+        if !current() {
+            return Ok(Page::default());
+        }
         let mut uids = self.search(query, Filter::All)?;
-        uids.sort_unstable_by(|a, b| b.cmp(a));
+        if !current() {
+            return Ok(Page::default());
+        }
         let total = uids.len() as u32;
-        uids.truncate(limit);
+        let uids = uid_window(&mut uids, 0, limit);
         if uids.is_empty() {
             return Ok(self.page(Vec::new(), total));
         }
@@ -2346,17 +2477,22 @@ impl<S: Transport> Reader<S> {
         // opção ligada.
         let (gm, extra) = match (self.threads, self.gmail && self.has_cap("X-GM-EXT-1")) {
             (false, _) => ("", ""),
-            (true, true) => (" X-GM-THRID", " MESSAGE-ID IN-REPLY-TO REFERENCES"),
-            (true, false) => ("", " MESSAGE-ID IN-REPLY-TO REFERENCES"),
+            (true, gmail) => (if gmail { " X-GM-THRID" } else { "" },
+                " MESSAGE-ID IN-REPLY-TO REFERENCES AUTO-SUBMITTED X-AUTOREPLY X-AUTORESPOND PRECEDENCE"),
         };
         let responses = self.imap.command(vec![Part::Text(format!(
-            "{command} {set} (UID FLAGS INTERNALDATE RFC822.SIZE{gm} BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE CONTENT-TYPE CONTENT-TRANSFER-ENCODING{extra})] BODY.PEEK[TEXT]<0.2048>)"
+            "{command} {set} (UID FLAGS INTERNALDATE RFC822.SIZE{gm} BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE CONTENT-TYPE CONTENT-TRANSFER-ENCODING{extra})] BODY.PEEK[TEXT]<0.2048>)"
         ))])?;
         let mut out: Vec<Summary> = responses
             .iter()
             .filter_map(|r| {
                 let toks = tokens(r);
-                summary(&fetch_items(&toks)?)
+                let items = fetch_items(&toks)?;
+                let mut row = summary(&items)?;
+                if self.threads {
+                    row.automated = items.get("BODY[HEADER").map(|h| automated(h.bytes()));
+                }
+                Some(row)
             })
             .collect();
         out.sort_by_key(|s| s.uid);
@@ -3214,6 +3350,79 @@ mod tests {
     }
 
     #[test]
+    fn search_session_ignores_an_old_close_and_stops_on_lock() {
+        let session = SearchSession::default();
+        assert!(!session.active(0));
+        let a = session.begin();
+        let b = session.begin();
+        session.end(a);
+        assert!(!session.active(a));
+        assert!(session.active(b));
+        session.end(b);
+        assert!(!session.active(b));
+        let c = session.begin();
+        session.invalidate();
+        assert!(!session.active(c));
+    }
+
+    #[test]
+    fn uid_window_matches_full_sort_on_sparse_unordered_searches() {
+        for len in [0, 1, 49, 50, 51, 337, 10_000] {
+            let input: Vec<u32> = (0..len).map(|i| (i * 7919) % 10007 + 1).collect();
+            let mut sorted = input.clone();
+            sorted.sort_unstable_by(|a, b| b.cmp(a));
+            for skip in [0, 1, 5, 50, 200, 9_995, usize::MAX] {
+                for limit in [0, 1, 5, 50, usize::MAX] {
+                    let mut scratch = input.clone();
+                    let expected: Vec<_> = sorted.iter().copied().skip(skip).take(limit).collect();
+                    assert_eq!(uid_window(&mut scratch, skip, limit), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn uid_window_cuts_only_the_page_if_search_is_already_ordered() {
+        let mut ascending = vec![1, 20, 33, 50, 98, 100, u32::MAX];
+        let mut descending: Vec<_> = ascending.iter().copied().rev().collect();
+        let original = descending.clone();
+        assert_eq!(uid_window(&mut ascending, 1, 3), &[100, 98, 50]);
+        assert_eq!(ascending, [1, 20, 33, 100, 98, 50, u32::MAX]);
+        assert_eq!(uid_window(&mut descending, 1, 3), &[100, 98, 50]);
+        assert_eq!(descending, original);
+        assert_eq!(uid_window(&mut descending, 6, usize::MAX), &[1]);
+        assert!(uid_window(&mut descending, 7, 1).is_empty());
+    }
+
+    #[test]
+    fn cancelled_global_search_leaves_reader_ready_without_fetch() {
+        let (stream, server) = fake_server(|r, w| {
+            let (tag, _) = read(r);
+            writeln!(w, "* CAPABILITY IMAP4rev1\r\n{tag} OK\r").unwrap();
+            let (tag, cmd) = read(r);
+            assert_eq!(cmd, "SELECT \"INBOX\"");
+            writeln!(w, "* 7 EXISTS\r\n{tag} OK\r").unwrap();
+            let (tag, cmd) = read(r);
+            assert_eq!(cmd, "UID SEARCH TEXT \"texto\"");
+            writeln!(w, "* SEARCH 1 2 3 4\r\n{tag} OK\r").unwrap();
+            let (tag, cmd) = read(r);
+            assert_eq!(cmd, "NOOP");
+            writeln!(w, "{tag} OK\r").unwrap();
+        });
+        let mut reader = Reader::new(Imap::connect(stream).unwrap(), false).unwrap();
+        let mut n = 0;
+        let page = reader
+            .search_top_while("INBOX", "texto", 5, || {
+                n += 1;
+                n < 3
+            })
+            .unwrap();
+        assert!(page.messages.is_empty());
+        reader.noop().unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
     fn global_search_takes_five_newest_per_folder() {
         let (stream, server) = fake_server(|r, w| {
             let (tag, _) = read(r);
@@ -3319,7 +3528,7 @@ mod tests {
 
     #[test]
     fn summary_from_header_and_text() {
-        let header = b"From: =?UTF-8?Q?Jo=C3=A3o?= <joao@x.com>\r\nTo: ana@y.com\r\nSubject: Ol\xc3\xa1\r\nDate: Sat, 20 Nov 2021 14:22:01 -0800\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n";
+        let header = b"From: =?UTF-8?Q?Jo=C3=A3o?= <joao@x.com>\r\nTo: ana@y.com\r\nCc: bia@x.com, dani@x.com\r\nSubject: Ol\xc3\xa1\r\nDate: Sat, 20 Nov 2021 14:22:01 -0800\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n";
         let r = response(
             "* 1 FETCH (UID 42 FLAGS (\\Answered) RFC822.SIZE 900 BODY[HEADER.FIELDS (FROM TO SUBJECT DATE CONTENT-TYPE)] {0} BODY[TEXT]<0> {0})",
             &[header, b"Primeira linha\r\n\r\n  segunda   linha\r\n"],
@@ -3329,12 +3538,41 @@ mod tests {
         assert_eq!(s.uid, 42);
         assert_eq!(s.from.name, "João");
         assert_eq!(s.from.email, "joao@x.com");
+        assert!(!s.incomplete_participants);
         assert_eq!(s.to[0].email, "ana@y.com");
+        let copied = s.cc.as_ref().unwrap();
+        assert_eq!(copied.len(), 2);
+        assert_eq!(copied[1].email, "dani@x.com");
         assert_eq!(s.subject, "Olá");
         assert_eq!(s.date, 1_637_446_921);
         assert!(s.answered && !s.seen);
         assert_eq!(s.size, 900);
         assert_eq!(s.preview, "Primeira linha segunda linha");
+    }
+
+    #[test]
+    fn summaries_with_coauthors_or_repeated_addresses_cannot_imply_a_thread() {
+        for rest in [
+            ", beta@x.com",
+            "\r\nFrom: beta@x.com",
+            "\r\nTo: c@x.com\r\nTo: d@x.com",
+            "\r\nCc: c@x.com\r\nCc: d@x.com",
+            "\r\nTo: eu@example.test, Undisclosed recipients:;",
+            "\r\nTo: eu@example.test\r\nCc: ana@x.com, Equipe:;",
+            "\r\nTo: Outros:;, eu@example.test",
+        ] {
+            let header = format!("From: ana@x.com{rest}\r\nSubject: Orçamento\r\n\r\n");
+            let r = response(
+                "* 1 FETCH (UID 42 BODY[HEADER.FIELDS (FROM TO CC SUBJECT)] {0})",
+                &[header.as_bytes()],
+            );
+            let toks = tokens(&r);
+            let s = summary(&fetch_items(&toks).unwrap()).unwrap();
+            assert!(s.incomplete_participants, "{rest:?}");
+            assert!(serde_json::to_value(&s).unwrap()["incompleteParticipants"]
+                .as_bool()
+                .unwrap());
+        }
     }
 
     #[test]
@@ -3724,6 +3962,7 @@ mod tests {
                     "{cmd}"
                 );
                 assert_eq!(cmd.contains("X-GM-THRID"), want_thread, "{cmd}");
+                assert!(cmd.contains("FROM TO CC SUBJECT"), "{cmd}");
                 w.write_all(format!("{tag} OK\r\n").as_bytes()).unwrap();
             }
         });
@@ -3751,6 +3990,21 @@ mod tests {
         reader.list("INBOX", 0, "").unwrap();
         drop(reader);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn tracks_human_replies_only() {
+        assert!(automated(b"Auto-Submitted: auto-replied\r\n"));
+        assert!(automated(
+            b"Content-Type: multipart/report; report-type=delivery-status\r\n"
+        ));
+        assert!(automated(b"X-Autoreply: yes\r\n"));
+        assert!(automated(b"Precedence: Bulk\r\n"));
+        assert!(!automated(b"Auto-Submitted: no\r\nSubject: Re: Pedido\r\n"));
+        assert_eq!(
+            serde_json::from_str::<Summary>("{}").unwrap().automated,
+            None
+        );
     }
 
     #[test]

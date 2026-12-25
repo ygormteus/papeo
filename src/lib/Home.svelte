@@ -44,6 +44,7 @@
     run,
     onadd,
     onopen,
+    onhub,
     onremove,
     oncustomize,
     onchat,
@@ -56,6 +57,7 @@
     run: (action: Promise<Snapshot | void>) => Promise<unknown>;
     onadd: () => void;
     onopen: (id: string) => void;
+    onhub: () => void;
     onremove: (service: ServiceView) => void;
     oncustomize: (service: ServiceView) => void;
     /** Abre a conversa (nome exato) no serviço. */
@@ -372,6 +374,9 @@
     <section class="card block" aria-labelledby="mail-title">
       <div class="block-head">
         <h2 id="mail-title"><Mail size={18} /> {t("E-mail")}</h2>
+        {#if mailboxes.some((s) => s.inMode && s.mail && s.reader)}
+          <button class="btn small" onclick={onhub}>{t("Caixa unificada")}</button>
+        {/if}
         {#if mailUnread}<span class="hint">{mailUnread === 1 ? t("{n} não lida", { n: mailUnread }) : t("{n} não lidas", { n: mailUnread })}</span>{/if}
       </div>
       <ul class="mailboxes">
@@ -715,6 +720,7 @@
 
   .block-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 12px;

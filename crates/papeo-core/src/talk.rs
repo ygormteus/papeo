@@ -6,6 +6,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
+pub mod changes;
+pub mod recent;
 
 /// Conta do Talk ligada a um serviço Nextcloud. A senha de app fica no
 /// cofre, nunca aqui.

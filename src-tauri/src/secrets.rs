@@ -171,7 +171,11 @@ pub fn delete_all(app: &AppHandle, ids: &[String]) -> Result<(), String> {
         memory.clear();
         return Ok(());
     }
-    imp::remove_all(&store, ids)
+    let all: Vec<_> = ids
+        .iter()
+        .flat_map(|id| [id.clone(), format!("smtp-{id}")])
+        .collect();
+    imp::remove_all(&store, &all)
 }
 
 /// Grava um arquivo que só o usuário lê (0600 no macOS/Linux), trocando o
@@ -346,7 +350,7 @@ const CRED_PREFIX: &str = "Papeo/mail/";
 const CRED_PARTS_MAX: usize = 8;
 
 /// A credencial `target` é do Papeo: exatamente `Papeo/mail/svc-<12 hex>`
-/// ou essa com `#1`…`#7` (as partes de um token longo). Nada além disso é
+/// ou `Papeo/mail/smtp-svc-<12 hex>`, também com `#1`…`#7` (as partes de um token longo). Nada além disso é
 /// tocado ao apagar tudo, mesmo que o nome comece igual.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn owned_target(target: &str) -> bool {
@@ -358,6 +362,8 @@ fn owned_target(target: &str) -> bool {
         None => (rest, None),
     };
     let id_ok = id
+        .strip_prefix("smtp-")
+        .unwrap_or(id)
         .strip_prefix("svc-")
         .is_some_and(|hex| hex.len() == 12 && hex.bytes().all(|b| b.is_ascii_hexdigit()));
     let part_ok = match part {
@@ -633,6 +639,7 @@ mod tests {
             "Papeo/mail/svc-0123456789AB",
             "Papeo/mail/svc-0123456789ab#1",
             "Papeo/mail/svc-0123456789ab#7",
+            "Papeo/mail/smtp-svc-0123456789ab#7",
         ] {
             assert!(owned_target(ok), "{ok}");
         }
@@ -646,6 +653,7 @@ mod tests {
             "Papeo/mail/svc-0123456789zz",
             "Papeo/mail/svc-0123456789ab/x",
             "Papeo/mail/outra-coisa",
+            "Papeo/mail/smtp-smtp-svc-0123456789ab",
             "Papeo/talk/svc-0123456789ab",
             "papeo/mail/svc-0123456789ab",
             "OutroApp/mail/svc-0123456789ab",

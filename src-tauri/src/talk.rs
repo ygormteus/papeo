@@ -9,7 +9,9 @@
 
 use crate::secrets::{self, Saved};
 use crate::state::{publish, AppState, MailLive, MailStatus};
+use papeo_core::communication::Scope;
 use papeo_core::i18n::{tr, trf};
+use papeo_core::talk::recent::{Fetch, Outcome, RecentRooms};
 use papeo_core::talk::{self as core, Mention, Message, Room, TalkAccount};
 use papeo_core::ServiceKind;
 use serde::Serialize;
@@ -50,6 +52,7 @@ struct Watcher {
 
 #[derive(Default)]
 pub struct Talks {
+    recent: Mutex<RecentRooms>,
     watchers: Mutex<HashMap<String, Watcher>>,
     /// Logins em andamento: o sinal de cancelar de cada conta.
     logins: Mutex<HashMap<String, Arc<AtomicBool>>>,
@@ -535,6 +538,7 @@ pub(crate) fn revoke_all(list: Vec<Revoke>) {
 /// Esquece o que o Talk guarda só na memória (fotos e miniaturas) e
 /// cancela logins em andamento.
 pub(crate) fn forget_memory(app: &AppHandle) {
+    clear_recent(app);
     crate::talk_labels::drop_all(app);
     let Some(talks) = app.try_state::<Talks>() else {
         return;
@@ -576,14 +580,117 @@ async fn rooms_of(c: &Creds) -> Result<Vec<Room>, Fail> {
     Ok(core::parse_rooms(&data, &c.account.uid))
 }
 
-pub async fn rooms(app: AppHandle, id: String) -> Result<Vec<Room>, String> {
-    let c = creds(&app, &id)?;
-    match rooms_of(&c).await {
+pub(crate) fn clear_recent(app: &AppHandle) {
+    if let Some(talks) = app.try_state::<Talks>() {
+        talks
+            .recent
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+}
+
+fn begin_fetch(app: &AppHandle, generation: u64) -> Fetch {
+    app.state::<Talks>()
+        .recent
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .begin(generation, Instant::now())
+}
+
+/// Não pega o mutex das amostras junto com o estado nem atravessa o HTTP.
+fn reader_scope(app: &AppHandle, id: &str) -> Option<(Scope, u64)> {
+    let state = app.state::<AppState>();
+    let inner = state.lock();
+    let s = inner.service(id).ok()?;
+    if inner.locked
+        || !s.talk_reader()
+        || !inner.reader(id)
+        || !inner.current_mode().allows(s.context)
+    {
+        return None;
+    }
+    Some((Scope::of(s), inner.talk.get(id)?.generation))
+}
+
+fn deliver_rooms(app: &AppHandle, id: &str, generation: u64, fetch: Fetch, rooms: &[Room]) -> bool {
+    let Some((scope, current)) = reader_scope(app, id) else {
+        return false;
+    };
+    if current != generation {
+        return false;
+    }
+    let result = app
+        .state::<Talks>()
+        .recent
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .accept(id, fetch, rooms, Instant::now());
+    match result {
+        Outcome::Obsolete => return false,
+        Outcome::Unchanged => return true,
+        Outcome::Publish => {}
+    }
+    let payload =
+        serde_json::json!({ "id": id, "owner": &scope, "generation": generation, "rooms": rooms });
+    if reader_scope(app, id) != Some((scope, generation)) {
+        return false;
+    }
+    let _ = app.emit_to(crate::state::UI_WEBVIEW, ROOMS_EVENT, &payload);
+    let _ = app.emit_to(
+        format!("{}{id}", crate::detach::READER_PREFIX).as_str(),
+        ROOMS_EVENT,
+        &payload,
+    );
+    true
+}
+
+pub async fn rooms(
+    app: AppHandle,
+    scope: Scope,
+    generation: u64,
+    recent: bool,
+) -> Result<Vec<Room>, String> {
+    let invalid = || tr("Conta inválida.").to_owned();
+    let id = &scope.id;
+    let (owner, current_generation) = reader_scope(&app, id).ok_or_else(invalid)?;
+    if owner != scope || generation != current_generation {
+        return Err(invalid());
+    }
+    let fetch = begin_fetch(&app, generation);
+    let latest = || {
+        app.state::<Talks>()
+            .recent
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id, fetch, Instant::now())
+            .map(<[Room]>::to_vec)
+    };
+    let current = || reader_scope(&app, id).is_some_and(|(s, g)| s == scope && g == generation);
+    if recent {
+        if let Some(rooms) = latest() {
+            if !current() {
+                return Err(invalid());
+            }
+            return Ok(rooms);
+        }
+    }
+    let c = creds(&app, id)?;
+    if !current() {
+        return Err(invalid());
+    }
+    let result = rooms_of(&c).await;
+    if !current() {
+        return Err(invalid());
+    }
+    match result {
+        Ok(rooms) if deliver_rooms(&app, id, generation, fetch, &rooms) => Ok(rooms),
+        Ok(_) => latest().filter(|_| current()).ok_or_else(invalid),
         Err(Fail::Auth) => {
-            mark_auth(&app, &id);
+            mark_auth(&app, id);
             Err(Fail::Auth.into())
         }
-        other => other.map_err(String::from),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -617,12 +724,22 @@ fn chunk(data: &Value, uid: &str) -> Chunk {
 /// As últimas mensagens, ou as anteriores a `before`.
 pub async fn messages(
     app: AppHandle,
-    id: String,
+    scope: Scope,
+    generation: u64,
     token: String,
     before: Option<i64>,
 ) -> Result<Chunk, String> {
+    let id = &scope.id;
+    let check = || -> Result<(), String> {
+        reader_scope(&app, id)
+            .filter(|(owner, current)| owner == &scope && *current == generation)
+            .map(|_| ())
+            .ok_or_else(|| tr("Conta inválida.").to_string())
+    };
     check_token(&token)?;
-    let c = creds(&app, &id)?;
+    check()?;
+    let c = creds(&app, id)?;
+    check()?;
     let client = http()?;
     let mut u = url(
         &c.account.server,
@@ -639,6 +756,7 @@ pub async fn messages(
         }
     }
     let res = send(&c, client.get(u)).await.map_err(String::from)?;
+    check()?;
     if res.status().as_u16() == 304 {
         return Ok(Chunk {
             messages: Vec::new(),
@@ -657,8 +775,11 @@ pub async fn messages(
     }
     let data = core::ocs_data(&body).ok_or(tr("Resposta inesperada do Nextcloud."))?;
     // Etiquetas (spec 60, R6): a apagada perde a cópia, a editada atualiza.
-    crate::talk_labels::seen(&app, &id, &token, &data, &c.account);
-    Ok(chunk(&data, &c.account.uid))
+    check()?;
+    crate::talk_labels::seen(&app, id, &token, &data, &c.account);
+    let result = chunk(&data, &c.account.uid);
+    check()?;
+    Ok(result)
 }
 
 /// Espera (até 30 s) mensagens depois de `after`.
@@ -1512,6 +1633,8 @@ fn sync_with(app: &AppHandle, fresh: Option<&str>) {
     let Some(talks) = app.try_state::<Talks>() else {
         return;
     };
+    // Invalida também as respostas de leituras iniciadas antes da troca.
+    clear_recent(app);
     // Etiquetas (spec 60): as das contas que saíram deixam a memória.
     crate::talk_labels::prune(app);
     let state = app.state::<AppState>();
@@ -1616,6 +1739,7 @@ fn watch(app: &AppHandle, id: &str, c: &Creds, generation: u64, stop: &AtomicBoo
     let mut first = true;
     let mut retry = Duration::from_secs(5);
     while !stop.load(Ordering::SeqCst) {
+        let fetch = begin_fetch(app, generation);
         match tauri::async_runtime::block_on(rooms_of(c)) {
             Ok(rooms) => {
                 retry = Duration::from_secs(5);
@@ -1626,19 +1750,10 @@ fn watch(app: &AppHandle, id: &str, c: &Creds, generation: u64, stop: &AtomicBoo
                     Some(MailStatus::Ok),
                     Some(core::unread_total(&rooms)),
                 );
-                // Com prévias das conversas: só para as telas do leitor
-                // (principal e janela separada da conta) e nunca durante o
-                // bloqueio (spec 05, R12); ao desbloquear, a próxima volta
-                // da consulta manda de novo.
-                if !app.state::<AppState>().lock().locked {
-                    let payload = serde_json::json!({ "id": id, "rooms": &rooms });
-                    let _ = app.emit_to(crate::state::UI_WEBVIEW, ROOMS_EVENT, &payload);
-                    let _ = app.emit_to(
-                        format!("{}{id}", crate::detach::READER_PREFIX).as_str(),
-                        ROOMS_EVENT,
-                        &payload,
-                    );
+                if stop.load(Ordering::SeqCst) {
+                    return;
                 }
+                deliver_rooms(app, id, generation, fetch, &rooms);
                 for f in core::fresh_messages(&mut seen, &rooms, first) {
                     if stop.load(Ordering::SeqCst) {
                         return;
@@ -1680,6 +1795,112 @@ fn watch(app: &AppHandle, id: &str, c: &Creds, generation: u64, stop: &AtomicBoo
             }
         }
     }
+}
+
+/// Consulta sob demanda. Revalida as permissões e a versão no servidor
+/// imediatamente antes de editar/apagar. Nunca repete uma escrita ambígua.
+pub async fn change(
+    app: &AppHandle,
+    scope: &papeo_core::communication::Scope,
+    generation: u64,
+    change: core::changes::Change,
+) -> Result<core::changes::Allowed, String> {
+    use papeo_core::talk::changes::{Action, Allowed};
+    let denied =
+        || tr("O Talk não permite alterar esta mensagem. Atualize a conversa.").to_string();
+    let validate = || {
+        if !reader_scope(app, &scope.id)
+            .is_some_and(|(current, n)| current == *scope && n == generation)
+        {
+            return Err(denied());
+        }
+        crate::communication::service(app, scope)?
+            .talk
+            .filter(|a| !a.site)
+            .ok_or_else(denied)
+    };
+    let account = validate()?;
+    if !change.valid() {
+        return Err(denied());
+    }
+    let c = creds(app, &scope.id)?;
+    if account != c.account {
+        return Err(denied());
+    }
+    let check = || -> Result<(), String> {
+        if validate()? == account {
+            Ok(())
+        } else {
+            Err(denied())
+        }
+    };
+    let client = http()?;
+    let caps = ocs(
+        &c,
+        client.get(url(&account.server, "/ocs/v2.php/cloud/capabilities", &[])?),
+    )
+    .await
+    .map_err(String::from)?;
+    check()?;
+    let path = "/ocs/v2.php/apps/spreed/api/v1/chat";
+    let mid = change.id.to_string();
+    let allowed = if core::changes::can_inspect(&caps) {
+        let context = ocs(
+            &c,
+            client
+                .get(url(
+                    &account.server,
+                    path,
+                    &[&change.room, &mid, "context"],
+                )?)
+                .query(&[("limit", "1")]),
+        )
+        .await
+        .map_err(String::from)?;
+        check()?;
+        change.allowed(
+            &caps,
+            &context,
+            &account.uid,
+            crate::state::now_secs() as i64,
+        )
+    } else {
+        Allowed::default()
+    };
+    let endpoint = url(&account.server, path, &[&change.room, &mid])?;
+    let req = match &change.action {
+        Action::Inspect => return Ok(allowed),
+        Action::Edit { text } if allowed.edit => client
+            .put(endpoint)
+            .json(&serde_json::json!({"message":text})),
+        Action::Delete if allowed.delete => client.delete(endpoint),
+        _ => return Err(denied()),
+    };
+    let uncertain = || {
+        tr("Não foi possível confirmar a alteração. Confira a conversa antes de tentar de novo.")
+            .to_string()
+    };
+    check()?;
+    let result = ocs(&c, req).await.map_err(|_| uncertain())?;
+    check().map_err(|_| uncertain())?;
+    let parent = &result["parent"];
+    if parent["id"].as_i64() != Some(change.id) {
+        return Err(uncertain());
+    }
+    match change.action {
+        Action::Edit { .. } if parent["message"].is_string() => {}
+        Action::Delete
+            if parent["messageType"] == "comment_deleted" || parent["deleted"] == true => {}
+        _ => return Err(uncertain()),
+    }
+    crate::talk_labels::seen(
+        app,
+        &scope.id,
+        &change.room,
+        &Value::Array(vec![result]),
+        &account,
+    );
+    Ok(allowed)
 }
 
 #[cfg(test)]

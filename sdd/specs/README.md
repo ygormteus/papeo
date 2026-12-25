@@ -64,6 +64,7 @@ Como escrever e o ciclo de cada uma: [`../README.md`](../README.md). Modelo:
 | 59 | [Transcrição de áudio no Talk e em anexos de e-mail](59-transcricao-no-talk-e-no-email.md) | implementada (conferência no app nativo pendente) |
 | 60 | [Etiquetas em mensagens no leitor do Talk](60-etiquetas-no-talk.md) | implementada (conferência no app nativo pendente) |
 | 61 | [Confirmação de entrega no e-mail](61-confirmacao-de-entrega.md) | implementada (conferência com contas reais e no app nativo pendente) |
+| 62 | [Central de comunicação, redes sociais e desempenho](62-central-e-comunicacao.md) | em andamento (implementada localmente, validação nativa e publicação pendentes) |
 
 Nas tabelas de verificação, "não verificado" é dívida conhecida: o
 requisito existe no código, mas ninguém o viu funcionar naquela
