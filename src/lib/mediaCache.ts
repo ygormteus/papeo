@@ -79,12 +79,27 @@ export function previewSize(width: number, height: number, scale: number) {
   return { resizeWidth: Math.max(1, Math.round(width * ratio)), resizeHeight: Math.max(1, Math.round(height * ratio)) };
 }
 
-export async function photoPreview(data: string, width: number, height: number): Promise<string> {
+/** Enquadramento de wa_media(binary). Só tipos que podem ser apresentados
+ * no leitor. A cópia do Blob não precisa de string ou decodificação Base64. */
+export function mediaBlob(data: ArrayBuffer): Blob {
+  const bytes = new Uint8Array(data);
+  const n = bytes.at(-1) ?? 0;
+  if (n < 1 || n > 32 || n >= bytes.length - 1) throw new Error("Invalid media");
+  const mime = new TextDecoder().decode(bytes.subarray(-n - 1, -1));
+  if (!/^(?:image\/(?:jpeg|png|gif|webp)|audio\/(?:ogg|mpeg|mp4)|video\/mp4)$/.test(mime)) {
+    throw new Error("Invalid media type");
+  }
+  return new Blob([bytes.subarray(0, -n - 1)], { type: mime });
+}
+
+export async function photoPreview(data: string | Blob, width: number, height: number): Promise<string> {
+  const original = () => typeof data === "string" ? data : URL.createObjectURL(data);
   const prefix = "data:image/jpeg;base64,";
   const size = previewSize(width, height, globalThis.devicePixelRatio);
-  if (!size || !data.startsWith(prefix) || typeof createImageBitmap !== "function") return data;
-  try {
-    const encoded = data.slice(prefix.length);
+  const jpeg = typeof data === "string" ? data.startsWith(prefix) : data.type === "image/jpeg";
+  if (!size || !jpeg || typeof createImageBitmap !== "function") return original();
+  const fromUrl = (url: string) => {
+    const encoded = url.slice(prefix.length);
     const native = (Uint8Array as typeof Uint8Array & { fromBase64?(value: string): Uint8Array<ArrayBuffer> }).fromBase64;
     const decode = () => {
       const raw = atob(encoded);
@@ -93,21 +108,24 @@ export async function photoPreview(data: string, width: number, height: number):
       return buffer;
     };
     const binary = native ? native(encoded) : decode();
-    const bitmap = await createImageBitmap(new Blob([binary], { type: "image/jpeg" }), size);
+    return new Blob([binary], { type: "image/jpeg" });
+  };
+  try {
+    const bitmap = await createImageBitmap(typeof data === "string" ? fromUrl(data) : data, size);
     try {
-      if (bitmap.width > 720 || bitmap.height > 720) return data;
+      if (bitmap.width > 720 || bitmap.height > 720) return original();
       const canvas = document.createElement("canvas");
       canvas.width = bitmap.width;
       canvas.height = bitmap.height;
       const ctx = canvas.getContext("2d");
-      if (!ctx) return data;
+      if (!ctx) return original();
       ctx.drawImage(bitmap, 0, 0);
       const thumb = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.86));
-      return thumb ? URL.createObjectURL(thumb) : data;
+      return thumb ? URL.createObjectURL(thumb) : original();
     } finally {
       bitmap.close();
     }
   } catch {
-    return data;
+    return original();
   }
 }

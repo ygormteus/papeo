@@ -65,7 +65,7 @@ function load({ hostname, pathname = "/", dom = {}, all = {}, globals = {}, head
   vm.createContext(ctx);
   vm.runInContext(source, ctx);
   const status = () => {
-    timers[0]();
+    for (let tick = 0; tick < 4; tick++) timers[0]();
     return calls.filter(([c]) => c === "service_status").at(-1)[1];
   };
   const flush = () => {

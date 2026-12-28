@@ -393,7 +393,7 @@ impl Store {
     /// Guarda a cópia do áudio da mensagem etiquetada (R5): só se a
     /// etiqueta ainda existe, o arquivo cabe e o total da conta também.
     pub fn put_label_audio(&mut self, chat: &str, id: &str, bytes: &[u8]) -> bool {
-        if self.labels_blocked.is_some() || !self.label_wants_audio(chat, id) {
+        if self.retired || self.labels_blocked.is_some() || !self.label_wants_audio(chat, id) {
             return false;
         }
         let Some(at) = self.label_at(chat, id) else {

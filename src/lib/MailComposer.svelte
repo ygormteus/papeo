@@ -1,5 +1,6 @@
 <script lang="ts" module>
   export interface ComposeStart {
+    owner?:import("./communication/records").AccountScope|null;
     to?: string;
     cc?: string;
     subject?: string;
@@ -61,13 +62,18 @@
 </script>
 
 <script lang="ts">
+  import { Files } from "@lucide/svelte";
+  import { lazy } from "./lazy.svelte";
+  import { fingerprint, scopeOf, matchesScope } from "./communication/records";
+  import { getWindowLock } from "./communication/windowLock";
+  import { forgotAttachment } from "./communication/mail";
   import AddressInput from "./AddressInput.svelte";
   import MailEditor from "./MailEditor.svelte";
   import { CalendarClock, CircleAlert, Cloud, ExternalLink, LoaderCircle, MailCheck, PackageCheck, Paperclip, Send, Trash2, X } from "@lucide/svelte";
   import { locale, t, tk } from "./i18n.svelte";
   import { api, errorMessage, type CloudEntry, type MailDraft, type ServiceView } from "./api";
   import ConfirmDialog from "./ConfirmDialog.svelte";
-  import { tick } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import CloudPicker from "./files/CloudPicker.svelte";
   import CloudShareDialog from "./files/CloudShareDialog.svelte";
   import { queueSend } from "./outbox.svelte";
@@ -177,6 +183,19 @@
   // svelte-ignore state_referenced_locally
   let delivery = $state(start.delivery ?? false);
   let sending = $state(false);
+  const templates = lazy(() => import("./communication/Templates.svelte"), false);
+  let templateOwner = $state("");
+  let attachmentAsk = $state<{at:number|null; key:string} | null>(null);
+  // A confirmação vale só para este texto, destinatários e remetente.
+  function confirmationKey() { return JSON.stringify([fingerprint(service),subject,body,to,cc,bcc]); }
+  function checkAttachment(at:number|null,confirmed?:string) {
+    if (forgotAttachment(subject,body,files.length) && confirmed !== confirmationKey()) {
+      attachmentAsk = {at,key:confirmationKey()};
+      sending=false;
+      return false;
+    }
+    return true;
+  }
   // svelte-ignore state_referenced_locally
   let error = $state(start.noticeError ? (start.notice ?? "") : "");
   // svelte-ignore state_referenced_locally
@@ -206,6 +225,25 @@
   // svelte-ignore state_referenced_locally
   const accountId = service.id;
   // svelte-ignore state_referenced_locally
+  const owner = start.owner ?? scopeOf(service);
+  const windowLocked = getWindowLock();
+  const sameAccount = $derived(!windowLocked() && !!service.reader && matchesScope(service, owner));
+  // Voltar ao modo anterior não retoma uma ação de envio, agendamento ou
+  // descarte que ficou à espera de um anexo ou do salvamento do rascunho.
+  let actionGeneration = 0;
+  const currentAction = (ticket: number) => ticket === actionGeneration && sameAccount;
+  onDestroy(() => { actionGeneration++; });
+  $effect(() => {
+    if (!sameAccount) {
+      actionGeneration++;
+      scheduling = false;
+      templateOwner = "";
+      attachmentAsk = null;
+      cloudPicking = false;
+      cloudLink = null;
+    }
+  });
+  // svelte-ignore state_referenced_locally
   let replaces = $state(start.replaces ?? null);
   /** Estado do editor como foi salvo (ou como abriu): igual = nada a salvar. */
   const contentKey = () =>
@@ -232,6 +270,7 @@
 
   function draftOf(): MailDraft {
     return {
+      owner,
       to: splitAddresses(to),
       cc: splitAddresses(cc),
       bcc: splitAddresses(bcc),
@@ -257,6 +296,7 @@
    * durante um envio (ele apaga o rascunho). */
   function saveDraft(): Promise<boolean> {
     if (finished) return Promise.resolve(true);
+    if (!sameAccount) return Promise.resolve(false);
     if (saving) {
       const inFlight = savingKey;
       return saving.then((ok) => {
@@ -294,7 +334,7 @@
   // Salva sozinho 10 s depois da última mudança. Depois de um erro, só
   // tenta de novo quando o texto mudar outra vez.
   $effect(() => {
-    if (!dirty || !hasContent || sending || noDrafts) return;
+    if (!sameAccount || !dirty || !hasContent || sending || noDrafts) return;
     contentKey();
     const timer = setTimeout(() => {
       if (!finished && !draftError && !closing) void saveDraft();
@@ -311,7 +351,7 @@
   // Na fila dos outros salvamentos (a versão mais nova fica por último) e
   // nunca durante um envio (ele apaga o rascunho).
   $effect(() => () => {
-    if (finished || sending || noDrafts || contentKey() === savedKey || !hasContent) return;
+    if (!sameAccount || finished || sending || noDrafts || contentKey() === savedKey || !hasContent) return;
     // O texto é o de agora; o token e o rascunho a trocar são lidos só
     // depois do salvamento em curso (o primeiro salvamento cria o token:
     // sem esperar por ele, este criaria um segundo rascunho).
@@ -319,7 +359,9 @@
     const draft = draftOf();
     void (saving ?? Promise.resolve(true))
       .then(() => {
-        if (savedKey === key) return;
+        // O efeito já foi desmontado. O backend reconfere a identidade e
+        // o modo no momento da gravação.
+        if (windowLocked() || savedKey === key) return;
         return api.mailSaveDraft(accountId, { ...draft, draftToken: token, replaces });
       })
       .catch(() => {});
@@ -341,16 +383,18 @@
    * curso) e só fecha com a versão atual no servidor; com erro, o editor
    * fica aberto. */
   async function close() {
-    if (sending || closing) return;
+    if (!sameAccount || sending || closing) return;
+    const ticket = actionGeneration;
     // Já fechando (também enquanto um anexo é lido): um segundo Fechar ou
     // um Enviar no meio não corre junto.
     closing = true;
     try {
       await settleReading();
+      if (!currentAction(ticket)) return;
       if (dirty && hasContent) {
         // Digitou enquanto salvava: salva de novo (poucas voltas bastam).
         for (let i = 0; i < 5 && contentKey() !== savedKey; i++) {
-          if (!(await saveDraft())) return;
+          if (!(await saveDraft()) || !currentAction(ticket)) return;
         }
         if (contentKey() !== savedKey) return;
       }
@@ -376,6 +420,7 @@
   /** O editor como está agora, para continuar em outro lugar. */
   function currentStart(): ComposeStart {
     return {
+      owner,
       to,
       cc,
       bcc,
@@ -403,7 +448,8 @@
    * de arquivos e o salvamento em curso (o token tem de ser o do servidor)
    * e só então entrega; daqui não salva mais. */
   async function popOut() {
-    if (!onpopout || sending || closing) return;
+    if (!onpopout || sending || closing || !sameAccount) return;
+    const ticket = actionGeneration;
     closing = true;
     popping = true;
     try {
@@ -413,6 +459,7 @@
         return;
       }
       if (saving) await saving;
+      if (!currentAction(ticket)) return;
       const next = currentStart();
       finished = true;
       if (!(await onpopout(next))) finished = false;
@@ -426,13 +473,19 @@
 
   /** Descartar: fecha e apaga o rascunho salvo. */
   async function discard() {
+    if (!sameAccount) return;
     if (sending || closing) return;
     closing = true;
     // Nenhum salvamento depois deste ponto (recriaria o rascunho).
     finished = true;
+    const ticket = actionGeneration;
     await saving?.catch(() => {});
     try {
-      if (onServer || replaces) await api.mailDiscardDraft(accountId, token, replaces);
+      if (!currentAction(ticket)) {
+        finished = false;
+        return;
+      }
+      if (onServer || replaces) await api.mailDiscardDraft(owner, token, replaces);
       ondraftsaved?.();
       onclose();
     } catch (err) {
@@ -561,32 +614,39 @@
     });
   }
 
-  async function send(e: SubmitEvent) {
-    e.preventDefault();
-    if (sending || closing || empty) return;
+  function canSubmit(ticket: number, failed?: string | null): boolean {
+    if (currentAction(ticket) && !failed) return true;
+    sending = false;
+    error = failed || t("A ação foi interrompida. Revise o e-mail antes de enviar ou agendar de novo.");
+    return false;
+  }
+
+  async function send(e?: SubmitEvent, confirmed?:string) {
+    e?.preventDefault();
+    if (sending || closing || empty || !sameAccount) return;
     sending = true;
     error = "";
     // Arquivo escolhido ainda sendo lido: o envio espera por ele (senão
     // sairia sem o anexo). Algum não pôde ser lido (também um que falhou
     // antes do clique, numa leitura ainda em curso): a pessoa decide antes
     // de enviar sem ele.
+    const ticket = actionGeneration;
     const failed = await settleReading();
-    if (failed) {
-      error = failed;
-      sending = false;
-      return;
-    }
+    if (!canSubmit(ticket, failed)) return;
     // Um salvamento em curso termina antes: o envio apaga o rascunho, e um
     // salvamento atrasado o recriaria.
     await saving?.catch(() => {});
+    if (!canSubmit(ticket)) return;
+    if (!checkAttachment(null,confirmed)) return;
     const draft = draftOf();
     try {
       if (undoSecs > 0) {
-        const holdId = await queueSend(service.id, draft);
+        const holdId = await queueSend(accountId, draft, () => canSubmit(ticket));
+        if (holdId === null) return;
         finished = true;
         onsent(true, holdId);
       } else {
-        await api.mailSend(service.id, draft);
+        await api.mailSend(accountId, draft);
         finished = true;
         onsent(false);
       }
@@ -616,8 +676,8 @@
 
   /** Confere e guarda na fila local; o editor fecha (R3). Sem a espera para
    * desfazer (R4). */
-  async function schedule(at: number | null) {
-    if (sending || closing || empty || at === null) {
+  async function schedule(at: number | null, confirmed?:string) {
+    if (sending || closing || empty || !sameAccount || at === null) {
       if (at === null) schedError = t("Escolha a data e a hora.");
       return;
     }
@@ -629,15 +689,14 @@
     sending = true;
     schedError = "";
     error = "";
+    const ticket = actionGeneration;
     const failed = await settleReading();
-    if (failed) {
-      error = failed;
-      sending = false;
-      return;
-    }
+    if (!canSubmit(ticket, failed)) return;
     await saving?.catch(() => {});
+    if (!canSubmit(ticket)) return;
+    if (!checkAttachment(at,confirmed)) return;
     try {
-      await api.mailSchedule(service.id, draftOf(), at);
+      await api.mailSchedule(accountId, draftOf(), at);
       finished = true;
       scheduling = false;
       onscheduled?.(at);
@@ -668,8 +727,13 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <form class="composer" onsubmit={send} onkeydown={keydown} aria-label={t("Escrever e-mail")} inert={popping}>
   <header>
-    <h2>{start.inReplyTo ? t("Responder") : t("Nova mensagem")}</h2>
-    <span class="from">{t("De {conta}", { conta: service.mail?.user ?? "" })}</span>
+    <div class="sender">
+      <h2>{start.inReplyTo ? t("Responder") : t("Nova mensagem")}</h2>
+      <span class="from">{t("De {conta}", { conta: owner.mail?.[0] ?? "" })}</span>
+    </div>
+    <button type="button" class="icon-btn" disabled={sending || closing}
+      aria-label={t("Modelos de e-mail")} title={t("Modelos de e-mail")}
+      onclick={() => templateOwner = fingerprint(service)}><Files size={16}/></button>
     {#if onpopout}
       <button
         type="button"
@@ -764,6 +828,7 @@
     </ul>
   {/if}
   {#if reading.size}<p class="reading" role="status"><LoaderCircle size={13} class="spin" /> {t("Lendo anexos…")}</p>{/if}
+  {#if !sameAccount}<p class="error" role="alert">{t("A conta original mudou ou saiu deste modo. O envio e o salvamento estão bloqueados.")}</p>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if draftError}<p class="error" role="alert">{draftError}</p>{/if}
   {#if scheduling}
@@ -788,16 +853,18 @@
     <p class="delivery-note">{t("A confirmação de entrega depende dos servidores e pode nunca chegar. A falta dela não quer dizer que o e-mail não chegou.")}</p>
   {/if}
   <footer>
-    <button type="submit" class="btn btn-primary" disabled={sending || empty}>
+    <button type="submit" class="btn btn-primary" disabled={sending || empty || !sameAccount}
+      title={t("De {conta}",{conta:owner.mail?.[0] ?? ""})}>
       {#if sending}<LoaderCircle size={15} class="spin" /> {t("Enviando…")}{:else}<Send size={15} /> {t("Enviar")}{/if}
     </button>
+    <span class="sending-as" title={owner.mail?.[0]}>{owner.mail?.[0]}</span>
     {#if onscheduled}
       <button
         type="button"
         class="btn"
         class:active={scheduling}
         onclick={openSchedule}
-        disabled={sending || empty}
+        disabled={sending || empty || !sameAccount}
         aria-expanded={scheduling}
         title={t("Agendar envio")}
       >
@@ -899,7 +966,37 @@
   />
 {/if}
 
+{#if templateOwner && templateOwner === fingerprint(service) && sameAccount}
+  <templates.component {service} onclose={() => templateOwner = ""}
+    oninsert={(next,text) => {
+      templateOwner = "";
+      if (!subject.trim() && !start.inReplyTo) subject = next;
+      void tick().then(() => bodyField?.insertTemplate(text));
+    }}/>
+{/if}
+
+{#if attachmentAsk && sameAccount}
+  {@const pending = attachmentAsk}
+  <ConfirmDialog title={t("Faltou o anexo?")}
+    message={t("O texto menciona um anexo, mas nenhum arquivo foi adicionado. Remetente: {conta}.",{conta:service.mail?.user ?? ""})}
+    confirmLabel={pending.at == null ? t("Enviar sem anexo") : t("Agendar sem anexo")}
+    cancelLabel={t("Voltar ao e-mail")} danger={false}
+    onclose={() => attachmentAsk = null}
+    onconfirm={() => {
+      attachmentAsk = null;
+      if (pending.key !== confirmationKey()) return;
+      if (pending.at != null) void schedule(pending.at,pending.key);
+      else void send(undefined,pending.key);
+    }}/>
+{/if}
+
 <style>
+  .sending-as {
+    font-size: 12px;
+    color: var(--text-muted);
+    max-width: min(24rem, 100%);
+    overflow-wrap: anywhere;
+  }
   .sig-preview {
     /* Só para ver: links da assinatura não navegam aqui dentro. */
     pointer-events: none;
@@ -932,10 +1029,12 @@
     flex-direction: column;
     height: 100%;
     min-height: 0;
+    overflow: auto;
     background: var(--bg);
   }
   header {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 10px;
     padding: 12px 16px 8px;
@@ -944,13 +1043,18 @@
     font-size: 15px;
     margin: 0;
   }
+  .sender {
+    display: flex;
+    flex: 1 1 140px;
+    min-width: 0;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 10px;
+    overflow-wrap: anywhere;
+  }
   .from {
-    flex: 1;
     color: var(--text-muted);
     font-size: 12.5px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .fields {
     border-top: 1px solid var(--border);

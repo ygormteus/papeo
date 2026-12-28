@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-central-deadlines"
+description = "Enables the central_deadlines command without any pre-configured scope."
+commands.allow = ["central_deadlines"]
+
+[[permission]]
+identifier = "deny-central-deadlines"
+description = "Denies the central_deadlines command without any pre-configured scope."
+commands.deny = ["central_deadlines"]

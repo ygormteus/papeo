@@ -512,14 +512,6 @@ fn outbox(app: &AppHandle) -> Result<tauri::State<'_, Outbox>, String> {
         .ok_or_else(|| tr("Fila de envio indisponível.").to_owned())
 }
 
-/// Conta de envio como está agora (`None`: sem a conta ou sem o IMAP).
-fn fingerprint(app: &AppHandle, id: &str) -> Option<String> {
-    let inner = app.state::<AppState>();
-    let inner = inner.lock();
-    let mail = inner.service(id).ok()?.mail.as_ref()?;
-    Some(format!("{}@{}:{}", mail.user, mail.host, mail.port))
-}
-
 /// Entra na espera com a conta conferida por `check` (fora do lock da fila,
 /// que nunca é preso junto com o `AppState::lock()`). Um `forget` (conta
 /// removida, dados apagados, "Esqueci o PIN") entre conferir e entrar
@@ -541,14 +533,46 @@ fn enqueue(
         if queue.forgets != seen {
             continue;
         }
-        let (hold, waiting) = entry(&from);
+        let (hold, mut waiting) = entry(&from);
+        waiting.draft.accept()?;
         queue.waiting.insert(hold, waiting);
         return Ok(from);
     }
 }
 
-/// Confere o e-mail, guarda e agenda o envio para o fim da espera.
+enum Origin {
+    Editor,
+    Scheduled,
+}
+
+/// A fila de agendados só pode apagar sua cópia após a gravação na
+/// fila de desfazer. O envio novo pelo editor mantém a regra de R15.
+fn recovery_key(
+    origin: Origin,
+    key: Result<Option<SyncKey>, String>,
+) -> Result<Option<SyncKey>, String> {
+    match (origin, key) {
+        (_, Ok(Some(key))) => Ok(Some(key)),
+        (Origin::Scheduled, _) => Err(tr("Cofre de senhas indisponível.").into()),
+        (Origin::Editor, missing) => {
+            if let Err(err) = missing {
+                eprintln!("papeo: chave da fila de envio indisponível: {err}");
+            }
+            Ok(None)
+        }
+    }
+}
+
 pub fn hold(app: &AppHandle, id: String, draft: Draft) -> Result<Hold, String> {
+    hold_from(app, id, draft, Origin::Editor)
+}
+
+pub(crate) fn hold_scheduled(app: &AppHandle, id: String, draft: Draft) -> Result<Hold, String> {
+    hold_from(app, id, draft, Origin::Scheduled)
+}
+
+/// Confere o e-mail, guarda e agenda o envio para o fim da espera.
+fn hold_from(app: &AppHandle, id: String, draft: Draft, origin: Origin) -> Result<Hold, String> {
     mailbox::validate(app, &id, &draft)?;
     let secs = app
         .state::<AppState>()
@@ -558,20 +582,17 @@ pub fn hold(app: &AppHandle, id: String, draft: Draft) -> Result<Hold, String> {
         .mail_undo_secs;
     let outbox = outbox(app)?;
     let hold_id = new_id();
-    // Sem a chave, segue só na memória (R15). Fora do lock da fila.
-    let key = match key_of(app, &outbox, true) {
-        Ok(key) => key,
-        Err(err) => {
-            eprintln!("papeo: chave da fila de envio indisponível: {err}");
-            None
-        }
-    };
+    // Antes de entrar na fila e fora do lock dela.
+    let key = recovery_key(origin, key_of(app, &outbox, true))?;
     // Na fila antes do arquivo: `unsent` nunca vê o arquivo como sobra.
     let from = enqueue(
         &outbox,
         || {
-            fingerprint(app, &id)
-                .ok_or(tr("Esta conta não tem o e-mail por IMAP configurado.").into())
+            let from = crate::relay::fingerprint(app, &id)?;
+            if draft.owner.is_some() {
+                mailbox::interactive_draft(app, &id, &draft)?;
+            }
+            Ok(from)
         },
         |from| {
             (
@@ -657,23 +678,23 @@ async fn fire(app: AppHandle, hold_id: String) {
         sending,
         error,
     };
-    let result: Result<(), mailbox::SendFailure> = if fingerprint(&app, &id).as_deref()
-        != Some(from.as_str())
-    {
-        Err(
-            tr("A conta de e-mail mudou durante a espera. Confira antes de enviar.")
-                .to_owned()
-                .into(),
+    let result: Result<(), mailbox::SendFailure> = match crate::relay::fingerprint(&app, &id) {
+        Err(error) => Err(error.into()),
+        Ok(current) if current != from => Err(tr(
+            "A conta de e-mail mudou durante a espera. Confira antes de enviar.",
         )
-    } else {
-        match write_live(&outbox, key.as_ref(), &hold_id, &held(true, None), live) {
+        .to_owned()
+        .into()),
+        Ok(_) => match write_live(&outbox, key.as_ref(), &hold_id, &held(true, None), live) {
             // Sem a marca, um fechamento no meio do envio viraria "não
             // enviado".
             Err(err) => Err(trf("Não deu para preparar o envio: {erro}", &[("erro", &err)]).into()),
             // Saiu da fila (`forget`) antes do SMTP: não envia.
             Ok(false) => Err(tr("O envio foi cancelado.").to_owned().into()),
-            Ok(true) => mailbox::send_full(app.clone(), id.clone(), draft.clone()).await,
-        }
+            Ok(true) => {
+                mailbox::send_full(app.clone(), id.clone(), draft.clone(), Some(from.clone())).await
+            }
+        },
     };
     let outcome = match result {
         Ok(()) => {
@@ -695,18 +716,16 @@ async fn fire(app: AppHandle, hold_id: String) {
             // Fica no disco até voltar ao editor (`taken`), a não ser que a
             // conta tenha saído do IMAP na espera (`forget`): aí o e-mail
             // não volta a ser gravado.
-            let kept = fingerprint(&app, &id).is_some()
-                && write_live(
-                    &outbox,
-                    key.as_ref(),
-                    &hold_id,
-                    &held(maybe_sent, Some(error.clone())),
-                    live,
-                )
-                .unwrap_or(false);
-            if !kept {
-                let _ = std::fs::remove_file(path_of(&dir, &hold_id));
-            }
+            // Só forget retira uma entrada viva. Mesmo se o cofre ou o disco
+            // falhar agora, conserve a última versão confirmada, inclusive
+            // a marca de envio incerto. O SMTP não participa da recuperação.
+            let _ = write_live(
+                &outbox,
+                key.as_ref(),
+                &hold_id,
+                &held(maybe_sent, Some(error.clone())),
+                live,
+            );
             Outcome {
                 hold_id: hold_id.clone(),
                 id,
@@ -767,11 +786,12 @@ pub fn in_flight(app: &AppHandle) -> bool {
 pub fn waiting(app: &AppHandle, id: &str) -> Result<Vec<WaitingView>, String> {
     let outbox = outbox(app)?;
     let now = std::time::Instant::now();
+    let owner = mailbox::sender_scope(app, id)?;
     let queue = outbox.queue.lock().unwrap_or_else(|e| e.into_inner());
     let mut list: Vec<(std::time::Instant, WaitingView)> = queue
         .waiting
         .iter()
-        .filter(|(_, w)| w.account == id)
+        .filter(|(_, w)| w.account == id && mailbox::belongs_to(&owner, &w.draft, &w.from))
         .map(|(hold, w)| {
             (
                 w.due,
@@ -821,6 +841,7 @@ pub fn unsent(app: &AppHandle, id: &str) -> Result<Vec<Unsent>, String> {
     // voltar); os em texto da versão anterior aparecem.
     let key = key_of(app, &outbox, false).ok().flatten();
     let busy = busy(&outbox);
+    let owner = mailbox::sender_scope(app, id)?;
     let mut found: Vec<(u64, Unsent)> = Vec::new();
     for (hold, path) in entries(&outbox.dir) {
         if busy.contains(&hold) {
@@ -829,7 +850,7 @@ pub fn unsent(app: &AppHandle, id: &str) -> Result<Vec<Unsent>, String> {
         let Some(held) = read(&path, &hold, key.as_ref()) else {
             continue;
         };
-        if held.account != id {
+        if held.account != id || !mailbox::belongs_to(&owner, &held.draft, &held.from) {
             continue;
         }
         found.push((
@@ -867,6 +888,19 @@ mod tests {
             "attachments": [{"name": "a.txt", "mime": "text/plain", "data": "b2k="}],
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn scheduled_transfer_cannot_fall_back_to_memory() {
+        assert!(recovery_key(Origin::Scheduled, Err("indisponível".into())).is_err());
+        assert!(recovery_key(Origin::Scheduled, Ok(None)).is_err());
+        assert!(recovery_key(Origin::Scheduled, Ok(Some(k())))
+            .unwrap()
+            .is_some());
+        assert!(recovery_key(Origin::Editor, Ok(None)).unwrap().is_none());
+        assert!(recovery_key(Origin::Editor, Err("indisponível".into()))
+            .unwrap()
+            .is_none());
     }
 
     fn k() -> SyncKey {
@@ -974,6 +1008,35 @@ mod tests {
         }
     }
 
+    #[test]
+    fn failed_recovery_write_keeps_the_last_uncertain_send() {
+        let dir = temp_dir("recovery-error");
+        let outbox = test_outbox(dir.clone());
+        let id = new_id();
+        outbox
+            .queue
+            .lock()
+            .unwrap()
+            .sending
+            .insert(id.clone(), "svc-a".into());
+        let live = |q: &Queue| q.sending.contains_key(&id);
+        let mut item = held("svc-a");
+        item.sending = true;
+        assert!(write_live(&outbox, Some(&k()), &id, &item, live).unwrap());
+        let path = path_of(&dir, &id);
+        let blocked = path.with_extension("tmp-papeo");
+        std::fs::create_dir(&blocked).unwrap();
+        item.error = Some("sem acesso ao cofre".into());
+        assert!(write_live(&outbox, Some(&k()), &id, &item, live).is_err());
+        let previous = read(&path, &id, Some(&k())).unwrap();
+        assert!(previous.sending);
+        assert_eq!(previous.draft.subject, item.draft.subject);
+        std::fs::remove_dir(blocked).unwrap();
+        assert!(write_live(&outbox, Some(&k()), &id, &item, live).unwrap());
+        assert_eq!(read(&path, &id, Some(&k())).unwrap().error, item.error);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     fn waiting(account: &str) -> Waiting {
         Waiting {
             account: account.into(),
@@ -981,6 +1044,33 @@ mod tests {
             draft: draft("x"),
             due: std::time::Instant::now() + Duration::from_secs(60),
         }
+    }
+
+    #[test]
+    fn mode_switch_during_enqueue_does_not_accept_a_previous_click() {
+        let dir = temp_dir("revoked");
+        let outbox = test_outbox(dir.clone());
+        let owner = papeo_core::communication::Scope::of(
+            &papeo_core::Service::new(papeo_core::ServiceKind::Gmail, None, None).unwrap(),
+        );
+        let mut access = papeo_core::communication::MailAccess::default();
+        let pending = access.grant(&owner);
+        let result = enqueue(
+            &outbox,
+            || {
+                access.retain(|_| false);
+                assert!(access.grant(&owner).active());
+                Ok("a@host:993".into())
+            },
+            |_| {
+                let mut entry = waiting("svc-a");
+                entry.draft.permit = Some(pending.clone());
+                (new_id(), entry)
+            },
+        );
+        assert!(result.is_err());
+        assert!(outbox.queue.lock().unwrap().waiting.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// `hold` conferiu a conta e, antes de entrar na espera, veio um

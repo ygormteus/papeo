@@ -72,10 +72,11 @@ rascunho começado no celular ou no webmail não abre para continuar.
   salvamentos não se cruzam). O token nasce no editor (uma falha no meio
   não cria cópias); os salvamentos do editor vão em fila; enviar e
   descartar esperam o salvamento em curso e desligam os seguintes.
-  `mail_save_draft` não exige desbloqueio (só grava o que já estava
-  escrito, quando o bloqueio esconde o editor); esse salvamento pode
-  apagar o rascunho de outro programa substituído, sempre com a conferência
-  do R10.
+  A partir da [spec 62](62-central-e-comunicacao.md), `mail_save_draft` e
+  `mail_discard_draft` exigem desbloqueio, modo permitido e identidade de
+  origem. O texto da aba ou janela continua em memória durante a pausa.
+  O salvamento pode apagar o rascunho de outro programa substituído,
+  sempre com a conferência do R10.
 - **Endereço incompleto:** vai em `X-Papeo-Unparsed-To/Cc/Bcc` (base64) e
   volta ao campo ao reabrir; o envio continua recusando.
 - **Segurança:** pasta e UID vindos da tela passam por `check_path`; o

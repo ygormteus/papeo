@@ -1,4 +1,12 @@
 <script lang="ts">
+  import { matchesScope, type AccountScope } from "./communication/records";
+  import { lazy } from "./lazy.svelte";
+  const talkChange = lazy(() => import("./communication/TalkChange.svelte"),false);
+  import AssistButton from "./communication/AssistButton.svelte";
+  import FollowButton from "./communication/FollowButton.svelte";
+  import HistoryMode from "./HistoryMode.svelte";
+  import HistoryRow from "./HistoryRow.svelte";
+  let fullHistory = $state(false);
   import { deferBubble } from "./deferBubble";
   import { observeMedia } from "./mediaCache";
   import {
@@ -15,6 +23,9 @@
     LogOut,
     MessagesSquare,
     Paperclip,
+    Pencil,
+    ChevronUp,
+    ChevronDown,
     Phone,
     RefreshCw,
     Reply,
@@ -66,7 +77,7 @@
   }: {
     service: ServiceView;
     /** Conversa a abrir (clique num aviso); muda a cada pedido. */
-    reveal: { token: string; n: number } | null;
+    reveal: { token: string; message?: number | null; owner?: AccountScope; n: number } | null;
     onsite: () => void;
     ontoast: (text: string, action?: { label: string; run: () => void }) => void;
   } = $props();
@@ -150,15 +161,19 @@
     roomsError = "";
   }
 
-  async function loadRooms(quiet = false) {
+  let roomsRequest = 0;
+  async function loadRooms(quiet = false, recent = false) {
     if (!connected) return;
     if (!quiet) loadingRooms = true;
+    const ticket = ++roomsRequest;
+    const key = loadedFor;
     try {
-      applyRooms(await api.talkRooms(service.id));
+      const list = await api.talkRooms(service, recent);
+      if (ticket === roomsRequest && key === loadedFor) applyRooms(list);
     } catch (err) {
-      if (!quiet) roomsError = errorMessage(err);
+      if (!quiet && ticket === roomsRequest && key === loadedFor) roomsError = errorMessage(err);
     } finally {
-      loadingRooms = false;
+      if (ticket === roomsRequest) loadingRooms = false;
     }
   }
 
@@ -179,7 +194,7 @@
     labelsFocus = null;
     labelEdit = null;
     if (connected) {
-      void loadRooms();
+      void loadRooms(false, true);
       void loadLabels();
     }
   });
@@ -189,7 +204,7 @@
     let stop: (() => void) | undefined;
     let gone = false;
     void onTalkRooms((r) => {
-      if (r.id === id) applyRooms(r.rooms);
+      if (!gone && r.id === id && service.talkGeneration === r.generation && matchesScope(service, r.owner)) applyRooms(r.rooms);
     }).then((un) => (gone ? un() : (stop = un)));
     return () => {
       gone = true;
@@ -236,7 +251,48 @@
   let chatSeq = 0;
   let scroller: HTMLDivElement | undefined = $state();
 
+  let target=$state<TalkMessage|null>(null);
+  let searching=$state(false);
+  let needle=$state("");
+  let searchInput=$state<HTMLInputElement>();
+  let cursor=$state<number|null>(null);
+  const found=$derived.by(()=>{
+    const q=needle.trim().toLocaleLowerCase();
+    return q ? messages.filter(m=>!m.system&&m.text.toLocaleLowerCase().includes(q)) : [];
+  });
+  function stepSearch(dir:number) {
+    if(!found.length)return;
+    const current=found.findIndex(m=>m.id===cursor);
+    const index=current<0 ? (dir>0?0:found.length-1) : (current+dir+found.length)%found.length;
+    cursor=found[index].id;
+    void jumpTo(cursor);
+  }
+  async function toggleSearch() {
+    searching=!searching;
+    needle="";
+    cursor=null;
+    if(searching){await tick(); searchInput?.focus();}
+  }
+  function changed(text:string|null) {
+    if(!target)return;
+    const id=target.id;
+    const replaceQuote=(m:TalkMessage)=>m.parent?.id===id?{...m,parent:text===null?null:{...m.parent,text}}:m;
+    messages=messages.filter(m=>m.id!==id||text!==null).map(m=>m.id===id?{...m,text:text!}:replaceQuote(m));
+    if(replyTo?.id===id)replyTo=text===null?null:{...replyTo,text};
+    target=null;
+    void loadLabels();
+    void loadRooms(true);
+    ontoast(text===null?t("Mensagem apagada."):t("Mensagem editada."));
+  }
+  function resetTools() {
+    target=null;
+    searching=false;
+    cursor=null;
+    needle="";
+    picking=null;
+  }
   function closeRoom() {
+    resetTools();
     clearTimeout(readTimer);
     chatSeq++;
     previews = {};
@@ -262,6 +318,7 @@
   let roomLoad: Promise<void> = Promise.resolve();
   async function openRoom(next: string) {
     if (next === token) return;
+    resetTools();
     clearTimeout(readTimer);
     const seq = ++chatSeq;
     previews = {};
@@ -280,7 +337,7 @@
     loadingChat = true;
     roomLoad = (async () => {
       try {
-        const chunk = await api.talkMessages(service.id, next);
+        const chunk = await api.talkMessages(service, next);
         if (seq !== chatSeq) return;
         messages = chunk.messages;
         first = chunk.first;
@@ -344,7 +401,7 @@
     const seq = chatSeq;
     olderBusy = true;
     try {
-      const chunk = await api.talkMessages(service.id, room, first);
+      const chunk = await api.talkMessages(service, room, first);
       if (seq !== chatSeq) return;
       const height = scroller?.scrollHeight ?? 0;
       const have = new Set(messages.map((m) => m.id));
@@ -378,6 +435,7 @@
         if (seq !== chatSeq || first === before) break;
       }
       if (seq !== chatSeq) return false;
+      if (messages.some((m) => m.id === id)) flashId = id;
       await tick();
       // Depois do ajuste de posição que o carregamento agenda no quadro seguinte.
       await new Promise((r) => requestAnimationFrame(r));
@@ -565,7 +623,10 @@
   $effect(() => {
     if (!reveal || reveal.n === revealed || !connected) return;
     revealed = reveal.n;
-    void openRoom(reveal.token);
+    if (reveal.owner && !matchesScope(service, reveal.owner)) return;
+    const jump = reveal.message;
+    const target = reveal.token;
+    void openRoom(target).then(() => { if (jump && token === target) void jumpTo(jump); });
   });
 
   // ---- Escrever
@@ -1091,9 +1152,26 @@
             {#if avatars[token]}<img src={avatars[token]} alt="" />{:else}{initials(room?.name ?? "")}{/if}
           </span>
           <h2>{room?.name ?? ""}</h2>
+          {#if room && token}
+            <AssistButton {service} origin={{kind:"talk",room:token,message:null}} source={()=>messages}
+              insert={room.readOnly ? undefined : value=>{draft=(draft?draft+"\n":"")+value;}}/>
+            <FollowButton {service} title={room.name} person={room.name} origin={{kind:"talk",room:token,message:null}}/>
+          {/if}
+          <button class="icon-btn" aria-pressed={searching} onclick={toggleSearch} title={t("Buscar na conversa")} aria-label={t("Buscar na conversa")}><Search size={16}/></button>
           {#if room?.hasCall}<span class="live">{t("Chamada em andamento")}</span>{/if}
           <button class="icon-btn" onclick={call} title={t("Chamada (abre no navegador)")} aria-label={t("Chamada (abre no navegador)")}><Phone size={16} /></button>
         </header>
+        {#if searching}
+          <form class="in-room" onsubmit={e=>{e.preventDefault();stepSearch(1)}}>
+            <input class="input" type="search" bind:this={searchInput} bind:value={needle} oninput={()=>cursor=null} aria-label={t("Texto na conversa")} placeholder={t("Buscar nas mensagens carregadas")}/>
+            <small role="status">{found.findIndex(m=>m.id===cursor)+1} / {found.length}</small>
+            <button class="icon-btn" type="button" disabled={!found.length} onclick={()=>stepSearch(-1)} aria-label={t("Resultado anterior")}><ChevronUp size={16}/></button>
+            <button class="icon-btn" disabled={!found.length} aria-label={t("Próximo resultado")}><ChevronDown size={16}/></button>
+            {#if more}<button type="button" class="btn" disabled={olderBusy} onclick={loadOlder}>{t("Carregar anteriores")}</button>{/if}
+            <button class="icon-btn" type="button" onclick={toggleSearch} aria-label={t("Fechar busca")}><X size={16}/></button>
+          </form>
+        {/if}
+        {#if messages.length > 150}<HistoryMode bind:full={fullHistory} />{/if}
         <div class="messages" bind:this={scroller}>
           {#if loadingChat}
             <div class="placeholder"><LoaderCircle size={20} class="spin" /></div>
@@ -1105,6 +1183,7 @@
             {/if}
             {#each messages as m, i (m.id)}
               {@const h = head(i)}
+              <HistoryRow enabled={messages.length > 150 && !fullHistory} msg={m.id} keep={flashId === m.id}>
               {#if h.day}<div class="day"><span>{day(m.time)}</span></div>{/if}
               {#if m.system}
                 <div class="system">{m.text} · {time(m.time)}</div>
@@ -1163,6 +1242,9 @@
                       {#if m.replyable && !room?.readOnly}
                         <button class="icon-btn ghost" onclick={() => startReply(m)} aria-label={t("Responder")} title={t("Responder")}><Reply size={14} /></button>
                       {/if}
+                      {#if m.own && !m.files.length && !room?.readOnly}
+                        <button class="icon-btn ghost" onclick={()=>target=m} aria-label={t("Alterar mensagem")} title={t("Alterar mensagem")}><Pencil size={14}/></button>
+                      {/if}
                       {#if canLabel(m)}
                         <button class="icon-btn ghost" onclick={() => startLabel(m)} aria-label={marks.has(m.id) ? t("Mudar a etiqueta") : t("Etiquetar")} title={marks.has(m.id) ? t("Mudar a etiqueta") : t("Etiquetar")}><Tag size={14} /></button>
                       {/if}
@@ -1170,6 +1252,7 @@
                   </div>
                 </div>
               {/if}
+              </HistoryRow>
             {/each}
           {/if}
         </div>
@@ -1291,7 +1374,14 @@
   />
 {/if}
 
+{#if target && token}
+  <talkChange.component {service} room={token} name={room?.name ?? ""} message={target} onclose={()=>target=null} onsaved={changed}/>
+{/if}
+
 <style>
+  .in-room {display:flex;align-items:center;gap:5px;flex-wrap:wrap;padding:6px 12px;border-bottom:1px solid var(--border)}
+  .in-room input {min-width:108px;flex:1}
+  .in-room small {font-variant-numeric:tabular-nums;color:var(--text-muted)}
   .talk {
     position: absolute;
     inset: 0;
@@ -1530,13 +1620,14 @@
   }
   .chat-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 10px;
     padding: 8px 14px;
     border-bottom: 1px solid var(--border);
   }
   .chat-head h2 {
-    flex: 1;
+    flex: 1 1 120px;
     min-width: 0;
     margin: 0;
     font-size: 15px;
@@ -1776,7 +1867,9 @@
     position: absolute;
     top: -6px;
     right: -8px;
-    display: none;
+    display: flex;
+    opacity: 0;
+    pointer-events: none;
     gap: 2px;
     padding: 2px;
     border: 1px solid var(--border);
@@ -1792,7 +1885,8 @@
   .msg:hover .actions,
   .msg:focus-within .actions,
   .actions.open {
-    display: flex;
+    opacity: 1;
+    pointer-events:auto;
   }
   .emoji {
     border: 0;
@@ -1902,7 +1996,7 @@
       animation: none;
     }
   }
-  @media (max-width: 700px) {
+  @container reader (max-width: 700px) {
     .talk {
       grid-template-columns: 1fr;
     }

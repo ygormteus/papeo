@@ -740,7 +740,11 @@
     const key = JSON.stringify([list, unread, MAIL_SUBJECT[site()] ? chat : null, found]);
     return { chat, list, unread, probes: found, key };
   };
+  let lastReport = 0;
+  let ticks = 0;
   const report = (page) => {
+    lastReport = Date.now();
+    ticks = 0;
     lastChat = page.chat;
     lastList = page.key;
     invoke("service_status", {
@@ -757,12 +761,13 @@
   const heartbeat = () => report(pageState());
   // Clique na página: na tela dividida do Papeo, esta metade fica em foco.
   window.addEventListener("focus", () => invoke("service_status", { loggedOut: loggedOut(), focus: true }));
-  setInterval(heartbeat, 20000);
+  // Um único relógio evita varrer o DOM duas vezes a cada 20 s.
+  // Se timers ocultos forem atrasados, o primeiro tique vencido já avisa.
   // A lista mudou (conversa lida, mensagem nova, e-mail aberto): avisa logo.
   // Vale também oculta: é o que mantém o contador da bandeja em dia.
   setInterval(() => {
     const page = pageState();
-    if (page.key !== lastList) report(page);
+    if (++ticks >= 4 || Date.now() - lastReport >= 20000 || page.key !== lastList) report(page);
   }, 5000);
   // Trocou de conversa (clique ou teclado): avisa logo. Cliques seguidos
   // viram uma verificação só.

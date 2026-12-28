@@ -322,6 +322,28 @@ impl Scope<'_> {
         create_key: bool,
         f: impl FnOnce(&Path, Option<&SyncKey>, &mut OfflineIndex) -> (T, bool),
     ) -> Option<T> {
+        self.batch(create_key, |dir, key, index, migrated| {
+            let (out, changed) = f(dir, key, index);
+            if changed || migrated {
+                if let Some(key) = key {
+                    if let Err(err) = write_index(dir, key, index) {
+                        eprintln!(
+                            "papeo: não deu para gravar o índice dos e-mails guardados: {err}"
+                        );
+                    }
+                }
+            }
+            out
+        })
+    }
+
+    /// Um lote que gerencia a própria confirmação nunca entrega o índice
+    /// alterado para uma segunda gravação, inclusive durante a migração.
+    fn batch<T>(
+        &self,
+        create_key: bool,
+        f: impl FnOnce(&Path, Option<&SyncKey>, &mut OfflineIndex, bool) -> T,
+    ) -> Option<T> {
         let _lock = self.store.lock.lock().unwrap_or_else(|e| e.into_inner());
         if !(self.live)() {
             return None;
@@ -336,15 +358,7 @@ impl Scope<'_> {
         let dir = self.dir.as_path();
         let mut index = read_index(dir, key.as_ref(), &self.owner)?;
         let migrated = drop_legacy(dir, &mut index);
-        let (out, changed) = f(dir, key.as_ref(), &mut index);
-        if changed || migrated {
-            if let Some(key) = key.as_ref() {
-                if let Err(err) = write_index(dir, key, &index) {
-                    eprintln!("papeo: não deu para gravar o índice dos e-mails guardados: {err}");
-                }
-            }
-        }
-        Some(out)
+        Some(f(dir, key.as_ref(), &mut index, migrated))
     }
 }
 
@@ -456,80 +470,153 @@ pub fn put(
 }
 
 fn put_in(scope: &Scope, folder: &str, validity: u32, view: &MessageView, save: Save) -> Stored {
-    let now = now();
-    // O pedido de confirmação de leitura não fica guardado (spec 56, R4):
-    // sem rede não há como responder nem saber se já foi respondido.
-    let mut copy = view.clone();
-    copy.receipt_to = None;
-    let stored = StoredMessage::new(&scope.owner, folder, validity, view.uid, now, copy);
-    let Ok(plain) = serde_json::to_vec(&stored) else {
-        return Stored::Skipped;
-    };
-    if !rules::fits_message(plain.len() as u64) {
-        eprintln!("papeo: e-mail grande demais para guardar sem rede");
-        return Stored::Skipped;
-    }
+    put_views(scope, folder, validity, std::iter::once(view), save, || {
+        true
+    })
+    .first()
+    .copied()
+    .unwrap_or(Stored::Failed)
+}
+
+/// Sem esperar o IMAP sob o lock. Publica o índice uma vez para até quatro
+/// mensagens. Uma falha não confirma o lote nem remove os arquivos antigos.
+fn put_views<'a>(
+    scope: &Scope,
+    folder: &str,
+    validity: u32,
+    views: impl Iterator<Item = &'a MessageView>,
+    save: Save,
+    live: impl Fn() -> bool,
+) -> Vec<Stored> {
     scope
-        .with(true, |dir, key, index| {
+        .batch(true, |dir, key, index, migrated| {
             let Some(key) = key else {
-                return (Stored::Failed, false);
+                return Vec::new();
             };
-            // Adiantamento: só o que cabe, tirando no máximo adiantadas
-            // nunca abertas mais antigas que ela (spec 49, R10).
-            let mut make_room = Vec::new();
-            if let Save::Prefetch { limit, others } = save {
-                if index.find(folder, validity, view.uid).is_some() {
-                    return (Stored::Skipped, false);
+            let mut created = Vec::new();
+            let mut remove_after_commit = Vec::new();
+            let mut result = Vec::new();
+            for view in views {
+                if !live() || !(scope.live)() {
+                    break;
                 }
-                // A cifra acrescenta poucos bytes; conta com folga.
-                let next = plain.len() as u64 + 64;
-                match rules::prefetch_make_room(index, others, limit, next, view.date) {
-                    Some(keys) => make_room = keys,
-                    None => return (Stored::Full, false),
+                let saved = (|| {
+                    let now = now();
+                    // O pedido de confirmação de leitura não fica guardado (spec 56, R4):
+                    // sem rede não há como responder nem saber se já foi respondido.
+                    let mut copy = view.clone();
+                    copy.receipt_to = None;
+                    let stored =
+                        StoredMessage::new(&scope.owner, folder, validity, view.uid, now, copy);
+                    let Ok(plain) = serde_json::to_vec(&stored) else {
+                        return Stored::Skipped;
+                    };
+                    if !rules::fits_message(plain.len() as u64) {
+                        eprintln!("papeo: e-mail grande demais para guardar sem rede");
+                        return Stored::Skipped;
+                    }
+                    // Adiantamento: só o que cabe, tirando no máximo adiantadas
+                    // nunca abertas mais antigas que ela (spec 49, R10).
+                    let mut make_room = Vec::new();
+                    if let Save::Prefetch { limit, others } = save {
+                        if index.find(folder, validity, view.uid).is_some() {
+                            return Stored::Skipped;
+                        }
+                        // A cifra acrescenta poucos bytes; conta com folga.
+                        let next = plain.len() as u64 + 64;
+                        match rules::prefetch_make_room(index, others, limit, next, view.date) {
+                            Some(keys) => make_room = keys,
+                            None => return Stored::Full,
+                        }
+                    }
+                    // Já guardada: o mesmo nome (os anexos dela ficam com ele).
+                    let file = match index.find(folder, validity, view.uid) {
+                        Some(e) => e.file.clone(),
+                        None => match random_name() {
+                            Some(name) => name,
+                            None => return Stored::Failed,
+                        },
+                    };
+                    let body = match seal_bytes(key, &plain) {
+                        Ok(body) => body,
+                        Err(_) => return Stored::Failed,
+                    };
+                    if let Err(err) = secrets::write_private(&message_path(dir, &file), &body) {
+                        eprintln!("papeo: não deu para guardar o e-mail: {err}");
+                        return Stored::Failed;
+                    }
+                    if index.find(folder, validity, view.uid).is_none() {
+                        created.push(file.clone());
+                    }
+                    let made = index.remove_keys(&make_room);
+                    remove_after_commit.extend(made);
+                    let (opened, read_at, limit) = match save {
+                        Save::Open { limit } => (true, now, limit),
+                        // Adiantada: nunca aberta, sem leitura (R5); já coube.
+                        Save::Prefetch { .. } => (false, 0, u64::MAX),
+                    };
+                    let gone = index.put(
+                        Entry {
+                            folder: folder.to_owned(),
+                            validity,
+                            uid: view.uid,
+                            file,
+                            size: body.len() as u64,
+                            saved_at: now,
+                            read_at,
+                            attachments: Vec::new(),
+                            opened,
+                            date: view.date,
+                        },
+                        limit,
+                    );
+                    remove_after_commit.extend(gone);
+                    Stored::Saved
+                })();
+                result.push(saved);
+                if matches!(saved, Stored::Failed | Stored::Full) {
+                    break;
                 }
             }
-            // Já guardada: o mesmo nome (os anexos dela ficam com ele).
-            let file = match index.find(folder, validity, view.uid) {
-                Some(e) => e.file.clone(),
-                None => match random_name() {
-                    Some(name) => name,
-                    None => return (Stored::Failed, false),
-                },
-            };
-            let body = match seal_bytes(key, &plain) {
-                Ok(body) => body,
-                Err(_) => return (Stored::Failed, false),
-            };
-            if let Err(err) = secrets::write_private(&message_path(dir, &file), &body) {
-                eprintln!("papeo: não deu para guardar o e-mail: {err}");
-                return (Stored::Failed, false);
+            if result.contains(&Stored::Saved) || migrated {
+                if !(scope.live)() || !live() || write_index(dir, key, index).is_err() {
+                    for file in created {
+                        remove(&message_path(dir, &file));
+                    }
+                    return Vec::new();
+                }
+                remove_files(dir, &remove_after_commit);
             }
-            let made = index.remove_keys(&make_room);
-            remove_files(dir, &made);
-            let (opened, read_at, limit) = match save {
-                Save::Open { limit } => (true, now, limit),
-                // Adiantada: nunca aberta, sem leitura (R5); já coube.
-                Save::Prefetch { .. } => (false, 0, u64::MAX),
-            };
-            let gone = index.put(
-                Entry {
-                    folder: folder.to_owned(),
-                    validity,
-                    uid: view.uid,
-                    file,
-                    size: body.len() as u64,
-                    saved_at: now,
-                    read_at,
-                    attachments: Vec::new(),
-                    opened,
-                    date: view.date,
-                },
-                limit,
-            );
-            remove_files(dir, &gone);
-            (Stored::Saved, true)
+            result
         })
-        .unwrap_or(Stored::Failed)
+        .unwrap_or_default()
+}
+
+pub fn put_batch(
+    app: &AppHandle,
+    id: &str,
+    account: &MailAccount,
+    folder: &str,
+    validity: u32,
+    batch: &[(MessageView, u64)],
+    prefetch: (u64, u64),
+) -> Vec<Stored> {
+    let (start, others) = prefetch;
+    if interrupted(app, start) || !disk_ok(app) {
+        return Vec::new();
+    }
+    let save = save_for(&quota(app), id, Some(others));
+    in_scope(app, id, account, |scope| {
+        Some(put_views(
+            scope,
+            folder,
+            validity,
+            batch.iter().map(|(m, _)| m),
+            save,
+            || !interrupted(app, start),
+        ))
+    })
+    .unwrap_or_default()
 }
 
 /// Espaço do adiantamento para uma mensagem de data `date` (spec 49, R10 e
@@ -1438,6 +1525,34 @@ mod tests {
 
     /// Spec 49, R10: o adiantamento não tira nada; para quando não cabe,
     /// contando o guardado das outras contas (modo total).
+    #[test]
+    fn interrupted_batch_does_not_publish_dangling_entries() {
+        use std::cell::Cell;
+        let dir = temp_dir("prefetch-batch");
+        let store = test_store(&dir);
+        let scope = Scope {
+            store: &store,
+            dir: dir.join("svc-a"),
+            owner: "ana@imap.x:993".into(),
+            live: &|| true,
+            key: &good_key,
+        };
+        let key = SyncKey::from_bytes(KEY);
+        let base = store_named(&scope.dir, &key, &scope.owner, legacy_name("INBOX", 7, 42));
+        assert_eq!(base.entries.len(), 1);
+        let mut next = view();
+        next.uid = 43;
+        let calls = Cell::new(0);
+        let result = put_views(&scope, "INBOX", 7, std::iter::once(&next), OPEN, || {
+            calls.set(calls.get() + 1);
+            calls.get() < 2
+        });
+        assert!(result.is_empty());
+        let current = read_index(&scope.dir, Some(&key), &scope.owner).unwrap();
+        assert!(current.find("INBOX", 7, 43).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn prefetch_stops_at_quota_without_evicting() {
         let dir = temp_dir("prefetch");

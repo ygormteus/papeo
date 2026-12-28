@@ -75,7 +75,9 @@ baixa hoje. Esta especificação propõe versões com custo limitado.
   servidores, quando o `Message-ID` de uma aparece no `In-Reply-To` ou no
   `References` da outra, direta ou por uma cadeia de mensagens carregadas;
   (c) sem nenhum desses cabeçalhos, o mesmo assunto sem prefixos de resposta
-  (`Re:`, `Fwd:`, `RES:`, `ENC:`, `AW:` e semelhantes) e com data até 30
+  (`Re:`, `RES:`, `AW:` e semelhantes), com os mesmos participantes
+  identificáveis depois de excluir os endereços próprios, sem juntar
+  encaminhamentos por assunto (spec 62) e com data até 30
   dias depois da primeira mensagem da conversa (a janela não encadeia de
   mensagem em mensagem: um assunto repetido todo mês não vira uma conversa
   só).
@@ -200,8 +202,7 @@ decisão anotada no item.
   instante, depois de soltar o da conexão. O temporizador vive na interface;
   não há worker novo no backend.
 - **Segurança e privacidade:** `Message-ID`/`References` ficam só na memória
-  da interface e no `mail-cache` já existente (0600, sem cifra, como os
-  assuntos da spec 27). Nenhum dado novo vai à rede além dos cabeçalhos
+  da interface e no `mail-cache` cifrado (specs 27 e 62). Nenhum dado novo vai à rede além dos cabeçalhos
   pedidos ao próprio servidor. O `thread` do Gmail é só um número do
   servidor, tratado como texto; os ids de cabeçalho são limitados (R16) e
   nunca viram HTML nem rótulo de arquivo.

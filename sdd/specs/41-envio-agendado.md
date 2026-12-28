@@ -84,7 +84,11 @@ app precisa estar aberto (motivo de a spec 28 ter deixado isto de fora).
   `draftToken`; agendar de novo põe um item novo, sem criar segundo
   rascunho no servidor.
 - **R17.** "Enviar agora" deve passar o item pela mesma espera para desfazer
-  de um envio comum (spec 16), se ela estiver ligada.
+  de um envio comum (spec 16), se ela estiver ligada. Até a aceitação,
+  uma cópia cifrada preserva o item. Sem chave para cifrar a cópia de
+  destino, a fila recusa a passagem. Uma recusa restaura o agendamento se
+  a conta ainda o retiver. Se o app fechar durante a transição, a cópia
+  remanescente exige revisão antes de reenviar (spec 62).
 - **R18.** Se o app fechar com o editor aberto de um item em edição, então
   o texto vai para o rascunho no servidor (spec 18) e o item não volta
   sozinho à fila.
@@ -271,7 +275,7 @@ decisão anotada no item.
 | R14 | Pasta virtual "Agendados" (`MailScheduled.svelte`), só com itens, pela hora; navegador `?demo` | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R15 | Cancelar com segundo clique e `scheduled::cancel` apaga o arquivo | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R16 | `mail_schedule_edit` devolve o e-mail com o `draftToken`; o editor abre em aba (ou janela pelo `openEditor`); navegador: editar e agendar de novo deixou 2 itens, sem duplicar | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
-| R17 | `mail_schedule_now` passa por `outbox::hold`; navegador: "Enviar agora" mostrou a barra "Enviando … Desfazer" | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
+| R17 | `mail_schedule_now` passa por `outbox::hold_scheduled`; navegador: "Enviar agora" mostrou a barra "Enviando … Desfazer" | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R18 | Editar tira o item da fila; o editor salva no servidor como qualquer rascunho (spec 18); nada volta sozinho | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R19 | Todos os comandos `mail_schedule*` chamam `ensure_unlocked`; `tick` roda bloqueado | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |
 | R20 | `forget_all_drops_scheduled_and_late_writes` (uma conta não apaga sobras de outra); `forget_during_load_discards_the_read` e `load_skips_accounts_without_imap` (L3); `scheduled::forget` em `mail::forget` e `forget_all` (pasta e chave) em `lock::wipes` | não verificado | testes do núcleo, `cargo test -p papeo --lib` e Node no Windows; app nativo não verificado |

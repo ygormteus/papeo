@@ -1,3 +1,4 @@
+import { scopeOf, type Origin, type AccountScope, type Item as CentralItem } from "./communication/records";
 import { stateReceiver, type StateEvent } from "./stateDelta";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -75,6 +76,7 @@ export interface ServiceView {
   mail?: MailAccount;
   /** Situação do IMAP ou do Talk pela API (só contas que os usam). */
   mailStatus?: MailStatus;
+  talkGeneration?: number;
   /** Leitor do Talk pela API (spec 29): servidor e usuário; a senha de app nunca vem. */
   talk?: { server: string; user: string; uid: string; site?: boolean } | null;
   /** WhatsApp pelo leitor do Papeo (spec 52), em vez do site. */
@@ -145,6 +147,17 @@ export interface MailAccount {
 }
 
 /** Para ligar ou alterar; senha vazia mantém a guardada. */
+export interface MailRelay {
+  host:string;
+  port:number;
+  starttls:boolean;
+  user:string;
+}
+export interface RelayView { automatic:MailRelay; custom:MailRelay|null }
+export type RelayAction = {kind:"view"|"automatic"}
+  | {kind:"test";relay:MailRelay|null;password:string|null}
+  | {kind:"save";relay:MailRelay;password:string|null};
+
 export interface MailInput extends MailAccount {
   password?: string;
 }
@@ -628,7 +641,8 @@ export const api = {
     invoke<Snapshot>("mail_microsoft_login", { id, sleepSite }),
   /** Desiste do login da Microsoft aberto no navegador. */
   mailMicrosoftCancel: () => invoke<void>("mail_microsoft_cancel"),
-  mailFolders: (id: string, refresh = false) => invoke<MailFolder[]>("mail_folders", { id, refresh }),
+  mailRelay: (s:ServiceView,action:RelayAction) => invoke<RelayView>("mail_relay",{scope:scopeOf(s),action}),
+  mailFolders: (s: ServiceView, refresh = false) => invoke<MailFolder[]>("mail_folders", { scope: scopeOf(s), refresh }),
   /** Não lidas por pasta (spec 40); `null`: a conexão estava ocupada. */
   mailFolderCounts: (id: string) => invoke<MailFolder[] | null>("mail_folder_counts", { id }),
   /** Ler sem rede (spec 42): UIDs guardados, uso, apagar e adiantar. */
@@ -644,66 +658,68 @@ export const api = {
   /** `validity`: geração da lista na tela (UIDVALIDITY), conferida a
    * partir da segunda leva; outra geração dá erro `isStaleMail`. */
   mailList: (
-    id: string,
+    s: ServiceView,
     folder: string,
     skip: number,
     query: string,
     filter: MailFilter = "all",
     validity: MailValidity = null,
-  ) => invoke<MailPage>("mail_list", { id, folder, skip, query, filter, validity }),
+    hub = false,
+  ) => invoke<MailPage>("mail_list", { scope: scopeOf(s), folder, skip, query, filter, validity, hub }),
   /** Pastas e mais novas guardadas no disco da última vez (spec 27). */
-  mailCached: (id: string) => invoke<MailCache>("mail_cached", { id }),
+  mailCached: (s: ServiceView) => invoke<MailCache>("mail_cached", { scope: scopeOf(s) }),
   /** Busca global (spec 47): até 5 da Caixa de Entrada e dos Enviados, sem gravar nada. */
-  mailSearchGlobal: (id: string, query: string) =>
-    invoke<MailGlobalSearch>("mail_search_global", { id, query }),
+  mailSearchSession: (end: number | null = null) => invoke<number>("mail_search_session", { end }),
+  mailSearchGlobal: (s: ServiceView, query: string, ticket: number) =>
+    invoke<MailGlobalSearch>("mail_search_global", { scope: scopeOf(s), query, ticket }),
   /** Abre o leitor da conta na mensagem (spec 47 R13); outra geração procura pelo assunto. */
-  mailReveal: (id: string, folder: string, uid: number, validity: MailValidity, subject: string) =>
-    invoke<Snapshot>("mail_reveal", { id, folder, uid, validity, subject }),
+  mailReveal: (id: string, folder: string, uid: number, validity: MailValidity, subject: string, hub?: ServiceView) =>
+    invoke<Snapshot>("mail_reveal", { id, folder, uid, validity, subject, scope: hub ? scopeOf(hub) : null }),
   /** Abre a mensagem (e a marca como lida). */
   /** `size`: o da lista; e-mail grande abre sem baixar os anexos (spec 28). */
   /** Toda ação por UID leva a geração (`validity`) da lista ou mensagem
    * de onde veio; outra geração no servidor: nada é feito (`isStaleMail`). */
-  mailOpen: (id: string, folder: string, uid: number, validity: MailValidity, peek = false, size?: number) =>
-    invoke<MailMessage>("mail_open", { id, folder, uid, peek, size: size ?? null, validity }),
+  mailOpen: (s: ServiceView, folder: string, uid: number, validity: MailValidity, peek = false, size?: number) =>
+    invoke<MailMessage>("mail_open", { scope: scopeOf(s), folder, uid, peek, size: size ?? null, validity }),
   mailSetFlag: (
-    id: string,
+    s: ServiceView,
     folder: string,
     uids: number[],
     flag: "seen" | "flagged",
     on: boolean,
     validity: MailValidity,
-  ) => invoke<void>("mail_set_flag", { id, folder, uids, flag, on, validity }),
+  ) => invoke<void>("mail_set_flag", { scope: scopeOf(s), folder, uids, flag, on, validity }),
   /** `target`: caminho da pasta ou `role:archive`, `role:junk`, `role:inbox`. */
   /** Devolve os UIDs novos no destino (para desfazer); vazio se o servidor não diz. */
-  mailMove: (id: string, folder: string, uids: number[], target: string, validity: MailValidity) =>
-    invoke<MailMoved>("mail_move", { id, folder, uids, target, validity }),
+  mailMove: (s: ServiceView, folder: string, uids: number[], target: string, validity: MailValidity) =>
+    invoke<MailMoved>("mail_move", { scope: scopeOf(s), folder, uids, target, validity }),
   /** Como `mailMove` (para a Lixeira); vazio quando apaga de vez. */
-  mailDelete: (id: string, folder: string, uids: number[], validity: MailValidity) =>
-    invoke<MailMoved>("mail_delete", { id, folder, uids, validity }),
-  mailMarkAllRead: (id: string, folder: string) => invoke<void>("mail_mark_all_read", { id, folder }),
+  mailDelete: (s: ServiceView, folder: string, uids: number[], validity: MailValidity) =>
+    invoke<MailMoved>("mail_delete", { scope: scopeOf(s), folder, uids, validity }),
+  mailMarkAllRead: (s: ServiceView, folder: string) => invoke<void>("mail_mark_all_read", { scope: scopeOf(s), folder }),
   /** Salva o anexo na pasta de downloads; devolve o caminho. */
-  mailSaveAttachment: (id: string, folder: string, uid: number, index: number, validity: MailValidity) =>
-    invoke<string>("mail_save_attachment", { id, folder, uid, index, validity }),
+  mailSaveAttachment: (scope: AccountScope, folder: string, uid: number, index: number, validity: MailValidity) =>
+    invoke<string>("mail_save_attachment", { scope, folder, uid, index, validity }),
   /** Transcreve neste computador um anexo de áudio (spec 59). */
-  mailTranscribe: (id: string, folder: string, uid: number, index: number, validity: MailValidity, ticket: number) =>
-    invoke<string>("mail_transcribe", { id, folder, uid, index, validity, ticket }),
+  mailTranscribe: (scope: AccountScope, folder: string, uid: number, index: number, validity: MailValidity, ticket: number) =>
+    invoke<string>("mail_transcribe", { scope, folder, uid, index, validity, ticket }),
   /** Salva vários anexos numa pasta nova em Downloads, com o nome do
    * assunto (spec 24); devolve o caminho da pasta. */
   mailSaveAttachments: (
-    id: string,
+    scope: AccountScope,
     folder: string,
     uid: number,
     indices: number[],
     subject: string,
     validity: MailValidity,
-  ) => invoke<string>("mail_save_attachments", { id, folder, uid, indices, subject, validity }),
+  ) => invoke<string>("mail_save_attachments", { scope, folder, uid, indices, subject, validity }),
   /** Abre o anexo na janela de visualização (spec 21); `false`: tipo sem
    * visualização (salve em Downloads). */
   /** Anexos da original para encaminhar (spec 42, R27–R29). */
-  mailForwardAttachments: (id: string, folder: string, uid: number, indices: number[], validity: MailValidity) =>
-    invoke<MailForwardAttachment[]>("mail_forward_attachments", { id, folder, uid, indices, validity }),
-  mailPreviewAttachment: (id: string, folder: string, uid: number, index: number, validity: MailValidity) =>
-    invoke<boolean>("mail_preview_attachment", { id, folder, uid, index, validity }),
+  mailForwardAttachments: (scope: AccountScope, folder: string, uid: number, indices: number[], validity: MailValidity) =>
+    invoke<MailForwardAttachment[]>("mail_forward_attachments", { scope, folder, uid, indices, validity }),
+  mailPreviewAttachment: (scope: AccountScope, folder: string, uid: number, index: number, validity: MailValidity) =>
+    invoke<boolean>("mail_preview_attachment", { scope, folder, uid, index, validity }),
   /** Endereços que a conta já usou e combinam com `query` (spec 25). */
   mailContacts: (id: string, query: string) => invoke<MailAddr[]>("mail_contacts", { id, query }),
   mailRevealFile: (path: string) => invoke<void>("mail_reveal_file", { path }),
@@ -719,25 +735,26 @@ export const api = {
   mailComposeClose: () => invoke<void>("mail_compose_close"),
   /** Abre a mensagem numa janela própria (spec 55, R1); com `print`, a
    * janela já abre o diálogo de impressão (R4). */
-  mailViewWindow: (id: string, opening: Omit<MailViewOpening, "id">) => invoke<void>("mail_view_window", { id, opening }),
+  mailViewWindow: (scope: AccountScope, opening: Omit<MailViewOpening, "id" | "owner">) => invoke<void>("mail_view_window", { scope, opening }),
   /** O que a janela que chama deve mostrar (uma vez). */
-  mailViewStart: () => invoke<MailViewOpening>("mail_view_start"),
-  /** Imprime a janela da mensagem (macOS; no Windows imprime-se o quadro). */
-  mailViewPrint: () => invoke<void>("mail_view_print"),
+  mailViewStart: () => invoke<MailViewOpening | { waitingFor: string }>("mail_view_start"),
+  /** O pedido da conta vale até o fim da preparação do quadro e é de uso único. */
+  mailViewPrint: (step: "automatic" | "manual" | "finish", seq: number) =>
+    invoke<boolean>("mail_view_print", { step, seq }),
   /** Na janela do editor: há texto ainda não salvo (fechar não força).
    * `stopQuit`: o "Fechar" pedido pela saída do app falhou; a saída para. */
   mailComposeDirty: (dirty: boolean, stopQuit = false) =>
     invoke<void>("mail_compose_dirty", { dirty, stopQuit }),
-  mailDiscardDraft: (id: string, token: string | null, replaces: MailDraft["replaces"]) =>
-    invoke<void>("mail_discard_draft", { id, token, replaces: replaces ?? null }),
-  mailOpenDraft: (id: string, folder: string, uid: number, validity: MailValidity) =>
-    invoke<MailOpenedDraft>("mail_open_draft", { id, folder, uid, validity }),
+  mailDiscardDraft: (scope: AccountScope, token: string | null, replaces: MailDraft["replaces"]) =>
+    invoke<void>("mail_discard_draft", { scope, token, replaces: replaces ?? null }),
+  mailOpenDraft: (s: ServiceView, folder: string, uid: number, validity: MailValidity) =>
+    invoke<MailOpenedDraft>("mail_open_draft", { scope: scopeOf(s), folder, uid, validity }),
   /** Responde ao pedido de confirmação de leitura (spec 56): `send` envia a
    * confirmação; sem ele, só registra que a pessoa não quis. Sem erro, o
    * pedido está respondido; o texto, se vier, é para mostrar (já tinha sido
    * respondido, ou a confirmação pode ter saído sem resposta do servidor). */
-  mailReceipt: (id: string, folder: string, uid: number, validity: MailValidity, send: boolean) =>
-    invoke<string | null>("mail_receipt", { id, folder, uid, validity, send }),
+  mailReceipt: (scope: AccountScope, folder: string, uid: number, validity: MailValidity, send: boolean) =>
+    invoke<string | null>("mail_receipt", { scope, folder, uid, validity, send }),
   /** Confere e agenda o envio para o fim da espera (spec 16). */
   mailSendLater: (id: string, draft: MailDraft) => invoke<MailHold>("mail_send_later", { id, draft }),
   /** Desfaz o envio em espera; `null` se ele já saiu. */
@@ -752,12 +769,15 @@ export const api = {
   mailSchedule: (id: string, draft: MailDraft, at: number) =>
     invoke<MailScheduled>("mail_schedule", { id, draft, at }),
   /** Agendados da conta, pela hora. */
-  mailScheduled: (id: string) => invoke<MailScheduled[]>("mail_scheduled", { id }),
-  mailScheduleCancel: (schedId: string) => invoke<void>("mail_schedule_cancel", { schedId }),
+  mailScheduled: (s: ServiceView) => invoke<MailScheduled[]>("mail_scheduled", { scope: scopeOf(s) }),
+  mailScheduleCancel: (s: ServiceView, schedId: string) =>
+    invoke<void>("mail_schedule_cancel", { scope: scopeOf(s), schedId }),
   /** Tira da fila e devolve o e-mail para o editor. */
-  mailScheduleEdit: (schedId: string) => invoke<MailDraft>("mail_schedule_edit", { schedId }),
+  mailScheduleEdit: (s: ServiceView, schedId: string) =>
+    invoke<MailDraft>("mail_schedule_edit", { scope: scopeOf(s), schedId }),
   /** Tira da fila e envia agora, pela espera para desfazer. */
-  mailScheduleNow: (schedId: string) => invoke<MailHold>("mail_schedule_now", { schedId }),
+  mailScheduleNow: (s: ServiceView, schedId: string) =>
+    invoke<MailHold>("mail_schedule_now", { scope: scopeOf(s), schedId }),
   /** Assinatura: texto e, se houver, a formatada (spec 22); `html` nulo
    * guarda só o texto. */
   setMailSignature: (id: string, signature: string, html: string | null = null) =>
@@ -771,7 +791,8 @@ export const api = {
   // ---- WhatsApp pelo leitor do Papeo (spec 52)
   waState: (id: string) => invoke<WaLink>("wa_state", { id }),
   /** Começa a vincular: QR (ou o código, com `phone`) chega por `onWaState`. */
-  waLink: (id: string, phone?: string) => invoke<void>("wa_link", { id, phone: phone ?? null }),
+  waLink: (id: string, phone?: string, verify = false) =>
+    invoke<void>("wa_link", { id, phone: phone ?? null, verify }),
   waLinkCancel: (id: string) => invoke<void>("wa_link_cancel", { id }),
   waUnlink: (id: string) => invoke<Snapshot>("wa_unlink", { id }),
   waUseSite: (id: string) => invoke<Snapshot>("wa_use_site", { id }),
@@ -897,6 +918,8 @@ export const api = {
   waCallMic: (frames: Uint8Array) => invoke<void>("wa_call_mic", frames),
   /** Mídia de uma mensagem: `view` abre (ou salva, sem visualização; devolve
    * o caminho salvo ou ""), `save` salva em Downloads, `data` devolve `data:`. */
+  waMediaBytes: (id: string, chat: string, msg: string) =>
+    invoke<ArrayBuffer>("wa_media", { id, chat, msg, mode: "binary" }),
   waMedia: (id: string, chat: string, msg: string, mode: "view" | "save" | "data") =>
     invoke<string>("wa_media", { id, chat, msg, mode }),
   waUpload: (id: string, chat: string, path: string, caption?: string | null, quote?: string | null) =>
@@ -941,14 +964,19 @@ export const api = {
   talkLogin: (id: string) => invoke<void>("talk_login", { id }),
   talkLoginCancel: (id: string) => invoke<void>("talk_login_cancel", { id }),
   talkLogout: (id: string) => invoke<Snapshot>("talk_logout", { id }),
-  talkRooms: (id: string) => invoke<TalkRoom[]>("talk_rooms", { id }),
-  talkMessages: (id: string, token: string, before?: number) =>
-    invoke<TalkChunk>("talk_messages", { id, token, before: before ?? null }),
+  talkRooms: (s: ServiceView, recent = false) => invoke<TalkRoom[]>("talk_rooms", { scope: scopeOf(s), generation: s.talkGeneration, recent }),
+  talkMessages: (s: ServiceView, token: string, before?: number) =>
+    invoke<TalkChunk>("talk_messages", { scope: scopeOf(s), generation: s.talkGeneration, token, before: before ?? null }),
   /** Espera (até 30 s) mensagens depois de `after`. */
   talkWait: (id: string, token: string, after: number) => invoke<TalkChunk>("talk_wait", { id, token, after }),
   talkSend: (id: string, token: string, text: string, replyTo?: number | null) =>
     invoke<TalkMessage | null>("talk_send", { id, token, text, replyTo: replyTo ?? null }),
   talkRead: (id: string, token: string, last: number) => invoke<void>("talk_read", { id, token, last }),
+  talkChange: (s: ServiceView, room: string, m: TalkMessage,
+    action: {kind:"inspect"|"delete"} | {kind:"edit"; text:string}) =>
+    invoke<{ edit: boolean; delete: boolean }>("talk_change", {
+      scope: scopeOf(s), generation: s.talkGeneration, change: {room, id:m.id, original:m.text, action},
+    }),
   talkReact: (id: string, token: string, message: number, emoji: string, on: boolean) =>
     invoke<void>("talk_react", { id, token, message, emoji, on }),
   talkMentions: (id: string, token: string, search: string) =>
@@ -1039,7 +1067,21 @@ export const api = {
     invoke<Snapshot>("set_zoom", { id, zoom: change.zoom ?? null, delta: change.delta ?? null }),
   activate: (id: string | null) => invoke<Snapshot>("activate_service", { id }),
   hibernate: (id: string) => invoke<Snapshot>("hibernate_service", { id }),
-  /** Abre o serviço e procura a conversa pelo nome na busca do próprio site. */
+  centralOpenChat: (service: ServiceView, origin: Origin) =>
+    invoke<Snapshot>("central_open_chat",{scope:scopeOf(service),origin}),
+  centralWorkspace: (services: ServiceView[], vertical: boolean) =>
+    invoke<Snapshot>("central_workspace",{scopes:services.map(scopeOf),vertical}),
+  centralReview: (service: ServiceView) => invoke<MailReview>("central_review",{scope:scopeOf(service)}),
+  centralWaSearch: (service: ServiceView, query: string, skip: number) =>
+    invoke<{results:[WaChat,WaFound[]][]; next:number|null}>("central_wa_search",{scope:scopeOf(service),query,skip}),
+  localAssist: (service:ServiceView, origin:Origin, ticket:string, request:import("./communication/assist").Ask) =>
+    invoke<import("./communication/assist").Result>("local_assist",{scope:scopeOf(service),origin,ticket,request}),
+  centralDeadlines: (service:ServiceView) => invoke<number[]>("central_deadlines",{scope:scopeOf(service)}),
+  centralList: (service: ServiceView) => invoke<CentralItem[]>("central_list", { scope: scopeOf(service) }),
+  centralChange: (service: ServiceView, item: CentralItem, remove = false) =>
+    invoke<CentralItem[]>("central_change", { scope: scopeOf(service), item, remove }),
+  socialOpen: (id: string, session: string, external: boolean, channel?: string) =>
+    invoke<void>("social_open", { id, session, channel, external }),
   /** `exact`: nome inteiro da conversa; senão, abre se houver um só resultado. */
   openChat: (id: string, query: string, exact: boolean) =>
     invoke<Snapshot>("open_chat", { id, query, exact }),
@@ -1300,10 +1342,15 @@ export interface MailSummary {
   hasAttachments: boolean;
   /** Cabeçalhos de conversa (spec 40): só com "Agrupar em conversas". */
   messageId?: string;
+  /** Ausente em listas anteriores à captura dos participantes em cópia. */
+  cc?: MailAddr[];
+  /** Múltiplos autores ou destinatários que o resumo não representa por inteiro. */
+  incompleteParticipants?: boolean;
   inReplyTo?: string;
   references?: string[];
   /** `X-GM-THRID` do Gmail. */
   thread?: string | null;
+  automated?: boolean;
 }
 
 /** UIDVALIDITY da pasta quando a lista foi lida (RFC 9051 §2.3.1.1): a
@@ -1319,7 +1366,7 @@ export interface MailPage {
 
 /** Busca global de uma conta (spec 47). `state` diz por que não buscou. */
 export interface MailGlobalSearch {
-  state: "ok" | "connecting" | "offline" | "auth" | "noPassword" | "off" | "noReader";
+  state: "ok" | "connecting" | "offline" | "auth" | "noPassword" | "off" | "noReader" | "busy";
   hits: { folder: string; role: "inbox" | "sent"; validity: MailValidity; message: MailSummary }[];
 }
 
@@ -1376,6 +1423,7 @@ export interface MailForwardAttachment {
 }
 
 export interface MailMessage {
+  invitation?: import("./mail/invitation").Invitation | null;
   uid: number;
   subject: string;
   from: MailAddr[];
@@ -1409,6 +1457,7 @@ export interface MailMessage {
 
 /** O que a janela de uma mensagem recebe do leitor (spec 55). */
 export interface MailViewOpening {
+  owner: AccountScope;
   /** Conta (posta pelo backend). */
   id: string;
   folder: string;
@@ -1486,6 +1535,7 @@ export function accountQuota(q: MailOfflineQuota, id: string): number {
 export type MailFilter = "all" | "unread" | "flagged" | "attachments";
 
 export interface MailDraft {
+  owner?:AccountScope|null;
   to: string[];
   cc: string[];
   bcc: string[];
@@ -1545,6 +1595,12 @@ export interface MailHold {
 }
 
 /** Envio ainda na espera (do backend, valendo em qualquer janela). */
+export interface MailReview {
+  waiting: MailWaiting[];
+  scheduled: MailScheduled[];
+  returned: {holdId:string;subject:string;maybeSent:boolean;failed:boolean}[];
+}
+
 export interface MailWaiting {
   holdId: string;
   subject: string;
@@ -1595,6 +1651,10 @@ export function onMailScheduled(cb: (id: string) => void): Promise<UnlistenFn> {
   return listen<{ id: string }>("papeo://mail-scheduled", (e) => cb(e.payload.id));
 }
 
+export function onCentralChange(cb: (id: string) => void): Promise<UnlistenFn> {
+  return listen<string>("papeo://central-changed", (e) => cb(e.payload));
+}
+
 export function onMailOutbox(cb: (id: string) => void): Promise<UnlistenFn> {
   return listen<{ id: string }>("papeo://mail-outbox", (e) => cb(e.payload.id));
 }
@@ -1603,9 +1663,9 @@ export function onMailOutbox(cb: (id: string) => void): Promise<UnlistenFn> {
 /** `uid`: a mensagem na Caixa de Entrada (aviso de e-mail novo), se conhecida;
  * `validity`: a geração (UIDVALIDITY) da caixa em que o vigia a viu. */
 export function onMailReveal(
-  cb: (r: { id: string; query: string; uid?: number | null; validity?: number | null }) => void,
+  cb: (r: { id: string; query: string; uid?: number | null; validity?: number | null; folder?: string | null; owner?: AccountScope | null }) => void,
 ): Promise<UnlistenFn> {
-  return listen<{ id: string; query: string; uid?: number | null; validity?: number | null; folder?: string | null }>("papeo://mail-reveal", (e) => cb(e.payload));
+  return listen<{ id: string; query: string; uid?: number | null; validity?: number | null; folder?: string | null; owner?: AccountScope | null }>("papeo://mail-reveal", (e) => cb(e.payload));
 }
 
 /** Arquivo ou pasta do Nextcloud (spec 51); `path` relativo à pasta da pessoa. */
@@ -1695,8 +1755,8 @@ export function onTalkLogin(cb: (r: { id: string; ok: boolean; error?: string | 
 }
 
 /** Lista de conversas trazida pelo vigia do Talk (a cada 30–60 s). */
-export function onTalkRooms(cb: (r: { id: string; rooms: TalkRoom[] }) => void): Promise<UnlistenFn> {
-  return listen<{ id: string; rooms: TalkRoom[] }>("papeo://talk-rooms", (e) => cb(e.payload));
+export function onTalkRooms(cb: (r: { id: string; owner: AccountScope; generation: number; rooms: TalkRoom[] }) => void): Promise<UnlistenFn> {
+  return listen<{ id: string; owner: AccountScope; generation: number; rooms: TalkRoom[] }>("papeo://talk-rooms", (e) => cb(e.payload));
 }
 
 /** "Abrir do Nextcloud" em Documentos pediu a tela Arquivos (spec 51, R2). */
@@ -1714,8 +1774,8 @@ export function onCloudAccounts(cb: () => void): Promise<UnlistenFn> {
 }
 
 /** Clique num aviso do Talk com o leitor: abre a conversa. */
-export function onTalkReveal(cb: (r: { id: string; token: string }) => void): Promise<UnlistenFn> {
-  return listen<{ id: string; token: string }>("papeo://talk-reveal", (e) => cb(e.payload));
+export function onTalkReveal(cb: (r: { id: string; token: string; message?: number | null; owner?: AccountScope }) => void): Promise<UnlistenFn> {
+  return listen<{ id: string; token: string; message?: number | null; owner?: AccountScope }>("papeo://talk-reveal", (e) => cb(e.payload));
 }
 
 /** Situação da vinculação do WhatsApp no leitor (spec 52). */
@@ -1734,8 +1794,8 @@ export function onWaMessage(cb: (r: { id: string; chat: string; msg: WaMsg }) =>
 }
 
 /** Clique num aviso do WhatsApp no leitor: abre a conversa. */
-export function onWaReveal(cb: (r: { id: string; chat: string }) => void): Promise<UnlistenFn> {
-  return listen<{ id: string; chat: string }>("papeo://wa-reveal", (e) => cb(e.payload));
+export function onWaReveal(cb: (r: { id: string; chat: string; message?: string | null; owner?: AccountScope }) => void): Promise<UnlistenFn> {
+  return listen<{ id: string; chat: string; message?: string | null; owner?: AccountScope }>("papeo://wa-reveal", (e) => cb(e.payload));
 }
 
 /** As etiquetas da conta mudaram (spec 57): pedir a lista de novo. */
@@ -1834,13 +1894,14 @@ export function onWaCleared(cb: (r: { id: string; chat: string }) => void): Prom
 }
 
 export interface WaLink {
-  phase: "unlinked" | "linking" | "connecting" | "connected" | "offline";
+  phase: "unlinked" | "linking" | "interrupted" | "unavailable" | "verifying" | "connecting" | "connected" | "offline";
   /** QR enquanto vincula: `data:image/svg+xml;base64,…` (para um `<img>`). */
   qr?: string | null;
   /** Código de 8 letras (vincular pelo número). */
   code?: string | null;
   expired: boolean;
   loggedOut: boolean;
+  storageError?: boolean;
   error?: string | null;
 }
 

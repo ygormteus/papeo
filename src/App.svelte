@@ -19,7 +19,8 @@
     Trash2,
     UserPlus,
   } from "@lucide/svelte";
-  import CommandPalette from "./lib/CommandPalette.svelte";
+  import { destination } from "./lib/social";
+  import { editingAccount, fingerprint } from "./lib/communication/records";
   import PasswordAsk from "./lib/PasswordAsk.svelte";
   import { passwordAsk } from "./lib/pdfPassword.svelte";
   import type { SettingsTarget } from "./lib/settingsIndex";
@@ -35,6 +36,7 @@
   import CallBar from "./lib/whatsapp/CallBar.svelte";
   import { callErrorText, startCall } from "./lib/whatsapp/calls.svelte";
   import Sidebar from "./lib/Sidebar.svelte";
+  import { watchDeadlines } from "./lib/communication/deadlines";
   import Topbar from "./lib/Topbar.svelte";
   import HomeStats from "./lib/HomeStats.svelte";
   import { home, watchMemory } from "./lib/homeState.svelte";
@@ -60,13 +62,16 @@
   const mailReader = lazy(() => import("./lib/MailReader.svelte"), () => needsReader(snap.services, "mail"));
   const talkReader = lazy(() => import("./lib/TalkReader.svelte"), () => needsReader(snap.services, "talk"));
   const whatsappReader = lazy(() => import("./lib/WhatsAppReader.svelte"), () => needsReader(snap.services, "whatsapp"));
+  const commandPalette = lazy(() => import("./lib/CommandPalette.svelte"), false);
+  const socialDialog = lazy(() => import("./lib/communication/SocialDialog.svelte"), false);
+  const hub = lazy(() => import("./lib/communication/Hub.svelte"), false);
   const addServiceDialog = lazy(() => import("./lib/AddServiceDialog.svelte"));
   const tasksPage = lazy(() => import("./lib/Tasks.svelte"));
   const documentsPage = lazy(() => import("./lib/Documents.svelte"));
-  const filesPage = lazy(() => import("./lib/files/CloudFiles.svelte"));
+  const filesPage = lazy(() => import("./lib/files/CloudFiles.svelte"), false);
   const customizeDialog = lazy(() => import("./lib/CustomizeDialog.svelte"));
   const mailDialog = lazy(() => import("./lib/MailDialog.svelte"));
-  const settingsPage = lazy(() => import("./lib/Settings.svelte"));
+  const settingsPage = lazy(() => import("./lib/Settings.svelte"), false);
   const whatsNewDialog = lazy(() => import("./lib/WhatsNew.svelte"), false);
   const diagnosticDialog = lazy(() => import("./lib/DiagnosticDialog.svelte"));
   import {
@@ -131,9 +136,11 @@
     },
   };
 
-  type Toast = { text: string; action?: { label: string; run: () => void } };
+  type Toast = { text: string; deadline?: boolean; action?: { label: string; run: () => void } };
 
+  import { provideWindowLock } from "./lib/communication/windowLock";
   let snap = $state<Snapshot>(EMPTY_SNAPSHOT);
+  provideWindowLock(() => snap.locked);
   $effect(() => setLang(snap.lang));
   let ready = $state(false);
   let page = $state<"home" | "settings" | "tasks" | "documents" | "files">("home");
@@ -170,6 +177,33 @@
 
   let addOpen = $state(false);
   let paletteOpen = $state(false);
+  let hubOpen = $state<"mail" | "pending" | "new" | null>(null);
+  let socialFor = $state("");
+  const visibleServices = $derived(snap.services.filter((s) => s.inMode));
+  const hubContext = $derived(JSON.stringify([snap.mode, visibleServices.map((s) => [fingerprint(s), s.reader, s.detached, s.talkGeneration])]));
+  let hubFor = $state("");
+  let dueCount = $state(0);
+  const dueContext=$derived(ready&&!snap.locked?hubContext:"");
+  $effect(()=>{
+    const context=dueContext;
+    dueCount=0;
+    if(!context)return;
+    return watchDeadlines(untrack(()=>$state.snapshot(visibleServices)),(total,wake)=>{
+      if(!context||context!==dueContext)return;
+      dueCount=total;
+      if (wake && !snap.dndActive && !modalOpen && !snap.locked && !toast) showToast({
+        deadline: true,
+        text:t("Há pendências que chegaram ao prazo."),
+        action:{label:t("Ver pendências"),run:()=>openHub("pending")},
+      },8000);
+    });
+  });
+  function openHub(first: "mail" | "pending" | "new" = "mail") {
+    if (snap.locked) return;
+    socialFor = "";
+    hubFor = hubContext;
+    hubOpen = first;
+  }
   /** Paleta aberta pela busca global (Ctrl/Cmd+Shift+F, spec 47): modo "tudo". */
   let paletteEverything = $state(false);
   /** Pré-visualização do diagnóstico aberta pela paleta (spec 48). */
@@ -183,9 +217,9 @@
   // Servidor e usuário já informados ao adicionar a conta.
   let mailStart = $state<{ host: string; user: string } | null>(null);
   // Clique num aviso de e-mail de conta com o leitor: assunto a procurar.
-  let mailReveal = $state<{ id: string; query: string; uid?: number | null; validity?: number | null; folder?: string | null; n: number } | null>(null);
-  let talkReveal = $state<{ id: string; token: string; n: number } | null>(null);
-  let waReveal = $state<{ id: string; chat: string; n: number } | null>(null);
+  let mailReveal = $state<{ id: string; query: string; uid?: number | null; validity?: number | null; folder?: string | null; owner?: import("./lib/communication/records").AccountScope | null; n: number } | null>(null);
+  let talkReveal = $state<{ id: string; token: string; message?: number | null; owner?: import("./lib/communication/records").AccountScope; n: number } | null>(null);
+  let waReveal = $state<{ id: string; chat: string; message?: string | null; owner?: import("./lib/communication/records").AccountScope; n: number } | null>(null);
   const mailing = $derived(snap.services.find((s) => s.id === mailingId) ?? null);
   let restoring = $state<{
     path: string;
@@ -245,7 +279,7 @@
   const splitCollapsed = $derived(
     !!snap.split && contentWidth > 0 && isCollapsed(snap.split.dir, snap.split.panes.length, splitLength),
   );
-  type Pane = { service: ServiceView; x: number; y: number; width: number; height: number; single: boolean; hidden: boolean };
+  type Pane = { parked?: boolean; service: ServiceView; x: number; y: number; width: number; height: number; single: boolean; hidden: boolean };
   const splitRatios = $derived(
     snap.split ? (dragRatios?.length === snap.split.panes.length - 1 ? dragRatios : snap.split.ratios) : [],
   );
@@ -283,6 +317,32 @@
         ? [{ service: active, x: 0, y: 0, width: contentWidth, height: contentHeight, single: true, hidden: false }]
         : null),
   );
+
+  // Como na janela destacada, o PIN e a troca de modo não desmontam uma
+  // aba em edição. Conserve só esses leitores até a pessoa voltar à conta.
+  // Retirar a conta ou substituir o login sempre descarta o painel antigo.
+  let parked = $state.raw<string[]>([]);
+  $effect.pre(() => {
+    const previous = untrack(() => parked);
+    const visible = snap.locked ? [] : (panes ?? []);
+    const next = snap.services
+      .filter((s) => s.mail && !s.detached && editingAccount(s.id, s)
+        && !visible.some((p) => p.service.reader && p.service.id === s.id)
+        && (snap.locked || !s.inMode || !s.reader || previous.includes(fingerprint(s))))
+      .map(fingerprint);
+    if (next.length !== previous.length || next.some((v, i) => v !== previous[i])) parked = next;
+  });
+  const mountedPanes = $derived.by((): Pane[] => {
+    const live = snap.locked ? [] : (panes ?? []);
+    if (!parked.length) return live;
+    const result: Pane[] = live.filter((p) => !parked.includes(fingerprint(p.service)));
+    for (const service of snap.services) {
+      if (parked.includes(fingerprint(service))) {
+        result.push({ service, x: 0, y: 0, width: 0, height: 0, hidden: true, single: true, parked: true });
+      }
+    }
+    return result;
+  });
 
   /** Põe a conta na divisão (lado ou painel), com as proporções guardadas da combinação que resulta (R7). */
   function placeAccount(service: ServiceView, side: SplitSide, pane?: number) {
@@ -540,6 +600,7 @@
   const modalOpen = $derived(
     addOpen ||
       paletteOpen ||
+      !!hubOpen || !!socialFor ||
       diagnosticOpen ||
       !!confirmRemove ||
       !!confirmClear ||
@@ -556,6 +617,8 @@
     if (locked) {
       menu = null;
       addOpen = paletteOpen = diagnosticOpen = false;
+      hubOpen = null;
+      socialFor = "";
       confirmRemove = confirmClear = customizing = null;
       mailingId = null;
       restoring = null;
@@ -652,6 +715,8 @@
   let lastMode: Mode | null = null;
   $effect(() => {
     const mode = snap.mode;
+    if (socialFor && (!active || !active.inMode || fingerprint(active) !== socialFor)) socialFor = "";
+    if (hubOpen && hubFor !== hubContext) hubOpen = null;
     if (lastMode !== null && mode !== lastMode && active && !active.inMode) select(null);
     lastMode = mode;
   });
@@ -1014,6 +1079,9 @@
     // Diálogo que não carregou: fecha (senão a webview fica escondida sem
     // nada para fechar) e mostra o erro. Abrir de novo tenta outra vez.
     onLazyError((err) => {
+      paletteOpen = false;
+      hubOpen = null;
+      socialFor = "";
       addOpen = false;
       diagnosticOpen = false;
       customizing = null;
@@ -1157,6 +1225,9 @@
       onlock={lockApp}
       ontogglesidebar={toggleSidebar}
       onsearch={() => handleCommand("search")}
+      {dueCount}
+      onhub={visibleServices.length ? () => openHub(dueCount?"pending":"mail") : undefined}
+      onsocial={active?.inMode && destination(active) && !active.detached ? () => { if (active) socialFor = fingerprint(active); } : undefined}
       ontheme={cycleTheme}
       onreload={() => active && run(api.reload(active.id))}
       onhibernate={() => active && run(api.hibernate(active.id))}
@@ -1208,8 +1279,8 @@
           {/each}
         </div>
       {/if}
-      {#snippet reader(service: ServiceView, focused: boolean)}
-        {#key service.id}
+      {#snippet reader(service: ServiceView, focused: boolean, paused: boolean)}
+        {#key fingerprint(service) + "|" + (service.talkGeneration ?? "")}
         <!-- Zoom da conta também no leitor (letras e tudo, como no site). -->
         <div class="reader-zoom" style:zoom={service.zoom}>
         {#if readerKind(service.kind) === "talk"}
@@ -1230,6 +1301,7 @@
         {:else}
         <mailReader.component
           {service}
+          {paused}
           {focused}
           reveal={mailReveal?.id === service.id ? mailReveal : null}
           undoSecs={snap.settings.mailUndoSecs}
@@ -1246,12 +1318,12 @@
         </div>
         {/key}
       {/snippet}
-      {#if panes && !snap.locked}
         <!-- Tela dividida: o site de cada metade fica por cima (webview);
              a faixa do alto marca a em foco. Sem divisão, uma metade só. -->
-        {#each panes as pane (pane.service.id)}
-          {@const focused = pane.service.id === snap.active}
+        {#each mountedPanes as pane (pane.service.id)}
+          {@const focused = !pane.hidden && pane.service.id === snap.active}
           <div
+            inert={pane.hidden}
             class="pane"
             class:single={pane.single}
             class:gone={pane.hidden}
@@ -1265,8 +1337,8 @@
             aria-label={pane.service.name}
           >
             <div class="pane-body">
-              {#if pane.service.reader}
-                {@render reader(pane.service, focused)}
+              {#if pane.service.reader || pane.parked}
+                {@render reader(pane.service, focused, !!pane.parked)}
               {:else}
                 <div class="placeholder">
                   {#if menuCovers || modalOpen}
@@ -1279,6 +1351,7 @@
             </div>
           </div>
         {/each}
+      {#if panes && !snap.locked}
         {#each dividers as d (d.index)}
           {@const rows = snap.split?.dir === "rows"}
           <!-- Divisor focável é um controle (ARIA "separator" com valor); o Svelte o trata como estático. -->
@@ -1329,6 +1402,7 @@
         <filesPage.component accountsKey={cloudKey} connect={filesConnect} onstarted={() => (filesConnect = null)} onadd={openAdd} />
       {:else}
         <Home
+          onhub={() => openHub()}
           {snap}
           {run}
           onadd={openAdd}
@@ -1394,14 +1468,28 @@
   />
 {/if}
 
+{#if !snap.locked && socialFor && active?.inMode && fingerprint(active) === socialFor}
+  <socialDialog.component service={active} onclose={() => (socialFor = "")} onfollow={() => openHub("new")} />
+{/if}
+{#if !snap.locked && hubOpen && hubFor === hubContext}
+  <hub.component services={visibleServices} initial={hubOpen} {active} split={snap.split}
+    onclose={() => (hubOpen = null)}
+    onselect={select}
+    onchat={(s,o) => run(api.centralOpenChat(s,o))}
+    onmail={(s, folder, uid, validity, subject) => run(api.mailReveal(s.id, folder, uid, validity, subject, s))}
+    onworkspace={(request) => run(request)}
+  />
+{/if}
+
 {#if addOpen}
   <addServiceDialog.component preferReader={snap.settings.memoryProfile !== "performance"} onclose={() => (addOpen = false)} onsubmit={addService} />
 {/if}
 
 <PasswordAsk />
 
-{#if paletteOpen}
-  <CommandPalette
+{#if paletteOpen && !snap.locked}
+  <commandPalette.component
+    onhub={(first) => { paletteOpen = false; openHub(first); }}
     everything={paletteEverything}
     services={snap.services}
     recent={snap.recent}
@@ -1414,10 +1502,10 @@
     ontasks={openTasks}
     oncontact={taskActions.open}
     onsetting={openSettings}
-    onmail={(h) => {
+    onmail={(h, service) => {
       paletteOpen = false;
       // Abre o leitor na mensagem, com a pasta e a geração dela (spec 47 R13).
-      run(api.mailReveal(h.serviceId, h.folder, h.message.uid, h.validity, h.message.subject));
+      run(api.mailReveal(h.serviceId, h.folder, h.message.uid, h.validity, h.message.subject, service));
     }}
     ondiagnostic={() => {
       paletteOpen = false;
@@ -1506,9 +1594,13 @@
     }}
     onsave={async (account) => {
       // Erros sobem para o diálogo, que os mostra no formulário.
+      const was=target.mail;
+      if(was && editingAccount(target.id) && (!account || was.host!==account.host || was.port!==account.port || was.user!==account.user))
+        throw t("Feche os rascunhos desta conta antes de trocar o e-mail.");
       snap = fresher(await api.setMailAccount(target.id, account), snap);
     }}
     onmicrosoft={async (sleepSite) => {
+      if(editingAccount(target.id))throw t("Feche os rascunhos desta conta antes de trocar o e-mail.");
       snap = fresher(await api.mailMicrosoftLogin(target.id, sleepSite), snap);
     }}
   />
@@ -1565,7 +1657,7 @@
 {#if toast && !callsShowing}
   <!-- No topo: a área de conteúdo pode estar coberta pela webview do serviço.
        Com a faixa de chamada à vista, o aviso sai nela (ocupa este lugar). -->
-  <div class="toast" role="status">
+  <div class="toast" class:deadline={toast.deadline} role="status">
     <span>{toast.text}</span>
     {#if toast.action}
       {@const action = toast.action}
@@ -1669,6 +1761,13 @@
     font-size: 13.5px;
   }
 
+  /* O número de pendências é clicável mesmo enquanto o aviso aparece. */
+  .toast.deadline {
+    left: auto;
+    right: 16px;
+    transform: none;
+  }
+
   .toast span {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1686,6 +1785,7 @@
     font-weight: 600;
   }
   .reader-zoom {
+    container: reader / inline-size;
     position: absolute;
     inset: 0;
   }

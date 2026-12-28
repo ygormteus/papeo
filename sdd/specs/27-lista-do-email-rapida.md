@@ -68,8 +68,8 @@ espera de novo. Pastas longas são lidas em páginas de 50 com setas
   (`spawn_blocking` do leitor), lock próprio do cache, nunca junto do
   `AppState`.
 - **Segurança e privacidade:** remetentes, assuntos e o começo do texto
-  das 50 mais novas ficam no disco sem cifra, como os contatos (spec 25),
-  em arquivo 0600. O comando exige o app desbloqueado.
+  das 50 mais novas ficam em arquivo cifrado. A spec 62 migra a cópia
+  anterior de cada conta na leitura. O comando exige o app desbloqueado.
 - **Plataformas:** iguais.
 
 ## Tarefas

@@ -48,7 +48,7 @@ fn registry() -> MutexGuard<'static, Option<HashMap<String, Entry>>> {
     WINDOWS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn labels() -> Vec<String> {
+pub(crate) fn labels() -> Vec<String> {
     registry()
         .as_ref()
         .map(|m| m.keys().cloned().collect())
@@ -99,8 +99,14 @@ pub async fn mail_compose_window(
             return Err(tr("O Papeo está bloqueado.").into());
         }
         let service = inner.service(&id).map_err(|e| e.to_string())?;
-        if service.mail.is_none() {
+        if service.mail.is_none() || !inner.current_mode().allows(service.context) {
             return Err(tr("Não deu para abrir o editor.").into());
+        }
+        let owner: papeo_core::communication::Scope =
+            serde_json::from_value(start["owner"].clone())
+                .map_err(|_| tr("Conta inválida.").to_string())?;
+        if !inner.reader(&id) || owner != papeo_core::communication::Scope::of(service) {
+            return Err(tr("Conta inválida.").into());
         }
         (
             service.name.clone(),
@@ -146,6 +152,25 @@ pub async fn mail_compose_window(
         let _ = window.set_focus();
     }
     Ok(())
+}
+
+/// A janela separada pode acessar apenas modelos da conta que a abriu.
+pub fn can_switch(id: &str) -> Result<(), String> {
+    if registry()
+        .as_ref()
+        .is_some_and(|m| m.values().any(|e| e.id == id))
+    {
+        return Err(tr("Feche os rascunhos desta conta antes de trocar o e-mail.").into());
+    }
+    Ok(())
+}
+
+pub fn owns(label: &str, id: &str) -> bool {
+    label.starts_with(PREFIX)
+        && registry()
+            .as_ref()
+            .and_then(|m| m.get(label))
+            .is_some_and(|e| e.id == id)
 }
 
 /// Conteúdo inicial da janela que pede (uma vez só).

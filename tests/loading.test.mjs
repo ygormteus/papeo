@@ -93,8 +93,13 @@ function check(sources, expected) {
 }
 for (const name of ["App", "Popover", "Settings", "DetachedReader"]) check(initial(name), []);
 for (const name of readers) check(initial("DetachedReader", name), [name]);
-check(initial("App", "AddServiceDialog", "Tasks", "Documents", "CloudFiles", "CustomizeDialog",
-  "MailDialog", "Settings", "DiagnosticDialog"), []);
+const idleSources = initial("App", "AddServiceDialog", "Tasks", "Documents", "CustomizeDialog", "MailDialog", "DiagnosticDialog");
+check(idleSources, []);
+for (const screen of ["CloudFiles", "Settings", "CommandPalette", "Hub", "SocialDialog"]) {
+  assert.ok(!idleSources.some((s) => s.endsWith("/" + screen + ".svelte")));
+  assert.ok(readFileSync("src/App.svelte", "utf8").includes(screen + '.svelte"), false)'));
+}
+check(initial("App", ...readers), readers);
 assert.ok(initial("WhatsNew").some((s) => s.includes("/release-notes/")));
 
 // Exercita o glob transformado pelo Vite, inclusive a tradução ausente.

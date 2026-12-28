@@ -15,6 +15,7 @@
 use crate::mailbox::{self, Draft};
 use crate::state::{AppState, UI_WEBVIEW};
 use crate::vault_key::{self, KeySource};
+use papeo_core::communication::{MailPermit, Scope};
 use papeo_core::i18n::{tr, trf};
 use papeo_core::mail_schedule::{self as rules, BadTime, Due, State};
 use papeo_core::sync::SyncKey;
@@ -73,6 +74,9 @@ pub struct ScheduledView {
 #[derive(Default)]
 struct Queue {
     items: HashMap<String, Item>,
+    /// Envios antecipados a caminho da fila de desfazer. Um forget retira
+    /// a reserva, e assim uma devolução tardia não recria a mensagem.
+    moving: HashMap<String, Scope>,
     /// Quantos `forget` já passaram (como em `outbox.rs`).
     forgets: u64,
 }
@@ -296,12 +300,8 @@ fn write_live(s: &Scheduled, sched: &str, update: impl FnOnce(&mut Item)) -> Res
     write(&s.dir, &cached_key(s)?, sched, &item).map(|()| true)
 }
 
-/// Conta de envio como está agora (`None`: sem a conta ou sem o IMAP).
-fn fingerprint(app: &AppHandle, id: &str) -> Option<String> {
-    let state = app.state::<AppState>();
-    let inner = state.lock();
-    let mail = inner.service(id).ok()?.mail.as_ref()?;
-    Some(format!("{}@{}:{}", mail.user, mail.host, mail.port))
+fn owned_by(owner: &papeo_core::communication::Scope, item: &Item) -> bool {
+    item.account == owner.id && mailbox::belongs_to(owner, &item.draft, &item.from)
 }
 
 /// Avisa as janelas da conta que a fila mudou.
@@ -343,19 +343,28 @@ pub fn schedule(
     // conferir de novo (como `outbox::enqueue`).
     let item = loop {
         let seen = s.queue.lock().unwrap_or_else(|e| e.into_inner()).forgets;
-        let from = fingerprint(app, &id)
-            .ok_or_else(|| tr("Esta conta não tem o e-mail por IMAP configurado.").to_owned())?;
+        let owner = mailbox::sender_scope(app, &id)?;
+        let from = crate::relay::fingerprint(app, &id)?;
+        if draft.owner.is_some() {
+            mailbox::interactive_draft(app, &id, &draft)?;
+        }
+        if !mailbox::belongs_to(&owner, &draft, &from) || mailbox::sender_scope(app, &id)? != owner
+        {
+            return Err(tr("Conta inválida.").into());
+        }
         let mut q = s.queue.lock().unwrap_or_else(|e| e.into_inner());
         if q.forgets != seen {
             continue;
         }
-        if q.items.values().filter(|i| i.account == id).count() >= rules::LIMIT {
+        let used = q.items.values().filter(|i| owned_by(&owner, i)).count()
+            + q.moving.values().filter(|scope| **scope == owner).count();
+        if used >= rules::LIMIT {
             return Err(trf(
                 "Esta conta já tem {n} e-mails agendados. Envie ou cancele um antes de agendar outro.",
                 &[("n", &rules::LIMIT.to_string())],
             ));
         }
-        let item = Item {
+        let mut item = Item {
             account: id.clone(),
             from,
             draft: draft.clone(),
@@ -366,6 +375,7 @@ pub fn schedule(
             error: None,
         };
         // Grava sob o lock: o arquivo e o mapa entram juntos.
+        item.draft.accept()?;
         write(&s.dir, &key, &sched, &item)?;
         q.items.insert(sched.clone(), item.clone());
         break item;
@@ -392,7 +402,6 @@ fn view(sched: &str, item: &Item) -> ScheduledView {
     }
 }
 
-/// Agendados da conta, pela hora (R14).
 /// Algum e-mail agendado está saindo agora: reiniciar o app no meio o
 /// deixaria como "pode ter sido enviado" (spec 10, R11).
 pub fn busy(app: &AppHandle) -> bool {
@@ -400,81 +409,117 @@ pub fn busy(app: &AppHandle) -> bool {
         return false;
     };
     let q = s.queue.lock().unwrap_or_else(|e| e.into_inner());
-    q.items.values().any(|i| i.sending)
+    !q.moving.is_empty() || q.items.values().any(|i| i.sending)
 }
 
+/// Agendados da conta, pela hora (R14).
 pub fn list(app: &AppHandle, id: &str) -> Result<Vec<ScheduledView>, String> {
     let s = queue(app)?;
     ensure_loaded(app, &s);
+    let owner = mailbox::sender_scope(app, id)?;
     let q = s.queue.lock().unwrap_or_else(|e| e.into_inner());
     let mut out: Vec<ScheduledView> = q
         .items
         .iter()
-        .filter(|(_, i)| i.account == id)
+        .filter(|(_, i)| owned_by(&owner, i))
         .map(|(k, i)| view(k, i))
         .collect();
     out.sort_by_key(|v| (v.at, v.sched_id.clone()));
     Ok(out)
 }
 
-/// Tira o item da fila e apaga o arquivo (cancelar, editar, enviar agora).
-/// Em envio agora: recusa (quem tirou primeiro vence).
-fn take(app: &AppHandle, sched: &str) -> Result<Item, String> {
+/// A operação captura o acesso antes de esperar a fila. A geração pode
+/// ser conferida sob o lock abaixo sem voltar ao lock do aplicativo.
+fn take(
+    s: &Scheduled,
+    sched: &str,
+    owner: &Scope,
+    permit: &MailPermit,
+    send_now: bool,
+) -> Result<Item, String> {
     if !crate::outbox::valid_id(sched) {
         return Err(tr("Este e-mail agendado não existe mais.").into());
     }
-    let s = queue(app)?;
-    let item = {
-        let mut q = s.queue.lock().unwrap_or_else(|e| e.into_inner());
-        match q.items.get(sched) {
-            None => return Err(tr("Este e-mail agendado não existe mais.").into()),
-            Some(i) if i.state == State::Sending => {
-                return Err(tr("Este e-mail está sendo enviado agora.").into())
-            }
-            Some(_) => {}
-        }
-        let item = q.items.remove(sched).expect("conferido acima");
-        if let Err(err) = std::fs::remove_file(path_of(&s.dir, sched)) {
-            if err.kind() != std::io::ErrorKind::NotFound {
-                // Volta: o arquivo continua e o item também.
-                q.items.insert(sched.to_owned(), item);
-                return Err(err.to_string());
-            }
-        }
-        item
-    };
-    changed(app, &item.account);
-    Ok(item)
-}
-
-/// Cancelar (R15): sai da fila e do disco.
-pub fn cancel(app: &AppHandle, sched: &str) -> Result<(), String> {
-    take(app, sched).map(|_| ())
-}
-
-/// Editar (R16): sai da fila e volta ao editor, com o mesmo `draftToken`.
-pub fn edit(app: &AppHandle, sched: &str) -> Result<(String, Draft), String> {
-    take(app, sched).map(|i| (i.account, i.draft))
-}
-
-/// Enviar agora (R17): sai da fila e passa pela espera para desfazer.
-pub fn send_now(app: &AppHandle, sched: &str) -> Result<(String, crate::outbox::Hold), String> {
-    let item = take(app, sched)?;
-    match crate::outbox::hold(app, item.account.clone(), item.draft.clone()) {
-        Ok(hold) => Ok((item.account, hold)),
-        Err(err) => {
-            // Não saiu: volta à fila como estava.
-            if let Ok(s) = queue(app) {
-                let mut q = s.queue.lock().unwrap_or_else(|e| e.into_inner());
-                let saved = cached_key(&s).and_then(|key| write(&s.dir, &key, sched, &item));
-                if saved.is_ok() {
-                    q.items.insert(sched.to_owned(), item.clone());
-                }
-            }
-            changed(app, &item.account);
-            Err(err)
-        }
+    let mut q = s.queue.lock().unwrap_or_else(|e| e.into_inner());
+    let item = q
+        .items
+        .get(sched)
+        .ok_or(tr("Este e-mail agendado não existe mais."))?;
+    if !permit.active() || !owned_by(owner, item) {
+        return Err(tr("Conta inválida.").into());
     }
+    if item.state == State::Sending {
+        return Err(tr("Este e-mail está sendo enviado agora.").into());
+    }
+    if send_now {
+        // Só a cópia no disco fica em trânsito. Uma interrupção devolve
+        // "pode ter sido enviado", nunca um segundo envio automático.
+        let mut reserved = item.clone();
+        reserved.sending = true;
+        if !permit.active() {
+            return Err(tr("Conta inválida.").into());
+        }
+        write(&s.dir, &cached_key(s)?, sched, &reserved)?;
+        q.moving.insert(sched.to_owned(), owner.clone());
+    } else {
+        remove_file(s, sched)?;
+    }
+    Ok(q.items.remove(sched).expect("conferido acima"))
+}
+
+fn remove_file(s: &Scheduled, sched: &str) -> Result<(), String> {
+    match std::fs::remove_file(path_of(&s.dir, sched)) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.to_string()),
+        _ => Ok(()),
+    }
+}
+
+/// Editar ou cancelar. O cliente só pede uma remoção já confirmada.
+pub fn take_draft(app: &AppHandle, sched: &str, owner: Scope) -> Result<Draft, String> {
+    let permit = app.state::<AppState>().lock().mail_permit(&owner)?;
+    let s = queue(app)?;
+    let mut draft = take(&s, sched, &owner, &permit, false)?.draft;
+    // Ao editar um agendado antigo, o novo rascunho já tem dono.
+    draft.owner = Some(owner.clone());
+    changed(app, &owner.id);
+    Ok(draft)
+}
+
+/// A fila de desfazer já aceitou ou recusou o envio. A primeira decisão
+/// não muda se falhar a remoção da cópia de recuperação no disco.
+fn finish_move(s: &Scheduled, sched: &str, item: Item, accepted: bool) -> Result<(), String> {
+    let mut q = s.queue.lock().unwrap_or_else(|e| e.into_inner());
+    if q.moving.remove(sched).is_none() {
+        return Ok(()); // apagado enquanto aguardava o cofre
+    }
+    if accepted {
+        remove_file(s, sched)
+    } else {
+        let saved = cached_key(s).and_then(|key| write(&s.dir, &key, sched, &item));
+        q.items.insert(sched.to_owned(), item);
+        saved
+    }
+}
+
+/// Enviar agora (R17): reserva o item e passa pela espera para desfazer.
+pub fn send_now(
+    app: &AppHandle,
+    sched: &str,
+    owner: Scope,
+    permit: MailPermit,
+) -> Result<crate::outbox::Hold, String> {
+    let s = queue(app)?;
+    let item = take(&s, sched, &owner, &permit, true)?;
+    let mut draft = item.draft.clone();
+    draft.owner = Some(owner.clone());
+    draft.permit = Some(permit);
+    let result = crate::outbox::hold_scheduled(app, owner.id.clone(), draft);
+    let saved = finish_move(&s, sched, item, result.is_ok());
+    changed(app, &owner.id);
+    if saved.is_err() {
+        notice(app, &owner.id, tr("Não foi possível atualizar a cópia do agendamento. Confira os envios antes de tentar de novo.").into());
+    }
+    result
 }
 
 /// Conta saiu do IMAP ou dados apagados (R20): os agendados dela saem, e um
@@ -515,7 +560,7 @@ fn forget_in(s: &Scheduled, only: Option<&str>) -> (bool, Result<(), String>) {
     let key = s.key.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let mut q = s.queue.lock().unwrap_or_else(|e| e.into_inner());
     q.forgets += 1;
-    let before = q.items.len();
+    let before = q.items.len() + q.moving.len();
     let mut ids: Vec<String> = q
         .items
         .iter()
@@ -524,7 +569,14 @@ fn forget_in(s: &Scheduled, only: Option<&str>) -> (bool, Result<(), String>) {
         .collect();
     q.items
         .retain(|_, i| only.is_some_and(|id| id != i.account));
-    let any = q.items.len() != before;
+    q.moving.retain(|key, scope| {
+        let remove = only.is_none_or(|id| id == scope.id);
+        if remove {
+            ids.push(key.clone());
+        }
+        !remove
+    });
+    let any = q.items.len() + q.moving.len() != before;
     let mut failed: Option<String> = None;
     let mut fail = |err: std::io::Error| {
         if err.kind() != std::io::ErrorKind::NotFound {
@@ -595,15 +647,18 @@ pub fn tick(app: &AppHandle) {
 }
 
 /// O SMTP da conta responde (há rede)? Sem rede, o agendado espera (R9).
-fn online(app: &AppHandle, id: &str) -> bool {
+fn online(app: &AppHandle, id: &str, expected: &str) -> bool {
     use std::net::{TcpStream, ToSocketAddrs};
-    let server = {
+    let account = {
         let state = app.state::<AppState>();
         let inner = state.lock();
-        match inner.service(id).ok().and_then(|s| s.mail.as_ref()) {
-            Some(mail) => crate::mailbox::smtp_of(mail),
-            None => return true,
-        }
+        let Some(mail) = inner.service(id).ok().and_then(|s| s.mail.clone()) else {
+            return false;
+        };
+        mail
+    };
+    let Ok((server, _)) = crate::relay::resolve(app, id, &account, Some(expected)) else {
+        return false;
     };
     // Todos os endereços, como o envio: com IPv6 quebrado o primeiro
     // costuma ser o IPv6, e o agendado ficaria esperando a rede para sempre.
@@ -665,6 +720,12 @@ fn run_due(app: &AppHandle) {
     };
     for (sched, item, decision) in due {
         let id = item.account.clone();
+        // Uma conta nova não consome a cota nem recebe avisos, destinatários
+        // ou envios de outra. Ao restaurar a original é possível revisar.
+        if !mailbox::sender_scope(app, &id).is_ok_and(|owner| owned_by(&owner, &item)) {
+            let _ = write_live(&s, &sched, |i| i.state = State::AccountChanged);
+            continue;
+        }
         match decision {
             Due::Wait => {}
             Due::MarkLate => {
@@ -688,14 +749,18 @@ fn run_due(app: &AppHandle) {
 fn send_one(app: &AppHandle, s: &Scheduled, sched: &str, item: &Item, late: bool) {
     let id = item.account.clone();
     // R12: conta trocada depois de agendar.
-    if fingerprint(app, &id).as_deref() != Some(item.from.as_str()) {
+    let Ok(current) = crate::relay::fingerprint(app, &id) else {
+        // Sem acesso ao cofre, não confunda indisponibilidade com troca.
+        return;
+    };
+    if current != item.from {
         if write_live(s, sched, |i| i.state = State::AccountChanged).unwrap_or(false) {
             changed(app, &id);
         }
         return;
     }
     // R9: sem rede, espera (o atraso conta desde a hora marcada).
-    if !online(app, &id) {
+    if !online(app, &id, &item.from) {
         return;
     }
     // R10: a marca vai ao disco antes do SMTP; saiu da fila no meio
@@ -719,7 +784,12 @@ fn send_one(app: &AppHandle, s: &Scheduled, sched: &str, item: &Item, late: bool
         }
     }
     changed(app, &id);
-    let result = mailbox::send_checked(app.clone(), id.clone(), item.draft.clone());
+    let result = mailbox::send_checked(
+        app.clone(),
+        id.clone(),
+        item.draft.clone(),
+        Some(&item.from),
+    );
     match result {
         Ok(()) => {
             // R13: sai da fila e do disco (Enviados e rascunho: `mailbox::send`).
@@ -805,6 +875,84 @@ mod tests {
             state: State::Waiting,
             error: None,
         }
+    }
+
+    #[test]
+    fn early_send_reserves_the_original_until_acceptance_and_respects_forget() {
+        let dir = temp_dir("move");
+        let s = queue_in(&dir);
+        let sched = crate::outbox::new_id();
+        let mut source = item("svc-a");
+        let scope = Scope {
+            id: source.account.clone(),
+            session: "session".into(),
+            url: "https://example.org/".into(),
+            mail: Some(("a@x.com".into(), "imap.x.com".into(), 993)),
+            talk: None,
+            whatsapp: false,
+        };
+        source.draft.owner = Some(scope.clone());
+        write(&dir, &key(), &sched, &source).unwrap();
+        s.queue
+            .lock()
+            .unwrap()
+            .items
+            .insert(sched.clone(), source.clone());
+        let mut grants = papeo_core::communication::MailAccess::default();
+        let old = grants.grant(&scope);
+        grants.retain(|_| false);
+        let permit = grants.grant(&scope);
+        assert!(take(&s, &sched, &scope, &old, true).is_err());
+        let mut other = scope.clone();
+        other.session = "other".into();
+        assert!(take(&s, &sched, &other, &grants.grant(&other), false).is_err());
+        assert_eq!(load(&dir, Some(&key()))[&sched].state, State::Waiting);
+
+        let original = take(&s, &sched, &scope, &permit, true).unwrap();
+        assert!(take(&s, &sched, &scope, &permit, true).is_err());
+        assert!(!write_live(&s, &sched, |i| i.sending = true).unwrap());
+        assert_eq!(load(&dir, Some(&key()))[&sched].state, State::MaybeSent);
+        finish_move(&s, &sched, original, false).unwrap();
+        assert_eq!(load(&dir, Some(&key()))[&sched].state, State::Waiting);
+
+        let original = take(&s, &sched, &scope, &permit, true).unwrap();
+        finish_move(&s, &sched, original, true).unwrap();
+        assert!(!path_of(&dir, &sched).exists());
+        assert!(s.queue.lock().unwrap().moving.is_empty());
+
+        s.queue.lock().unwrap().items.insert(sched.clone(), source);
+        let original = take(&s, &sched, &scope, &permit, true).unwrap();
+        forget_in(&s, Some("svc-b")).1.unwrap();
+        assert!(path_of(&dir, &sched).exists());
+        forget_in(&s, Some(&scope.id)).1.unwrap();
+        finish_move(&s, &sched, original, false).unwrap();
+        assert!(!path_of(&dir, &sched).exists());
+        assert!(s.queue.lock().unwrap().items.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn quota_and_recovery_follow_the_original_sender_even_after_service_reuse() {
+        let mut owner = papeo_core::communication::Scope {
+            id: "svc-a".into(),
+            session: "session".into(),
+            url: "https://example.org/".into(),
+            mail: Some(("a@x.com".into(), "imap.x.com".into(), 993)),
+            talk: None,
+            whatsapp: false,
+        };
+        let legacy = item(&owner.id);
+        let mut current = item(&owner.id);
+        current.draft.owner = Some(owner.clone());
+        let rows = [&legacy, &current];
+        assert!(rows.iter().all(|i| owned_by(&owner, i)));
+        let original = owner.clone();
+        owner.mail.as_mut().unwrap().0 = "outra@example.org".into();
+        assert_eq!(rows.iter().filter(|i| owned_by(&owner, i)).count(), 0);
+        assert!(rows.iter().all(|i| owned_by(&original, i)));
+        owner = original;
+        owner.session = "outra".into();
+        assert!(!owned_by(&owner, &current));
     }
 
     const KEY: [u8; 32] = [9; 32];

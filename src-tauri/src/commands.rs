@@ -118,7 +118,7 @@ pub async fn remove_service(app: AppHandle, state: State<'_, AppState>, id: Stri
     crate::whatsapp::forget_remote(&app, &id);
     crate::cloud::cancel_transfers(&app, Some(&id));
     crate::cloud_work::cancel_account(&app, Some(&id));
-    let removed = state.update(|inner| {
+    let change = state.update(|inner| {
         let pos = inner
             .config
             .services
@@ -140,7 +140,9 @@ pub async fn remove_service(app: AppHandle, state: State<'_, AppState>, id: Stri
             .accounts
             .remove(&id);
         Ok(inner.config.services.remove(pos))
-    })?;
+    });
+    crate::mail_view::sync_access(&app);
+    let removed = change?;
     // Apaga cookies e dados locais da sessão (pasta e, no macOS, o
     // armazenamento do WebKit), com novas tentativas se ainda estiver em uso.
     crate::sessions::remove_later(&app, vec![removed.session]);
@@ -263,10 +265,13 @@ pub async fn set_mail_account(
     // O site dormia pelo IMAP: volta a avisar quando o IMAP sai de cena.
     let slept = previous.as_ref().is_some_and(|m| m.sleep_site);
     let Some(input) = account else {
-        state.update(|inner| {
+        crate::compose_window::can_switch(&id)?;
+        let change = state.update(|inner| {
             inner.service_mut(&id)?.mail = None;
             Ok(())
-        })?;
+        });
+        crate::mail_view::sync_access(&app);
+        change?;
         crate::mail::forget_logged(&app, &id);
         crate::mail::sync(&app);
         {
@@ -330,6 +335,11 @@ pub async fn set_mail_account(
             .unwrap_or_default(),
     }
     .sanitized()?;
+    if previous.as_ref().is_some_and(|old| {
+        old.user != account.user || old.host != account.host || old.port != account.port
+    }) {
+        crate::compose_window::can_switch(&id)?;
+    }
     let secret = input.password.filter(|p| !p.is_empty());
     match &secret {
         Some(secret) => papeo_core::mail::check_secret(secret)?,
@@ -347,10 +357,12 @@ pub async fn set_mail_account(
     let sleeps = account.sleep_site;
     // Conta primeiro, senha depois: uma sincronização no meio não apaga a
     // senha nova por ver a conta ainda sem IMAP.
-    state.update(|inner| {
+    let change = state.update(|inner| {
         inner.service_mut(&id)?.mail = Some(account.clone());
         Ok(())
-    })?;
+    });
+    crate::mail_view::sync_access(&app);
+    change?;
     if let Some(secret) = secret {
         let saved = crate::secrets::Saved {
             host: account.host.clone(),
@@ -365,6 +377,17 @@ pub async fn set_mail_account(
             });
             crate::mail::sync(&app);
             return Err(err);
+        }
+    }
+    if previous.as_ref().is_some_and(|old| {
+        old.host != account.host || old.user != account.user || old.port != account.port
+    }) {
+        let cleanup = crate::relay::forget(&app, &id)
+            .and(crate::communication::forget(&app, &id))
+            .and(crate::mail_cache::forget(&app, &id));
+        if let Err(e) = cleanup {
+            crate::mail::restart(&app, &id);
+            return Err(e);
         }
     }
     // Outro servidor, porta ou usuário: o guardado sem rede da conta antiga
@@ -414,6 +437,7 @@ pub async fn mail_microsoft_login(
     if !kind.accepts_mail(MailAuth::Microsoft) {
         return Err(tr("O login da Microsoft vale só para contas do Outlook.").into());
     }
+    crate::compose_window::can_switch(&id)?;
     let _busy = LoginBusy::take()?;
     // Recuperação do PIN ("Esqueci o PIN") durante o login: o resultado não
     // vale mais, mesmo com o app já desbloqueado por ela.
@@ -471,15 +495,18 @@ pub async fn mail_microsoft_login(
             .unwrap_or_default(),
     }
     .sanitized()?;
+    crate::compose_window::can_switch(&id)?;
     // Conta primeiro, token depois (como em `set_mail_account`).
-    state.update(|inner| {
+    let change = state.update(|inner| {
         // Sob o lock: bloqueado ou com recuperação desde o começo, não grava.
         if inner.locked || crate::lock::wipes() != wipes {
             return Err(tr("A conta mudou durante o login. Tente de novo.").into());
         }
         inner.service_mut(&id)?.mail = Some(account.clone());
         Ok(())
-    })?;
+    });
+    crate::mail_view::sync_access(&app);
+    change?;
     let saved = crate::secrets::Saved {
         host: account.host.clone(),
         port: account.port,
@@ -498,6 +525,20 @@ pub async fn mail_microsoft_login(
         });
         crate::mail::sync(&app);
         return Err(err);
+    }
+    if previous.as_ref().is_some_and(|old| {
+        old.user != account.user
+            || old.host != account.host
+            || old.port != account.port
+            || old.auth != account.auth
+    }) {
+        let cleanup = crate::relay::forget(&app, &id)
+            .and(crate::communication::forget(&app, &id))
+            .and(crate::mail_cache::forget(&app, &id));
+        if let Err(e) = cleanup {
+            crate::mail::restart(&app, &id);
+            return Err(e);
+        }
     }
     crate::mail_offline::forget_if_moved(&app, &id, previous.as_ref(), &account);
     // Conta removida, com os dados apagados ou recuperação do PIN enquanto
@@ -720,6 +761,179 @@ pub async fn hide_popover(app: AppHandle) {
     crate::popover::hide(&app);
 }
 
+fn central_window(
+    webview: &tauri::Webview,
+    scope: &papeo_core::communication::Scope,
+) -> CmdResult<()> {
+    let label = webview.label();
+    if label == crate::state::UI_WEBVIEW
+        || label.strip_prefix(crate::detach::READER_PREFIX) == Some(&scope.id)
+    {
+        return Ok(());
+    }
+    Err(tr("Conta inválida.").into())
+}
+
+#[tauri::command]
+pub async fn local_assist(
+    app: AppHandle,
+    webview: tauri::Webview,
+    scope: papeo_core::communication::Scope,
+    origin: papeo_core::communication::Origin,
+    ticket: String,
+    request: papeo_core::assistant::Request,
+) -> CmdResult<papeo_core::assistant::Response> {
+    central_window(&webview, &scope)?;
+    crate::assistant::request(&app, &scope, &origin, ticket, request).await
+}
+
+#[tauri::command]
+pub async fn central_deadlines(
+    app: AppHandle,
+    webview: tauri::Webview,
+    scope: papeo_core::communication::Scope,
+) -> CmdResult<Vec<u64>> {
+    if webview.label() != crate::state::UI_WEBVIEW {
+        return Err(tr("Conta inválida.").into());
+    }
+    crate::communication::deadlines(app, scope).await
+}
+
+#[tauri::command]
+pub async fn central_list(
+    app: AppHandle,
+    webview: tauri::Webview,
+    scope: papeo_core::communication::Scope,
+) -> CmdResult<Vec<papeo_core::communication::Record>> {
+    let templates_only = crate::compose_window::owns(webview.label(), &scope.id);
+    if !templates_only {
+        central_window(&webview, &scope)?;
+    }
+    crate::communication::access(app, scope, None, templates_only).await
+}
+
+#[tauri::command]
+pub async fn central_change(
+    app: AppHandle,
+    webview: tauri::Webview,
+    scope: papeo_core::communication::Scope,
+    item: papeo_core::communication::Record,
+    remove: bool,
+) -> CmdResult<Vec<papeo_core::communication::Record>> {
+    let templates_only = crate::compose_window::owns(webview.label(), &scope.id);
+    if !templates_only {
+        central_window(&webview, &scope)?;
+    }
+    crate::communication::access(app, scope, Some((item, remove)), templates_only).await
+}
+
+#[tauri::command]
+pub async fn central_wa_search(
+    app: AppHandle,
+    webview: tauri::Webview,
+    scope: papeo_core::communication::Scope,
+    query: String,
+    skip: usize,
+) -> CmdResult<crate::whatsapp::CentralPage> {
+    central_window(&webview, &scope)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::whatsapp::central_search(&app, &scope, &query, skip)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn central_open_chat(
+    app: AppHandle,
+    webview: tauri::Webview,
+    scope: papeo_core::communication::Scope,
+    origin: papeo_core::communication::Origin,
+) -> CmdResult {
+    central_window(&webview, &scope)?;
+    crate::communication::reveal(&app, &scope, &origin)
+}
+
+#[tauri::command]
+pub async fn central_review(
+    app: AppHandle,
+    webview: tauri::Webview,
+    scope: papeo_core::communication::Scope,
+) -> CmdResult<crate::communication::Review> {
+    central_window(&webview, &scope)?;
+    tauri::async_runtime::spawn_blocking(move || crate::communication::review(&app, &scope))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn central_workspace(
+    app: AppHandle,
+    webview: tauri::Webview,
+    scopes: Vec<papeo_core::communication::Scope>,
+    vertical: bool,
+) -> CmdResult {
+    if webview.label() != crate::state::UI_WEBVIEW || !(2..=3).contains(&scopes.len()) {
+        return Err(tr("Conta inválida.").into());
+    }
+    crate::communication::workspace(&app, &scopes, vertical)
+}
+
+#[tauri::command]
+pub async fn mail_relay(
+    app: AppHandle,
+    webview: tauri::Webview,
+    scope: papeo_core::communication::Scope,
+    action: crate::relay::Action,
+) -> CmdResult<crate::relay::View> {
+    central_window(&webview, &scope)?;
+    tauri::async_runtime::spawn_blocking(move || crate::relay::settings(&app, &scope, action))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Navega somente a conta à vista. A página remota não recebe a permissão.
+#[tauri::command]
+pub async fn social_open(
+    app: AppHandle,
+    webview: tauri::Webview,
+    id: String,
+    session: String,
+    channel: Option<String>,
+    external: bool,
+) -> CmdResult<()> {
+    ensure_unlocked(&app)?;
+    if webview.label() != crate::state::UI_WEBVIEW {
+        return Err(tr("Serviço não encontrado.").into());
+    }
+    let view = app.get_webview(&id);
+    let url = {
+        let state = app.state::<AppState>();
+        let inner = state.lock();
+        let s = inner.service(&id)?;
+        if inner.locked
+            || s.session != session
+            || inner.active.as_deref() != Some(&id)
+            || !inner.current_mode().allows(s.context)
+            || inner.reader(&id)
+        {
+            return Err(tr("Serviço não encontrado.").into());
+        }
+        papeo_core::social::destination(s, channel.as_deref())
+            .ok_or(tr("URL inválida."))?
+            .to_owned()
+    };
+    if external {
+        return app
+            .opener()
+            .open_url(&url, None::<&str>)
+            .map_err(|e| e.to_string());
+    }
+    view.ok_or(tr("Serviço não encontrado."))?
+        .navigate(url.parse().map_err(|_| tr("URL inválida."))?)
+        .map_err(|e| e.to_string())
+}
+
 /// Abre o serviço e procura a conversa pelo nome (busca do próprio site).
 #[tauri::command]
 pub async fn open_chat(app: AppHandle, id: String, query: String, exact: bool) -> CmdResult {
@@ -797,20 +1011,7 @@ pub async fn set_overlay(app: AppHandle, state: State<'_, AppState>, open: bool)
     state.lock().overlay = open;
     apply_layout(&app);
     if !open {
-        // Bloqueado: o teclado fica na interface (tela de desbloqueio). Conta
-        // no leitor: o leitor é a interface, e o site dela está escondido.
-        let target = {
-            let inner = state.lock();
-            inner
-                .active
-                .clone()
-                .filter(|id| !inner.locked && !inner.reader(id))
-        };
-        if let Some(webview) = target.and_then(|id| app.get_webview(&id)) {
-            let _ = webview.set_focus();
-        } else if let Some(ui) = app.get_webview(crate::state::UI_WEBVIEW) {
-            let _ = ui.set_focus();
-        }
+        crate::webviews::focus_active(&app);
     }
     Ok(())
 }
@@ -1354,6 +1555,7 @@ pub async fn import_config(app: AppHandle, state: State<'_, AppState>, path: Str
             .map(|organizer| std::mem::replace(&mut inner.organizer, organizer));
         let staged_org = old_org.as_ref().map(|_| state.stage_organizer(&inner));
         let old_config = std::mem::replace(&mut inner.config, config);
+        inner.refresh_mail_access();
         let staged_config = state.stage(&inner);
         inner.last_used.clear();
         inner.sleeping_mail.clear();
@@ -1376,6 +1578,7 @@ pub async fn import_config(app: AppHandle, state: State<'_, AppState>, path: Str
             inner.organizer = old;
         }
         inner.config = old_config;
+        inner.refresh_mail_access();
         // As versões restauradas podem ter chegado ao disco: grava as de
         // volta (tickets novos vencem os preparados acima).
         let back_org = had_org.then(|| state.stage_organizer(&inner));
@@ -1422,7 +1625,7 @@ pub async fn clear_service_data(
     crate::whatsapp::forget_remote(&app, &id);
     crate::cloud::cancel_transfers(&app, Some(&id));
     crate::cloud_work::cancel_account(&app, Some(&id));
-    let (old, was_active) = state.update(|inner| {
+    let change = state.update(|inner| {
         let was_active = inner.active.as_deref() == Some(id.as_str());
         // Tela dividida com esta conta: fecha. Em foco, ela continua à vista
         // (reabre no login); na outra metade, fica a em foco.
@@ -1440,7 +1643,9 @@ pub async fn clear_service_data(
         service.mail = None;
         service.talk = None;
         Ok((old, was_active))
-    })?;
+    });
+    crate::mail_view::sync_access(&app);
+    let (old, was_active) = change?;
     crate::sessions::remove_later(&app, vec![old]);
     // A senha do Talk está no mesmo cofre (por conta).
     let forgotten = crate::mail::forget(&app, &id);
@@ -1708,26 +1913,40 @@ pub async fn set_update_hold(
 #[tauri::command]
 pub async fn mail_folders(
     app: AppHandle,
-    id: String,
+    scope: papeo_core::communication::Scope,
     refresh: bool,
 ) -> CmdResult<Vec<papeo_core::mailbox::Folder>> {
     ensure_unlocked(&app)?;
-    crate::mailbox::folders(app, id, refresh).await
+    crate::mailbox::folders(app, scope, refresh).await
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn mail_list(
     app: AppHandle,
-    id: String,
+    scope: papeo_core::communication::Scope,
     folder: String,
     skip: u32,
     query: String,
     filter: Option<papeo_core::mailbox::Filter>,
     validity: Option<u32>,
+    hub: bool,
 ) -> CmdResult<papeo_core::mailbox::Page> {
     ensure_unlocked(&app)?;
     let filter = filter.unwrap_or_default();
-    crate::mailbox::list(app, id, folder, skip, query, filter, validity).await
+    crate::mailbox::list(
+        app,
+        scope,
+        folder,
+        skip,
+        query,
+        crate::mailbox::ListOptions {
+            filter,
+            validity,
+            hub,
+        },
+    )
+    .await
 }
 
 /// Busca global (spec 47 R9–R12): até 5 mensagens da Caixa de Entrada e
@@ -1735,11 +1954,36 @@ pub async fn mail_list(
 #[tauri::command]
 pub async fn mail_search_global(
     app: AppHandle,
-    id: String,
+    webview: tauri::Webview,
+    scope: papeo_core::communication::Scope,
     query: String,
+    ticket: u64,
 ) -> CmdResult<crate::mailbox::GlobalSearch> {
     ensure_unlocked(&app)?;
-    crate::mailbox::search_global(app, id, query).await
+    if webview.label() != crate::state::UI_WEBVIEW {
+        return Err(tr("Conta inválida.").into());
+    }
+    crate::mailbox::search_global(app, scope, query, ticket).await
+}
+
+/// A paleta inicia uma rodada ou cancela só a rodada que ainda lhe pertence.
+#[tauri::command]
+pub async fn mail_search_session(
+    app: AppHandle,
+    webview: tauri::Webview,
+    end: Option<u64>,
+) -> CmdResult<u64> {
+    if webview.label() != crate::state::UI_WEBVIEW {
+        return Err(tr("Conta inválida.").into());
+    }
+    let readers = app.state::<crate::mailbox::MailReaders>();
+    if let Some(ticket) = end {
+        readers.search.end(ticket);
+        Ok(0)
+    } else {
+        ensure_unlocked(&app)?;
+        Ok(readers.search.begin())
+    }
 }
 
 /// Abre o leitor da conta numa mensagem achada pela busca global (spec 47
@@ -1753,16 +1997,55 @@ pub async fn mail_reveal(
     uid: u32,
     validity: Option<u32>,
     subject: String,
+    scope: Option<papeo_core::communication::Scope>,
 ) -> CmdResult {
     ensure_unlocked(&app)?;
+    let verify = || -> CmdResult<()> {
+        if let Some(owner) = &scope {
+            if id != owner.id || crate::communication::service(&app, owner)?.mail.is_none() {
+                return Err(tr("Conta inválida.").into());
+            }
+        }
+        let state = app.state::<AppState>();
+        let inner = state.lock();
+        let s = inner.service(&id)?;
+        if inner.locked || !inner.current_mode().allows(s.context) || s.mail.is_none() {
+            return Err(tr("Conta inválida.").into());
+        }
+        Ok(())
+    };
+    verify()?;
     if !app.state::<AppState>().lock().reader(&id) {
         return Err(tr("O leitor de e-mail desta conta está desligado.").into());
     }
     let subject: String = subject.chars().filter(|c| !c.is_control()).collect();
     let subject = papeo_core::clip(&subject, 100).to_string();
-    let folder = papeo_core::clip(&folder, 1000).to_string();
+    if scope.is_some()
+        && (validity.is_none_or(|v| v == 0)
+            || uid == 0
+            || folder.len() > 4096
+            || folder.chars().any(char::is_control))
+    {
+        return Err(tr("Conta inválida.").into());
+    }
+    let folder = if scope.is_some() {
+        folder
+    } else {
+        papeo_core::clip(&folder, 1000).to_string()
+    };
     let snap = crate::webviews::activate(&app, Some(id.clone()))?;
-    let _ = app.emit(
+    verify()?;
+    let target = if snap
+        .services
+        .iter()
+        .any(|s| s.service.id == id && s.detached)
+    {
+        format!("{}{id}", crate::detach::READER_PREFIX)
+    } else {
+        crate::state::UI_WEBVIEW.to_string()
+    };
+    let _ = app.emit_to(
+        target.as_str(),
         "papeo://mail-reveal",
         serde_json::json!({
             "id": id,
@@ -1770,6 +2053,7 @@ pub async fn mail_reveal(
             "uid": uid,
             "validity": validity,
             "folder": folder,
+            "owner": scope,
         }),
     );
     Ok(snap)
@@ -1790,10 +2074,10 @@ pub async fn mail_folder_counts(
 #[tauri::command]
 pub async fn mail_cached(
     app: AppHandle,
-    id: String,
+    scope: papeo_core::communication::Scope,
 ) -> CmdResult<papeo_core::mail_cache::MailCache> {
     ensure_unlocked(&app)?;
-    crate::mailbox::cached(app, id).await
+    crate::mailbox::cached(app, scope).await
 }
 
 /// UIDs guardados para ler sem rede, por pasta e geração (spec 42, R9).
@@ -1872,7 +2156,7 @@ pub async fn mail_prefetch(
 #[tauri::command]
 pub async fn mail_open(
     app: AppHandle,
-    id: String,
+    scope: papeo_core::communication::Scope,
     folder: String,
     uid: u32,
     peek: Option<bool>,
@@ -1881,13 +2165,13 @@ pub async fn mail_open(
 ) -> CmdResult<papeo_core::mailbox::MessageView> {
     ensure_unlocked(&app)?;
     let peek = peek.unwrap_or(false);
-    crate::mailbox::open(app, id, folder, uid, peek, size, validity).await
+    crate::mailbox::open(app, scope, folder, uid, peek, size, validity).await
 }
 
 #[tauri::command]
 pub async fn mail_set_flag(
     app: AppHandle,
-    id: String,
+    scope: papeo_core::communication::Scope,
     folder: String,
     uids: Vec<u32>,
     flag: String,
@@ -1895,66 +2179,70 @@ pub async fn mail_set_flag(
     validity: Option<u32>,
 ) -> CmdResult<()> {
     ensure_unlocked(&app)?;
-    crate::mailbox::set_flag(app, id, folder, uids, flag, on, validity).await
+    crate::mailbox::set_flag(app, scope, folder, uids, flag, on, validity).await
 }
 
 #[tauri::command]
 pub async fn mail_move(
     app: AppHandle,
-    id: String,
+    scope: papeo_core::communication::Scope,
     folder: String,
     uids: Vec<u32>,
     target: String,
     validity: Option<u32>,
 ) -> CmdResult<papeo_core::mailbox::Moved> {
     ensure_unlocked(&app)?;
-    crate::mailbox::move_to(app, id, folder, uids, target, validity).await
+    crate::mailbox::move_to(app, scope, folder, uids, target, validity).await
 }
 
 #[tauri::command]
 pub async fn mail_delete(
     app: AppHandle,
-    id: String,
+    scope: papeo_core::communication::Scope,
     folder: String,
     uids: Vec<u32>,
     validity: Option<u32>,
 ) -> CmdResult<papeo_core::mailbox::Moved> {
     ensure_unlocked(&app)?;
-    crate::mailbox::delete(app, id, folder, uids, validity).await
+    crate::mailbox::delete(app, scope, folder, uids, validity).await
 }
 
 /// Marca todas as mensagens da pasta como lidas (spec 28).
 #[tauri::command]
-pub async fn mail_mark_all_read(app: AppHandle, id: String, folder: String) -> CmdResult<()> {
+pub async fn mail_mark_all_read(
+    app: AppHandle,
+    scope: papeo_core::communication::Scope,
+    folder: String,
+) -> CmdResult<()> {
     ensure_unlocked(&app)?;
-    crate::mailbox::mark_all_read(app, id, folder).await
+    crate::mailbox::mark_all_read(app, scope, folder).await
 }
 
 /// Abre o anexo na visualização (spec 21); `false`: tipo sem visualização.
 #[tauri::command]
 pub async fn mail_preview_attachment(
     app: AppHandle,
-    id: String,
+    scope: papeo_core::communication::Scope,
     folder: String,
     uid: u32,
     index: u32,
     validity: Option<u32>,
 ) -> CmdResult<bool> {
     ensure_unlocked(&app)?;
-    crate::mailbox::preview_attachment(app, id, folder, uid, index, validity).await
+    crate::mailbox::preview_attachment(app, scope, folder, uid, index, validity).await
 }
 
 #[tauri::command]
 pub async fn mail_save_attachment(
     app: AppHandle,
-    id: String,
+    scope: papeo_core::communication::Scope,
     folder: String,
     uid: u32,
     index: u32,
     validity: Option<u32>,
 ) -> CmdResult<String> {
     ensure_unlocked(&app)?;
-    crate::mailbox::save_attachment(app, id, folder, uid, index, validity).await
+    crate::mailbox::save_attachment(app, scope, folder, uid, index, validity).await
 }
 
 /// Anexos da original para encaminhar (spec 42, R27–R29): guardados ou do
@@ -1962,21 +2250,21 @@ pub async fn mail_save_attachment(
 #[tauri::command]
 pub async fn mail_forward_attachments(
     app: AppHandle,
-    id: String,
+    scope: papeo_core::communication::Scope,
     folder: String,
     uid: u32,
     indices: Vec<u32>,
     validity: Option<u32>,
 ) -> CmdResult<Vec<crate::mailbox::ForwardAttachment>> {
     ensure_unlocked(&app)?;
-    crate::mailbox::forward_attachments(app, id, folder, uid, indices, validity).await
+    crate::mailbox::forward_attachments(app, scope, folder, uid, indices, validity).await
 }
 
 /// Salva vários anexos numa pasta em Downloads (spec 24); devolve a pasta.
 #[tauri::command]
 pub async fn mail_save_attachments(
     app: AppHandle,
-    id: String,
+    scope: papeo_core::communication::Scope,
     folder: String,
     uid: u32,
     indices: Vec<u32>,
@@ -1984,7 +2272,7 @@ pub async fn mail_save_attachments(
     validity: Option<u32>,
 ) -> CmdResult<String> {
     ensure_unlocked(&app)?;
-    crate::mailbox::save_attachments(app, id, folder, uid, indices, subject, validity).await
+    crate::mailbox::save_attachments(app, scope, folder, uid, indices, subject, validity).await
 }
 
 /// Endereços conhecidos da conta que combinam com `query` (spec 25).
@@ -2005,6 +2293,7 @@ pub async fn mail_contacts(
 #[tauri::command]
 pub async fn mail_send(app: AppHandle, id: String, draft: crate::mailbox::Draft) -> CmdResult<()> {
     ensure_unlocked(&app)?;
+    let draft = crate::mailbox::authorize_draft(&app, &id, draft)?;
     crate::mailbox::send(app, id, draft).await
 }
 
@@ -2015,8 +2304,9 @@ pub async fn mail_save_draft(
     id: String,
     draft: crate::mailbox::Draft,
 ) -> CmdResult<String> {
-    // Sem conferir o bloqueio: o editor salva o que já estava escrito quando
-    // o app bloqueia (a tela some); não abre nem mostra nada.
+    // O editor preserva o texto em memória enquanto o acesso está suspenso.
+    ensure_unlocked(&app)?;
+    let draft = crate::mailbox::authorize_draft(&app, &id, draft)?;
     crate::mailbox::save_draft(app, id, draft).await
 }
 
@@ -2024,25 +2314,25 @@ pub async fn mail_save_draft(
 #[tauri::command]
 pub async fn mail_discard_draft(
     app: AppHandle,
-    id: String,
+    scope: papeo_core::communication::Scope,
     token: Option<String>,
     replaces: Option<crate::mailbox::DraftRef>,
 ) -> CmdResult<()> {
     ensure_unlocked(&app)?;
-    crate::mailbox::discard_draft(app, id, token, replaces).await
+    crate::mailbox::discard_draft(app, scope, token, replaces).await
 }
 
 /// Abre uma mensagem da pasta Rascunhos no editor.
 #[tauri::command]
 pub async fn mail_open_draft(
     app: AppHandle,
-    id: String,
+    scope: papeo_core::communication::Scope,
     folder: String,
     uid: u32,
     validity: Option<u32>,
 ) -> CmdResult<crate::mailbox::OpenedDraft> {
     ensure_unlocked(&app)?;
-    crate::mailbox::open_draft(app, id, folder, uid, validity).await
+    crate::mailbox::open_draft(app, scope, folder, uid, validity).await
 }
 
 /// Responde ao pedido de confirmação de leitura de uma mensagem (spec 56):
@@ -2051,14 +2341,14 @@ pub async fn mail_open_draft(
 #[tauri::command]
 pub async fn mail_receipt(
     app: AppHandle,
-    id: String,
+    scope: papeo_core::communication::Scope,
     folder: String,
     uid: u32,
     validity: Option<u32>,
     send: bool,
 ) -> CmdResult<Option<String>> {
     ensure_unlocked(&app)?;
-    crate::mailbox::receipt(app, id, folder, uid, validity, send).await
+    crate::mailbox::receipt(app, scope, folder, uid, validity, send).await
 }
 
 /// Envio com espera para desfazer (spec 16): confere, guarda e agenda.
@@ -2069,6 +2359,7 @@ pub async fn mail_send_later(
     draft: crate::mailbox::Draft,
 ) -> CmdResult<crate::outbox::Hold> {
     ensure_unlocked(&app)?;
+    let draft = crate::mailbox::authorize_draft(&app, &id, draft)?;
     // Montar o e-mail (anexos em base64) e gravá-lo é trabalho de CPU e
     // disco: fora do executor assíncrono.
     tauri::async_runtime::spawn_blocking(move || crate::outbox::hold(&app, id, draft))
@@ -2085,6 +2376,7 @@ pub async fn mail_schedule(
     at: u64,
 ) -> CmdResult<crate::scheduled::ScheduledView> {
     ensure_unlocked(&app)?;
+    let draft = crate::mailbox::authorize_draft(&app, &id, draft)?;
     tauri::async_runtime::spawn_blocking(move || crate::scheduled::schedule(&app, id, draft, at))
         .await
         .map_err(|e| e.to_string())?
@@ -2094,36 +2386,48 @@ pub async fn mail_schedule(
 #[tauri::command]
 pub async fn mail_scheduled(
     app: AppHandle,
-    id: String,
+    scope: papeo_core::communication::Scope,
 ) -> CmdResult<Vec<crate::scheduled::ScheduledView>> {
-    ensure_unlocked(&app)?;
-    crate::scheduled::list(&app, &id)
+    let permit = app.state::<AppState>().lock().mail_permit(&scope)?;
+    let list = crate::scheduled::list(&app, &scope.id)?;
+    if !permit.active() {
+        return Err(tr("Conta inválida.").into());
+    }
+    Ok(list)
 }
 
 #[tauri::command]
-pub async fn mail_schedule_cancel(app: AppHandle, sched_id: String) -> CmdResult<()> {
-    ensure_unlocked(&app)?;
-    crate::scheduled::cancel(&app, &sched_id)
+pub async fn mail_schedule_cancel(
+    app: AppHandle,
+    scope: papeo_core::communication::Scope,
+    sched_id: String,
+) -> CmdResult<()> {
+    crate::scheduled::take_draft(&app, &sched_id, scope).map(|_| ())
 }
 
 /// Editar um agendado: sai da fila e volta ao editor.
 #[tauri::command]
 pub async fn mail_schedule_edit(
     app: AppHandle,
+    scope: papeo_core::communication::Scope,
     sched_id: String,
 ) -> CmdResult<crate::mailbox::Draft> {
-    ensure_unlocked(&app)?;
-    crate::scheduled::edit(&app, &sched_id).map(|(_, d)| d)
+    crate::scheduled::take_draft(&app, &sched_id, scope)
 }
 
 /// Enviar agora: sai da fila e passa pela espera para desfazer (R17).
 #[tauri::command]
-pub async fn mail_schedule_now(app: AppHandle, sched_id: String) -> CmdResult<crate::outbox::Hold> {
-    ensure_unlocked(&app)?;
-    tauri::async_runtime::spawn_blocking(move || crate::scheduled::send_now(&app, &sched_id))
-        .await
-        .map_err(|e| e.to_string())?
-        .map(|(_, h)| h)
+pub async fn mail_schedule_now(
+    app: AppHandle,
+    scope: papeo_core::communication::Scope,
+    sched_id: String,
+) -> CmdResult<crate::outbox::Hold> {
+    let permit = app.state::<AppState>().lock().mail_permit(&scope)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::scheduled::send_now(&app, &sched_id, scope, permit)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Desfaz um envio em espera; `None` se ele já saiu.
@@ -2299,20 +2603,30 @@ pub async fn talk_logout(app: AppHandle, id: String) -> CmdResult {
 }
 
 #[tauri::command]
-pub async fn talk_rooms(app: AppHandle, id: String) -> CmdResult<Vec<papeo_core::talk::Room>> {
+pub async fn talk_rooms(
+    app: AppHandle,
+    webview: tauri::Webview,
+    scope: papeo_core::communication::Scope,
+    generation: u64,
+    recent: bool,
+) -> CmdResult<Vec<papeo_core::talk::Room>> {
     ensure_unlocked(&app)?;
-    crate::talk::rooms(app, id).await
+    central_window(&webview, &scope)?;
+    crate::talk::rooms(app, scope, generation, recent).await
 }
 
 #[tauri::command]
 pub async fn talk_messages(
     app: AppHandle,
-    id: String,
+    webview: tauri::Webview,
+    scope: papeo_core::communication::Scope,
+    generation: u64,
     token: String,
     before: Option<i64>,
 ) -> CmdResult<crate::talk::Chunk> {
     ensure_unlocked(&app)?;
-    crate::talk::messages(app, id, token, before).await
+    central_window(&webview, &scope)?;
+    crate::talk::messages(app, scope, generation, token, before).await
 }
 
 #[tauri::command]
@@ -2342,6 +2656,18 @@ pub async fn talk_send(
 pub async fn talk_read(app: AppHandle, id: String, token: String, last: i64) -> CmdResult<()> {
     ensure_unlocked(&app)?;
     crate::talk::mark_read(app, id, token, last).await
+}
+
+#[tauri::command]
+pub async fn talk_change(
+    app: AppHandle,
+    webview: tauri::Webview,
+    scope: papeo_core::communication::Scope,
+    generation: u64,
+    change: papeo_core::talk::changes::Change,
+) -> CmdResult<papeo_core::talk::changes::Allowed> {
+    central_window(&webview, &scope)?;
+    crate::talk::change(&app, &scope, generation, change).await
 }
 
 #[tauri::command]
@@ -2423,8 +2749,13 @@ pub async fn wa_state(app: AppHandle, id: String) -> CmdResult<crate::whatsapp::
 }
 
 #[tauri::command]
-pub async fn wa_link(app: AppHandle, id: String, phone: Option<String>) -> CmdResult<()> {
-    crate::whatsapp::link(&app, &id, phone)
+pub async fn wa_link(
+    app: AppHandle,
+    id: String,
+    phone: Option<String>,
+    verify: Option<bool>,
+) -> CmdResult<()> {
+    crate::whatsapp::link(&app, &id, phone, verify.unwrap_or(false))
 }
 
 #[tauri::command]
@@ -2571,7 +2902,7 @@ pub async fn wa_media(
     chat: String,
     msg: String,
     mode: crate::whatsapp::MediaMode,
-) -> CmdResult<String> {
+) -> CmdResult<tauri::ipc::Response> {
     crate::whatsapp::media(&app, &id, &chat, &msg, mode).await
 }
 
@@ -2770,7 +3101,7 @@ pub async fn transcribe_cancel(
 #[tauri::command]
 pub async fn mail_transcribe(
     webview: tauri::Webview,
-    id: String,
+    scope: papeo_core::communication::Scope,
     folder: String,
     uid: u32,
     index: u32,
@@ -2780,7 +3111,7 @@ pub async fn mail_transcribe(
     let app = webview.app_handle().clone();
     ensure_unlocked(&app)?;
     let who = (webview.label().to_owned(), ticket);
-    crate::mailbox::transcribe(app, who, id, folder, uid, index, validity).await
+    crate::mailbox::transcribe(app, who, scope, folder, uid, index, validity).await
 }
 
 /// Modelos de transcrição: o instalado e o download (spec 58, R1).

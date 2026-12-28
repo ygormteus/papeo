@@ -184,8 +184,14 @@ pub fn lock_app(app: &AppHandle) {
             return;
         }
         inner.locked = true;
+        inner.refresh_mail_access();
     }
     // Bloqueado: nenhum conteúdo fica à vista, nem a prévia de um link.
+    crate::assistant::stop_all(app);
+    crate::talk::clear_recent(app);
+    if let Some(readers) = app.try_state::<crate::mailbox::MailReaders>() {
+        readers.search.invalidate();
+    }
     crate::preview::close(app);
     crate::whatsapp::close_locked(app);
     crate::attachment::close_for_lock(app);
@@ -430,6 +436,7 @@ fn wipe_integrations(app: &AppHandle, ids: &[String]) -> Result<(), String> {
     note(crate::cloud_work::forget_all(app));
     note(crate::pdf_positions::forget_all(app));
     note(crate::pdf_signatures::forget_all(app));
+    note(crate::communication::forget_all(app));
     note(crate::mail_cache::forget_all(app));
     note(crate::mail_offline::forget_all(app));
     match first_err {
@@ -490,6 +497,7 @@ fn recover_local(app: &AppHandle) -> Result<(Vec<String>, Vec<crate::talk::Revok
             .iter_mut()
             .map(|s| (s.mail.take(), s.talk.take()))
             .collect();
+        inner.refresh_mail_access();
         (ids, integrations)
     };
     if let Err(err) = wipe_integrations(app, &ids) {

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mail-relay"
+description = "Enables the mail_relay command without any pre-configured scope."
+commands.allow = ["mail_relay"]
+
+[[permission]]
+identifier = "deny-mail-relay"
+description = "Denies the mail_relay command without any pre-configured scope."
+commands.deny = ["mail_relay"]

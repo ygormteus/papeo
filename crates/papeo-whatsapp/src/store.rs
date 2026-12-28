@@ -14,7 +14,10 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
+mod blocks;
+mod joins;
 mod labels;
+pub mod link;
 mod stories;
 pub use labels::{
     Label, LabelError, LabelView, LABELS_MAX, LABEL_AUDIO_MAX, LABEL_NAME_MAX, LABEL_NOTE_MAX,
@@ -24,7 +27,7 @@ pub use stories::{Contact, Story, StoryAuthor, Viewer, CONTACTS_MAX, STATUS_JID,
 pub const CHATS_MAX: usize = 500;
 pub const MSGS_MAX: usize = 500;
 /// Limite da conversa com "Guardar até 10.000 mensagens" (spec 54, R7): o
-/// arquivo da conversa é regravado inteiro quando ela muda.
+/// manifesto da conversa referencia blocos que podem ser reutilizados.
 pub const MSGS_KEEP_MORE: usize = 10_000;
 /// Mensagens antigas vindas do celular além do limite (spec 54, R5): só na
 /// memória, por conversa.
@@ -472,13 +475,32 @@ pub enum Change {
     Chat { chat: String },
 }
 
+/// Depois da primeira leitura a origem pertence àquela união. O número
+/// para mensagens futuras pode mudar enquanto o disco ainda está ocupado.
+#[derive(Serialize, Deserialize)]
+struct MergeReceipt {
+    destination: String,
+    route: String,
+}
+
 #[derive(Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct Index {
-    #[serde(default)]
+    // Uma gravação válida sempre inclui a lista, ainda que vazia.
+    // O restante do índice não permite reconstruir as trancas.
     chats: Vec<Chat>,
     #[serde(default)]
     lid_pn: HashMap<String, String>,
+    /// Uniões confirmadas neste índice. Se o processo parar antes da
+    /// remoção, a sobra nunca é reconhecida como histórico órfão.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    merged_lids: HashMap<String, MergeReceipt>,
+    /// O arquivo temporário de uniões faz parte deste índice.
+    #[serde(default, skip_serializing_if = "is_false")]
+    joining: bool,
+    /// Exclusões explícitas confirmadas antes de remover os arquivos.
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    erasing: HashSet<String>,
     #[serde(default)]
     names: HashMap<String, String>,
     /// "Manter conversas arquivadas" do WhatsApp (R26); sem o sinal do
@@ -488,6 +510,12 @@ struct Index {
     /// Agenda do celular (R61), pelo JID que o WhatsApp sincroniza.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     contacts: HashMap<String, Contact>,
+}
+
+/// O que reaproveitar de cada origem quando a leitura voltar a funcionar.
+enum Recover {
+    All,
+    Starred,
 }
 
 pub struct Store {
@@ -502,6 +530,40 @@ pub struct Store {
     older: HashMap<String, Vec<Msg>>,
     loaded: VecDeque<String>,
     dirty: HashSet<String>,
+    /// Depois de uma falha só o ciclo de gravação tenta de novo. Não
+    /// martela o disco a cada mensagem nem descarta uma lista pendente.
+    write_failed: bool,
+    /// Não substitui um histórico incompleto por uma conversa vazia.
+    unreadable: HashMap<String, Recover>,
+    /// Uma associação pode sobreviver no índice sem a conversa antiga.
+    /// Proteja o número ao abrir, sem carregar mensagens durante o início.
+    pending_aliases: HashMap<String, Vec<String>>,
+    /// IDs removidos por uma limpeza ainda sem confirmação no disco.
+    /// Uma repetição do celular não é uma nova mensagem.
+    clearing: HashMap<String, HashSet<String>>,
+    /// Conversas já unidas em memória. A origem só sai do disco depois
+    /// que destino e índice estão gravados.
+    merging: HashMap<String, String>,
+    /// Uma entrada compacta por destino, só enquanto houver uniões.
+    join_log: joins::JoinLog,
+    cleanup_join_log: bool,
+    /// Durante uma exclusão, a próxima chegada começa uma nova lista.
+    erasing: HashSet<String>,
+    /// Índice reconstruído na abertura. O primeiro despejo precisa
+    /// confirmá-lo antes de substituir o arquivo que serviu de prova.
+    recovered_index: Option<Vec<u8>>,
+    /// Destinos já gravados por despejo, antes de confirmar o índice.
+    published_joins: HashSet<String>,
+    /// Origens já incorporadas ao destino, com remoção a confirmar.
+    merged_lids: HashMap<String, MergeReceipt>,
+    /// Depois de esvaziar o índice, publique as identidades mínimas do
+    /// primeiro lote antes das mensagens. Uma queda não cria órfãos.
+    needs_first_rows: bool,
+    /// A tranca precisa estar no índice anterior antes de publicar conteúdo novo.
+    /// Também vale para gravações por despejo, fora de flush.
+    pending_locks: HashSet<String>,
+    /// Referências de uma sessão que já saiu não gravam novamente.
+    retired: bool,
     index_dirty: bool,
     /// Conta os tamanhos de grupo esquecidos, e `size_forgot` guarda a
     /// contagem do último esquecimento de cada grupo: a resposta pedida
@@ -552,22 +614,71 @@ pub fn phone_of(jid: &str) -> Option<String> {
 }
 
 impl Store {
-    /// Abre a pasta (o que estiver ilegível começa vazio: é só um cache do
-    /// que o WhatsApp manda de novo).
-    pub fn open(dir: &Path) -> Store {
-        let index: Index = std::fs::read(dir.join(INDEX_FILE))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+    fn read_index(dir: &Path) -> std::io::Result<Index> {
+        match std::fs::read(dir.join(INDEX_FILE)) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Index::default()),
+            Err(e) => Err(e),
+        }
+    }
+
+    #[cfg(test)]
+    fn open(dir: &Path) -> Store {
+        Self::try_open(dir).unwrap()
+    }
+
+    /// Sem o índice não sabemos quais conversas estão trancadas.
+    /// Uma falha de leitura nunca equivale a uma conta recém-criada.
+    pub fn try_open(dir: &Path) -> std::io::Result<Store> {
+        let mut index = Self::read_index(dir)?;
+        index.validate_erasing()?;
+        let interrupted = index.joining;
+        if interrupted {
+            index.resume_joins(dir)?;
+        }
+        if index.chats.is_empty() {
+            let erasing: HashSet<_> = index.erasing.iter().map(|id| file_key(id)).collect();
+            // Uma pasta nova ou efetivamente vazia pode começar sem índice.
+            // Preservamos o histórico órfão sem carregá-lo nem sobrescrevê-lo.
+            match std::fs::read_dir(dir.join(MSGS_DIR)) {
+                Ok(entries) => {
+                    for entry in entries {
+                        let path = entry?.path();
+                        if matches!(
+                            path.extension().and_then(|ext| ext.to_str()),
+                            Some("json" | "parts")
+                        ) && !path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .is_some_and(|key| erasing.contains(key))
+                        {
+                            return Err(std::io::ErrorKind::InvalidData.into());
+                        }
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let recovered_index = interrupted
+            .then(|| serde_json::to_vec(&index).map_err(std::io::Error::other))
+            .transpose()?;
         let labels = labels::load(dir);
-        Store {
+        let mut store = Store {
             labels: labels.labels,
             labels_dirty: false,
             labels_changed: false,
             labels_blocked: labels.blocked,
             dir: dir.to_owned(),
+            needs_first_rows: index.chats.is_empty(),
             chats: index.chats.into_iter().map(|c| (c.id.clone(), c)).collect(),
             lid_pn: index.lid_pn,
+            merged_lids: index.merged_lids,
+            join_log: joins::JoinLog::default(),
+            cleanup_join_log: interrupted || joins::log_path(dir).try_exists()?,
+            erasing: index.erasing,
+            recovered_index,
+            published_joins: HashSet::new(),
             names: index.names,
             keep_archived: index.keep_archived,
             contacts: index.contacts,
@@ -578,9 +689,89 @@ impl Store {
             older: HashMap::new(),
             loaded: VecDeque::new(),
             dirty: HashSet::new(),
-            index_dirty: false,
+            write_failed: false,
+            unreadable: HashMap::new(),
+            pending_aliases: HashMap::new(),
+            clearing: HashMap::new(),
+            merging: HashMap::new(),
+            pending_locks: HashSet::new(),
+            retired: false,
+            index_dirty: interrupted,
             size_gen: 0,
             size_forgot: HashMap::new(),
+        };
+        store.protect_mapped_history()?;
+        Ok(store)
+    }
+
+    /// Um índice parcial pode resolver um LID para o número sem ter a
+    /// entrada do histórico trancado no LID. A verificação vem antes das
+    /// listas, da busca e dos eventos, mesmo se o par nunca chegar de novo.
+    fn protect_mapped_history(&mut self) -> std::io::Result<()> {
+        if self.lid_pn.is_empty() && self.merged_lids.is_empty() {
+            return Ok(());
+        }
+        let keys = self.orphan_keys()?;
+        if self
+            .merged_lids
+            .keys()
+            .any(|lid| self.chats.contains_key(lid))
+        {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        self.merged_lids
+            .retain(|lid, _| keys.contains(&file_key(lid)));
+        for (lid, receipt) in &self.merged_lids {
+            // Nunca retire uma sobra só porque há uma marca. Se a
+            // restauração perdeu o destino ou sua entrada no índice,
+            // preserve a última cópia sem entregá-la a outro número.
+            if !is_lid(lid)
+                || !is_pn(&receipt.destination)
+                || !is_pn(&receipt.route)
+                || self.lid_pn.get(lid) != Some(&receipt.route)
+                || !self.chats.contains_key(&receipt.destination)
+            {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+            blocks::read_existing(&self.msgs_path(&receipt.destination))?;
+        }
+        for (lid, pn) in &self.lid_pn {
+            if self.merged_lids.contains_key(lid) || self.erasing.contains(lid) {
+                continue;
+            }
+            if !is_lid(lid) || !is_pn(pn) {
+                continue;
+            }
+            if !self.chats.contains_key(lid) && (keys.is_empty() || !keys.contains(&file_key(lid)))
+            {
+                continue;
+            }
+            // Uma origem ambígua fica trancada até a união, inclusive
+            // se o número já tiver sua própria entrada no índice.
+            if let Some(old) = self.chats.get_mut(lid) {
+                old.locked = true;
+            }
+            self.chats
+                .entry(pn.clone())
+                .or_insert_with(|| Chat {
+                    id: pn.clone(),
+                    ..Chat::default()
+                })
+                .locked = true;
+            self.pending_locks.insert(pn.clone());
+            self.pending_aliases
+                .entry(pn.clone())
+                .or_default()
+                .push(lid.clone());
+        }
+        Ok(())
+    }
+
+    fn merge_pending_aliases(&mut self, chat: &str) {
+        if let Some(sources) = self.pending_aliases.remove(chat) {
+            for source in sources {
+                self.merge(&source, chat);
+            }
         }
     }
 
@@ -592,8 +783,15 @@ impl Store {
             labels_changed: false,
             labels_blocked: None,
             dir: dir.to_owned(),
+            needs_first_rows: true,
             chats: HashMap::new(),
             lid_pn: HashMap::new(),
+            merged_lids: HashMap::new(),
+            join_log: joins::JoinLog::default(),
+            cleanup_join_log: false,
+            erasing: HashSet::new(),
+            recovered_index: None,
+            published_joins: HashSet::new(),
             names: HashMap::new(),
             keep_archived: None,
             contacts: HashMap::new(),
@@ -604,6 +802,13 @@ impl Store {
             older: HashMap::new(),
             loaded: VecDeque::new(),
             dirty: HashSet::new(),
+            write_failed: false,
+            unreadable: HashMap::new(),
+            pending_aliases: HashMap::new(),
+            clearing: HashMap::new(),
+            merging: HashMap::new(),
+            pending_locks: HashSet::new(),
+            retired: false,
             index_dirty: false,
             size_gen: 0,
             size_forgot: HashMap::new(),
@@ -618,11 +823,30 @@ impl Store {
 
     /// Mensagens da conversa na memória (carrega do disco se preciso).
     fn msgs_mut(&mut self, chat: &str) -> &mut Vec<Msg> {
+        self.merge_pending_aliases(chat);
         if !self.msgs.contains_key(chat) {
-            let list: Vec<Msg> = std::fs::read(self.msgs_path(chat))
-                .ok()
-                .and_then(|b| serde_json::from_slice(&b).ok())
-                .unwrap_or_default();
+            // Uma união com a origem ainda no disco depende deste
+            // arquivo. Seu desaparecimento nunca significa conversa nova.
+            let path = self.msgs_path(chat);
+            let history = if self.erasing.contains(chat) {
+                Ok(Vec::new())
+            } else if self.expects_destination(chat) {
+                blocks::read_existing(&path)
+            } else {
+                blocks::read(&path)
+            };
+            let list = match history {
+                Ok(list) => {
+                    self.unreadable.remove(chat);
+                    list
+                }
+                Err(_) => {
+                    self.unreadable
+                        .entry(chat.to_owned())
+                        .or_insert(Recover::All);
+                    Vec::new()
+                }
+            };
             self.msgs.insert(chat.to_owned(), list);
             self.loaded.push_back(chat.to_owned());
             self.evict();
@@ -636,12 +860,24 @@ impl Store {
 
     fn evict(&mut self) {
         while self.loaded.len() > LOADED_MAX {
-            let Some(old) = self.loaded.pop_front() else {
+            // A última é justamente a que msgs_mut vai devolver.
+            let Some(pos) = self
+                .loaded
+                .iter()
+                .take(self.loaded.len() - 1)
+                .position(|key| !self.write_failed || !self.dirty.contains(key))
+            else {
                 break;
             };
-            if self.dirty.remove(&old) {
-                let _ = self.write_msgs(&old);
+            let old = self.loaded[pos].clone();
+            if self.dirty.contains(&old) {
+                if self.write_msgs(&old).is_err() {
+                    self.write_failed = true;
+                    continue;
+                }
+                self.dirty.remove(&old);
             }
+            self.loaded.remove(pos);
             // As antigas só na memória (spec 54) ficam: valem enquanto o
             // app estiver aberto, não enquanto o disco está carregado.
             self.msgs.remove(&old);
@@ -692,27 +928,192 @@ impl Store {
         self.has_older(chat) && self.msgs_mut(chat).first().is_none_or(|f| ts <= f.ts)
     }
 
-    fn write_msgs(&self, chat: &str) -> std::io::Result<()> {
-        let Some(list) = self.msgs.get(chat) else {
+    /// Primeira fase de uma união com conteúdo trancado. O índice em
+    /// disco continua apontando para a origem e para os históricos antigos.
+    /// Acrescenta trancas e identifica o primeiro lote sem copiar prévias
+    /// nem publicar o mapa novo. Isso também vale para o primeiro despejo
+    /// depois de excluir a última conversa durante uma união.
+    fn protect_before_write(&mut self, chat: &str) -> std::io::Result<()> {
+        if !self.needs_first_rows && !self.pending_locks.contains(chat) {
             return Ok(());
-        };
-        std::fs::create_dir_all(self.dir.join(MSGS_DIR))?;
-        let data = serde_json::to_vec(list).map_err(std::io::Error::other)?;
-        write_atomic(&self.msgs_path(chat), &data)
+        }
+        let mut index = Self::read_index(&self.dir)?;
+        if self.needs_first_rows {
+            let present: HashSet<_> = index.chats.iter().map(|c| c.id.clone()).collect();
+            for c in self.chats.values() {
+                if (c.id == chat || self.dirty.contains(&c.id)) && !present.contains(&c.id) {
+                    index.chats.push(Chat {
+                        id: c.id.clone(),
+                        group: c.group,
+                        locked: c.locked,
+                        // A entrega repetida já vai estar no histórico e
+                        // não repõe o prazo. A hora impede que uma mensagem
+                        // mais antiga o mude na retomada (R50).
+                        ts: c.ts,
+                        ephemeral: c.ephemeral,
+                        ..Chat::default()
+                    });
+                }
+            }
+        }
+        let mut missing = self.pending_locks.clone();
+        for old in &mut index.chats {
+            if missing.remove(&old.id) {
+                old.locked = true;
+            }
+        }
+        for id in missing {
+            index.chats.push(Chat {
+                group: id.ends_with("@g.us"),
+                id,
+                locked: true,
+                ..Chat::default()
+            });
+        }
+        std::fs::create_dir_all(&self.dir)?;
+        let data = serde_json::to_vec(&index).map_err(std::io::Error::other)?;
+        write_atomic(&self.dir.join(INDEX_FILE), &data)?;
+        self.needs_first_rows = index.chats.is_empty();
+        self.pending_locks.clear();
+        Ok(())
     }
 
-    /// Grava o que mudou.
+    /// Uma entrega repetida não carrega a marca de favorita do arquivo
+    /// anterior. Preserve-a sem substituir o texto ou a edição mais recente.
+    fn merge_messages(current: &mut Vec<Msg>, mut recovered: Vec<Msg>) {
+        let mut stars: HashMap<_, _> = current
+            .iter_mut()
+            .map(|m| (m.id.as_str(), &mut m.starred))
+            .collect();
+        recovered.retain(|msg| {
+            if let Some(starred) = stars.get_mut(msg.id.as_str()) {
+                **starred |= msg.starred;
+                false
+            } else {
+                true
+            }
+        });
+        current.append(&mut recovered);
+        current.sort_by_key(|m| m.ts);
+    }
+
+    fn write_msgs(&mut self, chat: &str) -> std::io::Result<()> {
+        if self.retired {
+            return Err(std::io::ErrorKind::NotConnected.into());
+        }
+        self.finish_erasing()?;
+        if let Some(data) = &self.recovered_index {
+            write_atomic(&self.dir.join(INDEX_FILE), data)?;
+            self.recovered_index = None;
+        }
+        self.protect_before_write(chat)?;
+        let mut recover = Vec::new();
+        if self.unreadable.contains_key(chat) {
+            recover.push(chat.to_owned());
+        }
+        recover.extend(
+            self.merging
+                .iter()
+                .filter(|(from, to)| to.as_str() == chat && self.unreadable.contains_key(*from))
+                .map(|(from, _)| from.clone()),
+        );
+        for source in recover {
+            // Após uma falha passageira, junta o que chegou nesse intervalo
+            // só depois de conseguir ler a versão completa anterior.
+            let mut recovered = blocks::read_existing(&self.msgs_path(&source))?;
+            let incoming = self.msgs.entry(chat.to_owned()).or_default();
+            let cleared = matches!(self.unreadable.get(&source), Some(Recover::Starred));
+            if cleared {
+                // O servidor pode repetir mensagens anteriores à limpeza.
+                // O mesmo ID não é uma chegada nova. Uma favorita permanece.
+                let removed = self.clearing.entry(chat.to_owned()).or_default();
+                removed.extend(
+                    recovered
+                        .iter()
+                        .filter(|m| !m.starred)
+                        .map(|m| m.id.clone()),
+                );
+                incoming.retain(|m| m.starred || !removed.contains(&m.id));
+                recovered.retain(|msg| msg.starred);
+            }
+            Self::merge_messages(incoming, recovered);
+            if cleared {
+                if let Some(c) = self.chats.get_mut(chat) {
+                    c.last = incoming.last().map(Msg::preview);
+                    self.index_dirty = true;
+                }
+            }
+            self.trim_to_cap(chat);
+            self.unreadable.remove(&source);
+        }
+        let list = self.msgs.get(chat).ok_or(std::io::ErrorKind::NotFound)?;
+        std::fs::create_dir_all(self.dir.join(MSGS_DIR))?;
+        let path = self.msgs_path(chat);
+        if !self.merging.values().any(|to| to == chat) {
+            return blocks::write(&path, list);
+        }
+        let mut log = std::mem::take(&mut self.join_log);
+        let written =
+            blocks::write_prepared(&path, list, |head| self.prepare_join(&mut log, chat, head));
+        self.join_log = log;
+        self.cleanup_join_log = true;
+        written?;
+        self.published_joins.insert(chat.to_owned());
+        Ok(())
+    }
+
+    /// Impede gravações por tarefas atrasadas, inclusive após a limpeza da pasta.
+    pub fn retire(&mut self) {
+        self.retired = true;
+    }
+
+    /// Grava o que mudou. Cada confirmação só sai depois da troca atômica.
     pub fn flush(&mut self) -> std::io::Result<()> {
+        if self.retired {
+            return Err(std::io::ErrorKind::NotConnected.into());
+        }
         self.settle_stories();
         std::fs::create_dir_all(&self.dir)?;
-        let dirty: Vec<String> = self.dirty.drain().collect();
-        for chat in &dirty {
-            self.write_msgs(chat)?;
+        self.finish_erasing()?;
+        let mut failure = None;
+        for chat in self.dirty.iter().cloned().collect::<Vec<_>>() {
+            match self.write_msgs(&chat) {
+                Ok(()) => {
+                    self.dirty.remove(&chat);
+                }
+                Err(err) => {
+                    failure.get_or_insert(err);
+                }
+            }
         }
+        self.write_failed = failure.is_some();
+        self.evict();
+        if let Some(err) = failure {
+            return Err(err);
+        }
+        self.trim_chats("");
         if self.index_dirty {
             let index = Index {
                 chats: self.chats.values().cloned().collect(),
                 lid_pn: self.lid_pn.clone(),
+                joining: false,
+                erasing: HashSet::new(),
+                merged_lids: self
+                    .merged_lids
+                    .iter()
+                    .map(|(lid, receipt)| (lid, &receipt.destination))
+                    .chain(&self.merging)
+                    .filter(|(lid, _)| !self.chats.contains_key(*lid))
+                    .filter_map(|(lid, destination)| {
+                        Some((
+                            lid.clone(),
+                            MergeReceipt {
+                                destination: destination.clone(),
+                                route: self.lid_pn.get(lid)?.clone(),
+                            },
+                        ))
+                    })
+                    .collect(),
                 names: self.names.clone(),
                 keep_archived: self.keep_archived,
                 contacts: self.contacts.clone(),
@@ -720,6 +1121,44 @@ impl Store {
             let data = serde_json::to_vec(&index).map_err(std::io::Error::other)?;
             write_atomic(&self.dir.join(INDEX_FILE), &data)?;
             self.index_dirty = false;
+            self.needs_first_rows = index.chats.is_empty();
+            self.join_log.clear();
+            self.pending_locks.clear();
+            self.merged_lids = index.merged_lids;
+            self.recovered_index = None;
+            self.published_joins.clear();
+            for from in std::mem::take(&mut self.merging).into_keys() {
+                self.unreadable.remove(&from);
+            }
+        }
+        if self.join_log.is_empty() && self.cleanup_join_log {
+            if let Err(e) = self.remove_join_log() {
+                failure.get_or_insert(e);
+            }
+        }
+        // A troca do índice é a confirmação. Uma remoção que falha fica
+        // pendente para o ciclo normal, mesmo se o aplicativo reiniciar.
+        let mut checked = HashSet::new();
+        for lid in self.merged_lids.keys().cloned().collect::<Vec<_>>() {
+            let receipt = &self.merged_lids[&lid];
+            if !self.chats.contains_key(&lid) && self.lid_pn.get(&lid) == Some(&receipt.route) {
+                // Uma gravação por despejo pode ter ocorrido muito antes
+                // da troca do índice. Reconfira também a primeira limpeza.
+                if self.chats.contains_key(&receipt.destination)
+                    && !checked.contains(&receipt.destination)
+                {
+                    if let Err(e) = blocks::read_existing(&self.msgs_path(&receipt.destination)) {
+                        failure.get_or_insert(e);
+                        continue;
+                    }
+                    checked.insert(receipt.destination.clone());
+                }
+                if let Err(e) = blocks::remove(&self.msgs_path(&lid)) {
+                    failure.get_or_insert(e);
+                    continue;
+                }
+            }
+            self.merged_lids.remove(&lid);
         }
         if self.stories_dirty {
             let data = serde_json::to_vec(&self.stories).map_err(std::io::Error::other)?;
@@ -729,11 +1168,19 @@ impl Store {
         if self.labels_dirty {
             self.write_labels()?;
         }
+        if let Some(err) = failure {
+            return Err(err);
+        }
+        // Nenhuma falha da gravação deve reabrir a lista a repetições.
+        self.clearing.clear();
         Ok(())
     }
 
     pub fn is_dirty(&self) -> bool {
         self.index_dirty
+            || self.cleanup_join_log
+            || !self.erasing.is_empty()
+            || !self.merged_lids.is_empty()
             || self.stories_dirty
             || self.labels_dirty
             || !self.dirty.is_empty()
@@ -742,38 +1189,71 @@ impl Store {
 
     /// Aprende que `lid` e `pn` são a mesma pessoa; junta as conversas.
     pub fn learn(&mut self, lid: &str, pn: &str) {
+        self.learn_pair(lid, pn, None);
+    }
+
+    fn learn_pair(&mut self, lid: &str, pn: &str, orphans: Option<&HashSet<String>>) {
         if !is_lid(lid) || !is_pn(pn) || self.lid_pn.get(lid).is_some_and(|p| p == pn) {
             return;
         }
-        if self.lid_pn.len() >= LID_MAX {
+        if self.lid_pn.len() >= LID_MAX && !self.lid_pn.contains_key(lid) {
             return;
         }
-        self.lid_pn.insert(lid.to_owned(), pn.to_owned());
+        if let Some(previous) = self.lid_pn.insert(lid.to_owned(), pn.to_owned()) {
+            if let Some(sources) = self.pending_aliases.get_mut(&previous) {
+                sources.retain(|source| source != lid);
+                if sources.is_empty() {
+                    self.pending_aliases.remove(&previous);
+                }
+            }
+            if self.chats.get(&previous).is_some_and(|chat| chat.locked) {
+                self.set_locked(pn, true);
+            }
+        }
         self.index_dirty = true;
         self.rekey_stories(lid, pn);
         self.rekey_labels(lid, pn);
-        if self.chats.contains_key(lid) {
+        if self.chats.contains_key(lid)
+            || orphans.is_none_or(|keys| !keys.is_empty() && keys.contains(&file_key(lid)))
+        {
             self.merge(lid, pn);
         }
     }
 
     /// Move a conversa `from` para `to` (juntando com a que já existir).
     fn merge(&mut self, from: &str, to: &str) {
-        let Some(old) = self.chats.remove(from) else {
+        // Uma união adiada só pode usar a associação atual. Depois de
+        // incorporada, a origem não pode ser lida para um segundo número.
+        if self.lid_pn.get(from).is_none_or(|current| current != to)
+            || self.merging.contains_key(from)
+            || self.erasing.contains(from)
+            || self.merged_lids.contains_key(from)
+        {
             return;
+        }
+        let old = match self.chats.remove(from) {
+            Some(old) => old,
+            // O primeiro evento após uma restauração parcial pode ser a
+            // associação de identificadores, antes mesmo de uma mensagem.
+            None if self.is_locked(from) => Chat {
+                id: from.to_owned(),
+                locked: true,
+                ..Chat::default()
+            },
+            None => return,
         };
-        let mut moved = std::mem::take(self.msgs_mut(from));
+        let moved = std::mem::take(self.msgs_mut(from));
         self.msgs.remove(from);
         self.older.remove(from);
         self.older.remove(to);
         self.loaded.retain(|c| c != from);
         self.dirty.remove(from);
-        let _ = std::fs::remove_file(self.msgs_path(from));
-        let list = self.msgs_mut(to);
-        let seen: HashSet<String> = list.iter().map(|m| m.id.clone()).collect();
-        moved.retain(|m| !seen.contains(&m.id));
-        list.append(&mut moved);
-        list.sort_by_key(|m| m.ts);
+        self.merging.insert(from.to_owned(), to.to_owned());
+        if let Some(ids) = self.clearing.remove(from) {
+            self.clearing.entry(to.to_owned()).or_default().extend(ids);
+        }
+        let protected = self.is_locked(to);
+        Self::merge_messages(self.msgs_mut(to), moved);
         let cap = if old.keep_more || self.chats.get(to).is_some_and(|c| c.keep_more) {
             MSGS_KEEP_MORE
         } else {
@@ -790,7 +1270,10 @@ impl Store {
         chat.unread = chat.unread.saturating_add(old.unread);
         // Trancada continua trancada; o resto vem da antiga só se a outra é
         // nova.
-        chat.locked |= old.locked;
+        chat.locked |= old.locked || protected;
+        if chat.locked || self.pending_locks.contains(from) {
+            self.pending_locks.insert(to.to_owned());
+        }
         chat.marked_unread |= old.marked_unread;
         chat.keep_more |= old.keep_more;
         chat.pinned = chat.pinned.or(old.pinned);
@@ -989,12 +1472,17 @@ impl Store {
     /// Cria a conversa (com a hora da mensagem que a trouxe) se faltar.
     fn ensure_chat(&mut self, chat: &str, group: bool, ts: i64) {
         if !self.chats.contains_key(chat) {
+            let locked = self.is_locked(chat);
+            if locked {
+                self.pending_locks.insert(chat.to_owned());
+            }
             self.chats.insert(
                 chat.to_owned(),
                 Chat {
                     id: chat.to_owned(),
                     group,
                     ts,
+                    locked,
                     ..Chat::default()
                 },
             );
@@ -1011,18 +1499,28 @@ impl Store {
                 .chats
                 .values()
                 // Fixada e trancada não saem (a trancada perderia a tranca).
-                .filter(|c| c.id != keep && c.pinned.is_none() && !c.locked)
+                .filter(|c| {
+                    c.id != keep
+                        && c.pinned.is_none()
+                        && !c.locked
+                        && !self.dirty.contains(&c.id)
+                        && !self.expects_destination(&c.id)
+                })
                 .min_by_key(|c| c.ts)
                 .map(|c| c.id.clone())
             else {
                 break;
             };
             self.chats.remove(&oldest);
+            self.index_dirty = true;
             self.msgs.remove(&oldest);
             self.older.remove(&oldest);
             self.loaded.retain(|c| c != &oldest);
             self.dirty.remove(&oldest);
-            let _ = std::fs::remove_file(self.msgs_path(&oldest));
+            self.unreadable.remove(&oldest);
+            if !self.retired {
+                let _ = blocks::remove(&self.msgs_path(&oldest));
+            }
         }
     }
 
@@ -1044,6 +1542,13 @@ impl Store {
                 let msg = self.msg_of(inc, body);
                 // Repetida no disco ou na memória (spec 54): nada a fazer.
                 self.msgs_mut(&chat);
+                if self
+                    .clearing
+                    .get(&chat)
+                    .is_some_and(|ids| ids.contains(&msg.id))
+                {
+                    return None;
+                }
                 let known =
                     |l: Option<&Vec<Msg>>| l.is_some_and(|l| l.iter().any(|m| m.id == msg.id));
                 if known(self.msgs.get(&chat)) || known(self.older.get(&chat)) {
@@ -1547,11 +2052,54 @@ impl Store {
         })
     }
 
+    /// Em um lote grande, enumere os históricos uma vez. O índice pode
+    /// estar incompleto. Inclua também blocos que perderam o manifesto.
+    /// Em caso de erro, volte à conferência individual conservadora.
+    fn orphan_keys(&self) -> std::io::Result<HashSet<String>> {
+        let entries = match std::fs::read_dir(self.dir.join(MSGS_DIR)) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+            Err(e) => return Err(e),
+        };
+        let mut keys = HashSet::new();
+        for entry in entries {
+            let path = entry?.path();
+            let Some(ext) = path.extension() else {
+                continue;
+            };
+            if ext.eq_ignore_ascii_case("json") || ext.eq_ignore_ascii_case("parts") {
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    keys.insert(stem.to_ascii_lowercase());
+                    if keys.len() > CHATS_MAX.saturating_add(self.chats.len()) {
+                        return Err(std::io::ErrorKind::InvalidData.into());
+                    }
+                }
+            }
+        }
+        for chat in self.chats.keys() {
+            if keys.is_empty() {
+                break;
+            }
+            keys.remove(&file_key(chat));
+        }
+        Ok(keys)
+    }
+
     /// Lote do histórico (ao vincular): conversas, nomes e mensagens, sem
     /// avisar nem contar como novas (o número de não lidas vem do celular).
     pub fn apply_history(&mut self, h: &History) {
+        let orphans = if h.lid_pn.len() >= 128
+            && self.lid_pn.len() < LID_MAX
+            && h.lid_pn
+                .iter()
+                .any(|(lid, _)| !self.lid_pn.contains_key(lid))
+        {
+            self.orphan_keys().ok()
+        } else {
+            None
+        };
         for (lid, pn) in &h.lid_pn {
-            self.learn(lid, pn);
+            self.learn_pair(lid, pn, orphans.as_ref());
         }
         for (jid, name) in &h.push_names {
             self.remember_name(jid, name);
@@ -1602,7 +2150,8 @@ impl Store {
                 if is_new || hc.ephemeral.is_some() {
                     c.ephemeral = hc.ephemeral;
                 }
-                if hc.locked {
+                if hc.locked && !c.locked {
+                    self.pending_locks.insert(chat.clone());
                     c.locked = true;
                 }
             }
@@ -1794,6 +2343,13 @@ impl Store {
             };
             let msg = self.msg_of(&inc, &body);
             self.msgs_mut(&chat);
+            if self
+                .clearing
+                .get(&chat)
+                .is_some_and(|ids| ids.contains(&msg.id))
+            {
+                continue;
+            }
             let known =
                 |list: Option<&Vec<Msg>>| list.is_some_and(|l| l.iter().any(|m| m.id == msg.id));
             if known(self.msgs.get(&chat)) || known(self.older.get(&chat)) {
@@ -1963,8 +2519,14 @@ impl Store {
     }
 
     pub fn set_locked(&mut self, chat: &str, locked: bool) -> bool {
+        if !locked {
+            self.merge_pending_aliases(chat);
+        }
         // Ainda não guardada (fora do histórico): nasce trancada, para a
         // primeira mensagem não aparecer aberta.
+        if locked && !self.chats.get(chat).is_some_and(|c| c.locked) {
+            self.pending_locks.insert(chat.to_owned());
+        }
         if locked && !self.chats.contains_key(chat) {
             self.chats.insert(
                 chat.to_owned(),
@@ -1991,7 +2553,16 @@ impl Store {
     }
 
     pub fn is_locked(&self, chat: &str) -> bool {
-        self.chats.get(chat).is_some_and(|c| c.locked)
+        // Se só parte do índice sobreviveu, uma nova mensagem ou união
+        // não pode reabrir publicamente um arquivo antigo daquela conversa.
+        self.chats.get(chat).map_or_else(
+            || {
+                let path = self.msgs_path(chat);
+                path.try_exists().unwrap_or(true)
+                    || path.with_extension("parts").try_exists().unwrap_or(true)
+            },
+            |c| c.locked,
+        )
     }
 
     /// Marcada como não lida (`true`) ou lida (zera as não lidas).
@@ -2055,6 +2626,8 @@ impl Store {
 
     /// Tira a conversa e as mensagens do guarda, sem mexer nas etiquetas.
     fn forget_chat(&mut self, chat: &str) -> bool {
+        self.merge_pending_aliases(chat);
+        self.clearing.remove(chat);
         if self.chats.remove(chat).is_none() {
             return false;
         }
@@ -2062,7 +2635,15 @@ impl Store {
         self.older.remove(chat);
         self.loaded.retain(|c| c != chat);
         self.dirty.remove(chat);
-        let _ = std::fs::remove_file(self.msgs_path(chat));
+        self.unreadable.remove(chat);
+        if !self.retired {
+            if self.erase_join(chat) {
+                // Se o disco falhar, a fila permanece para o próximo flush.
+                let _ = self.finish_erasing();
+            } else {
+                let _ = blocks::remove(&self.msgs_path(chat));
+            }
+        }
         self.index_dirty = true;
         true
     }
@@ -2070,9 +2651,33 @@ impl Store {
     /// Tira as mensagens e mantém a conversa (R31); as favoritas ficam.
     pub fn clear_chat(&mut self, chat: &str) -> bool {
         if !self.chats.contains_key(chat) {
-            return false;
+            // Pode ser o primeiro evento de uma conversa com entrada do
+            // índice perdida. Sem arquivo ou blocos, nada a limpar.
+            if !self.is_locked(chat) {
+                return false;
+            }
+            self.ensure_chat(chat, chat.ends_with("@g.us"), 0);
         }
-        self.msgs_mut(chat).retain(|m| m.starred);
+        let mut removed = HashSet::new();
+        self.msgs_mut(chat).retain_mut(|msg| {
+            if !msg.starred {
+                removed.insert(std::mem::take(&mut msg.id));
+            }
+            msg.starred
+        });
+        if !removed.is_empty() {
+            self.clearing
+                .entry(chat.to_owned())
+                .or_default()
+                .extend(removed);
+        }
+        // Limpar conserva favoritas, inclusive as ainda inacessíveis.
+        // Aplique o filtro à origem, nunca às mensagens que chegarem depois.
+        for (source, recovery) in &mut self.unreadable {
+            if source == chat || self.merging.get(source).is_some_and(|to| to == chat) {
+                *recovery = Recover::Starred;
+            }
+        }
         self.older.remove(chat);
         let last = self.msgs_mut(chat).last().map(Msg::preview);
         if let Some(c) = self.chats.get_mut(chat) {
@@ -2313,7 +2918,7 @@ mod tests {
     use crate::content::Body;
     use crate::event::HistoryChat;
 
-    fn tmp() -> PathBuf {
+    pub(super) fn tmp() -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "papeo-wa-store-{}-{}",
             std::process::id(),
@@ -2344,6 +2949,999 @@ mod tests {
             media: None,
             votes: Vec::new(),
         }
+    }
+
+    #[test]
+    fn retired_store_never_recreates_its_directory() {
+        let dir = tmp();
+        let mut s = Store::open(&dir);
+        s.apply(&inc(ANA, "a", 10, "um", false), false);
+        s.retire();
+        std::fs::remove_dir_all(&dir).unwrap();
+        for n in 0..=LOADED_MAX {
+            s.msgs_mut(&format!("vazia{n}"));
+        }
+        assert!(s.flush().is_err());
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn merge_keeps_source_until_target_and_index_commit() {
+        let dir = tmp();
+        let mut s = Store::open(&dir);
+        let lid = "813@lid";
+        s.apply(&inc(lid, "1", 10, "pelo lid", false), false);
+        s.flush().unwrap();
+        let original = s.msgs_path(lid);
+        let blocked = s.msgs_path(ANA).with_extension("tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        s.learn(lid, ANA);
+        assert!(s.flush().is_err());
+        assert_eq!(blocks::read(&original).unwrap().len(), 1);
+        std::fs::remove_dir(blocked).unwrap();
+        let index = dir.join(INDEX_FILE).with_extension("tmp");
+        std::fs::create_dir(&index).unwrap();
+        assert!(s.flush().is_err());
+        assert_eq!(blocks::read(&original).unwrap().len(), 1);
+        std::fs::remove_dir(index).unwrap();
+        s.flush().unwrap();
+        assert!(!original.exists());
+        assert_eq!(Store::open(&dir).msgs_mut(ANA).len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn locked_merge_stays_private_across_both_disk_failures_and_restart() {
+        let dir = tmp();
+        let lid = "813@lid";
+        let mut s = Store::open(&dir);
+        s.apply(&inc(ANA, "1", 10, "público", false), false);
+        s.apply(&inc(lid, "2", 20, "reservado", false), false);
+        assert!(s.set_locked(lid, true));
+        s.flush().unwrap();
+        s.learn(lid, ANA);
+
+        let blocked = dir.join(INDEX_FILE).with_extension("tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(s.flush().is_err());
+        let mut prior = Store::open(&dir);
+        assert!(prior.is_locked(lid));
+        assert!(!prior.is_locked(ANA));
+        assert_eq!(prior.msgs_mut(ANA).len(), 1);
+        assert!(s.dirty.contains(ANA));
+
+        std::fs::remove_dir(&blocked).unwrap();
+        // A gravação isolada também ocorre por despejo, antes do flush.
+        s.write_msgs(ANA).unwrap();
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(s.flush().is_err());
+        let mut partial = Store::open(&dir);
+        assert!(partial.is_locked(ANA));
+        assert!(partial.is_locked(lid));
+        assert_eq!(partial.msgs_mut(ANA).len(), 2);
+        assert_eq!(partial.msgs_mut(lid).len(), 1);
+        assert!(partial.chats(0).iter().all(|row| row.locked));
+
+        std::fs::remove_dir(blocked).unwrap();
+        partial.learn(lid, ANA);
+        partial.flush().unwrap();
+        let mut complete = Store::open(&dir);
+        assert!(complete.is_locked(ANA));
+        assert!(!complete.has_chat(lid));
+        assert_eq!(complete.msgs_mut(ANA).len(), 2);
+        assert!(!s.msgs_path(lid).exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn locked_merge_protects_a_new_destination_and_refuses_an_unreadable_index() {
+        let dir = tmp();
+        let lid = "814@lid";
+        let mut s = Store::open(&dir);
+        s.apply(&inc(lid, "2", 20, "reservado", false), false);
+        s.set_locked(lid, true);
+        s.flush().unwrap();
+        s.learn(lid, ANA);
+        s.write_msgs(ANA).unwrap();
+        assert!(Store::open(&dir).is_locked(ANA));
+        std::fs::write(dir.join(INDEX_FILE), b"{").unwrap();
+        assert!(Store::try_open(&dir).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn missing_empty_or_incomplete_index_does_not_expose_old_messages() {
+        let dir = tmp();
+        let mut s = Store::try_open(&dir).unwrap();
+        s.apply(&inc(ANA, "1", 10, "reservado", false), false);
+        s.set_locked(ANA, true);
+        s.flush().unwrap();
+        let index = dir.join(INDEX_FILE);
+        let saved = std::fs::read(&index).unwrap();
+        let history = std::fs::read(s.msgs_path(ANA)).unwrap();
+        std::fs::remove_file(&index).unwrap();
+        assert!(Store::try_open(&dir).is_err());
+        for value in [r#"{}"#, r#"{"chats":[]}"#] {
+            std::fs::write(&index, value).unwrap();
+            assert!(Store::try_open(&dir).is_err());
+        }
+        assert_eq!(history, std::fs::read(s.msgs_path(ANA)).unwrap());
+        std::fs::write(&index, r#"{"chats":[{"id":"outra@lid"}]}"#).unwrap();
+        let mut partial = Store::try_open(&dir).unwrap();
+        assert!(partial.is_locked(ANA));
+        partial.apply(&inc(ANA, "2", 20, "nova", false), false);
+        assert!(partial.is_locked(ANA));
+        assert!(partial.chats(0).iter().all(|c| c.id != ANA || c.locked));
+        partial.flush().unwrap();
+        assert!(Store::try_open(&dir).unwrap().is_locked(ANA));
+        std::fs::write(&index, saved).unwrap();
+        assert!(Store::try_open(&dir).unwrap().is_locked(ANA));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn partial_index_and_missing_manifest_keep_orphan_blocks_private_and_recoverable() {
+        let dir = tmp();
+        let mut original = Store::try_open(&dir).unwrap();
+        for i in 1..=180 {
+            original.apply(&inc(ANA, &format!("m{i}"), i, "reservado", false), false);
+        }
+        original.set_locked(ANA, true);
+        original.flush().unwrap();
+        let path = original.msgs_path(ANA);
+        let parts = path.with_extension("parts");
+        let manifest = std::fs::read(&path).unwrap();
+        let snapshot = || {
+            std::fs::read_dir(&parts)
+                .unwrap()
+                .map(|entry| {
+                    let path = entry.unwrap().path();
+                    let data = std::fs::read(&path).unwrap();
+                    (path, data)
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let before = snapshot();
+        assert!(!before.is_empty());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(dir.join(INDEX_FILE), r#"{"chats":[{"id":"outra@lid"}]}"#).unwrap();
+        let mut s = Store::try_open(&dir).unwrap();
+        assert!(s.is_locked(ANA));
+        s.apply(&inc(ANA, "m181", 181, "nova", false), false);
+        assert!(s.is_locked(ANA));
+        assert!(s.flush().is_err());
+        assert!(s.is_dirty());
+        assert!(!path.exists());
+        assert_eq!(before, snapshot());
+        assert!(Store::try_open(&dir).unwrap().is_locked(ANA));
+        std::fs::write(&path, manifest).unwrap();
+        s.flush().unwrap();
+        let mut reopened = Store::try_open(&dir).unwrap();
+        assert!(reopened.is_locked(ANA));
+        assert_eq!(reopened.msgs_mut(ANA).len(), 181);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn remap_has_one_source_owner_even_when_the_old_number_receives_a_message() {
+        for already_read in [false, true] {
+            let dir = tmp();
+            let lid = "712@lid";
+            let mut store = Store::open(&dir);
+            store.apply(&inc(lid, "old", 1, "reservada", false), false);
+            store.apply(&inc(lid, "star", 2, "guardada", false), false);
+            store.set_starred(lid, "star", true).unwrap();
+            store.set_locked(lid, true);
+            store.flush().unwrap();
+            let source = store.msgs_path(lid);
+            let bytes = std::fs::read(&source).unwrap();
+            let mut index = Store::read_index(&dir).unwrap();
+            index.chats = vec![Chat {
+                id: "9@lid".into(),
+                ..Chat::default()
+            }];
+            index.lid_pn.insert(lid.to_owned(), ANA.to_owned());
+            std::fs::write(dir.join(INDEX_FILE), serde_json::to_vec(&index).unwrap()).unwrap();
+            let mut restored = Store::try_open(&dir).unwrap();
+            if already_read {
+                assert_eq!(restored.messages(ANA, None, 50).len(), 2);
+                assert!(restored.clear_chat(ANA));
+            }
+            restored.learn(lid, BIA);
+            assert_eq!(restored.resolve(lid), BIA);
+            if !already_read {
+                assert!(restored.clear_chat(BIA));
+            }
+            restored.apply(&inc(ANA, "a", 3, "nova na antiga", false), true);
+            restored.apply(&inc(lid, "b", 4, "nova na atual", false), true);
+            let owner = if already_read { ANA } else { BIA };
+            assert_eq!(restored.merging.get(lid).map(String::as_str), Some(owner));
+            restored.flush().unwrap();
+            assert!(!source.exists());
+            std::fs::write(&source, &bytes).unwrap();
+            let mut after = Store::try_open(&dir).unwrap();
+            assert!(after.is_locked(ANA) && after.is_locked(BIA));
+            for (jid, arrival) in [(ANA, "a"), (BIA, "b")] {
+                let messages = after.messages(jid, None, 50);
+                let ids: Vec<_> = messages.iter().map(|m| m.id.as_str()).collect();
+                if jid == owner {
+                    assert_eq!(ids, ["star", arrival]);
+                } else {
+                    assert_eq!(ids, [arrival]);
+                }
+            }
+            after.flush().unwrap();
+            assert!(!source.exists());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn interrupted_reassignment_cannot_deliver_the_history_to_two_numbers() {
+        for first_read in [false, true] {
+            let dir = tmp();
+            let lid = "712@lid";
+            let mut s = Store::open(&dir);
+            s.apply(&inc(lid, "old", 1, "removida", false), false);
+            s.apply(&inc(lid, "star", 2, "guardada", false), false);
+            s.set_starred(lid, "star", true).unwrap();
+            s.set_locked(lid, true);
+            s.flush().unwrap();
+            let mut index = Store::read_index(&dir).unwrap();
+            index.chats[0].id = "9@lid".to_owned();
+            index.lid_pn.insert(lid.to_owned(), ANA.to_owned());
+            std::fs::write(dir.join(INDEX_FILE), serde_json::to_vec(&index).unwrap()).unwrap();
+            let mut s = Store::try_open(&dir).unwrap();
+            let owner = if first_read { ANA } else { BIA };
+            if first_read {
+                s.messages(ANA, None, 50);
+            }
+            s.learn(lid, BIA);
+            assert!(s.clear_chat(owner));
+            // Despejo do destino. Interrompa ANTES da troca final do índice.
+            s.write_msgs(owner).unwrap();
+            assert!(s.msgs_path(lid).exists());
+            drop(s);
+            let mut resumed = Store::try_open(&dir).unwrap();
+            resumed.apply(&inc(ANA, "a", 3, "na antiga", false), false);
+            resumed.apply(&inc(BIA, "b", 4, "na atual", false), false);
+            assert!(resumed.is_locked(ANA) && resumed.is_locked(BIA));
+            for (jid, arrival) in [(ANA, "a"), (BIA, "b")] {
+                let messages = resumed.messages(jid, None, 50);
+                let ids: Vec<_> = messages.iter().map(|m| m.id.as_str()).collect();
+                if jid == owner {
+                    assert_eq!(ids, ["star", arrival]);
+                } else {
+                    assert_eq!(ids, [arrival]);
+                }
+            }
+            assert_eq!(resumed.resolve(lid), BIA);
+            resumed.flush().unwrap();
+            let mut after = Store::try_open(&dir).unwrap();
+            assert_eq!(after.resolve(lid), BIA);
+            assert!(!after.msgs_path(lid).exists());
+            assert_eq!(after.messages(owner, None, 50).len(), 2);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn interrupted_reassignment_can_resume_twice_for_lists_and_blocks() {
+        for size in [1, 155] {
+            let dir = tmp();
+            let mut s = Store::open(&dir);
+            let lid = "713@lid";
+            for i in 0..size {
+                s.apply(&inc(lid, &format!("s{i}"), i + 1, "anterior", false), false);
+            }
+            s.set_locked(lid, true);
+            s.flush().unwrap();
+            s.learn(lid, ANA);
+            s.write_msgs(ANA).unwrap();
+            // Troca o destino pela segunda vez antes de gravar o índice,
+            // agora após reabrir de uma queda.
+            let mut resumed = Store::try_open(&dir).unwrap();
+            resumed.apply(&inc(ANA, "new", 200, "nova", false), false);
+            resumed.write_msgs(ANA).unwrap();
+            drop(resumed);
+            let mut after = Store::try_open(&dir).unwrap();
+            assert!(after.is_locked(ANA));
+            assert_eq!(after.resolve(lid), ANA);
+            assert_eq!(after.msgs_mut(ANA).len() as i64, size + 1);
+            assert_eq!(after.msgs_mut(ANA).last().unwrap().id, "new");
+            after.flush().unwrap();
+            assert!(!after.msgs_path(lid).exists());
+            assert!(!Store::read_index(&dir).unwrap().joining);
+            assert!(!joins::log_path(&dir).exists());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn interrupted_reassignment_before_replacement_preserves_both_originals() {
+        let dir = tmp();
+        let mut s = Store::open(&dir);
+        let lid = "713@lid";
+        s.apply(&inc(lid, "old", 1, "origem", false), false);
+        s.apply(&inc(ANA, "public", 2, "destino", false), false);
+        s.set_locked(lid, true);
+        s.flush().unwrap();
+        s.learn(lid, ANA);
+        let blocked = s.msgs_path(ANA).with_extension("tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(s.write_msgs(ANA).is_err());
+        std::fs::remove_dir(&blocked).unwrap();
+        let mut resumed = Store::try_open(&dir).unwrap();
+        assert!(resumed.is_locked(ANA) && resumed.is_locked(lid));
+        assert_eq!(resumed.resolve(lid), lid);
+        assert_eq!(resumed.msgs_mut(ANA).len(), 1);
+        assert_eq!(resumed.msgs_mut(ANA)[0].id, "public");
+        assert_eq!(resumed.msgs_mut(lid)[0].id, "old");
+        resumed.learn(lid, ANA);
+        resumed.flush().unwrap();
+        let mut after = Store::try_open(&dir).unwrap();
+        assert!(after.is_locked(ANA));
+        assert_eq!(after.msgs_mut(ANA).len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn interrupted_reassignment_needs_the_active_log_and_ignores_it_after_commit() {
+        let dir = tmp();
+        let mut s = Store::open(&dir);
+        let lid = "715@lid";
+        s.apply(&inc(lid, "1", 1, "privada", false), false);
+        s.set_locked(lid, true);
+        s.flush().unwrap();
+        s.learn(lid, ANA);
+        let log = joins::log_path(&dir);
+        let blocked = log.with_extension("tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(s.write_msgs(ANA).is_err());
+        assert!(!s.msgs_path(ANA).exists());
+        assert!(s.msgs_path(lid).exists());
+        assert!(!Store::read_index(&dir).unwrap().joining);
+        std::fs::remove_dir(&blocked).unwrap();
+        s.write_msgs(ANA).unwrap();
+        let valid = std::fs::read(&log).unwrap();
+        std::fs::remove_file(&log).unwrap();
+        assert!(Store::try_open(&dir).is_err());
+        for invalid in [b"[".as_slice(), b"[]", b"[{}]"] {
+            std::fs::write(&log, invalid).unwrap();
+            assert!(Store::try_open(&dir).is_err());
+            assert!(s.msgs_path(lid).exists());
+        }
+        std::fs::write(&log, &valid).unwrap();
+        let mut resumed = Store::try_open(&dir).unwrap();
+        assert!(resumed.is_locked(ANA));
+        assert!(resumed.clear_chat(ANA));
+        resumed.flush().unwrap();
+        assert!(!log.exists() && !s.msgs_path(lid).exists());
+        // Queda após o índice final mas antes de limpar o diário.
+        std::fs::write(&log, valid).unwrap();
+        let mut after = Store::try_open(&dir).unwrap();
+        assert!(after.msgs_mut(ANA).is_empty());
+        assert!(after.is_dirty());
+        after.flush().unwrap();
+        assert!(!log.exists());
+        assert!(!after.is_dirty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn interrupted_reassignment_rechecks_the_evicted_destination_before_cleanup() {
+        let dir = tmp();
+        let mut s = Store::open(&dir);
+        let lid = "714@lid";
+        s.apply(&inc(lid, "only", 1, "única", false), false);
+        s.set_locked(lid, true);
+        s.flush().unwrap();
+        s.learn(lid, ANA);
+        for i in 0..LOADED_MAX {
+            s.msgs_mut(&format!("vazia{i}"));
+        }
+        assert!(!s.dirty.contains(ANA));
+        assert!(!s.msgs.contains_key(ANA));
+        let dest = s.msgs_path(ANA);
+        let saved = std::fs::read(&dest).unwrap();
+        std::fs::remove_file(&dest).unwrap();
+        assert!(s.flush().is_err());
+        assert!(s.is_dirty() && s.msgs_path(lid).exists());
+        std::fs::write(&dest, saved).unwrap();
+        s.flush().unwrap();
+        assert!(!s.msgs_path(lid).exists());
+        let mut after = Store::try_open(&dir).unwrap();
+        assert!(after.is_locked(ANA));
+        assert_eq!(after.msgs_mut(ANA)[0].id, "only");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn arrival_cannot_replace_missing_destination_before_the_first_read() {
+        let dir = tmp();
+        let lid = "713@lid";
+        let mut s = Store::open(&dir);
+        s.apply(&inc(lid, "old", 1, "removida", false), false);
+        s.apply(&inc(lid, "star", 2, "guardada", false), false);
+        s.set_starred(lid, "star", true).unwrap();
+        s.set_locked(lid, true);
+        s.flush().unwrap();
+        let source = s.msgs_path(lid);
+        let bytes = std::fs::read(&source).unwrap();
+        s.learn(lid, ANA);
+        assert!(s.clear_chat(ANA));
+        s.flush().unwrap();
+        std::fs::write(&source, &bytes).unwrap();
+        let path = s.msgs_path(ANA);
+        let saved = std::fs::read(&path).unwrap();
+        let mut resumed = Store::try_open(&dir).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        resumed.apply(&inc(ANA, "new", 3, "inédita", false), false);
+        assert!(resumed.flush().is_err());
+        assert!(resumed.is_dirty());
+        assert_eq!(std::fs::read(&source).unwrap(), bytes);
+        assert!(!path.exists());
+        std::fs::write(&path, saved).unwrap();
+        resumed.flush().unwrap();
+        assert!(!source.exists());
+        let mut after = Store::try_open(&dir).unwrap();
+        assert!(after.is_locked(ANA));
+        let rows = after.messages(ANA, None, 50);
+        assert_eq!(
+            rows.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["star", "new"]
+        );
+        assert!(rows[0].starred);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn midway_join(dir: &Path, lid: &str) -> Store {
+        let mut s = Store::open(dir);
+        s.apply(&inc(ANA, "dest", 1, "antes", false), false);
+        s.apply(&inc(lid, "source", 2, "privada", false), false);
+        s.set_locked(lid, true);
+        s.flush().unwrap();
+        s.learn(lid, ANA);
+        s.write_msgs(ANA).unwrap();
+        s
+    }
+
+    #[test]
+    fn deleting_during_join_allows_the_first_new_message() {
+        let lid = "717@lid";
+        for reopen in [false, true] {
+            let dir = tmp();
+            let mut s = midway_join(&dir, lid);
+            if reopen {
+                s = Store::try_open(&dir).unwrap();
+            }
+            assert!(s.delete_chat(ANA));
+            assert!(!s.has_chat(ANA));
+            s.apply(&inc(lid, "new", 3, "depois", false), false);
+            s.flush().unwrap();
+            let mut after = Store::try_open(&dir).unwrap();
+            assert_eq!(after.resolve(lid), ANA);
+            assert!(!after.has_chat(lid) && !after.msgs_path(lid).exists());
+            let list = after.messages(ANA, None, 50);
+            assert_eq!(list.len(), 1);
+            assert_eq!(list[0].id, "new");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn deleting_during_join_survives_restart_before_next_flush() {
+        let dir = tmp();
+        let lid = "717@lid";
+        let mut s = midway_join(&dir, lid);
+        assert!(s.delete_chat(ANA));
+        drop(s);
+        let mut after = Store::try_open(&dir).unwrap();
+        assert!(!after.has_chat(ANA) && !after.has_chat(lid));
+        after.apply(&inc(lid, "new", 3, "depois", false), false);
+        after.flush().unwrap();
+        assert_eq!(after.msgs_mut(ANA).len(), 1);
+        assert_eq!(after.msgs_mut(ANA)[0].id, "new");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn first_write_after_deleting_the_last_join_can_stop_before_the_final_index() {
+        for (reopen, locked) in [(false, false), (true, false), (true, true)] {
+            let dir = tmp();
+            let lid = "717@lid";
+            let mut s = midway_join(&dir, lid);
+            assert!(s.delete_chat(ANA));
+            if reopen {
+                s = Store::try_open(&dir).unwrap();
+            }
+            if locked {
+                s.set_locked(ANA, true);
+            }
+            s.apply(&inc(lid, "new", 3, "depois", false), true);
+            s.write_msgs(ANA).unwrap();
+            // Queda depois da primeira chegada e antes do índice final.
+            drop(s);
+            let mut after = Store::try_open(&dir).unwrap();
+            assert!(after.has_chat(ANA) && !after.has_chat(lid));
+            assert_eq!(after.is_locked(ANA), locked);
+            assert_eq!(after.resolve(lid), ANA);
+            let rows = after.messages(ANA, None, 50);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, "new");
+            assert!(!after.msgs_path(lid).exists());
+            after.apply(&inc(ANA, "next", 4, "seguinte", false), false);
+            after.flush().unwrap();
+            assert_eq!(
+                Store::try_open(&dir).unwrap().messages(ANA, None, 50).len(),
+                2
+            );
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn first_write_after_last_join_preserves_ephemeral_on_duplicate_and_stale_messages() {
+        for (locked, seconds) in [(false, 86_400), (true, 604_800), (true, 0)] {
+            let dir = tmp();
+            let lid = "717@lid";
+            let mut s = midway_join(&dir, lid);
+            assert!(s.delete_chat(ANA));
+            if locked {
+                s.set_locked(ANA, true);
+            }
+            let mut first = inc(lid, "id", 120, "privada", false);
+            if let Parsed::Body(b) = &mut first.parsed {
+                b.expiration = Some(seconds);
+            }
+            let expected = (seconds > 0).then_some(seconds);
+            s.apply(&first, true);
+            assert_eq!(s.ephemeral(ANA), expected);
+            s.write_msgs(ANA).unwrap();
+            drop(s);
+            let mut resumed = Store::try_open(&dir).unwrap();
+            assert_eq!(resumed.ephemeral(ANA), expected);
+            assert!(resumed.apply(&first, true).is_none());
+            let mut older = inc(ANA, "old", 119, "fora de ordem", false);
+            if let Parsed::Body(b) = &mut older.parsed {
+                b.expiration = Some(if seconds == 0 { 86_400 } else { 0 });
+            }
+            resumed.apply(&older, false);
+            assert_eq!(resumed.ephemeral(ANA), expected);
+            let row = resumed.chat(ANA).unwrap();
+            assert_eq!(row.ephemeral, expected);
+            assert_eq!(row.locked, locked);
+            assert_eq!(row.ts, 120);
+            assert!(row.last.is_none());
+            assert_eq!(resumed.messages(ANA, None, 10).len(), 2);
+            resumed.flush().unwrap();
+            assert_eq!(Store::try_open(&dir).unwrap().ephemeral(ANA), expected);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn first_write_after_an_empty_index_is_recoverable_without_exposing_a_preview() {
+        let dir = tmp();
+        let mut s = Store::open(&dir);
+        s.apply(&inc(ANA, "a", 3, "reservada", false), false);
+        s.apply(&inc(BIA, "b", 4, "protegida", false), false);
+        s.set_locked(BIA, true);
+        s.write_msgs(ANA).unwrap();
+        s.write_msgs(BIA).unwrap();
+        let before = Store::read_index(&dir).unwrap();
+        assert!(before.chats.iter().all(|c| c.last.is_none()));
+        let mut after = Store::try_open(&dir).unwrap();
+        assert_eq!(after.messages(ANA, None, 1).len(), 1);
+        assert_eq!(after.messages(BIA, None, 1).len(), 1);
+        assert!(after.is_locked(BIA));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn deleting_during_join_retries_the_index_without_losing_a_new_arrival() {
+        let dir = tmp();
+        let lid = "717@lid";
+        let mut s = midway_join(&dir, lid);
+        let fail = dir.join(INDEX_FILE).with_extension("tmp");
+        std::fs::create_dir(&fail).unwrap();
+        assert!(s.delete_chat(ANA));
+        assert!(s.is_dirty() && s.msgs_path(lid).exists() && s.msgs_path(ANA).exists());
+        s.apply(&inc(ANA, "new", 3, "inédita", false), false);
+        assert_eq!(s.msgs_mut(ANA).len(), 1);
+        assert!(s.flush().is_err());
+        assert!(s.is_dirty());
+        std::fs::remove_dir(fail).unwrap();
+        s.flush().unwrap();
+        assert!(!s.is_dirty());
+        let mut after = Store::try_open(&dir).unwrap();
+        assert!(!after.msgs_path(lid).exists());
+        assert_eq!(after.msgs_mut(ANA).len(), 1);
+        assert_eq!(after.msgs_mut(ANA)[0].id, "new");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn deleting_during_join_resumes_a_partial_removal_with_no_other_chats() {
+        let dir = tmp();
+        let lid = "717@lid";
+        let mut s = midway_join(&dir, lid);
+        let block = s.msgs_path(lid).with_extension("parts");
+        std::fs::write(&block, b"ocupado").unwrap();
+        assert!(s.delete_chat(ANA));
+        assert!(s.is_dirty());
+        let index = Store::read_index(&dir).unwrap();
+        assert!(!index.joining && index.chats.is_empty());
+        assert!(index.erasing.contains(lid) && index.erasing.contains(ANA));
+        let mut resumed = Store::try_open(&dir).unwrap();
+        assert!(resumed.chats(0).is_empty());
+        resumed.apply(&inc(lid, "new", 3, "inédita", false), false);
+        assert!(resumed.flush().is_err());
+        std::fs::remove_file(block).unwrap();
+        resumed.flush().unwrap();
+        let mut after = Store::try_open(&dir).unwrap();
+        assert_eq!(after.msgs_mut(ANA).len(), 1);
+        assert_eq!(after.msgs_mut(ANA)[0].id, "new");
+        assert!(Store::read_index(&dir).unwrap().erasing.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn deleting_during_join_preserves_an_unrelated_pending_destination() {
+        for restart in [false, true] {
+            let dir = tmp();
+            let mut s = Store::open(&dir);
+            let lid = "717@lid";
+            let other = "725@lid";
+            for (i, chat) in [lid, other].into_iter().enumerate() {
+                s.apply(&inc(chat, &format!("old{i}"), 1, "trancada", false), false);
+                s.set_locked(chat, true);
+            }
+            s.flush().unwrap();
+            s.learn(lid, ANA);
+            s.learn(other, BIA);
+            s.write_msgs(ANA).unwrap();
+            s.write_msgs(BIA).unwrap();
+            assert!(s.delete_chat(ANA));
+            if restart {
+                s = Store::try_open(&dir).unwrap();
+            }
+            assert!(!s.has_chat(ANA) && !s.has_chat(lid));
+            assert!(s.is_locked(BIA));
+            s.apply(&inc(other, "b", 3, "nova", false), false);
+            s.flush().unwrap();
+            let mut after = Store::try_open(&dir).unwrap();
+            assert_eq!(after.resolve(other), BIA);
+            assert_eq!(
+                after
+                    .msgs_mut(BIA)
+                    .iter()
+                    .map(|m| m.id.as_str())
+                    .collect::<Vec<_>>(),
+                ["old1", "b"]
+            );
+            assert!(after.is_locked(BIA) && !after.msgs_path(other).exists());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn deleting_during_join_rejects_an_ambiguous_index_without_touching_the_files() {
+        let dir = tmp();
+        let lid = "719@lid";
+        let s = midway_join(&dir, lid);
+        let saved = std::fs::read(s.msgs_path(ANA)).unwrap();
+        for active in [false, true] {
+            let mut index = Store::read_index(&dir).unwrap();
+            index.erasing.insert(ANA.to_owned());
+            index.joining = active;
+            std::fs::write(dir.join(INDEX_FILE), serde_json::to_vec(&index).unwrap()).unwrap();
+            assert!(Store::try_open(&dir).is_err());
+            assert_eq!(std::fs::read(s.msgs_path(ANA)).unwrap(), saved);
+            assert!(s.msgs_path(lid).exists());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn first_manifest_during_join_can_be_retried_if_the_process_stops() {
+        let dir = tmp();
+        let lid = "718@lid";
+        let mut s = Store::open(&dir);
+        for i in 0..152 {
+            s.apply(
+                &inc(lid, &format!("s{i}"), i + 1, "histórico", false),
+                false,
+            );
+        }
+        s.set_locked(lid, true);
+        s.flush().unwrap();
+        s.learn(lid, ANA);
+        s.protect_before_write(ANA).unwrap();
+        let path = s.msgs_path(ANA);
+        assert!(!path.exists());
+        let mut log = joins::JoinLog::default();
+        let stop = blocks::write_prepared(&path, &s.msgs[ANA], |head| {
+            s.prepare_join(&mut log, ANA, head)?;
+            Err(std::io::ErrorKind::Interrupted.into())
+        });
+        assert_eq!(stop.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+        assert!(path.with_extension("parts").is_dir());
+        assert!(Store::read_index(&dir).unwrap().joining);
+        drop(s);
+        let mut after = Store::try_open(&dir).unwrap();
+        after.learn(lid, ANA);
+        after.apply(&inc(ANA, "new", 180, "inédita", false), false);
+        after.flush().unwrap();
+        let mut check = Store::try_open(&dir).unwrap();
+        assert!(check.is_locked(ANA));
+        assert_eq!(check.msgs_mut(ANA).len(), 153);
+        assert_eq!(check.msgs_mut(ANA).last().unwrap().id, "new");
+        assert!(!check.msgs_path(lid).exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn committed_clear_does_not_import_a_leftover_source_again() {
+        let dir = tmp();
+        let lid = "712@lid";
+        let mut store = Store::try_open(&dir).unwrap();
+        store.apply(&inc(lid, "old", 1, "removida", false), false);
+        store.apply(&inc(lid, "star", 2, "guardada", false), false);
+        store.set_starred(lid, "star", true).unwrap();
+        store.set_locked(lid, true);
+        store.flush().unwrap();
+        let path = store.msgs_path(lid);
+        let bytes = std::fs::read(&path).unwrap();
+        store.learn(lid, ANA);
+        assert!(store.clear_chat(ANA));
+        store.flush().unwrap();
+        // Simula a interrupção após gravar o índice e antes de retirar a
+        // origem. A união já foi confirmada, inclusive a limpeza.
+        std::fs::write(&path, bytes).unwrap();
+        let dest = store.msgs_path(ANA);
+        let saved = std::fs::read(&dest).unwrap();
+        std::fs::remove_file(&dest).unwrap();
+        let complete = Store::read_index(&dir).unwrap();
+        let mut partial = Store::read_index(&dir).unwrap();
+        partial.chats = vec![Chat {
+            id: "outra@lid".into(),
+            ..Chat::default()
+        }];
+        std::fs::write(dir.join(INDEX_FILE), serde_json::to_vec(&partial).unwrap()).unwrap();
+        assert!(Store::try_open(&dir).is_err());
+        assert!(path.exists());
+        std::fs::write(dir.join(INDEX_FILE), serde_json::to_vec(&complete).unwrap()).unwrap();
+        assert!(Store::try_open(&dir).is_err());
+        assert!(path.exists());
+        std::fs::write(&dest, b"[").unwrap();
+        assert!(Store::try_open(&dir).is_err());
+        assert!(path.exists());
+        std::fs::write(&dest, &saved).unwrap();
+        let mut reopened = Store::try_open(&dir).unwrap();
+        assert!(reopened.is_locked(ANA));
+        assert!(reopened.is_dirty());
+        assert_eq!(reopened.msgs_mut(ANA).len(), 1);
+        assert_eq!(reopened.msgs_mut(ANA)[0].id, "star");
+        // O volume pode falhar depois da abertura, antes da nova tentativa.
+        std::fs::remove_file(&dest).unwrap();
+        assert!(reopened.flush().is_err());
+        assert!(path.exists() && reopened.is_dirty());
+        std::fs::write(&dest, &saved).unwrap();
+        let parts = path.with_extension("parts");
+        std::fs::write(&parts, b"ocupado").unwrap();
+        assert!(reopened.flush().is_err());
+        assert!(reopened.is_dirty());
+        let mut retry = Store::try_open(&dir).unwrap();
+        assert!(retry.is_dirty());
+        std::fs::remove_file(parts).unwrap();
+        retry.flush().unwrap();
+        assert!(!retry.is_dirty());
+        assert!(!path.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn restored_mapping_protects_the_number_before_any_new_event() {
+        for manifest in [true, false] {
+            let dir = tmp();
+            let lid = "742@lid";
+            let mut s = Store::open(&dir);
+            for i in 1..=140 {
+                s.apply(&inc(lid, &format!("m{i}"), i, "antiga", false), false);
+            }
+            s.set_locked(lid, true);
+            s.set_starred(lid, "m18", true).unwrap();
+            s.flush().unwrap();
+            let file = s.msgs_path(lid);
+            let original = std::fs::read(&file).unwrap();
+            if !manifest {
+                std::fs::remove_file(&file).unwrap();
+            }
+            // O índice ainda conhece o contato, mas perdeu sua conversa.
+            let mut index = Store::read_index(&dir).unwrap();
+            index.chats.clear();
+            index.chats.push(Chat {
+                id: "outro@lid".into(),
+                ..Chat::default()
+            });
+            index.lid_pn.insert(lid.to_owned(), ANA.to_owned());
+            std::fs::write(dir.join(INDEX_FILE), serde_json::to_vec(&index).unwrap()).unwrap();
+            let mut s = Store::try_open(&dir).unwrap();
+            let key = s.resolve(lid);
+            assert_eq!(key, ANA);
+            assert!(s.is_locked(&key));
+            // A primeira notificação pode até chegar sem repetir o par.
+            if manifest {
+                s.apply(&inc(ANA, "inicial", 141, "primeira", false), false);
+                assert!(s.chats(0).iter().find(|c| c.id == ANA).unwrap().locked);
+            } else {
+                s.learn(lid, ANA);
+            }
+            assert!(s.clear_chat(&key));
+            s.apply(&inc(ANA, "nova", 142, "depois", false), false);
+            if !manifest {
+                assert!(s.flush().is_err());
+                std::fs::write(&file, &original).unwrap();
+            }
+            s.flush().unwrap();
+            let mut after = Store::try_open(&dir).unwrap();
+            assert!(after.is_locked(ANA));
+            assert_eq!(
+                after
+                    .msgs_mut(ANA)
+                    .iter()
+                    .map(|m| (m.id.as_str(), m.starred))
+                    .collect::<Vec<_>>(),
+                [("m18", true), ("nova", false)]
+            );
+            assert!(!file.exists());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn clear_while_history_is_unreadable_keeps_favorites_and_later_arrivals() {
+        for (merge, arrived, duplicate) in [
+            (false, true, false),
+            (true, true, false),
+            (true, true, true),
+            (true, false, true),
+            (false, false, true),
+            (false, false, false),
+        ] {
+            let dir = tmp();
+            let source = if merge { "821@lid" } else { ANA };
+            let mut s = Store::try_open(&dir).unwrap();
+            for i in 1..=180 {
+                s.apply(&inc(source, &format!("m{i}"), i, "reservado", false), false);
+            }
+            s.set_locked(source, true);
+            s.set_starred(source, "m13", true).unwrap();
+            s.flush().unwrap();
+            let path = s.msgs_path(source);
+            let parts = path.with_extension("parts");
+            let original = std::fs::read(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            if !merge || !arrived {
+                std::fs::write(dir.join(INDEX_FILE), r#"{"chats":[{"id":"outra@lid"}]}"#).unwrap();
+            }
+            let mut s = Store::try_open(&dir).unwrap();
+            if merge && !arrived {
+                let mut batch = History::default();
+                for i in 1..=150 {
+                    batch
+                        .lid_pn
+                        .push((format!("1{i}@lid"), format!("1{i}@s.whatsapp.net")));
+                }
+                batch.lid_pn.push((source.to_owned(), ANA.to_owned()));
+                assert!(s.orphan_keys().unwrap().contains(&file_key(source)));
+                s.apply_history(&batch);
+                assert_eq!(s.resolve(source), ANA);
+                assert_eq!(s.chats.len(), 2);
+            } else if merge {
+                s.learn(source, ANA);
+            }
+            if arrived {
+                s.apply(&inc(ANA, "antes", 181, "descartar", false), false);
+            }
+            assert!(s.is_locked(ANA));
+            assert!(s.clear_chat(ANA));
+            assert!(s.is_locked(ANA));
+            if duplicate {
+                s.apply(&inc(ANA, "m13", 13, "reservado", false), false);
+                s.apply(&inc(ANA, "m14", 14, "antiga", false), false);
+            }
+            s.apply(&inc(ANA, "depois", 182, "nova", false), false);
+            assert!(s.flush().is_err());
+            assert!(s.is_dirty() && parts.is_dir() && !path.exists());
+            std::fs::write(&path, original).unwrap();
+            // A leitura voltou, mas o destino continua sem aceitar a troca.
+            let blocked = s.msgs_path(ANA).with_extension("tmp");
+            std::fs::create_dir(&blocked).unwrap();
+            assert!(s.flush().is_err());
+            assert!(s
+                .apply(&inc(ANA, "m15", 15, "descartada", false), false)
+                .is_none());
+            std::fs::remove_dir(&blocked).unwrap();
+            s.flush().unwrap();
+            let mut reopened = Store::try_open(&dir).unwrap();
+            assert!(reopened.is_locked(ANA));
+            let result: Vec<_> = reopened
+                .msgs_mut(ANA)
+                .iter()
+                .map(|m| (m.id.as_str(), m.starred))
+                .collect();
+            assert_eq!(result, [("m13", true), ("depois", false)]);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn merge_restores_a_temporarily_unreadable_source() {
+        let dir = tmp();
+        let mut s = Store::open(&dir);
+        let lid = "821@lid";
+        s.apply(&inc(lid, "a", 10, "antiga", false), false);
+        s.flush().unwrap();
+        let original = s.msgs_path(lid);
+        let bytes = std::fs::read(&original).unwrap();
+        std::fs::write(&original, b"ilegivel").unwrap();
+        let mut s = Store::open(&dir);
+        s.learn(lid, ANA);
+        s.apply(&inc(ANA, "b", 20, "nova", false), false);
+        assert!(s.flush().is_err());
+        assert_eq!(std::fs::read(&original).unwrap(), b"ilegivel");
+        std::fs::write(&original, bytes).unwrap();
+        s.flush().unwrap();
+        assert_eq!(Store::open(&dir).msgs_mut(ANA).len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_write_keeps_dirty_chats_until_recovered() {
+        let dir = tmp();
+        let mut s = Store::open(&dir);
+        s.apply(&inc(ANA, "a", 10, "um", false), false);
+        s.apply(&inc("2@s.whatsapp.net", "b", 11, "dois", false), false);
+        std::fs::write(dir.join(MSGS_DIR), b"sem espaco").unwrap();
+        assert!(s.flush().is_err());
+        assert_eq!(s.dirty.len(), 2);
+        assert!(s.index_dirty);
+        for n in 0..=LOADED_MAX {
+            s.msgs_mut(&format!("vazia{n}"));
+        }
+        assert_eq!(s.dirty.len(), 2);
+        assert_eq!(s.msgs[ANA][0].text, "um");
+        std::fs::remove_file(dir.join(MSGS_DIR)).unwrap();
+        s.flush().unwrap();
+        assert!(!s.is_dirty());
+        assert!(s.loaded.len() <= LOADED_MAX);
+        let mut reopened = Store::open(&dir);
+        assert_eq!(reopened.msgs_mut(ANA)[0].text, "um");
+        assert_eq!(reopened.msgs_mut("2@s.whatsapp.net")[0].text, "dois");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_replacement_does_not_forget_other_chats_or_overwrite_previous() {
+        let dir = tmp();
+        let mut s = Store::open(&dir);
+        s.apply(&inc(ANA, "a", 10, "antes", false), false);
+        s.flush().unwrap();
+        let blocked = s.msgs_path(ANA).with_extension("tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        s.apply(&inc(ANA, "b", 11, "depois", false), false);
+        s.apply(&inc("2@s.whatsapp.net", "c", 12, "outra", false), false);
+        assert!(s.flush().is_err());
+        assert!(s.dirty.contains(ANA));
+        assert_eq!(Store::open(&dir).msgs_mut(ANA).len(), 1);
+        std::fs::remove_dir(blocked).unwrap();
+        s.flush().unwrap();
+        let mut reopened = Store::open(&dir);
+        assert_eq!(reopened.msgs_mut(ANA).len(), 2);
+        assert_eq!(reopened.msgs_mut("2@s.whatsapp.net").len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

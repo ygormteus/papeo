@@ -14,7 +14,10 @@ use crate::state::{publish, AppState, MailLive, MailStatus, MAIN_WINDOW, UI_WEBV
 use base64::Engine as _;
 use papeo_core::i18n::{tr, trf};
 use papeo_whatsapp::session::{MediaTarget, Outgoing, QuoteRef};
-use papeo_whatsapp::store::{Found, Mention, Msg};
+use papeo_whatsapp::store::{
+    link::{Binding, Resume},
+    Found, Mention, Msg,
+};
 use papeo_whatsapp::{
     qr, Activity, Change, ChatOp, ChatSetting, ChatView, GroupPreview, GroupSettings, Incoming,
     Kind, LabelError, LabelView, MemberOp, MsgKey, Options, Parsed, Poll, Quote, Session, Store,
@@ -64,7 +67,6 @@ pub const OPEN_PREFIX: &str = "wa:";
 /// Pasta do leitor dentro da pasta da sessão da conta.
 const DIR: &str = "papeo-whatsapp";
 /// Marca de conta vinculada (as chaves em `wa.db` valem).
-const LINKED: &str = "linked";
 /// Mensagens por pedido da tela.
 const PAGE: usize = 50;
 /// Avisa só mensagens recentes (a fila de quando o Papeo estava fechado
@@ -134,10 +136,22 @@ pub enum Phase {
     Unlinked,
     /// Mostrando o QR (ou o código) até o celular aprovar.
     Linking,
+    /// A execução anterior não encerrou normalmente. O histórico não foi aberto.
+    Interrupted,
+    /// Não é seguro abrir ou substituir o histórico. Só ações de recuperação.
+    Unavailable,
+    /// A pessoa pediu a confirmação do vínculo existente com o WhatsApp.
+    Verifying,
     Connecting,
     Connected,
     /// Sem conexão; a biblioteca tenta de novo sozinha.
     Offline,
+}
+
+impl Phase {
+    fn readable(self) -> bool {
+        matches!(self, Self::Connecting | Self::Connected | Self::Offline)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Default)]
@@ -152,13 +166,15 @@ pub struct LinkState {
     pub expired: bool,
     /// O celular desvinculou o Papeo.
     pub logged_out: bool,
+    /// Houve erro ao gravar. Os dados pendentes ficam em memória.
+    pub storage_error: bool,
     /// Falha ao abrir a sessão.
     pub error: Option<String>,
 }
 
 struct Account {
     session_key: String,
-    dir: PathBuf,
+    binding: Binding,
     store: Arc<Mutex<Store>>,
     session: Option<Arc<Session>>,
     generation: u64,
@@ -285,10 +301,6 @@ fn data_dir(app: &AppHandle, session: &str) -> PathBuf {
     app.state::<AppState>().sessions_dir.join(session).join(DIR)
 }
 
-fn is_linked(dir: &Path) -> bool {
-    dir.join(LINKED).exists()
-}
-
 /// Apaga as chaves de uma vinculação que não terminou.
 fn remove_keys(dir: &Path) {
     for name in [
@@ -390,8 +402,18 @@ fn store_of(app: &AppHandle, id: &str) -> Result<Arc<Mutex<Store>>, String> {
     let accounts = lock_accounts(&w);
     accounts
         .get(id)
+        .filter(|a| a.link.phase.readable())
         .map(|a| a.store.clone())
         .ok_or_else(|| tr("Conta não encontrada.").into())
+}
+
+// Mesmo com Trancadas abertas no leitor, a central nunca exibe essas conversas.
+pub fn public_chat(app: &AppHandle, id: &str, chat: &str) -> bool {
+    store_of(app, id).is_ok_and(|store| {
+        let s = lock_store(&store);
+        let key = s.resolve(chat);
+        s.has_chat(&key) && !s.is_locked(&key)
+    })
 }
 
 /// Pasta do leitor da conta.
@@ -400,7 +422,8 @@ fn dir_of(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
     let accounts = lock_accounts(&w);
     accounts
         .get(id)
-        .map(|a| a.dir.clone())
+        .filter(|a| a.link.phase.readable())
+        .map(|a| a.binding.dir().to_path_buf())
         .ok_or_else(|| tr("Conta não encontrada.").into())
 }
 
@@ -446,9 +469,9 @@ pub fn sync(app: &AppHandle) {
             if !keep {
                 gone.push(id.clone());
                 if let Some(s) = acc.session.take() {
-                    stopped.push((s, Cleanup::new(dir_gate(&w, &acc.dir))));
+                    stopped.push((s, Cleanup::new(dir_gate(&w, acc.binding.dir()))));
                 }
-                let _ = lock_store(&acc.store).flush();
+                finish_session(acc);
             }
             keep
         });
@@ -457,23 +480,37 @@ pub fn sync(app: &AppHandle) {
                 continue;
             }
             let dir = data_dir(app, session);
-            let linked = is_linked(&dir);
-            let store = Store::open(&dir);
+            let control = state
+                .store_path
+                .with_file_name("whatsapp-links")
+                .join(session);
+            let binding = Binding::new(dir.clone(), control);
+            let (phase, store, error) = match binding.open() {
+                Ok(Resume::Ready(store)) => (Phase::Connecting, *store, None),
+                Ok(Resume::Interrupted) => (Phase::Interrupted, Store::empty(&dir), None),
+                Ok(Resume::Fresh) => (Phase::Unlinked, Store::empty(&dir), None),
+                Ok(Resume::CleanupRequired) => (
+                    Phase::Unavailable,
+                    Store::empty(&dir),
+                    Some(cleanup_error()),
+                ),
+                // Não abra o histórico nem aceite um QR sobre uma pasta
+                // incerta. O registro vazio permite repetir Desvincular.
+                Err(_) => (Phase::Unavailable, Store::empty(&dir), Some(index_error())),
+            };
+            let linked = phase.readable();
             let unread = store.unread_total(now());
             accounts.insert(
                 id.clone(),
                 Account {
                     session_key: session.clone(),
-                    dir,
+                    binding,
                     store: Arc::new(Mutex::new(store)),
                     session: None,
                     generation: 0,
                     link: LinkState {
-                        phase: if linked {
-                            Phase::Connecting
-                        } else {
-                            Phase::Unlinked
-                        },
+                        phase,
+                        error: error.clone(),
                         ..LinkState::default()
                     },
                     open_chat: None,
@@ -496,6 +533,8 @@ pub fn sync(app: &AppHandle) {
                 id.clone(),
                 if linked {
                     MailStatus::Connecting
+                } else if let Some(detail) = error {
+                    MailStatus::Offline { detail }
                 } else {
                     MailStatus::NoPassword
                 },
@@ -533,9 +572,19 @@ pub fn sync(app: &AppHandle) {
         });
     }
     for id in start {
-        start_session(app, &id, None);
+        let _ = start_session(app, &id, None, Phase::Connecting);
     }
     publish(app);
+}
+
+/// Sob o lock do registro. A geração sai de circulação antes que outra
+/// possa receber eventos ou assumir o mesmo diretório.
+fn finish_session(account: &Account) {
+    let mut store = lock_store(&account.store);
+    if account.link.phase.readable() && store.flush().is_ok() {
+        let _ = account.binding.finish();
+    }
+    store.retire();
 }
 
 /// Encerra todas as sessões e esquece as contas da memória (`sync`
@@ -551,7 +600,12 @@ pub fn stop_all(app: &AppHandle, logout: bool) {
         let sessions = accounts
             .drain()
             .filter_map(|(_, mut a)| {
-                let _ = lock_store(&a.store).flush();
+                if logout {
+                    let _ = a.binding.revoke();
+                    lock_store(&a.store).retire();
+                } else {
+                    finish_session(&a);
+                }
                 a.session.take()
             })
             .collect();
@@ -577,46 +631,47 @@ pub fn flush_all(app: &AppHandle) {
     let Some(w) = registry(app) else {
         return;
     };
-    let stores: Vec<Arc<Mutex<Store>>> = lock_accounts(&w)
-        .values()
-        .map(|a| a.store.clone())
-        .collect();
-    for store in stores {
-        let _ = lock_store(&store).flush();
+    for (_, account) in lock_accounts(&w).drain() {
+        finish_session(&account);
     }
 }
 
 /// Começa (ou recomeça) a sessão: conecta com as chaves que existem ou, sem
 /// elas, vincula (QR, ou o código para `phone`).
-fn start_session(app: &AppHandle, id: &str, phone: Option<String>) {
-    let Some(w) = registry(app) else {
-        return;
-    };
+fn start_session(
+    app: &AppHandle,
+    id: &str,
+    phone: Option<String>,
+    request: Phase,
+) -> Result<(), String> {
+    let w = registry(app).ok_or(tr("WhatsApp não iniciado."))?;
     let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-    let (dir, store, old, linked, lock) = {
+    let (binding, store, old, lock) = {
         let mut accounts = lock_accounts(&w);
-        let Some(acc) = accounts.get_mut(id) else {
-            return;
-        };
+        let acc = accounts.get_mut(id).ok_or(tr("Conta não encontrada."))?;
+        match (request, acc.link.phase) {
+            (Phase::Connecting, Phase::Connecting) if acc.generation == 0 => {}
+            (Phase::Verifying, Phase::Interrupted) if phone.is_none() => {}
+            (Phase::Linking, Phase::Unlinked | Phase::Linking) => {}
+            (Phase::Linking, phase) if phase.readable() => {
+                return Err(tr("Esta conta já está vinculada.").into());
+            }
+            _ => return Err(tr("Conta inválida.").into()),
+        }
         acc.generation = generation;
-        let linked = is_linked(&acc.dir);
         acc.link = LinkState {
-            phase: if linked {
-                Phase::Connecting
-            } else {
-                Phase::Linking
-            },
+            phase: request,
             ..LinkState::default()
         };
         emit_link(app, id, &acc.link);
         (
-            acc.dir.clone(),
+            acc.binding.clone(),
             acc.store.clone(),
             acc.session.take(),
-            linked,
-            dir_gate(&w, &acc.dir),
+            dir_gate(&w, acc.binding.dir()),
         )
     };
+    let linked = request != Phase::Linking;
     // A sessão velha para (com a chamada dela): os eventos dela não chegam.
     if old.is_some() {
         calls::drop_call_of(app, &w, id);
@@ -636,7 +691,7 @@ fn start_session(app: &AppHandle, id: &str, phone: Option<String>) {
         let app = app.clone();
         let id = id.to_owned();
         let store = store.clone();
-        let dir = dir.clone();
+        let dir = binding.dir().to_path_buf();
         std::thread::Builder::new()
             .name("papeo-wa-events".into())
             .spawn(move || run_events(&app, &id, generation, &store, &dir, rx))
@@ -654,16 +709,29 @@ fn start_session(app: &AppHandle, id: &str, phone: Option<String>) {
         if !current(&app, &id, generation) {
             return;
         }
-        if !is_linked(&dir) {
-            // Chaves de uma tentativa anterior que não terminou.
-            remove_keys(&dir);
+        if !linked {
+            // A limpeza anterior pode ter sido interrompida. Só uma nova
+            // vinculação explícita chega aqui com a conta sem vínculo.
+            let clean = prepare_link(&app, &id, &binding).await;
+            if !current(&app, &id, generation) {
+                return;
+            }
+            if let Err(error) = clean {
+                set_link(&app, &id, generation, |l| {
+                    l.phase = Phase::Unlinked;
+                    l.error = Some(error);
+                });
+                return;
+            }
+        } else if !matches!(binding.linked(), Ok(true)) {
+            stop_quiet(&app, &id, generation, Stop::Failed);
+            return;
         }
-        let marker = dir.clone();
         let sink: papeo_whatsapp::Sink = Arc::new(move |e| {
             let _ = tx.send(e);
         });
         let opts = Options {
-            dir,
+            dir: binding.dir().to_path_buf(),
             pair_phone: phone,
             history_per_chat: papeo_whatsapp::store::MSGS_MAX,
         };
@@ -686,7 +754,7 @@ fn start_session(app: &AppHandle, id: &str, phone: Option<String>) {
                     // Desvincularam enquanto conectava: desvincula também no
                     // WhatsApp (melhor esforço), senão o aparelho fica na
                     // lista do celular.
-                    if linked && !is_linked(&marker) {
+                    if linked && matches!(binding.revoked(), Ok(true)) {
                         let _ = tokio::time::timeout(Duration::from_secs(15), s.logout()).await;
                     } else {
                         stop_session(&s).await;
@@ -696,7 +764,9 @@ fn start_session(app: &AppHandle, id: &str, phone: Option<String>) {
             Err(err) => {
                 // Sem vínculo, a tela volta ao "vincular" mostrando o erro.
                 set_link(&app, &id, generation, |l| {
-                    l.phase = if linked {
+                    l.phase = if request == Phase::Verifying {
+                        Phase::Interrupted
+                    } else if linked {
                         Phase::Offline
                     } else {
                         Phase::Unlinked
@@ -711,6 +781,7 @@ fn start_session(app: &AppHandle, id: &str, phone: Option<String>) {
             }
         }
     });
+    Ok(())
 }
 
 /// Geração da conta agora e a contagem de apagamentos (bloqueio que apaga,
@@ -729,8 +800,59 @@ fn current(app: &AppHandle, id: &str, generation: u64) -> bool {
     })
 }
 
-/// Trata os eventos da sessão em ordem; grava o guarda no máximo a cada
-/// 2 s (e no fim).
+fn current_phase(app: &AppHandle, id: &str, generation: u64) -> Option<Phase> {
+    let w = registry(app)?;
+    let accounts = lock_accounts(&w);
+    accounts
+        .get(id)
+        .filter(|a| a.generation == generation)
+        .map(|a| a.link.phase)
+}
+
+/// Uma sessão em verificação usa somente as chaves que já existiam. Um
+/// QR novo não pode associar o histórico antigo a outro número.
+fn confirm_link(app: &AppHandle, id: &str, generation: u64, connected: bool) -> bool {
+    let Some(w) = registry(app) else { return false };
+    let link = {
+        let mut accounts = lock_accounts(&w);
+        let Some(acc) = accounts.get_mut(id).filter(|a| a.generation == generation) else {
+            return false;
+        };
+        let result = match acc.link.phase {
+            Phase::Verifying if connected => acc.binding.verified_store().map(|saved| {
+                *lock_store(&acc.store) = saved;
+            }),
+            Phase::Linking => acc.binding.confirm(),
+            Phase::Connected | Phase::Connecting | Phase::Offline
+                if matches!(acc.binding.linked(), Ok(true)) =>
+            {
+                acc.binding.confirm()
+            }
+            _ => Err(std::io::ErrorKind::PermissionDenied.into()),
+        };
+        if result.is_err() {
+            drop(accounts);
+            stop_quiet(app, id, generation, Stop::Failed);
+            return false;
+        }
+        let storage_error = acc.link.storage_error;
+        acc.link = LinkState {
+            phase: if connected {
+                Phase::Connected
+            } else {
+                Phase::Connecting
+            },
+            storage_error,
+            ..LinkState::default()
+        };
+        acc.link.clone()
+    };
+    emit_link(app, id, &link);
+    true
+}
+
+/// Trata os eventos da sessão em ordem. Depois de uma falha, passa de 2 s
+/// para até 60 s entre tentativas, mesmo com mensagens chegando sem parar.
 fn run_events(
     app: &AppHandle,
     id: &str,
@@ -740,42 +862,78 @@ fn run_events(
     rx: Receiver<WaEvent>,
 ) {
     let mut last_flush = Instant::now();
-    let flush = |store: &Mutex<Store>| {
-        let mut s = lock_store(store);
-        if s.is_dirty() {
-            let _ = s.flush();
+    let mut interval = 2;
+    let mut flush = |force: bool| {
+        if !force && last_flush.elapsed() < Duration::from_secs(interval) {
+            return;
         }
+        last_flush = Instant::now();
+        let failed = {
+            // Mesma ordem de sync/unlink. A retirada da conta invalida o
+            // guarda antes de apagar a pasta. Nenhum lock durante emit_link.
+            let Some(w) = registry(app) else { return };
+            let accounts = lock_accounts(&w);
+            if !accounts.get(id).is_some_and(|a| {
+                a.generation == generation
+                    && a.link.phase.readable()
+                    && std::ptr::eq(a.store.as_ref(), store)
+            }) {
+                return;
+            }
+            let mut s = lock_store(store);
+            drop(accounts);
+            s.is_dirty() && s.flush().is_err()
+        };
+        interval = if failed { (interval * 2).min(60) } else { 2 };
+        set_link(app, id, generation, |link| link.storage_error = failed);
     };
     loop {
         match rx.recv_timeout(Duration::from_secs(2)) {
             Ok(event) => {
-                if !current(app, id, generation) {
-                    break;
+                let Some(phase) = current_phase(app, id, generation) else {
+                    return;
+                };
+                match &event {
+                    WaEvent::Qr(_) | WaEvent::PairCode(_) | WaEvent::PairTimeout
+                        if phase != Phase::Linking =>
+                    {
+                        stop_quiet(app, id, generation, Stop::Failed);
+                        return;
+                    }
+                    WaEvent::Connected
+                    | WaEvent::Paired { .. }
+                    | WaEvent::LoggedOut
+                    | WaEvent::PairTimeout
+                    | WaEvent::Qr(_)
+                    | WaEvent::PairCode(_) => {}
+                    // Sem vínculo confirmado, nenhum dado de conta entra na
+                    // memória, no disco, nas notificações ou na busca.
+                    _ if !phase.readable() => continue,
+                    _ => {}
                 }
                 handle(app, id, generation, store, dir, event);
-                emit_labels(app, id, store);
-                if last_flush.elapsed() > Duration::from_secs(2) && current(app, id, generation) {
-                    flush(store);
-                    last_flush = Instant::now();
+                let Some(phase) = current_phase(app, id, generation) else {
+                    return;
+                };
+                if phase.readable() {
+                    emit_labels(app, id, store);
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
-                if !current(app, id, generation) {
-                    break;
+                let Some(phase) = current_phase(app, id, generation) else {
+                    return;
+                };
+                if !phase.readable() {
+                    continue;
                 }
                 remind_due(app, id, store);
                 expire_locked(app, id);
-                flush(store);
-                last_flush = Instant::now();
             }
             Err(RecvTimeoutError::Disconnected) => break,
         }
+        flush(false);
     }
-    // A conta saiu, desvinculou ou esqueceu o PIN: quem a tirou já gravou
-    // (ou apagou); gravar aqui recriaria a pasta apagada.
-    if current(app, id, generation) {
-        flush(store);
-    }
+    flush(true);
 }
 
 fn handle(
@@ -800,39 +958,19 @@ fn handle(
             l.phase = Phase::Linking;
             l.code = Some(code);
         }),
-        WaEvent::PairTimeout => {
-            set_link(app, id, generation, |l| {
-                l.phase = Phase::Unlinked;
-                l.qr = None;
-                l.code = None;
-                l.expired = true;
-            });
-            stop_quiet(app, id, generation, false);
-        }
+        WaEvent::PairTimeout => stop_quiet(app, id, generation, Stop::Timeout),
         WaEvent::Paired { .. } => {
-            let _ = std::fs::write(dir.join(LINKED), b"1");
-            set_link(app, id, generation, |l| {
-                l.phase = Phase::Connecting;
-                l.qr = None;
-                l.code = None;
-                l.expired = false;
-                l.logged_out = false;
-            });
-            set_live(app, id, Some(MailStatus::Connecting), None);
+            if confirm_link(app, id, generation, false) {
+                set_live(app, id, Some(MailStatus::Connecting), None);
+            }
         }
         WaEvent::Connected => {
-            // Sem a marca (conta que já tinha chaves de antes da marca):
-            // conectou, então está vinculada.
-            if !is_linked(dir) {
-                let _ = std::fs::write(dir.join(LINKED), b"1");
+            if confirm_link(app, id, generation, true) {
+                set_live(app, id, Some(MailStatus::Ok), Some(unread_now(store)));
+                emit_chats(app, id);
+                refresh_groups(app, id, true);
+                reannounce(app, id);
             }
-            set_link(app, id, generation, |l| {
-                l.phase = Phase::Connected;
-                l.error = None;
-            });
-            set_live(app, id, Some(MailStatus::Ok), Some(unread_now(store)));
-            refresh_groups(app, id, true);
-            reannounce(app, id);
         }
         WaEvent::Disconnected => {
             lock_store(store).abort_contacts_sync();
@@ -841,7 +979,7 @@ fn handle(
                     l.phase = Phase::Offline;
                 }
             });
-            if is_linked(dir) {
+            if current(app, id, generation) {
                 set_live(
                     app,
                     id,
@@ -852,19 +990,7 @@ fn handle(
                 );
             }
         }
-        WaEvent::LoggedOut => {
-            // O celular desvinculou: as chaves não valem mais (R17).
-            stop_quiet(app, id, generation, true);
-            set_link(app, id, generation, |l| {
-                *l = LinkState {
-                    phase: Phase::Unlinked,
-                    logged_out: true,
-                    ..LinkState::default()
-                };
-            });
-            set_live(app, id, Some(MailStatus::Auth), Some(0));
-            emit_chats(app, id);
-        }
+        WaEvent::LoggedOut => stop_quiet(app, id, generation, Stop::Logout),
         WaEvent::Message(inc) => on_message(app, id, store, &inc),
         WaEvent::History(h) if h.on_demand => on_older(app, id, store, &h),
         WaEvent::History(h) => {
@@ -917,6 +1043,7 @@ fn handle(
             let key = s.resolve(&chat);
             if s.set_locked(&key, locked) {
                 drop(s);
+                crate::communication::changed(app, id);
                 emit_chats(app, id);
             }
         }
@@ -929,6 +1056,7 @@ fn handle(
             };
             if let Some((key, ids)) = removed {
                 drop_cached(dir, &key, &ids);
+                crate::communication::changed(app, id);
                 set_live(app, id, None, Some(unread_now(store)));
                 emit_chats(app, id);
             }
@@ -1109,17 +1237,34 @@ fn handle(
     }
 }
 
-/// Encerra a sessão desta geração sem pedir nada ao WhatsApp. `wipe`:
-/// apaga também as chaves e as conversas (desvinculada pelo celular).
-fn stop_quiet(app: &AppHandle, id: &str, generation: u64, wipe: bool) {
-    let Some(w) = registry(app) else {
-        return;
-    };
-    let (session, dir, store, lock) = {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    Cancel,
+    Timeout,
+    Failed,
+    Logout,
+}
+
+/// Invalida a geração antes de parar a conexão. Uma falha de confirmação
+/// preserva a pasta. Só a desvinculação autoriza apagar histórico.
+fn stop_quiet(app: &AppHandle, id: &str, generation: u64, reason: Stop) {
+    let Some(w) = registry(app) else { return };
+    let wipe = reason == Stop::Logout;
+    let (session, binding, cleanup, next, link) = {
         let mut accounts = lock_accounts(&w);
         let Some(acc) = accounts.get_mut(id).filter(|a| a.generation == generation) else {
             return;
         };
+        if matches!(reason, Stop::Cancel | Stop::Timeout)
+            && !matches!(acc.link.phase, Phase::Linking | Phase::Verifying)
+        {
+            return;
+        }
+        let interrupted = !wipe
+            && (acc.link.phase != Phase::Linking || !matches!(acc.binding.linked(), Ok(false)));
+        let cleanup = Cleanup::new(dir_gate(&w, acc.binding.dir()));
+        let revoke_failed = wipe && acc.binding.revoke().is_err();
+        acc.generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         acc.open_chat = None;
         acc.fresh.clear();
         acc.sized.clear();
@@ -1127,52 +1272,143 @@ fn stop_quiet(app: &AppHandle, id: &str, generation: u64, wipe: bool) {
         acc.watch_seq = acc.watch_seq.wrapping_add(1);
         acc.channel_polls.clear();
         acc.contacts_asked = false;
-        if wipe {
-            acc.channel_pics.clear();
-            acc.avatars.clear();
-            acc.avatar_bytes = 0;
-            acc.groups_at = None;
+        acc.locked_open = None;
+        acc.link = LinkState {
+            logged_out: wipe,
+            phase: if interrupted {
+                Phase::Interrupted
+            } else if wipe {
+                Phase::Unavailable
+            } else {
+                Phase::Unlinked
+            },
+            expired: reason == Stop::Timeout,
+            error: if revoke_failed {
+                Some(cleanup_error())
+            } else if reason == Stop::Failed {
+                Some(binding_error())
+            } else {
+                None
+            },
+            ..LinkState::default()
+        };
+        {
+            let mut store = lock_store(&acc.store);
+            if !wipe && store.is_dirty() {
+                let _ = store.flush();
+            }
+            store.retire();
         }
+        acc.store = Arc::new(Mutex::new(Store::empty(acc.binding.dir())));
+        acc.channel_pics.clear();
+        acc.avatars.clear();
+        acc.avatar_bytes = 0;
+        acc.groups_at = None;
         (
             acc.session.take(),
-            acc.dir.clone(),
-            acc.store.clone(),
-            dir_gate(&w, &acc.dir),
+            acc.binding.clone(),
+            cleanup,
+            acc.generation,
+            acc.link.clone(),
         )
     };
-    // A chamada da conta acaba já (a vaga tem lock próprio, pego sozinho).
-    calls::drop_call_of(app, &w, id);
-    // Na ordem: um "vincular" pedido depois disto espera a limpeza.
-    let cleanup = Cleanup::new(lock);
-    if wipe {
-        let _ = std::fs::remove_file(dir.join(LINKED));
-        *lock_store(&store) = Store::empty(&dir);
+    let cleared = !wipe || crate::communication::forget(app, id).is_ok();
+    if current(app, id, next) {
+        emit_link(app, id, &link);
+        set_live(
+            app,
+            id,
+            Some(if wipe {
+                MailStatus::Auth
+            } else {
+                MailStatus::NoPassword
+            }),
+            Some(0),
+        );
+        emit_chats(app, id);
     }
+    calls::drop_call_of(app, &w, id);
+    let app = app.clone();
+    let id = id.to_owned();
     tauri::async_runtime::spawn(async move {
         let held = cleanup.hold().await;
         if let Some(s) = session {
             stop_session(&s).await;
         }
         if wipe {
-            let _ = tauri::async_runtime::spawn_blocking(move || wipe_dir(&dir)).await;
-        } else if !is_linked(&dir) {
-            remove_keys(&dir);
+            let result = clean_history(&binding, cleared, CleanupReason::Logout).await;
+            report_cleanup(&app, &id, next, &result);
+        } else if matches!(reason, Stop::Cancel | Stop::Timeout)
+            && matches!(binding.linked(), Ok(false))
+            && matches!(binding.revoked(), Ok(false))
+        {
+            remove_keys(binding.dir());
         }
         drop(cleanup);
         drop(held);
     });
 }
 
-/// Apaga a pasta do leitor (algumas tentativas: o SQLite pode demorar a
-/// soltar o arquivo no Windows).
-fn wipe_dir(dir: &Path) {
-    for attempt in 0..5u64 {
-        match std::fs::remove_dir_all(dir) {
-            Ok(()) => return,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-            Err(_) => std::thread::sleep(Duration::from_millis(400 * (attempt + 1))),
+fn binding_error() -> String {
+    tr("Não foi possível confirmar o vínculo do WhatsApp. Verifique a conexão e o armazenamento. O histórico foi preservado.").into()
+}
+
+fn cleanup_error() -> String {
+    tr("A desvinculação não terminou. O vínculo pode continuar ativo. Verifique o disco, tente desvincular novamente e confira Aparelhos conectados no celular.").into()
+}
+
+fn report_cleanup(app: &AppHandle, id: &str, generation: u64, result: &Result<(), String>) {
+    set_link(app, id, generation, |link| {
+        link.phase = if result.is_ok() {
+            Phase::Unlinked
+        } else {
+            Phase::Unavailable
+        };
+        link.error = result.as_ref().err().cloned();
+    });
+}
+
+enum CleanupReason {
+    Logout,
+    BeforePairing,
+}
+
+/// O SQLite pode demorar a liberar o arquivo no Windows. Enquanto a limpeza
+/// não terminar, a revogação impede acesso mesmo depois de reiniciar o app.
+async fn clean_history(
+    binding: &Binding,
+    cleared: bool,
+    reason: CleanupReason,
+) -> Result<(), String> {
+    let binding = binding.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        for attempt in 0..5 {
+            let result = match reason {
+                CleanupReason::Logout => binding.erase_after_logout(cleared),
+                CleanupReason::BeforePairing => binding.clear_unlinked(cleared),
+            };
+            if result.is_ok() {
+                return if cleared {
+                    Ok(())
+                } else {
+                    Err(cleanup_error())
+                };
+            }
+            if attempt < 4 {
+                std::thread::sleep(Duration::from_millis(400 * (attempt + 1)));
+            }
         }
-    }
+        Err(cleanup_error())
+    })
+    .await
+    .map_err(|_| cleanup_error())?
+}
+
+async fn prepare_link(app: &AppHandle, id: &str, binding: &Binding) -> Result<(), String> {
+    let pending = binding.revoked().map_err(|_| cleanup_error())?;
+    let cleared = !pending || crate::communication::forget(app, id).is_ok();
+    clean_history(binding, cleared, CleanupReason::BeforePairing).await?;
+    binding.begin_pairing().map_err(|_| binding_error())
 }
 
 // ---------------------------------------------------------------------------
@@ -1593,16 +1829,28 @@ fn ensure_reader(app: &AppHandle, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn index_error() -> String {
+    tr("Não foi possível ler o índice protegido do WhatsApp. Verifique o disco e reabra o Papeo.")
+        .into()
+}
+
 pub fn link_state(app: &AppHandle, id: &str) -> Result<LinkState, String> {
     ensure_reader(app, id)?;
     let w = registry(app).ok_or(tr("WhatsApp não iniciado."))?;
     let accounts = lock_accounts(&w);
-    Ok(accounts.get(id).map(|a| a.link.clone()).unwrap_or_default())
+    Ok(accounts
+        .get(id)
+        .map(|a| a.link.clone())
+        .unwrap_or_else(|| LinkState {
+            phase: Phase::Unavailable,
+            error: Some(index_error()),
+            ..LinkState::default()
+        }))
 }
 
 /// Começa a vincular (R9): QR na tela ou, com `phone`, o código para
 /// digitar no celular.
-pub fn link(app: &AppHandle, id: &str, phone: Option<String>) -> Result<(), String> {
+pub fn link(app: &AppHandle, id: &str, phone: Option<String>, verify: bool) -> Result<(), String> {
     ensure_reader(app, id)?;
     let phone = match phone.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
         Some(raw) => Some(papeo_whatsapp::phone_digits(raw).ok_or(tr(
@@ -1610,42 +1858,23 @@ pub fn link(app: &AppHandle, id: &str, phone: Option<String>) -> Result<(), Stri
         ))?),
         None => None,
     };
-    {
-        let w = registry(app).ok_or(tr("WhatsApp não iniciado."))?;
-        let accounts = lock_accounts(&w);
-        let acc = accounts.get(id).ok_or(tr("Conta não encontrada."))?;
-        if is_linked(&acc.dir) {
-            return Err(tr("Esta conta já está vinculada.").into());
-        }
-    }
-    start_session(app, id, phone);
-    Ok(())
+    let request = if verify {
+        Phase::Verifying
+    } else {
+        Phase::Linking
+    };
+    start_session(app, id, phone, request)
 }
 
-/// Desiste de vincular.
+/// Desistir de uma verificação não desfaz o vínculo nem apaga as chaves.
 pub fn link_cancel(app: &AppHandle, id: &str) -> Result<(), String> {
+    ensure_reader(app, id)?;
     let Some(w) = registry(app) else {
         return Ok(());
     };
-    let generation = {
-        let accounts = lock_accounts(&w);
-        match accounts.get(id) {
-            Some(acc) if !is_linked(&acc.dir) => acc.generation,
-            _ => return Ok(()),
-        }
-    };
-    stop_quiet(app, id, generation, false);
-    let fresh = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-    let link = {
-        let mut accounts = lock_accounts(&w);
-        accounts.get_mut(id).map(|acc| {
-            acc.generation = fresh;
-            acc.link = LinkState::default();
-            acc.link.clone()
-        })
-    };
-    if let Some(link) = link {
-        emit_link(app, id, &link);
+    let generation = lock_accounts(&w).get(id).map(|a| a.generation);
+    if let Some(generation) = generation {
+        stop_quiet(app, id, generation, Stop::Cancel);
     }
     Ok(())
 }
@@ -1654,12 +1883,12 @@ pub fn link_cancel(app: &AppHandle, id: &str) -> Result<(), String> {
 /// deste computador (R17).
 pub async fn unlink(app: &AppHandle, id: &str) -> Result<(), String> {
     ensure_reader(app, id)?;
-    let (session, dir, link, cleanup) = {
+    let (session, binding, link, cleanup, next) = {
         let w = registry(app).ok_or(tr("WhatsApp não iniciado."))?;
         let mut accounts = lock_accounts(&w);
         let acc = accounts.get_mut(id).ok_or(tr("Conta não encontrada."))?;
         // Antes de a tela poder pedir "vincular" de novo.
-        let cleanup = Cleanup::new(dir_gate(&w, &acc.dir));
+        let cleanup = Cleanup::new(dir_gate(&w, acc.binding.dir()));
         acc.generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         acc.open_chat = None;
         acc.fresh.clear();
@@ -1670,14 +1899,21 @@ pub async fn unlink(app: &AppHandle, id: &str) -> Result<(), String> {
         acc.channel_polls.clear();
         acc.channel_pics.clear();
         acc.contacts_asked = false;
-        let _ = std::fs::remove_file(acc.dir.join(LINKED));
-        *lock_store(&acc.store) = Store::empty(&acc.dir);
-        acc.link = LinkState::default();
+        let invalid = acc.binding.revoke().is_err();
+        acc.locked_open = None;
+        lock_store(&acc.store).retire();
+        acc.store = Arc::new(Mutex::new(Store::empty(acc.binding.dir())));
+        acc.link = LinkState {
+            phase: Phase::Unavailable,
+            error: invalid.then(cleanup_error),
+            ..LinkState::default()
+        };
         (
             acc.session.take(),
-            acc.dir.clone(),
+            acc.binding.clone(),
             acc.link.clone(),
             cleanup,
+            acc.generation,
         )
     };
     // A chamada da conta acaba (os eventos da geração velha não chegam).
@@ -1692,11 +1928,12 @@ pub async fn unlink(app: &AppHandle, id: &str) -> Result<(), String> {
         let _ = tokio::time::timeout(Duration::from_secs(5), s.call_end()).await;
         let _ = tokio::time::timeout(Duration::from_secs(15), s.logout()).await;
     }
-    let wipe = dir.clone();
-    let _ = tauri::async_runtime::spawn_blocking(move || wipe_dir(&wipe)).await;
+    let cleared = crate::communication::forget(app, id).is_ok();
+    let result = clean_history(&binding, cleared, CleanupReason::Logout).await;
+    report_cleanup(app, id, next, &result);
     drop(cleanup);
     drop(held);
-    Ok(())
+    result
 }
 
 /// Conta removida (ou "sair da conta"): desvincula no WhatsApp em segundo
@@ -1708,7 +1945,8 @@ pub fn forget_remote(app: &AppHandle, id: &str) {
     let session = {
         let mut accounts = lock_accounts(&w);
         accounts.remove(id).and_then(|mut acc| {
-            let _ = std::fs::remove_file(acc.dir.join(LINKED));
+            lock_store(&acc.store).retire();
+            let _ = acc.binding.revoke();
             acc.session.take()
         })
     };
@@ -2056,8 +2294,10 @@ pub enum MediaMode {
     View,
     /// Salva em Downloads.
     Save,
-    /// Devolve `data:` para tocar ou mostrar no leitor (áudio, figurinha).
+    /// Compatibilidade com o visualizador de fotos.
     Data,
+    /// Bytes para os elementos de mídia do leitor, sem passar por Base64.
+    Binary,
 }
 
 /// Tipo de conteúdo seguro para a tela, pelo tipo da mensagem.
@@ -2136,9 +2376,13 @@ pub async fn media(
     chat: &str,
     msg_id: &str,
     mode: MediaMode,
-) -> Result<String, String> {
+) -> Result<tauri::ipc::Response, String> {
     ensure_reader(app, id)?;
-    let wipes = crate::lock::wipes();
+    let json = |s: String| {
+        serde_json::to_string(&s)
+            .map(tauri::ipc::Response::new)
+            .map_err(|e| e.to_string())
+    };
     let before = epoch(app, id);
     let store = store_of(app, id)?;
     ensure_unlocked(app, id, &store, chat)?;
@@ -2148,7 +2392,7 @@ pub async fn media(
     if m.media.is_none() {
         return Err(tr("Esta mensagem não tem arquivo para baixar.").into());
     }
-    let max = if mode == MediaMode::Data {
+    let max = if matches!(mode, MediaMode::Data | MediaMode::Binary) {
         if !matches!(
             m.kind,
             Kind::Voice | Kind::Audio | Kind::Sticker | Kind::Image | Kind::Video
@@ -2162,19 +2406,32 @@ pub async fn media(
     if m.size.is_some_and(|n| n > max) {
         return Err(tr("Arquivo grande demais para abrir pelo Papeo.").into());
     }
-    let bytes = media_bytes(app, id, chat, &m, &store, max).await?;
+    let mut bytes = media_bytes(app, id, chat, &m, &store, max).await?;
     // Bloqueou, esqueceu o PIN ou a conta saiu do leitor durante o download.
-    if crate::lock::wipes() != wipes || ensure_reader(app, id).is_err() {
+    if epoch(app, id) != before || ensure_reader(app, id).is_err() {
         return Err(tr("A conta mudou durante o download. Tente de novo.").into());
     }
+    ensure_unlocked(app, id, &store, chat)?;
     // Áudio de mensagem etiquetada ainda sem cópia (spec 57, R5): aproveita,
     // se a conta ainda é a mesma (o guarda antigo não grava mais nada).
     if matches!(m.kind, Kind::Voice | Kind::Audio) && epoch(app, id) == before {
         keep_label_audio(app, id, chat, msg_id, &store, &bytes).await;
     }
+    if epoch(app, id) != before || ensure_reader(app, id).is_err() {
+        return Err(tr("A conta mudou durante o download. Tente de novo.").into());
+    }
+    ensure_unlocked(app, id, &store, chat)?;
+    if mode == MediaMode::Binary {
+        // Sufixo curto [MIME ASCII][comprimento u8]. O MIME vem apenas
+        // da lista de tipos de mídia permitidos, nunca da extensão.
+        let mime = safe_mime(m.kind, m.mime.as_deref());
+        bytes.extend_from_slice(mime.as_bytes());
+        bytes.push(mime.len() as u8);
+        return Ok(tauri::ipc::Response::new(bytes));
+    }
     if mode == MediaMode::Data {
         let mime = safe_mime(m.kind, m.mime.as_deref());
-        return Ok(format!("data:{mime};base64,{}", B64.encode(&bytes)));
+        return json(format!("data:{mime};base64,{}", B64.encode(&bytes)));
     }
     let name = media_file_name(&m);
     let app = app.clone();
@@ -2190,6 +2447,7 @@ pub async fn media(
     })
     .await
     .map_err(|e| e.to_string())?
+    .and_then(json)
 }
 
 /// Os bytes da mídia de uma mensagem guardada, até `max`: do cache (R39)
@@ -3292,6 +3550,69 @@ pub async fn poll_vote(
     Ok(updated.for_ui())
 }
 
+#[derive(Serialize)]
+pub struct CentralPage {
+    results: Vec<(ChatView, Vec<Found>)>,
+    next: Option<usize>,
+}
+
+/// Um lote pequeno, somente sob pedido. Solta o guarda entre conversas para
+/// dar passagem às mensagens e à tranca. Nunca abre ou marca como lida.
+pub fn central_search(
+    app: &AppHandle,
+    scope: &papeo_core::communication::Scope,
+    query: &str,
+    skip: usize,
+) -> Result<CentralPage, String> {
+    let id = &scope.id;
+    let verify = || -> Result<(), String> {
+        if !crate::communication::service(app, scope)?.wa_reader() {
+            return Err(tr("Conta inválida.").into());
+        }
+        ensure_reader(app, id)
+    };
+    verify()?;
+    let before = epoch(app, id);
+    let store = store_of(app, id)?;
+    let query: String = query.trim().chars().take(160).collect();
+    let list = lock_store(&store)
+        .chats(now())
+        .into_iter()
+        .filter(|c| !c.locked)
+        .collect::<Vec<_>>();
+    const BATCH: usize = 12;
+    let end = skip.saturating_add(BATCH);
+    let next = (end < list.len()).then_some(end);
+    let mut results = Vec::new();
+    for chat in list.into_iter().skip(skip).take(BATCH) {
+        let mut s = lock_store(&store);
+        if !s.has_chat(&chat.id) || s.is_locked(&chat.id) {
+            continue;
+        }
+        let matches = if query.chars().count() >= 2 {
+            s.search(&chat.id, &query, 4)
+        } else {
+            vec![]
+        };
+        results.push((chat, matches));
+    }
+    verify()?;
+    // A geração, a instância e as trancas são conferidas juntas. Uma
+    // desvinculação remota pode substituir o guarda durante a busca.
+    let w = registry(app).ok_or(tr("WhatsApp não iniciado."))?;
+    let accounts = lock_accounts(&w);
+    if !accounts.get(id).is_some_and(|a| {
+        a.link.phase.readable()
+            && before == (Some(a.generation), crate::lock::wipes())
+            && Arc::ptr_eq(&a.store, &store)
+    }) {
+        return Err(tr("Conta inválida.").into());
+    }
+    let s = lock_store(&store);
+    results.retain(|(c, _)| s.has_chat(&c.id) && !s.is_locked(&c.id));
+    Ok(CentralPage { results, next })
+}
+
 /// Busca nas mensagens guardadas da conversa (R46).
 pub fn search(app: &AppHandle, id: &str, chat: &str, query: &str) -> Result<Vec<Found>, String> {
     let store = open_store(app, id, chat)?;
@@ -4249,6 +4570,9 @@ pub async fn chat_action(
                 gone = before.into_iter().filter(|i| !left.contains(i)).collect();
             }
         }
+    }
+    if matches!(op, ChatOp::Lock(_) | ChatOp::Delete) {
+        crate::communication::changed(app, id);
     }
     drop_cached(&dir, chat, &gone);
     set_live(app, id, None, Some(unread_now(&store)));

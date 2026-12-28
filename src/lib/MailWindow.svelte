@@ -9,14 +9,21 @@
   import { locale, setLang, t } from "./i18n.svelte";
   import { api, EMPTY_SNAPSHOT, errorMessage, fresher, isMac, onState, type MailViewOpening, type Snapshot } from "./api";
 
+  import { sameIdentity, matchesScope } from "./communication/records";
+  import { provideWindowLock } from "./communication/windowLock";
   let snap = $state<Snapshot>(EMPTY_SNAPSHOT);
+  provideWindowLock(() => snap.locked);
   $effect(() => setLang(snap.lang));
 
   let opening = $state<MailViewOpening | null>(null);
   let failed = $state("");
   let showImages = $state(false);
-  const message = $derived(opening?.message ?? null);
-  const service = $derived(snap.services.find((s) => s.id === opening?.id) ?? null);
+  const account = $derived(snap.services.find((s) => s.id === opening?.id));
+  const service = $derived(
+    !snap.locked && account?.mail && account.reader && opening?.owner && matchesScope(account, opening.owner)
+      ? account : null,
+  );
+  const message = $derived(service ? opening?.message : null);
 
   const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
   let systemIsDark = $state(systemDark.matches);
@@ -52,11 +59,11 @@
       folder: opening.folder,
       gen: opening.gen,
     });
-    api.mailComposeWindow(opening.id, start).catch(fail);
+    api.mailComposeWindow(opening.id, { ...start, owner: opening.owner }).catch(fail);
   }
   function compose(to: string) {
-    if (!opening) return;
-    api.mailComposeWindow(opening.id, { to, body: signature }).catch(fail);
+    if (!opening || !service) return;
+    api.mailComposeWindow(opening.id, { to, body: signature, owner: opening.owner }).catch(fail);
   }
 
   // ---- Anexos
@@ -64,9 +71,9 @@
   let viewing = $state<number | null>(null);
   let savingAll = $state(false);
   async function saveAttachment(index: number) {
-    if (!opening) return;
+    if (!opening || !service) return;
     try {
-      const path = await api.mailSaveAttachment(opening.id, opening.folder, opening.message.uid, index, opening.gen);
+      const path = await api.mailSaveAttachment(opening.owner, opening.folder, opening.message.uid, index, opening.gen);
       showToast(t("Anexo salvo: {nome}", { nome: path.split(/[\\/]/).pop() ?? path }));
     } catch (err) {
       fail(err);
@@ -75,16 +82,16 @@
   /** Transcreve o anexo de áudio (spec 59). */
   function transcribeAttachment(index: number, ticket: number): Promise<string> {
     const o = opening;
-    if (!o) return Promise.reject(t("Mensagem não encontrada."));
-    return api.mailTranscribe(o.id, o.folder, o.message.uid, index, o.gen, ticket);
+    if (!o || !service) return Promise.reject(t("Mensagem não encontrada."));
+    return api.mailTranscribe(o.owner, o.folder, o.message.uid, index, o.gen, ticket);
   }
 
   async function openAttachment(index: number) {
-    if (!opening || viewing !== null) return;
+    if (!service || !opening || viewing !== null) return;
     viewing = index;
     try {
       const o = opening;
-      const shown = await api.mailPreviewAttachment(o.id, o.folder, o.message.uid, index, o.gen);
+      const shown = await api.mailPreviewAttachment(o.owner, o.folder, o.message.uid, index, o.gen);
       if (!shown) await saveAttachment(index);
     } catch (err) {
       fail(err);
@@ -93,12 +100,12 @@
     }
   }
   async function saveAll() {
-    if (!opening || savingAll) return;
+    if (!service || !opening || savingAll) return;
     savingAll = true;
     try {
       const m = opening.message;
       const dir = await api.mailSaveAttachments(
-        opening.id,
+        opening.owner,
         opening.folder,
         m.uid,
         m.attachments.map((a) => a.index),
@@ -131,10 +138,19 @@
   let printFrame: HTMLIFrameElement | undefined = $state();
   let printHeight = $state(0);
   let printReady = false;
-  let printWanted = false;
+  let printSeq = 0;
+  let pendingPrint: { seq: number; ready: Promise<boolean> } | null = null;
 
-  function print() {
+  function print(automatic = false) {
     if (!message || !service?.mail || snap.locked) return;
+    const seq = ++printSeq;
+    pendingPrint = {
+      seq,
+      ready: api.mailViewPrint(automatic ? "automatic" : "manual", seq).catch((err) => {
+        if (seq === printSeq && service) fail(err);
+        return false;
+      }),
+    };
     const doc = printDocument(message, {
       showImages,
       date: message.date ? new Date(message.date * 1000).toLocaleString(locale(), { dateStyle: "long", timeStyle: "short" }) : "",
@@ -149,13 +165,11 @@
     });
     if (doc === printDoc && printImages === showImages) {
       // A mesma página: imprime já, ou assim que ela terminar de montar.
-      if (printReady) firePrint();
-      else printWanted = true;
+      if (printReady) void firePrint();
       return;
     }
     // Quadro novo: imprime quando ele (e as imagens dele) terminar de carregar.
     printReady = false;
-    printWanted = true;
     printImages = showImages;
     printDoc = doc;
     showToast(t("Preparando a impressão…"));
@@ -183,22 +197,21 @@
     if (frame !== printFrame) return;
     printReady = true;
     printHeight = doc?.documentElement.scrollHeight ?? 0;
-    if (!printWanted) return;
-    printWanted = false;
-    firePrint();
+    await firePrint();
   }
-  function firePrint() {
-    // Bloqueado no meio do caminho: nada sai (R6).
-    if (snap.locked) return;
+  async function firePrint() {
+    const job = pendingPrint;
+    const frame = printFrame;
+    if (!service || !frame || !job) return;
+    pendingPrint = null;
+    const current = () => job.seq === printSeq && frame === printFrame && !!service;
     if (toast === t("Preparando a impressão…")) toast = "";
-    if (isMac) {
-      api.mailViewPrint().catch(fail);
-      return;
-    }
     try {
-      printFrame?.contentWindow?.print();
+      if (!(await job.ready) || !current()) return;
+      const allowed = await api.mailViewPrint("finish", job.seq);
+      if (allowed && !isMac && current()) frame.contentWindow?.print();
     } catch (err) {
-      fail(err);
+      if (current()) fail(err);
     }
   }
 
@@ -211,51 +224,93 @@
     if (!e.repeat) print();
   }
 
-  function load() {
-    api
-      .mailViewStart()
-      .then((o) => {
-        showImages = o.showImages;
-        opening = o;
-        autoPrint = o.print;
-      })
-      .catch((err) => {
-        // Outra busca já trouxe a mensagem (esta chegou depois): nada a dizer.
-        if (!opening) failed = errorMessage(err);
-      });
+  // Só o backend sabe se o pacote ainda pode ser entregue. A janela pode
+  // receber apenas o estado restaurado, sem o evento que iniciou a pausa.
+  let waitingFor = $state("");
+  let finished = $state(false);
+  let loading = $state(false);
+  let requested = 0;
+  let rechecked = false;
+  // Não se conhece a conta até a resposta do IPC. Guarde apenas os IDs
+  // cujo acesso foi contínuo enquanto a mensagem estava a caminho.
+  let printable: Set<string> | null = null;
+  async function load(revision: number) {
+    requested = revision;
+    loading = true;
+    try {
+      const o = await api.mailViewStart();
+      if ("waitingFor" in o) {
+        waitingFor = o.waitingFor;
+        printable?.delete(o.waitingFor);
+        if (snap.rev === revision && !rechecked) {
+          // A consulta também publica uma revisão. Só a faça uma vez
+          // por pausa, inclusive se a volta já tiver sido agrupada.
+          rechecked = true;
+          const current = await api.getState().catch(() => null);
+          if (current) snap = fresher(current, snap);
+          if (snap.rev === revision) requested = 0;
+        }
+        return;
+      }
+      finished = true;
+      failed = "";
+      waitingFor = "";
+      showImages = o.showImages;
+      opening = o;
+      autoPrint = o.print && !!printable?.has(o.id);
+      printable = null;
+    } catch (err) {
+      finished = true;
+      failed = errorMessage(err);
+    } finally {
+      loading = false;
+    }
   }
-  // Aberta com o Papeo bloqueado (ou bloqueado no meio): a mensagem fica
-  // no backend; ao desbloquear, busca de novo.
-  let sawLocked = false;
   $effect(() => {
-    if (snap.locked) {
-      sawLocked = true;
+    if (finished || !snap.rev) return;
+    const allowed = new Set(snap.locked ? [] : snap.services.filter((s) => s.mail && s.reader && s.inMode).map((s) => s.id));
+    if (!printable) printable = allowed;
+    else for (const id of printable) if (!allowed.has(id)) printable.delete(id);
+    if (waitingFor && !allowed.has(waitingFor)) {
+      rechecked = false;
       return;
     }
-    if (!sawLocked) return;
-    sawLocked = false;
-    if (!opening) {
-      failed = "";
-      load();
-    }
+    if (loading || snap.locked || snap.rev <= requested) return;
+    void load(snap.rev);
   });
   // "Abrir já imprimindo": assim que a conta (e o idioma) chegarem.
   let autoPrint = $state(false);
   $effect(() => {
+    if (!opening || !snap.rev || service) return;
+    // PIN e modo são temporários. Uma conta substituída, mesmo que reuse o
+    // id, perde definitivamente o corpo e os dados da impressão.
+    autoPrint = false;
+    printSeq++;
+    pendingPrint = null;
+    printReady = false;
+    printDoc = "";
+    toast = "";
+    if (!snap.locked && (!opening.owner || !account?.mail || !sameIdentity(account, opening.owner))) {
+      opening = null;
+      failed = t("Esta conta não tem mais o leitor de e-mail do Papeo.");
+    }
+  });
+  $effect(() => {
     if (!autoPrint || !message || !service?.mail || snap.locked) return;
     autoPrint = false;
-    print();
+    print(true);
   });
 
   onMount(() => {
     const onScheme = (e: MediaQueryListEvent) => (systemIsDark = e.matches);
     systemDark.addEventListener("change", onScheme);
-    api
-      .getState()
-      .then((s) => (snap = fresher(s, snap)))
-      .catch(() => {});
-    load();
+    // A inscrição vem antes da leitura inicial. Uma troca de conta
+    // durante a criação da janela também precisa chegar a esta tela.
     const unlisten = onState(() => snap, (s) => (snap = fresher(s, snap)));
+    void unlisten
+      .then(() => api.getState())
+      .then((s) => (snap = fresher(s, snap)))
+      .catch((err) => (failed = errorMessage(err)));
     return () => {
       systemDark.removeEventListener("change", onScheme);
       void unlisten.then((off) => off());
@@ -305,11 +360,11 @@
         onprint={print}
       />
     </div>
-  {:else if message && snap.rev}
-    <p class="note">{t("Esta conta não tem mais o leitor de e-mail do Papeo.")}</p>
+  {:else if (opening || waitingFor) && snap.rev && !snap.locked}
+    <p class="note">{t("A mensagem aparecerá quando esta conta voltar ao leitor.")}</p>
   {/if}
 </main>
-{#if printDoc}
+{#if printDoc && service}
   {#key printDoc}
     <iframe
       bind:this={printFrame}
@@ -325,7 +380,7 @@
     ></iframe>
   {/key}
 {/if}
-{#if toast}
+{#if toast && service}
   <div class="toast" role="status"><span>{toast}</span></div>
 {/if}
 

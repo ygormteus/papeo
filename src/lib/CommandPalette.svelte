@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
+  import { fingerprint } from "./communication/records";
   import { sheetError } from "./sheet/errors";
   import { mergeWithPasswords } from "./pdfMerge";
   import { t, tk } from "./i18n.svelte";
@@ -11,7 +12,6 @@
     searchable,
     sheetApi,
     type Contact,
-    type MailCache,
     type Organizer,
     type RecentChat,
     type RecentDoc,
@@ -26,6 +26,7 @@
     docMatches,
     limitGroup,
     mailFromCache,
+    prepareMail,
     mergeMail,
     talkMatches,
     taskQueue,
@@ -47,6 +48,7 @@
     onsetting,
     ondiagnostic,
     onmail,
+    onhub,
     everything = false,
   }: {
     services: ServiceView[];
@@ -58,7 +60,8 @@
     /** Abre a pré-visualização do diagnóstico (spec 48). */
     ondiagnostic: () => void;
     /** Abre o leitor da conta numa mensagem achada (spec 47 R13). */
-    onmail: (hit: MailHit) => void;
+    onmail: (hit: MailHit, s: ServiceView) => void;
+    onhub: (first: "mail" | "pending") => void;
     /** Abre a conversa do contato com o painel. */
     oncontact: (contact: Contact) => void;
     onclose: () => void;
@@ -99,10 +102,12 @@
 
   // Fontes da busca global (spec 47). Tudo fica só na memória desta janela
   // e some ao fechar (R17); nada é buscado nas páginas dos sites (R7).
-  const mailAccounts = $derived(services.filter((s) => s.mail && s.reader));
-  const talkAccounts = $derived(services.filter((s) => s.kind === "nextcloud"));
+  const mailAccounts = $derived(services.filter((s) => s.inMode && s.mail && s.reader));
+  const talkAccounts = $derived(services.filter((s) => s.inMode && s.kind === "nextcloud"));
   const talkReady = (s: ServiceView) => s.reader && s.mailStatus?.state === "ok";
-  let caches = $state<Record<string, MailCache>>({});
+  let caches = $state.raw<Record<string, ReturnType<typeof prepareMail>>>({});
+  const scope = $derived(JSON.stringify(mailAccounts.map((s) =>
+    [s.id, s.session, s.mail?.host, s.mail?.port, s.mail?.user])));
   let docs = $state<RecentDoc[] | null>(null);
   let docsFailed = $state(false);
   let rooms = $state<Record<string, TalkRoom[] | "error">>({});
@@ -116,48 +121,93 @@
   let generation = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  onMount(() => {
-    // Sem rede: listas guardadas e documentos recentes (R5, R6, R8).
+  $effect(() => {
+    void scope;
+    let active = true;
+    const cancel: (() => void)[] = [];
+    caches = {};
+    // Cada conta fica pesquisável assim que chega. O trabalho de preparar
+    // campos para as próximas teclas sai do caminho da abertura da paleta.
     for (const s of untrack(() => mailAccounts)) {
-      api.mailCached(s.id).then(
+      api.mailCached(s).then(
         (c) => {
-          caches[s.id] = c;
+          if (!active) return;
+          const id = s.id;
+          caches = { ...caches, [id]: (q: string) => mailFromCache(id, c, q) };
+          const prepare = () => {
+            if (active) caches = { ...caches, [id]: prepareMail(id, c) };
+          };
+          if (typeof requestIdleCallback === "function") {
+            const job = requestIdleCallback(prepare, { timeout: 1500 });
+            cancel.push(() => cancelIdleCallback(job));
+          } else {
+            const job = setTimeout(prepare, 40 + cancel.length * 20);
+            cancel.push(() => clearTimeout(job));
+          }
         },
         () => {},
       );
     }
-    api.recentDocs().then((d) => (docs = d), () => (docsFailed = true));
-    // Talk: a lista de salas uma vez, só das contas com o leitor conectado
-    // (R14, R16); não acorda o site.
-    for (const s of untrack(() => talkAccounts).filter(talkReady)) {
-      api.talkRooms(s.id).then(
-        (r) => {
-          rooms[s.id] = r;
-        },
-        () => {
-          rooms[s.id] = "error";
-        },
+    return () => {
+      active = false;
+      for (const stop of cancel) stop();
+    };
+  });
+
+  // Uma vez por sessão ativa. Uma resposta anterior não substitui as
+  // salas do novo login, mesmo se o nome e o id da conta forem iguais.
+  const roomScope = $derived(JSON.stringify(talkAccounts.filter(talkReady).map((s) =>
+    [fingerprint(s), s.talkGeneration])));
+  $effect(() => {
+    void roomScope;
+    let current = true;
+    rooms = {};
+    for (const s of untrack(() => talkAccounts.filter(talkReady))) {
+      api.talkRooms(s, true).then(
+        (r) => { if (current) rooms[s.id] = r; },
+        () => { if (current) rooms[s.id] = "error"; },
       );
     }
+    return () => { current = false; };
+  });
+
+  onMount(() => {
+    api.recentDocs().then((d) => (docs = d), () => (docsFailed = true));
     return () => {
-      // Sair da busca cancela o que não começou (R12).
-      generation++;
-      queue.cancel();
+      stopServer();
       clearTimeout(timer);
     };
   });
 
-  function searchServer(raw: string) {
-    const mine = ++generation;
+  let ticket: number | undefined;
+  function stopServer() {
+    generation++;
     queue.cancel();
-    server = {};
-    serverState = {};
-    if (!wantsServer(raw)) return;
+    if (ticket !== undefined) void api.mailSearchSession(ticket).catch(() => {});
+    ticket = undefined;
+  }
+
+  async function searchServer(raw: string) {
+    const mine = generation;
+    const accounts = mailAccounts;
+    if (!accounts.length || !wantsServer(raw)) return;
     const q = clipQuery(raw);
-    for (const s of mailAccounts) {
-      serverState[s.id] = "pending";
+    for (const s of accounts) serverState[s.id] = "pending";
+    let started: number;
+    try {
+      started = await api.mailSearchSession();
+    } catch {
+      if (mine === generation) for (const s of accounts) serverState[s.id] = "error";
+      return;
+    }
+    if (mine !== generation) {
+      void api.mailSearchSession(started).catch(() => {});
+      return;
+    }
+    ticket = started;
+    for (const s of accounts) {
       queue.push(() =>
-        api.mailSearchGlobal(s.id, q).then(
+        api.mailSearchGlobal(s, q, started).then(
           (r) => {
             if (mine !== generation) return;
             serverState[s.id] = r.state;
@@ -175,18 +225,18 @@
   // depois de 400 ms sem digitar, com 3 letras ou mais (R9, R10).
   $effect(() => {
     const raw = query;
+    void scope;
     untrack(() => {
       clearTimeout(timer);
       timer = undefined;
-      generation++;
-      queue.cancel();
+      stopServer();
       server = {};
       serverState = {};
       expanded = {};
       if (wantsServer(raw)) {
         timer = setTimeout(() => {
           timer = undefined;
-          searchServer(raw);
+          void searchServer(raw);
         }, SERVER_DELAY_MS);
       }
     });
@@ -279,7 +329,7 @@
     const mailGroup = tk("E-mail");
     const mail: Entry[] = [];
     if (raw) {
-      const local = mailAccounts.flatMap((s) => (caches[s.id] ? mailFromCache(s.id, caches[s.id], raw) : []));
+      const local = mailAccounts.flatMap((s) => caches[s.id]?.(raw) ?? []);
       const remote = Object.values(server).flat();
       const hits = mergeMail(local, remote);
       mail.push(
@@ -294,7 +344,7 @@
               group: mailGroup,
               label: h.message.subject || t("(sem assunto)"),
               detail: [service?.name, who].filter(Boolean).join(" · "),
-              run: () => onmail(h),
+              run: () => { if (service) onmail(h, service); },
             };
           }),
         ),
@@ -302,7 +352,9 @@
       for (const s of mailAccounts) {
         const state = serverState[s.id];
         const note =
-          state === "offline" || state === "connecting"
+          state === "busy"
+            ? t("{conta}: leitor ocupado, a busca pode estar incompleta", { conta: s.name })
+            : state === "offline" || state === "connecting"
             ? t("{conta}: sem conexão", { conta: s.name })
             : state === "auth"
               ? t("{conta}: senha recusada", { conta: s.name })
@@ -425,6 +477,13 @@
 
     const extras: Entry[] = [
       { key: "home", kind: "home", group: "Papeo", label: tk("Início"), run: () => onselect(null) },
+      ...(services.some((s) => s.inMode) ? [
+        { key: "central", kind: "talk" as const, group: "Papeo", label: tk("Central de comunicação"), run: () => onhub("mail") },
+        { key: "pending", kind: "tasks" as const, group: "Papeo", label: tk("Pendências"), run: () => onhub("pending") },
+      ] : []),
+      ...(mailAccounts.length ? [
+        { key: "inbox", kind: "mail" as const, group: "Papeo", label: tk("Caixa unificada"), run: () => onhub("mail") },
+      ] : []),
       { key: "tasks", kind: "tasks", group: "Papeo", label: tk("Tarefas"), run: ontasks },
       { key: "add", kind: "add", group: "Papeo", label: tk("Adicionar serviço"), run: onadd },
       { key: "settings", kind: "setting", group: "Papeo", label: tk("Configurações"), run: () => onsetting() },

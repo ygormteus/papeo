@@ -2,11 +2,13 @@
 #![cfg_attr(feature = "selftest", allow(dead_code, unused_imports))]
 
 mod address_book;
+mod assistant;
 mod attachment;
 mod cloud;
 mod cloud_share;
 mod cloud_work;
 mod commands;
+mod communication;
 mod compose_window;
 mod detach;
 mod diag;
@@ -38,6 +40,7 @@ mod pdf_signatures;
 mod pdf_worker;
 mod popover;
 mod preview;
+mod relay;
 mod reply;
 mod scheduled;
 mod secrets;
@@ -306,6 +309,7 @@ fn spawn_maintenance(app: AppHandle) {
                 {
                     inner.mode_override = None;
                 }
+                inner.refresh_mail_access();
                 let mode = inner.current_mode();
                 let status: HashMap<String, _> = inner
                     .config
@@ -535,6 +539,14 @@ pub fn run() {
                 state.persist(&inner)?;
             }
             app.manage(state);
+            #[cfg(feature = "selftest")]
+            communication::init(handle, selftest::base_dir().join("communication"));
+            #[cfg(not(feature = "selftest"))]
+            communication::init(
+                handle,
+                app.path().app_local_data_dir()?.join("communication"),
+            );
+            app.manage(assistant::Assistant::default());
             app.manage(speech::Speech::default());
             build_main_window(handle, !started_hidden, protected, appearance)?;
             // Autoteste: só a janela e a conta de teste; sem chaveiro, bandeja,
@@ -611,6 +623,7 @@ pub fn run() {
             commands::mail_prefetch,
             commands::mail_list,
             commands::mail_cached,
+            commands::mail_search_session,
             commands::mail_search_global,
             commands::mail_reveal,
             commands::mail_open,
@@ -626,6 +639,7 @@ pub fn run() {
             commands::talk_wait,
             commands::talk_send,
             commands::talk_read,
+            commands::talk_change,
             commands::talk_react,
             commands::talk_mentions,
             commands::talk_avatar,
@@ -782,6 +796,16 @@ pub fn run() {
             commands::set_zoom,
             commands::activate_service,
             commands::hibernate_service,
+            commands::social_open,
+            commands::local_assist,
+            commands::central_deadlines,
+            commands::central_list,
+            commands::central_change,
+            commands::central_wa_search,
+            commands::central_open_chat,
+            commands::central_review,
+            commands::central_workspace,
+            commands::mail_relay,
             commands::open_chat,
             commands::send_reply,
             commands::show_app,

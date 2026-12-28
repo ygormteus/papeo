@@ -137,6 +137,56 @@ pub struct SmtpServer {
     pub starttls: bool,
 }
 
+/// Servidor de envio manual. A senha não pertence ao perfil, à conta,
+/// ao backup ou à sincronização.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Relay {
+    pub host: String,
+    pub port: u16,
+    pub starttls: bool,
+    pub user: String,
+}
+
+impl Relay {
+    pub fn default_for(account: &MailAccount) -> Self {
+        let smtp = account.smtp();
+        Self {
+            host: smtp.host,
+            port: smtp.port,
+            starttls: smtp.starttls,
+            user: account.user.clone(),
+        }
+    }
+
+    pub fn sanitized(mut self) -> Result<Self, String> {
+        self.host = normalize_host(&self.host)?;
+        if self.port == 0
+            || (self.port == SMTPS_PORT && self.starttls)
+            || (self.port == SUBMISSION_PORT && !self.starttls)
+        {
+            return Err(
+                tr("Confira a porta SMTP. Use TLS direto na 465 ou STARTTLS na 587.").into(),
+            );
+        }
+        self.user = self.user.trim().to_owned();
+        if self.user.is_empty()
+            || self.user.chars().count() > USER_MAX
+            || self.user.chars().any(char::is_control)
+        {
+            return Err(tr("Usuário inválido.").into());
+        }
+        Ok(self)
+    }
+    pub fn server(&self) -> SmtpServer {
+        SmtpServer {
+            host: self.host.clone(),
+            port: self.port,
+            starttls: self.starttls,
+        }
+    }
+}
+
 fn imaps_port() -> u16 {
     IMAPS_PORT
 }
@@ -1577,6 +1627,59 @@ mod tests {
             Err(ImapError::Auth(_))
         ));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn custom_smtp_checks_tls_login_and_host() {
+        let p = Relay {
+            host: " SMTP.Example.org. ".into(),
+            port: 587,
+            starttls: true,
+            user: " user ".into(),
+        }
+        .sanitized()
+        .unwrap();
+        assert_eq!(p.server().host, "smtp.example.org");
+        assert_eq!(p.user, "user");
+        for host in [
+            "smtp.example.org/other",
+            "-sub.example.org",
+            "smtp:465",
+            "a@x",
+            "x\nY",
+        ] {
+            assert!(Relay {
+                host: host.into(),
+                ..p.clone()
+            }
+            .sanitized()
+            .is_err());
+        }
+        assert!(Relay {
+            port: 465,
+            ..p.clone()
+        }
+        .sanitized()
+        .is_err());
+        assert!(Relay {
+            starttls: false,
+            ..p.clone()
+        }
+        .sanitized()
+        .is_err());
+        assert!(Relay {
+            port: 0,
+            ..p.clone()
+        }
+        .sanitized()
+        .is_err());
+        assert!(Relay {
+            user: "a\r\n".to_owned() + "b",
+            ..p.clone()
+        }
+        .sanitized()
+        .is_err());
+        assert!(Relay { port: 2525, ..p }.sanitized().is_ok());
     }
 
     #[test]

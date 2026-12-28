@@ -5,6 +5,9 @@
 </script>
 
 <script lang="ts">
+  import { matchesScope, type AccountScope } from "./communication/records";
+  import AssistButton from "./communication/AssistButton.svelte";
+  import FollowButton from "./communication/FollowButton.svelte";
   import {
     AlarmClock,
     Archive,
@@ -89,11 +92,14 @@
   import { PENDING_MAX, addPending, filesOf, pasteIsHere, pastedFiles, sendName } from "./pendingFiles";
   import { canLabel, canTranscribe, labelNames, labelsOf } from "./whatsapp/labels";
   import { quickTimes } from "./tasks";
-  import { tick, untrack } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
   import { open as pickFile } from "@tauri-apps/plugin-dialog";
   import { locale, t, tk } from "./i18n.svelte";
+  import HistoryMode from "./HistoryMode.svelte";
+  import HistoryRow from "./HistoryRow.svelte";
+  let fullHistory = $state(false);
   import { deferBubble } from "./deferBubble";
-  import { observeMedia, photoPreview, stringBytes, trimCache } from "./mediaCache";
+  import { mediaBlob, observeMedia, photoPreview, stringBytes, trimCache } from "./mediaCache";
   import { pieces, size, when } from "./mail/format";
   import { callLabel, chatTitle, duration, ephemeralLabel, kindLabel, phoneOf, preview, summary, withMentions } from "./whatsapp/format";
   import {
@@ -145,7 +151,7 @@
   }: {
     service: ServiceView;
     /** Conversa a abrir (clique num aviso); muda a cada pedido. */
-    reveal: { chat: string; n: number } | null;
+    reveal: { chat: string; message?: string | null; owner?: AccountScope; n: number } | null;
     onsite: () => void;
     /** Ligação de voz pelo leitor (spec 53); sem ela (janela separada), o
      * botão abre o site. */
@@ -200,14 +206,15 @@
 
   async function startLink() {
     linkError = "";
-    const number = byPhone ? phone.trim() : "";
-    if (byPhone && !number) {
+    const verify = link.phase === "interrupted";
+    const number = !verify && byPhone ? phone.trim() : "";
+    if (!verify && byPhone && !number) {
       linkError = t("Informe o número do celular com o código do país.");
       return;
     }
     linkBusy = true;
     try {
-      await api.waLink(service.id, number || undefined);
+      await api.waLink(service.id, number || undefined, verify);
     } catch (err) {
       linkError = errorMessage(err);
     } finally {
@@ -306,9 +313,13 @@
   const archivedCount = $derived(chats.filter((c) => c.archived && !c.locked).length);
   const archivedUnread = $derived(chats.some((c) => c.archived && !c.locked && (c.unread > 0 || c.markedUnread)));
 
+  let linkGeneration = 0;
   async function loadChats() {
+    if (!paired) return;
+    const generation = linkGeneration;
     try {
       const list = await api.waChats(service.id);
+      if (generation !== linkGeneration || !paired) return;
       // A conversa aberta sumiu da lista (juntada à do número quando o
       // WhatsApp revela o LID, ou apagada): volta à lista em vez de ficar
       // numa conversa que não recebe mais nada.
@@ -321,7 +332,7 @@
       // noutra janela): lida agora, se a pessoa está olhando.
       if (chatId && list.some((c) => c.id === chatId && c.unread > 0)) markRead();
     } catch (err) {
-      chatsError = errorMessage(err);
+      if (generation === linkGeneration && paired) chatsError = errorMessage(err);
     }
   }
 
@@ -337,10 +348,23 @@
     const key = `${service.id}\u0000${paired}`;
     if (key === loadedFor) return;
     loadedFor = key;
+    linkGeneration++;
     if (paired) {
       void loadChats();
     } else {
+      clearTimeout(chatsTimer);
+      clearTimeout(lockedTimer);
       chats = [];
+      chatsError = "";
+      locked = { count: 0, unread: 0, open: false, method: "none" };
+      view = "chats";
+      menu = confirming = forwarding = labelEdit = profile = null;
+      labelsOpen = newChatOpen = pollOpen = profileOpen = groupOpen = joinOpen = unlockAsk = false;
+      unlockPin = "";
+      people = {};
+      avatarAsked.clear();
+      avatars = {};
+      channelPictures = {};
       closeChat();
       channelId = null;
       channels = [];
@@ -429,15 +453,16 @@
   function askAvatar(chat: string) {
     if (avatars[chat] || avatarAsked.has(chat) || link.phase !== "connected") return;
     avatarAsked.add(chat);
+    const generation = linkGeneration;
     api
       .waAvatar(service.id, chat)
       .then((data) => {
-        if (data) avatars = { ...avatars, [chat]: data };
+        if (generation === linkGeneration && paired && data) avatars = { ...avatars, [chat]: data };
       })
       .catch(() => {})
       // Sem foto (ou sem conexão): pode pedir de novo quando voltar à tela;
       // o backend guarda a resposta por uma hora.
-      .finally(() => avatarAsked.delete(chat));
+      .finally(() => { if (generation === linkGeneration) avatarAsked.delete(chat); });
   }
   function avatarOf(node: HTMLElement, chat: string) {
     const observer = new IntersectionObserver((entries) => {
@@ -691,6 +716,7 @@
         if (seq !== chatSeq || messages.length === before) break;
       }
       if (seq !== chatSeq) return false;
+      if (messages.some((m) => m.id === id)) flashId = id;
       await tick();
       await new Promise((r) => requestAnimationFrame(r));
       const el = [...(scroller?.querySelectorAll<HTMLElement>("[data-msg]") ?? [])].find((e) => e.dataset.msg === id);
@@ -747,6 +773,9 @@
   $effect(() => {
     if (!reveal || reveal.n === revealed || !paired) return;
     revealed = reveal.n;
+    if (reveal.owner && !matchesScope(service, reveal.owner)) return;
+    const jump = reveal.message;
+    const central = !!reveal.owner;
     const target = reveal.chat;
     void untrack(async () => {
       // Fora da lista com trancadas fechadas: pede "Trancadas" primeiro
@@ -755,12 +784,14 @@
         await loadChats();
         await loadLocked();
       }
+      if (central && !chats.some((c) => c.id === target && !c.locked)) return;
       if (!chats.some((c) => c.id === target) && locked.count && !locked.open) {
         pendingLocked = target;
         await openLocked();
         return;
       }
       await openChat(target);
+      if (jump && chatId === target) void jumpTo(jump);
     });
   });
 
@@ -1662,14 +1693,40 @@
     });
   }
 
-  // Áudio e mensagem de voz tocam no leitor (`data:` só desta conversa).
+  async function inlineMedia(current: string, id: string): Promise<Blob | string> {
+    const bytes = await api.waMediaBytes(service.id, current, id);
+    if (import.meta.env.DEV && typeof bytes === "string") return bytes;
+    return mediaBlob(bytes);
+  }
+  // Os URLs existem somente na conversa. Ao trocar ou desmontar, libera
+  // também os objetos que tenham ficado tocando fora da área visível.
+  const playerBytes = new Map<string, number>();
+  let destroyed = false;
+  function releasePlayers(keep: Set<string>) {
+    for (const url of playerBytes.keys()) {
+      if (keep.has(url)) continue;
+      URL.revokeObjectURL(url);
+      playerBytes.delete(url);
+    }
+  }
+  function playUrl(data: Blob | string) {
+    if (typeof data === "string") return data;
+    const url = URL.createObjectURL(data);
+    playerBytes.set(url, data.size);
+    return url;
+  }
+  $effect(() => releasePlayers(new Set([...Object.values(audio), ...Object.values(videos)])));
+  onDestroy(() => {
+    destroyed = true;
+    releasePlayers(new Set());
+  });
   function boundedPlayers(values: Record<string, string>, keep?: string) {
     const protectedIds = new Set<string>(keep ? [keep] : []);
     scroller?.querySelectorAll<HTMLMediaElement>("audio[data-media-id], video[data-media-id]").forEach((el) => {
       if (!el.paused && !el.ended && el.dataset.mediaId) protectedIds.add(el.dataset.mediaId);
     });
     const entries = new Map(Object.entries(values));
-    trimCache(entries, 8, 48 * 1024 * 1024, stringBytes, protectedIds);
+    trimCache(entries, 8, 48 * 1024 * 1024, (url) => playerBytes.get(url) ?? stringBytes(url), protectedIds);
     return Object.fromEntries(entries);
   }
   function prunePlayers() {
@@ -1683,8 +1740,8 @@
     const seq = chatSeq;
     fileBusy = m.id;
     try {
-      const data = await api.waMedia(service.id, current, m.id, "data");
-      if (seq === chatSeq && current === chatId) audio = boundedPlayers({ ...audio, [m.id]: data }, m.id);
+      const data = await inlineMedia(current, m.id);
+      if (!destroyed && seq === chatSeq && current === chatId) audio = boundedPlayers({ ...audio, [m.id]: playUrl(data) }, m.id);
     } catch (err) {
       ontoast(errorMessage(err));
     } finally {
@@ -1737,8 +1794,8 @@
     const seq = chatSeq;
     fileBusy = m.id;
     try {
-      const data = await api.waMedia(service.id, current, m.id, "data");
-      if (seq === chatSeq && current === chatId) videos = boundedPlayers({ ...videos, [m.id]: data }, m.id);
+      const data = await inlineMedia(current, m.id);
+      if (!destroyed && seq === chatSeq && current === chatId) videos = boundedPlayers({ ...videos, [m.id]: playUrl(data) }, m.id);
     } catch (err) {
       ontoast(errorMessage(err));
     } finally {
@@ -1769,10 +1826,10 @@
     const seq = chatSeq;
     if (!current || !m.hasMedia) return;
     return observeMedia(node, async () => {
-      const original = await api.waMedia(service.id, current, m.id, "data");
+      const original = await inlineMedia(current, m.id);
       if (seq !== chatSeq || current !== chatId) return null;
       return m.kind === "image" && m.width && m.height
-        ? photoPreview(original, m.width, m.height) : original;
+        ? photoPreview(original, m.width, m.height) : typeof original === "string" ? original : URL.createObjectURL(original);
     }, (data) => {
       if (seq !== chatSeq || current !== chatId) return;
       if (data) visuals[m.id] = data;
@@ -1853,8 +1910,11 @@
 
   let locked = $state<WaLocked>({ count: 0, unread: 0, open: false, method: "none" });
   async function loadLocked() {
+    const generation = linkGeneration;
     try {
-      locked = await api.waLocked(service.id);
+      const status = await api.waLocked(service.id);
+      if (generation !== linkGeneration || !paired) return;
+      locked = status;
       if (view === "locked" && !locked.open) view = "chats";
       // Fecha na hora certa mesmo aberta noutra janela ou antes desta tela.
       clearTimeout(lockedTimer);
@@ -2600,7 +2660,40 @@
     <div class="notice"><LoaderCircle size={22} class="spin" /></div>
   {:else if !paired}
     <div class="notice">
-      {#if link.phase === "linking"}
+      {#if link.phase === "verifying"}
+        <LoaderCircle size={22} class="spin" />
+        <p role="status">{t("Confirmando o vínculo com o WhatsApp…")}</p>
+        <button class="btn" onclick={cancelLink}>{t("Cancelar")}</button>
+      {:else if link.phase === "unavailable" && !link.error}
+        <LoaderCircle size={22} class="spin" />
+        <p role="status">{t("Desvinculando o WhatsApp…")}</p>
+      {:else if link.phase === "interrupted" || link.phase === "unavailable"}
+        <MessageCircle size={28} />
+        {#if link.phase === "interrupted"}
+          <h2>{t("Verificar vínculo do WhatsApp")}</h2>
+          <p>{t("A sessão anterior foi interrompida. Para proteger suas conversas, o Papeo só abrirá o histórico depois de confirmar o vínculo com o WhatsApp.")}</p>
+        {:else}
+          <h2>{t("Histórico do WhatsApp indisponível")}</h2>
+          <p>{t("Para preservar os dados, use o site enquanto verifica o armazenamento. Desvincule apenas se quiser apagar as conversas deste computador.")}</p>
+        {/if}
+        {#if confirmUnlink}
+          <div class="confirm" role="alertdialog" aria-label={t("Desvincular o WhatsApp")}>
+            <p>{t("Isso apaga as conversas guardadas neste computador. No celular, confira se o Papeo ainda aparece em Aparelhos conectados.")}</p>
+            <div class="actions">
+              <button class="btn btn-danger" onclick={unlink} disabled={unlinking}>{t("Desvincular")}</button>
+              <button class="btn" onclick={() => (confirmUnlink = false)} disabled={unlinking}>{t("Cancelar")}</button>
+            </div>
+          </div>
+        {:else}
+          <div class="actions">
+            {#if link.phase === "interrupted"}
+              <button class="btn btn-primary" onclick={startLink} disabled={linkBusy}>{t("Verificar vínculo")}</button>
+            {/if}
+            <button class="btn" onclick={useSite}><Globe size={15} /> {t("Usar o site")}</button>
+            <button class="btn" onclick={() => (confirmUnlink = true)}>{t("Desvincular")}</button>
+          </div>
+        {/if}
+      {:else if link.phase === "linking"}
         <h2>{t("Vincular o WhatsApp")}</h2>
         {#if link.code}
           <p>{t("No celular, abra o WhatsApp → Configurações → Aparelhos conectados → Conectar um aparelho → Conectar com número de telefone e digite este código:")}</p>
@@ -2619,7 +2712,7 @@
       {:else if !accepted}
         <MessageCircle size={28} />
         {#if link.loggedOut}
-          <p class="error" role="alert">{t("O celular desconectou o Papeo. As conversas guardadas neste computador foram apagadas; vincule de novo para continuar.")}</p>
+          <p class="error" role="alert">{t("O celular desconectou o Papeo. O histórico anterior está bloqueado. Vincule de novo para continuar.")}</p>
         {/if}
         <p>
           <strong>{service.name}</strong>
@@ -2838,6 +2931,9 @@
       {/if}
       </div>
       <div class="foot">
+        {#if link.storageError}
+          <p class="status" role="alert"><CircleAlert size={13} /> {t("Não foi possível salvar o histórico. Libere espaço e mantenha o Papeo aberto enquanto ele tenta novamente.")}</p>
+        {/if}
         {#if link.phase === "connecting"}
           <p class="status wait"><LoaderCircle size={13} class="spin" /> {t("Conectando ao WhatsApp…")}</p>
         {:else if link.phase === "offline"}
@@ -2907,6 +3003,13 @@
             <h2>{chat ? chatTitle(chat) : ""}</h2>
             {#if presenceLine}<span class="sub live">{presenceLine}</span>{:else if chat && !chat.group && chat.name && chat.phone}<span class="sub">{chat.phone}</span>{/if}
           </div>
+          {#if chat && !chat.locked && chatId}
+            {#if !chat.ephemeral}
+              <AssistButton {service} origin={{kind:"whatsapp", chat:chatId, message:null}} source={()=>visible}
+                insert={editing ? undefined : value=>{draft=(draft?draft+"\n":"")+value;}}/>
+            {/if}
+            <FollowButton {service} title={chatTitle(chat)} person={chatTitle(chat)} origin={{kind:"whatsapp", chat:chatId, message:null}}/>
+          {/if}
           {#if chat?.muted}<span class="muted-icon" title={t("Silenciada")}><BellOff size={14} /></span>{/if}
           {#if chat?.ephemeral}<span class="muted-icon" title={t("Mensagens temporárias: {prazo}", { prazo: ephemeralLabel(chat.ephemeral) })}><Timer size={14} /></span>{/if}
           <button
@@ -2977,6 +3080,7 @@
             </ul>
           {/if}
         {/if}
+        {#if visible.length > 150}<HistoryMode bind:full={fullHistory} />{/if}
         <div class="messages" bind:this={scroller}>
           {#if loadingChat && !messages.length}
             <div class="placeholder"><LoaderCircle size={20} class="spin" /></div>
@@ -3007,6 +3111,7 @@
             {/if}
             {#each visible as m, i (m.id)}
               {@const h = head(i)}
+              <HistoryRow enabled={visible.length > 150 && !fullHistory} msg={m.id} keep={flashId === m.id}>
               {#if h.day}<div class="day"><span>{day(m.ts)}</span></div>{/if}
               {#if m.call}
                 <div class="call-line" class:missed={m.call.outcome === "missed" && !m.fromMe} data-msg={m.id}>
@@ -3224,6 +3329,7 @@
                 {/if}
               </div>
               {/if}
+              </HistoryRow>
             {/each}
           {/if}
         </div>
@@ -4420,13 +4526,14 @@
   }
   .chat-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 10px;
     padding: 8px 14px;
     border-bottom: 1px solid var(--border);
   }
   .chat-title {
-    flex: 1;
+    flex: 1 1 120px;
     min-width: 0;
     display: flex;
     flex-direction: column;
@@ -4875,7 +4982,7 @@
       animation: none;
     }
   }
-  @media (max-width: 700px) {
+  @container reader (max-width: 700px) {
     .wa {
       grid-template-columns: 1fr;
     }

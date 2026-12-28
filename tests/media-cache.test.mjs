@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { observeMedia, photoPreview, previewSize, stringBytes, trimCache } from "../src/lib/mediaCache.ts";
+import { mediaBlob, observeMedia, photoPreview, previewSize, stringBytes, trimCache } from "../src/lib/mediaCache.ts";
 
 const cache = new Map([["old", "1234"], ["playing", "1234"], ["new", "1234"]]);
 trimCache(cache, 2, 16, stringBytes, new Set(["playing"]));
@@ -15,6 +15,15 @@ const large = new Map([["large", "x".repeat(100)]]);
 trimCache(large, 40, 20, stringBytes);
 assert.equal(large.size, 0);
 assert.equal(stringBytes("abcd"), 8);
+const withMime = (mime) => Uint8Array.of(1, 0, 255, ...new TextEncoder().encode(mime), mime.length).buffer;
+for (const mime of ["audio/ogg", "video/mp4", "image/jpeg", "image/webp"]) {
+  const blob = mediaBlob(withMime(mime));
+  assert.equal(blob.type, mime);
+  assert.deepEqual(Array.from(new Uint8Array(await blob.arrayBuffer())), [1, 0, 255]);
+}
+for (const bad of [withMime("text/html"), withMime("image/svg+xml"), Uint8Array.of(80).buffer, new ArrayBuffer(0)]) {
+  assert.throws(() => mediaBlob(bad));
+}
 let intersection;
 let disconnected = false;
 globalThis.IntersectionObserver = class {

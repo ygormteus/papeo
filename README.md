@@ -22,13 +22,17 @@ Em vez de deixar várias abas abertas no navegador, você junta tudo numa janela
 - 💬 **WhatsApp, Telegram, Discord, Slack, Teams e Nextcloud Talk** prontos para usar — e qualquer outro site que você quiser.
 - ✉️ **Gmail, Outlook e outros e-mails**, pelo site (webmail) ou pelo **leitor de e-mail do Papeo** (IMAP): mais leve, com pastas, busca, anexos, rascunhos e editor com negrito, listas, cores e links.
 - 🗨️ **Nextcloud Talk** também no leitor do Papeo, sem carregar o site inteiro.
-- 🪟 **Tela dividida**: duas contas lado a lado (o WhatsApp e o e-mail, por exemplo). Ou abra uma conta numa **janela separada**, para outro monitor.
+- 🪟 **Tela dividida** com duas ou três contas (o WhatsApp e o e-mail, por exemplo). Ou abra uma conta numa **janela separada**, para outro monitor.
 - 👥 **Mais de uma conta** do mesmo aplicativo, por exemplo um WhatsApp **Pessoal** e outro do **Trabalho**, cada um com seu login.
 - 🔔 **Notificações** do próprio computador, com contador de mensagens não lidas (também com a barra lateral recolhida) — e dá para **responder direto na notificação**.
 - 💭 **Mini janela** no ícone da barra (Mac) ou da bandeja (Windows): leia as últimas conversas e responda sem abrir o app.
 - 🌙 **Não perturbe**: silencia tudo por 1 hora, 8 horas ou num horário fixo (ex.: das 22h às 7h).
 - 🔒 **Bloqueio com Touch ID** (Mac) ou **Windows Hello**, para ninguém ler suas conversas.
 - 🧊 **Economia de memória**: contas que você não está usando podem "dormir".
+
+### Em desenvolvimento
+
+A [Central de comunicação](COMUNICACAO.md) reúne caixas de e-mail, pendências, envios, contatos e pesquisas nos leitores. A versão em desenvolvimento também oferece atalhos para o Instagram Direct e outras redes, favoritos do Discord, espaços de trabalho e um assistente local opcional. A disponibilidade dos sites dentro do aplicativo depende do provedor.
 
 ## Como instalar
 
@@ -97,7 +101,7 @@ Em **Escrever**, a barra de formatação tem tamanho da letra, negrito, itálico
 
 ![Editor de e-mail com formatação](assets/screenshots/editor-email.png)
 
-### Duas contas ao mesmo tempo
+### Duas ou três contas ao mesmo tempo
 
 - **Tela dividida:** arraste uma conta da barra lateral para a esquerda ou a direita do conteúdo, use o botão **Dividir a tela** na barra de cima ou o botão direito → **Abrir em tela dividida**. Arraste o divisor do meio para mudar o tamanho; **Fechar divisão** volta a uma conta só.
 - **Janela separada:** botão direito → **Abrir em janela separada** (ou o botão na barra de cima). A conta vai para uma janela própria, que dá para levar a outro monitor; fechar a janela devolve a conta à janela principal.
@@ -190,7 +194,9 @@ No **leitor de e-mail**: `/` busca, `j`/`k` (ou as setas) andam na lista, `r` re
 ## Perguntas frequentes
 
 **Minhas conversas passam pelo Papeo ou por algum servidor dele?**
-Não. O Papeo só abre os sites oficiais (como o WhatsApp Web) dentro dele. Não existe servidor do Papeo, não há propaganda nem coleta de dados. A única coisa que ele consulta por conta própria é se existe versão nova — e dá para desligar em **Configurações → Sistema**.
+O Papeo se conecta aos sites e servidores das suas contas. As conversas não passam por um servidor do Papeo. Os leitores podem guardar dados locais para abrir mais rápido ou trabalhar sem rede. Você controla a consulta de versões em **Configurações → Sistema**.
+
+Na versão em desenvolvimento, o assistente só processa o trecho que você revisou e autorizou, usando o Ollama deste computador. [Veja os limites de privacidade e como usar](COMUNICACAO.md#experimente-o-assistente-local).
 
 **Como atualizo?**
 O Papeo confere a cada 2 horas se há versão nova. Quando houver, aparece **Atualizar e reiniciar** na barra lateral, com **Ver o que mudou** para conhecer as novidades antes. É só clicar; seus logins continuam. Depois de atualizar, o Papeo mostra uma vez o que mudou.
@@ -217,7 +223,7 @@ Antes de desinstalar, remova cada conta (botão direito → **Remover…**); iss
 - Você escolhe o que aparece nas notificações: a mensagem inteira, só quem mandou, ou nada.
 - O bloqueio esconde todas as conversas até você usar o Touch ID, a senha ou o Windows Hello.
 - Dá para esconder a janela do Papeo em gravações e compartilhamentos de tela.
-- Tarefas e anotações ficam só no seu computador (e no backup, se você exportar).
+- Tarefas e anotações podem entrar no backup e na sincronização que você configurar. Os registros da Central de comunicação ficam só neste computador.
 - No leitor do Papeo, o e-mail vai direto do seu computador para o servidor IMAP/SMTP, e o Talk direto para o servidor Nextcloud. As senhas ficam só neste computador (no Windows, no Gerenciador de Credenciais; no Mac, num arquivo que só o seu usuário lê), fora do backup e da sincronização. No Talk, o Papeo usa uma senha de app que você aprova no navegador: ele nunca vê a senha da sua conta.
 - Imagens de fora nos e-mails ficam bloqueadas até você pedir, para o remetente não saber quando você abriu.
 

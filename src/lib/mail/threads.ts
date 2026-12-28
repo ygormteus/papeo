@@ -20,17 +20,23 @@ export interface MailThread {
 }
 
 /** Prefixos de resposta e encaminhamento, em vários idiomas. */
-const PREFIX = /^\s*(?:(?:re|res|fw|fwd|enc|aw|wg|sv|vs|tr|rv|antw|ref)\s*(?:\[\d+\])?\s*[:：]\s*)+/i;
+const PREFIX = /^(re|res|fw|fwd|enc|aw|wg|sv|vs|tr|rv|antw|ref)\s*(?:\[\d+\])?\s*[:：]\s*/i;
+const FORWARD = /^(fw|fwd|enc|wg|tr|rv)$/i;
 
-/** Assunto sem `Re:`/`Fwd:`/`RES:`/`ENC:`/`AW:`… e sem espaços repetidos. */
-export function normalizeSubject(subject: string): string {
+function parseSubject(subject: string) {
   let s = subject.trim();
-  for (let i = 0; i < 10; i++) {
-    const next = s.replace(PREFIX, "").trim();
-    if (next === s) break;
-    s = next;
+  let forwarded = false;
+  let prefix;
+  while ((prefix = PREFIX.exec(s))) {
+    if (FORWARD.test(prefix[1])) forwarded = true;
+    s = s.slice(prefix[0].length);
   }
-  return s.replace(/\s+/g, " ").toLowerCase();
+  return { text: s.replace(/\s+/g, " ").toLowerCase(), forwarded };
+}
+
+/** Usa a mesma sequência de prefixos para normalizar e detectar encaminhamento. */
+export function normalizeSubject(subject: string): string {
+  return parseSubject(subject).text;
 }
 
 /** A mensagem veio com os campos de conversa (lista nova do servidor com a
@@ -44,7 +50,7 @@ const headerless = (m: MailSummary) => !m.inReplyTo && !(m.references?.length);
  * mudar a posição das que já estão (R11). `validity` entra na chave: outra
  * geração nunca reaproveita conversa expandida nem selecionada (R18).
  */
-export function group(messages: MailSummary[], validity: MailValidity = null): MailThread[] {
+export function group(messages: MailSummary[], validity: MailValidity = null, ownAddresses: string[] = []): MailThread[] {
   const n = messages.length;
   const parent = Array.from({ length: n }, (_, i) => i);
   const find = (i: number): number => {
@@ -84,11 +90,19 @@ export function group(messages: MailSummary[], validity: MailValidity = null): M
   // (sem prefixos, nunca vazio) e até 30 dias depois da primeira mensagem
   // da conversa (não da anterior: um assunto repetido todo mês não vira
   // uma conversa só, sem fim).
+  const own = new Set(ownAddresses.map((s) => s.trim().toLowerCase()).filter(Boolean));
   const bySubject = new Map<string, number[]>();
   messages.forEach((m, i) => {
     if (!groupable(m) || m.thread || !headerless(m)) return;
-    const s = normalizeSubject(m.subject);
-    if (!s) return;
+    const { text: subject, forwarded } = parseSubject(m.subject);
+    // Uma lista antiga sem Cc, ou possivelmente cortada no teto de
+    // endereços do leitor, não comprova o conjunto de participantes.
+    if (!subject || forwarded || m.incompleteParticipants || !m.cc || m.cc.length >= 100 || m.to.length >= 100) return;
+    const emails = [m.from, ...m.to, ...m.cc].map((a) => a.email.trim().toLowerCase());
+    if (emails.some((email) => !/^[^\s@]+@[^\s@]+$/.test(email))) return;
+    const participants = [...new Set(emails.filter((email) => !own.has(email)))].sort();
+    if (!participants.length) return;
+    const s = JSON.stringify([subject, participants]);
     const list = bySubject.get(s);
     if (list) list.push(i);
     else bySubject.set(s, [i]);

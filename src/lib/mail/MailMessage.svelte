@@ -1,4 +1,8 @@
 <script lang="ts">
+  import { invitationTime } from "./invitation";
+  import AssistButton from "../communication/AssistButton.svelte";
+  import FollowButton from "../communication/FollowButton.svelte";
+  import type { ServiceView } from "../api";
   import {
     Archive,
     ArrowLeft,
@@ -37,6 +41,7 @@
   let {
     message,
     role,
+    follow,
     hasArchive,
     hasJunk,
     permanent,
@@ -75,6 +80,7 @@
     message: MailMessage;
     /** Papel da pasta aberta. */
     role: MailRole | null | undefined;
+    follow?: { service: ServiceView; folder: string; validity: number };
     hasArchive: boolean;
     hasJunk: boolean;
     permanent: boolean;
@@ -89,7 +95,7 @@
     showImages: boolean;
     trusted: (email: string | undefined) => boolean;
     onclose: () => void;
-    onreply: (all: boolean) => void;
+    onreply: (all: boolean, suggestion?:string) => void;
     onforward: () => void;
     onmove: (uid: number, target: string, done: string) => void;
     onremove: (uid: number) => void;
@@ -219,6 +225,16 @@
 
 <div class="toolbar">
   {#if !windowed}<button class="icon-btn ghost back" onclick={onclose} aria-label={t("Voltar à lista")}><ArrowLeft size={17} /></button>{/if}
+  {#if follow}
+    {@const peer = (role === "sent" ? message.to : message.from)[0]?.email}
+    <AssistButton service={follow.service}
+      origin={{kind:"mail", folder:follow.folder, uid:message.uid, validity:follow.validity, messageId:message.messageId || null, peer:peer || null}}
+      source={()=>message.text.trim() || frame?.contentDocument?.body?.innerText || ""}
+      insert={windowed || role==="sent" ? undefined : value=>onreply(false,value)} />
+    <FollowButton service={follow.service} title={message.subject} person={peer}
+      origin={{kind:"mail", folder:follow.folder, uid:message.uid, validity:follow.validity, messageId:message.messageId || null, peer:peer || null}}
+      initial={role === "sent" ? "waiting" : "reply"} />
+  {/if}
   <button class="btn" onclick={() => onreply(false)}><Reply size={15} /> {t("Responder")}</button>
   <button class="icon-btn" onclick={() => onreply(true)} title={t("Responder a todos")} aria-label={t("Responder a todos")}><ReplyAll size={16} /></button>
   {#if !windowed}
@@ -293,6 +309,20 @@
       {#if m.cc.length}<AddressList label={t("Cc:")} list={m.cc} oncompose={compose} {oncopied} />{/if}
     {/key}
   </header>
+  {#if m.invitation}
+    {@const inv=m.invitation}
+    {@const date=invitationTime(inv,locale())}
+    <div class="invitation" role="group" aria-label={t("Convite de calendário")}>
+      <strong>{inv.cancelled?t("Evento cancelado"):t("Convite de calendário")}{inv.title?" · "+inv.title:""}</strong>
+      {#if date}
+        <span>{date} · {inv.start.length===8?t("Dia inteiro"):t("Horário local")}</span>
+      {:else}
+        <span>{t("Fuso ou data não reconhecidos. Confira o convite original.")} {inv.start} {inv.zone}</span>
+      {/if}
+      {#if inv.location}<span>{inv.location}</span>{/if}
+      {#if inv.recurring}<span>{t("Evento recorrente. Confira as demais datas no convite.")}</span>{/if}
+    </div>
+  {/if}
   {#if m.receiptTo && !windowed && !noNet}
     <div class="images receipt" role="group" aria-label={t("Confirmação de leitura")} aria-busy={receiptBusy}>
       <MailCheck size={15} />
@@ -450,6 +480,8 @@
     flex-direction: column;
     overflow-y: auto;
   }
+  .invitation {display:grid;gap:4px;flex:none;background:var(--bg-subtle);font-size:13px;border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin:6px 20px;overflow-wrap:anywhere}
+  .invitation span {color:var(--text-muted)}
   .head {
     padding: 16px 20px 10px;
   }
@@ -608,7 +640,7 @@
     font-size: 14px;
     line-height: 1.55;
   }
-  @media (max-width: 700px) {
+  @container reader (max-width: 700px) {
     .toolbar .back {
       display: inline-flex;
     }

@@ -41,7 +41,11 @@ pub trait PrefetchHost<S: Transport> {
     fn interrupted(&mut self) -> bool;
     /// Espaço para uma mensagem de data `date` sem tirar nada (R10).
     fn room(&mut self, date: i64) -> u64;
-    fn put(&mut self, folder: &str, validity: u32, view: &MessageView) -> Put;
+    /// O padrão preserva a escrita imediata para guardas sem lotes.
+    fn batch_size(&self) -> usize {
+        1
+    }
+    fn put_batch(&mut self, folder: &str, validity: u32, batch: &[(MessageView, u64)]) -> Vec<Put>;
     /// Guarda os anexos de uma mensagem recém-guardada (`size`: tamanho
     /// dela no servidor).
     fn attachments(&mut self, folder: &str, validity: u32, view: &MessageView, size: u64);
@@ -63,38 +67,71 @@ pub fn prefetch_page<S: Transport, H: PrefetchHost<S>>(host: &mut H, skip: u32) 
     let Some(validity) = page.validity else {
         return stop;
     };
-    let stored = host.stored(&inbox, validity);
+    let stored: std::collections::HashSet<_> = host.stored(&inbox, validity).into_iter().collect();
     let mut step = stop;
-    for m in page.messages.iter().filter(|m| !stored.contains(&m.uid)) {
+    let mut unseen = page
+        .messages
+        .iter()
+        .filter(|m| !stored.contains(&m.uid))
+        .peekable();
+    // Lotes curtos, sem segurar a conexão durante a escrita nem o índice
+    // durante a rede. A cota é conferida novamente para cada gravação.
+    let limit = host.batch_size().clamp(1, 4);
+    while let Some(first) = unseen.peek() {
         if host.interrupted() {
             return step;
         }
-        // Não baixa o que não vai caber (R10): a mensagem limpa guardada
-        // tem no máximo 2 MB, então o tamanho no servidor até esse teto.
-        let estimate = u64::from(m.size).min(MAX_MESSAGE);
-        if host.room(m.date) < estimate {
-            return step;
-        }
-        let Some(mut opened) = host.with_idle(|r| {
-            r.check_validity(&inbox, Some(validity), false)?;
-            r.open_message(&inbox, m.uid, false, Some(m.size))
-        }) else {
-            return step;
-        };
-        // A mesma data da conferência de espaço: sem `Date`, a da lista
-        // (INTERNALDATE).
-        if opened.view.date == 0 {
-            opened.view.date = m.date;
-        }
-        match host.put(&inbox, validity, &opened.view) {
-            Put::Saved => {
-                step.saved += 1;
-                if !host.interrupted() {
-                    host.attachments(&inbox, validity, &opened.view, u64::from(m.size));
-                }
+        let mut remaining = host.room(first.date);
+        let mut batch = Vec::with_capacity(limit);
+        let mut interrupted = false;
+        while let Some(m) = unseen.peek() {
+            let estimate = u64::from(m.size).min(MAX_MESSAGE);
+            if estimate > remaining || remaining == 0 {
+                break;
             }
-            Put::Skipped => {}
-            Put::Stop => return step,
+            if !batch.is_empty() && host.interrupted() {
+                interrupted = true;
+                break;
+            }
+            let Some(mut opened) = host.with_idle(|r| {
+                r.check_validity(&inbox, Some(validity), false)?;
+                r.open_message(&inbox, m.uid, false, Some(m.size))
+            }) else {
+                interrupted = true;
+                break;
+            };
+            if opened.view.date == 0 {
+                opened.view.date = m.date;
+            }
+            remaining = remaining.saturating_sub(estimate);
+            let with_files = !opened.view.attachments.is_empty();
+            batch.push((opened.view, u64::from(m.size)));
+            unseen.next();
+            if batch.len() == limit || with_files {
+                break;
+            }
+        }
+        if batch.is_empty() {
+            return step;
+        }
+        let outcomes = host.put_batch(&inbox, validity, &batch);
+        if outcomes.len() != batch.len() {
+            return step;
+        }
+        for ((view, size), result) in batch.into_iter().zip(outcomes) {
+            match result {
+                Put::Saved => {
+                    step.saved += 1;
+                    if !host.interrupted() {
+                        host.attachments(&inbox, validity, &view, size);
+                    }
+                }
+                Put::Skipped => {}
+                Put::Stop => return step,
+            }
+        }
+        if interrupted {
+            return step;
         }
     }
     let seen = skip.saturating_add(page.messages.len() as u32);
@@ -146,6 +183,8 @@ mod tests {
         /// Refaz a conexão depois de cada guardada.
         reconnect_after_put: bool,
         attachments: Vec<u32>,
+        batch: usize,
+        writes: usize,
     }
 
     impl<'a> Host<'a> {
@@ -161,6 +200,8 @@ mod tests {
                 checks: 0,
                 put_result: Box::new(|_| Put::Saved),
                 attachments: Vec::new(),
+                batch: 1,
+                writes: 0,
                 reconnect_after_put: false,
             }
         }
@@ -194,16 +235,30 @@ mod tests {
         fn room(&mut self, _date: i64) -> u64 {
             self.room
         }
-        fn put(&mut self, _folder: &str, _validity: u32, view: &MessageView) -> Put {
-            let result = (self.put_result)(view.uid);
-            if result == Put::Saved {
-                self.saved.push(view.uid);
-                self.room = self.room.saturating_sub(view.text.len() as u64);
-            }
-            if self.reconnect_after_put {
-                self.reader = None;
-            }
-            result
+        fn batch_size(&self) -> usize {
+            self.batch
+        }
+        fn put_batch(
+            &mut self,
+            _folder: &str,
+            _validity: u32,
+            batch: &[(MessageView, u64)],
+        ) -> Vec<Put> {
+            self.writes += 1;
+            batch
+                .iter()
+                .map(|(view, _)| {
+                    let result = (self.put_result)(view.uid);
+                    if result == Put::Saved {
+                        self.saved.push(view.uid);
+                        self.room = self.room.saturating_sub(view.text.len() as u64);
+                    }
+                    if self.reconnect_after_put {
+                        self.reader = None;
+                    }
+                    result
+                })
+                .collect()
         }
         fn attachments(&mut self, _folder: &str, _validity: u32, view: &MessageView, _size: u64) {
             self.attachments.push(view.uid);
@@ -243,6 +298,17 @@ mod tests {
             .messages
             .iter()
             .all(|m| m.flags.is_empty()));
+    }
+
+    #[test]
+    fn small_batches_share_index_without_changing_order() {
+        let server = server(11);
+        let mut host = Host::new(&server);
+        host.batch = 4;
+        assert_eq!(prefetch_page(&mut host, 0).saved, 11);
+        assert_eq!(host.writes, 3);
+        assert_eq!(host.saved, (1..=11).rev().collect::<Vec<_>>());
+        assert_eq!(host.attachments, host.saved);
     }
 
     #[test]
