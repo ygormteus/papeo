@@ -1,7 +1,7 @@
 # 62 — Central de comunicação, redes sociais e desempenho
 
-- **Estado** em andamento, com implementação local e aceite nativo pendente.
-- **Versão** ainda sem publicação.
+- **Estado** em andamento, com implementação e revisão concluídas. Falta o aceite nativo.
+- **Versão** 0.31.0 em preparação. A publicação depende da validação nos aplicativos instalados.
 - **Relacionadas** [lista rápida](27-lista-do-email-rapida.md), [Talk](29-leitor-do-talk.md), [carregamento](39-carregamento-sob-demanda.md), [conversas](40-nao-lidas-por-pasta-e-conversas.md), [agendamentos](41-envio-agendado.md), [leitura offline](42-email-sem-rede.md), [busca global](47-busca-global.md), [WhatsApp](52-whatsapp-pelo-leitor.md) e [confirmação de entrega](61-confirmacao-de-entrega.md).
 
 ## Problema
