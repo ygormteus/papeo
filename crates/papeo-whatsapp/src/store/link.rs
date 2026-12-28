@@ -311,17 +311,30 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    // No Windows, um arquivo no lugar da pasta pai pode fazer remove_file
+    // retornar NotFound, que conta como remoção concluída. Diretórios nos
+    // destinos impedem tanto a criação quanto a remoção como arquivo.
+    fn block_session_files(root: &Path, link: &mut Binding) {
+        link.dir = root.join("busy");
+        fs::create_dir_all(link.dir.join(LINKED)).unwrap();
+        fs::create_dir(link.dir.with_extension("unlinked")).unwrap();
+    }
+
+    fn block_all_marker_files(root: &Path, link: &mut Binding) {
+        block_session_files(root, link);
+        link.blocked = root.join("blocked");
+        fs::create_dir(&link.blocked).unwrap();
+    }
+
     #[test]
     fn independent_revocation_wins_even_if_the_session_files_cannot_change() {
         let (root, mut link) = linked();
         let original = link.dir.clone();
-        // Arquivo comum no lugar da pasta impede criar a marca local e
-        // retirar linked, como quando as permissões impedem as duas coisas.
-        let blocked = root.join("locked");
-        fs::write(&blocked, b"busy").unwrap();
-        link.dir = blocked.join("papeo-whatsapp");
+        link.release();
+        block_session_files(&root, &mut link);
         link.revoke().unwrap();
         assert!(link.blocked.is_file());
+        assert_eq!(fs::read(&link.pending).unwrap(), b"1");
         link.dir = original;
         assert!(link.dir.join(LINKED).is_file());
         assert!(!link.dir.with_extension("unlinked").exists());
@@ -340,14 +353,10 @@ mod tests {
                 link = Binding::new(link.dir.clone(), root.join("config/wa/s123"));
                 assert!(matches!(link.open().unwrap(), Resume::Interrupted));
             }
-            // As duas pastas deixam de aceitar novos arquivos. Nem o
-            // marcador positivo nem o banco podem ser removidos.
             let original = link.dir.clone();
-            let busy = root.join("busy");
-            fs::write(&busy, b"busy").unwrap();
-            link.dir = busy.join("session");
-            link.blocked = busy.join("blocked");
+            block_all_marker_files(&root, &mut link);
             link.revoke().unwrap();
+            assert_eq!(fs::read(&link.pending).unwrap(), b"0");
             drop(link);
             assert_eq!(fs::read(original.join(LINKED)).unwrap(), b"1");
             let link = Binding::new(original, root.join("config/wa/s123"));
@@ -388,12 +397,11 @@ mod tests {
     fn refusal_of_every_write_and_removal_is_an_error() {
         let (root, mut link) = linked();
         link.release();
-        let busy = root.join("busy");
-        fs::write(&busy, b"busy").unwrap();
-        link.dir = busy.join("session");
-        link.blocked = busy.join("blocked");
+        block_all_marker_files(&root, &mut link);
         assert!(link.revoke().is_err());
         assert!(link.erase_after_logout(true).is_err());
+        assert!(link.dir.join(LINKED).is_dir());
+        assert_eq!(fs::read(&link.pending).unwrap(), b"1");
         fs::remove_dir_all(root).unwrap();
     }
 
