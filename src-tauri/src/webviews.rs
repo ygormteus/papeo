@@ -699,7 +699,7 @@ pub fn activate(app: &AppHandle, id: Option<String>) -> Result<Snapshot, String>
                             && inner.service(other).is_ok()
                             && !inner.detached.contains(other)
                     };
-                    let restored = previous.filter(&valid);
+                    let restored = previous.filter(valid);
                     let prior = split.filter(|s| {
                         s.panes.iter().all(valid) && restored.as_deref().is_some_and(|v| s.has(v))
                     });
