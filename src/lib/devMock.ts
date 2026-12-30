@@ -158,6 +158,7 @@ export function installDevMock() {
   // O último rascunho de e-mail guardado pedia confirmação de entrega
   // (spec 61): volta ao abrir um rascunho.
   let draftDelivery = false;
+  let draftRemind: number | null = null;
   // Etiquetas do Talk (spec 60). `?etiquetas-talk` já traz três: uma numa
   // mensagem antiga da conversa, uma de conversa que saiu da lista e uma
   // de mensagem apagada (estas duas mostram a cópia).
@@ -1387,6 +1388,8 @@ export function installDevMock() {
         const draft = args.draft as import("./api").MailDraft;
         // O rascunho guarda o pedido de confirmação de entrega (spec 61).
         draftDelivery = draft.delivery ?? false;
+        draftRemind = draft.remindDays ?? null;
+        (window as unknown as { papeoMockLastDraft?: unknown }).papeoMockLastDraft = draft;
         return draft.draftToken ?? Math.random().toString(16).slice(2).padEnd(24, "0").slice(0, 24);
       }
       case "mail_compose_window":
@@ -1458,6 +1461,7 @@ export function installDevMock() {
           replaces: { folder: String(args.folder), uid: Number(args.uid) },
           receipt: false,
           delivery: draftDelivery,
+          remindDays: draftRemind,
         };
       case "mail_send_later": {
         const draft = args.draft as import("./api").MailDraft;

@@ -633,6 +633,8 @@ impl core::Sink for AppSink<'_> {
             let _ =
                 crate::notify::deliver(self.app, self.id, &from, &subject, Some(&subject), false);
         }
+        // Pode ser a resposta que um lembrete espera (spec 65).
+        crate::reminders::new_mail(self.id);
     }
 
     fn stopped(&self) -> bool {

@@ -132,6 +132,8 @@ pub async fn mail_compose_window(
         .content_protected(protected)
         .theme(crate::window_theme(appearance))
         .visible(true)
+        // Soltar arquivos no editor usa o do HTML (spec 64).
+        .disable_drag_drop_handler()
         .build();
     let window = match built {
         Ok(w) => w,

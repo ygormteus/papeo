@@ -489,9 +489,38 @@ fn search(folder: &FakeFolder, criteria: &str) -> Vec<u32> {
         .find("TEXT ")
         .and_then(|i| first_string(&criteria[i + 5..]))
         .map(|t| t.to_lowercase());
+    // `HEADER Nome "valor"`, um ou vários (com `OR`, basta um).
+    let mut headers: Vec<(String, String)> = Vec::new();
+    let mut from = 0;
+    while let Some(i) = upper[from..].find("HEADER ") {
+        from += i + "HEADER ".len();
+        if let Some((name, value)) = criteria[from..].split_once(' ') {
+            headers.push((
+                name.to_ascii_lowercase(),
+                first_string(value).unwrap_or_default(),
+            ));
+        }
+    }
+    let any = upper.contains(" OR ") || upper.starts_with("OR ");
+    let header = |m: &FakeMessage, name: &str, value: &str| {
+        let (head, _) = split_raw(&m.raw);
+        String::from_utf8_lossy(head)
+            .replace("\r\n ", " ")
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+            .any(|(k, v)| k.eq_ignore_ascii_case(name) && v.contains(value))
+    };
     folder
         .messages
         .iter()
+        .filter(|m| {
+            headers.is_empty()
+                || if any {
+                    headers.iter().any(|(k, v)| header(m, k, v))
+                } else {
+                    headers.iter().all(|(k, v)| header(m, k, v))
+                }
+        })
         .filter(|m| {
             let has = |f: &str| m.flags.iter().any(|x| x == f);
             (!upper.contains("UNSEEN") || !has("\\Seen"))

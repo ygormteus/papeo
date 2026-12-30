@@ -5,12 +5,15 @@
   const KEEP = new Set([
     "B", "STRONG", "I", "EM", "U", "S", "STRIKE", "BR", "P", "DIV", "SPAN", "FONT", "UL", "OL", "LI", "A",
     "BLOCKQUOTE", "H1", "H2", "H3", "H4", "SMALL", "BIG", "SUB", "SUP", "HR", "CENTER",
-    "TABLE", "TBODY", "THEAD", "TR", "TD", "TH",
+    "TABLE", "TBODY", "THEAD", "TR", "TD", "TH", "IMG",
   ]);
   /** Tirados com o conteúdo (o resto que não está em `KEEP` some só a tag). */
-  const DROP = new Set(["SCRIPT", "STYLE", "IFRAME", "OBJECT", "EMBED", "IMG", "SVG", "MATH", "TEMPLATE", "HEAD", "TITLE", "META", "LINK", "FORM", "INPUT", "BUTTON", "TEXTAREA", "SELECT", "VIDEO", "AUDIO", "CANVAS"]);
+  const DROP = new Set(["SCRIPT", "STYLE", "IFRAME", "OBJECT", "EMBED", "SVG", "MATH", "TEMPLATE", "HEAD", "TITLE", "META", "LINK", "FORM", "INPUT", "BUTTON", "TEXTAREA", "SELECT", "VIDEO", "AUDIO", "CANVAS"]);
   const STYLES = ["color", "background-color", "font-size", "font-weight", "font-style", "font-family", "text-decoration", "text-align"];
   const ATTRS = ["align", "color", "size", "face"];
+  /** Largura da imagem colada no texto: uma captura de tela inteira não
+   * estoura a janela de quem recebe. */
+  const IMAGE_WIDTH = 700;
 
   /** HTML que entra no editor (rascunho reaberto, e-mail que voltou):
    * só o que a formatação usa, sem scripts nem eventos. O backend limpa de
@@ -19,7 +22,8 @@
     const doc = new DOMParser().parseFromString(`<body>${html}</body>`, "text/html");
     const walk = (node: Element) => {
       for (const child of Array.from(node.children)) {
-        if (DROP.has(child.tagName)) {
+        // Imagem: só a embutida (spec 64, R7); a de endereço remoto sai.
+        if (DROP.has(child.tagName) || (child.tagName === "IMG" && !isInlineImage(child.getAttribute("src") ?? ""))) {
           child.remove();
           continue;
         }
@@ -31,6 +35,7 @@
         for (const attr of Array.from(child.attributes)) {
           const name = attr.name.toLowerCase();
           if (ATTRS.includes(name)) continue;
+          if (child.tagName === "IMG" && (name === "src" || name === "alt" || (name === "width" && /^\d{1,4}$/.test(attr.value)))) continue;
           if (name === "href" && child.tagName === "A" && /^(https?:|mailto:)/i.test(attr.value.trim())) continue;
           if (name === "class" && child.tagName === "DIV" && attr.value.split(/\s+/).includes("papeo-signature")) {
             child.setAttribute("class", "papeo-signature");
@@ -96,6 +101,7 @@
   import { untrack } from "svelte";
   import { t, tk } from "./i18n.svelte";
   import { modKey } from "./api";
+  import { isInlineImage, pastedFiles, type InlineImages } from "./mail/inlineImages";
 
   let {
     initialText,
@@ -105,6 +111,9 @@
     html = $bindable(""),
     rich = $bindable(false),
     label,
+    images,
+    onfiles,
+    onimages,
   }: {
     initialText: string;
     /** HTML de um rascunho ou de um e-mail que voltou (limpo aqui). */
@@ -118,6 +127,13 @@
     /** Há formatação (só então o HTML vai junto). */
     rich?: boolean;
     label: string;
+    /** Imagens do texto: `html` leva só o marcador delas (spec 64). */
+    images: InlineImages;
+    /** Arquivos colados que viram anexo. */
+    onfiles: (files: File[]) => void;
+    /** Imagens coladas para o texto (arquivo ou `data:`): quem recebe
+     * confere o limite e chama `insertImage`. */
+    onimages: (list: (File | string)[]) => void;
   } = $props();
 
   let editor: HTMLDivElement | undefined = $state();
@@ -150,14 +166,24 @@
     return `${textHtml(before)}${before ? "" : "<div><br></div>"}${signatureBlock()}${textHtml(after)}`;
   }
 
-  const FORMATTING = "b,strong,i,em,u,s,strike,font,ul,ol,a,blockquote,h1,h2,h3,h4,span[style],div[style],p[style],div[align],p[align]";
+  const FORMATTING = "img,b,strong,i,em,u,s,strike,font,ul,ol,a,blockquote,h1,h2,h3,h4,span[style],div[style],p[style],div[align],p[align]";
 
   /** Lê o editor: texto puro, HTML (com o marcador) e se há formatação. */
   function sync() {
     if (!editor) return;
     text = editor.innerText.replace(/\u00a0/g, " ").replace(/\n$/, "");
-    const copy = editor.cloneNode(true) as HTMLElement;
+    // Num documento à parte: nele, o marcador no `src` não dispara pedido.
+    const copy = document.implementation.createHTMLDocument("").importNode(editor, true) as HTMLElement;
     for (const sig of Array.from(copy.querySelectorAll(`.${SIG_CLASS}`))) sig.replaceWith(SIGNATURE_TOKEN);
+    for (const img of Array.from(copy.querySelectorAll<HTMLImageElement>("img"))) {
+      const at = images.mark(img.dataset.img ?? "");
+      if (!at) {
+        img.remove();
+        continue;
+      }
+      img.setAttribute("src", at);
+      img.removeAttribute("data-img");
+    }
     rich = !!copy.querySelector(FORMATTING);
     html = copy.innerHTML;
   }
@@ -167,6 +193,10 @@
     // Uma vez por editor aberto: a assinatura mudar nas Configurações não
     // apaga o que já foi escrito.
     editor.innerHTML = untrack(startHtml);
+    for (const img of Array.from(editor.querySelectorAll<HTMLImageElement>("img"))) {
+      // A da assinatura volta com a conta; as outras são do texto.
+      if (!img.closest(`.${SIG_CLASS}`)) img.dataset.img = images.add(img.src);
+    }
     try {
       document.execCommand("defaultParagraphSeparator", false, "div");
       document.execCommand("styleWithCSS", false, "false");
@@ -221,6 +251,26 @@
     const safe = escape(url);
     document.execCommand("insertHTML", false, `<a href="${safe.replace(/"/g, "&quot;")}">${safe}</a><br>`);
     sync();
+  }
+
+  /** Insere uma imagem `data:` onde estava o cursor (spec 64, R3). */
+  export async function insertImage(url: string) {
+    if (!editor || !isInlineImage(url)) return false;
+    const probe = new Image();
+    probe.src = url;
+    try {
+      await probe.decode();
+    } catch {
+      return false;
+    }
+    if (!editor) return false;
+    if (saved) restoreSelection();
+    else focus(true);
+    const width = Math.max(1, Math.min(IMAGE_WIDTH, probe.naturalWidth));
+    const done = document.execCommand("insertHTML", false, `<img data-img="${images.add(url)}" src="${url}" width="${width}">`);
+    sync();
+    keepSelection();
+    return done;
   }
 
   // Seleção guardada (o campo do link tira o foco do texto).
@@ -293,12 +343,29 @@
     }
   }
 
-  /** Colar e soltar entram como texto (nada de HTML de fora na janela). */
+  /** Colar e soltar entram como texto (nada de HTML de fora na janela);
+   * arquivo e imagem vão para quem usa o editor (spec 64). */
   function paste(e: ClipboardEvent) {
-    const plain = e.clipboardData?.getData("text/plain");
+    const plain = e.clipboardData?.getData("text/plain") ?? "";
+    const got = pastedFiles(Array.from(e.clipboardData?.files ?? []), plain);
     e.preventDefault();
+    keepSelection();
+    if (!got.text) {
+      if (got.inline.length) onimages(got.inline);
+      if (got.attach.length) onfiles(got.attach);
+      return;
+    }
     if (plain) document.execCommand("insertText", false, plain.replace(/\r\n/g, "\n"));
     sync();
+    keepSelection();
+    // Imagens recortadas daqui mesmo para mudar de lugar: junto de texto,
+    // entram depois dele. De outros programas, com texto, vale só o texto.
+    const doc = new DOMParser().parseFromString(e.clipboardData?.getData("text/html") ?? "", "text/html");
+    const own = Array.from(doc.querySelectorAll<HTMLImageElement>(plain.trim() ? "img[data-img]" : "img"))
+      .filter((img) => !plain.trim() || images.mark(img.dataset.img ?? ""))
+      .map((img) => img.getAttribute("src") ?? "")
+      .filter(isInlineImage);
+    if (own.length) onimages(own);
   }
   function drop(e: DragEvent) {
     // Arquivos ficam com o editor de e-mail (anexos); texto entra puro.
@@ -412,13 +479,19 @@
     onkeydown={keydown}
     onpaste={paste}
     ondrop={drop}
+    ondragstart={(e) => {
+      // Arrastar uma imagem do texto a soltaria como arquivo.
+      if ((e.target as Element).tagName === "IMG") e.preventDefault();
+    }}
   ></div>
 </div>
 
 <style>
   .mail-editor {
-    flex: 1;
-    min-height: 0;
+    flex: 1 0 0;
+    /* Barra em duas linhas e o mínimo do texto: sem altura para tudo, rola o
+       editor inteiro em vez de os anexos cobrirem o texto (spec 63, R8). */
+    min-height: 190px;
     display: flex;
     flex-direction: column;
     border-top: 1px solid var(--border);
@@ -524,6 +597,12 @@
     padding-left: 1ex;
     border-left: 2px solid var(--border);
     color: var(--text-muted);
+  }
+
+  .body :global(img) {
+    max-width: 100%;
+    height: auto;
+    vertical-align: bottom;
   }
 
   .body :global(ul),

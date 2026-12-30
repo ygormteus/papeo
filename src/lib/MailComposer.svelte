@@ -33,6 +33,8 @@
     receipt?: boolean;
     /** Pede confirmação de entrega (spec 61). */
     delivery?: boolean;
+    /** Lembrar em tantos dias se ninguém responder (spec 65). */
+    remindDays?: number | null;
   }
 
   /** Tamanho aproximado do conteúdo em base64. */
@@ -69,7 +71,10 @@
   import { forgotAttachment } from "./communication/mail";
   import AddressInput from "./AddressInput.svelte";
   import MailEditor from "./MailEditor.svelte";
-  import { CalendarClock, CircleAlert, Cloud, ExternalLink, LoaderCircle, MailCheck, PackageCheck, Paperclip, Send, Trash2, X } from "@lucide/svelte";
+  import MailAttachments from "./mail/MailAttachments.svelte";
+  import ComposeOptions, { REMIND_DAYS } from "./mail/ComposeOptions.svelte";
+  import { InlineImages } from "./mail/inlineImages";
+  import { CalendarClock, ExternalLink, LoaderCircle, Paperclip, Send, Trash2, X } from "@lucide/svelte";
   import { locale, t, tk } from "./i18n.svelte";
   import { api, errorMessage, type CloudEntry, type MailDraft, type ServiceView } from "./api";
   import ConfirmDialog from "./ConfirmDialog.svelte";
@@ -170,6 +175,10 @@
   /** HTML do editor (com o marcador da assinatura) e se há formatação. */
   let bodyHtml = $state("");
   let rich = $state(false);
+  /** Imagens do texto (spec 64): em `bodyHtml` fica só o marcador. */
+  const images = new InlineImages();
+  const imageBytes = $derived(rich ? images.bytes(bodyHtml) : 0);
+  const fullHtml = () => (rich ? images.expand(bodyHtml) : null);
   // svelte-ignore state_referenced_locally
   let files = $state<{ name: string; mime: string; size: number; data: string }[]>(
     (start.attachments ?? []).map((a) => ({ ...a, size: base64Size(a.data) })),
@@ -182,7 +191,14 @@
   /** Pedir confirmação de entrega (spec 61): desligado a cada e-mail novo. */
   // svelte-ignore state_referenced_locally
   let delivery = $state(start.delivery ?? false);
+  /** Lembrar se ninguém responder (spec 65): desligado a cada e-mail novo. */
+  // svelte-ignore state_referenced_locally
+  let remind = $state<number | null>(REMIND_DAYS.includes(start.remindDays ?? 0) ? (start.remindDays ?? null) : null);
   let sending = $state(false);
+  /** "Remover todos" os anexos espera a confirmação (spec 63, R5). */
+  let clearAsk = $state(false);
+  /** Botão que pediu: recebe o foco de volta ao cancelar. */
+  let clearFrom: HTMLElement | null = null;
   const templates = lazy(() => import("./communication/Templates.svelte"), false);
   let templateOwner = $state("");
   let attachmentAsk = $state<{at:number|null; key:string} | null>(null);
@@ -204,7 +220,10 @@
   let bodyField: MailEditor | undefined = $state();
   let toField: HTMLInputElement | undefined = $state();
 
-  const total = $derived(files.reduce((n, f) => n + f.size, 0));
+  /** Anexos e imagens do texto: o limite vale para a soma. */
+  const total = $derived(files.reduce((n, f) => n + f.size, 0) + imageBytes);
+  const tooBig = () =>
+    imageBytes ? t("Os anexos e as imagens do texto passam de 25 MB.") : t("Os anexos passam de 25 MB.");
   const empty = $derived(!to.trim() && !cc.trim() && !bcc.trim());
 
   // ---- Rascunho no servidor (spec 18)
@@ -239,6 +258,7 @@
       scheduling = false;
       templateOwner = "";
       attachmentAsk = null;
+      clearAsk = false;
       cloudPicking = false;
       cloudLink = null;
     }
@@ -247,7 +267,7 @@
   let replaces = $state(start.replaces ?? null);
   /** Estado do editor como foi salvo (ou como abriu): igual = nada a salvar. */
   const contentKey = () =>
-    JSON.stringify([to, cc, bcc, subject, body, rich ? bodyHtml : "", files.map((f) => [f.name, f.size]), receipt, delivery]);
+    JSON.stringify([to, cc, bcc, subject, body, rich ? bodyHtml : "", files.map((f) => [f.name, f.size]), receipt, delivery, remind]);
   // svelte-ignore state_referenced_locally
   let savedKey = $state(start.unsaved ? "" : contentKey());
   let savedAt = $state<Date | null>(null);
@@ -265,7 +285,7 @@
   let finished = false;
   const dirty = $derived(contentKey() !== savedKey);
   const hasContent = $derived(
-    !!(to.trim() || cc.trim() || bcc.trim() || subject.trim() || body.trim() || files.length),
+    !!(to.trim() || cc.trim() || bcc.trim() || subject.trim() || body.trim() || files.length || imageBytes),
   );
 
   function draftOf(): MailDraft {
@@ -276,7 +296,7 @@
       bcc: splitAddresses(bcc),
       subject,
       body,
-      bodyHtml: rich ? bodyHtml : null,
+      bodyHtml: fullHtml(),
       inReplyTo: start.inReplyTo ?? null,
       references: start.references ?? [],
       replyFolder: start.replyFolder ?? null,
@@ -287,6 +307,7 @@
       replaces,
       receipt,
       delivery,
+      remindDays: remind,
     };
   }
 
@@ -426,7 +447,7 @@
       bcc,
       subject,
       body,
-      bodyHtml: rich ? bodyHtml : null,
+      bodyHtml: fullHtml(),
       inReplyTo: start.inReplyTo ?? null,
       references: start.references ?? [],
       replyFolder: start.replyFolder ?? null,
@@ -441,6 +462,7 @@
       unsaved: contentKey() !== savedKey,
       receipt,
       delivery,
+      remindDays: remind,
     };
   }
 
@@ -502,12 +524,6 @@
     else toField?.focus();
   });
 
-  function size(n: number) {
-    if (n < 1024) return `${n} B`;
-    if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
-    return `${(n / 1024 / 1024).toFixed(1)} MB`;
-  }
-
   function readFile(file: File): Promise<string> {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -535,10 +551,10 @@
     .then((list) => (hasCloud = list.some((a) => a.connected)))
     .catch(() => {});
 
-  let cloudButton = $state<HTMLButtonElement>();
-  /** Diálogo fechado: o foco volta ao "Do Nextcloud" (o `Modal` não devolve). */
+  let options = $state<ComposeOptions>();
+  /** Diálogo fechado: o foco volta a "Mais opções" (o `Modal` não devolve). */
   function cloudRefocus() {
-    void tick().then(() => cloudButton?.focus());
+    void tick().then(() => options?.focus());
   }
 
   function cloudPicked(id: string, entry: CloudEntry) {
@@ -553,7 +569,7 @@
     const job = (async (): Promise<string | null> => {
       const room = MAX_TOTAL - total - pendingBytes;
       if (entry.size > room) {
-        error = t("Os anexos passam de 25 MB.");
+        error = tooBig();
         return error;
       }
       pendingBytes += entry.size;
@@ -569,6 +585,40 @@
         pendingBytes -= entry.size;
       }
     })();
+    track(job);
+  }
+
+  /** Põe no texto as imagens coladas (spec 64, R3), no mesmo limite dos
+   * anexos; `data:` é imagem recortada daqui mesmo. */
+  function addImages(list: (File | string)[]) {
+    if (sending || closing || !sameAccount) return;
+    error = "";
+    const job = (async (): Promise<string | null> => {
+      let failed: string | null = null;
+      for (const item of list) {
+        const size = typeof item === "string" ? base64Size(item.slice(item.indexOf(",") + 1)) : item.size;
+        if (total + pendingBytes + size > MAX_TOTAL) {
+          failed ??= t("Os anexos e as imagens do texto passam de 25 MB.");
+          break;
+        }
+        pendingBytes += size;
+        try {
+          const url = typeof item === "string" ? item : `data:${item.type.toLowerCase()};base64,${await readFile(item)}`;
+          if (!(await bodyField?.insertImage(url))) failed ??= t("Não deu para colar a imagem.");
+        } catch {
+          failed ??= t("Não deu para colar a imagem.");
+        } finally {
+          pendingBytes -= size;
+        }
+      }
+      if (failed) error = failed;
+      return failed;
+    })();
+    track(job);
+  }
+
+  /** O envio e o fechamento esperam por `job`. */
+  function track(job: Promise<string | null>) {
     reading = new Set(reading).add(job);
     void job.finally(() => {
       const next = new Set(reading);
@@ -577,18 +627,39 @@
     });
   }
 
-  function addFiles(list: FileList | null) {
-    if (!list) return;
-    error = "";
-    const chosen = Array.from(list);
+  // Soltar arquivos em qualquer lugar do editor (spec 64, R1).
+  let dragging = $state(false);
+  const hasFiles = (e: DragEvent) => !!e.dataTransfer?.types.includes("Files");
+  function dragOver(e: DragEvent) {
+    if (!hasFiles(e)) return;
+    // Sempre tratado aqui: sem isto, soltar abriria o arquivo na janela.
+    e.preventDefault();
+    const ready = !sending && !closing && sameAccount;
+    if (e.dataTransfer) e.dataTransfer.dropEffect = ready ? "copy" : "none";
+    dragging = ready;
+  }
+  function dragLeave(e: DragEvent) {
+    const next = e.relatedTarget as Node | null;
+    if (!next || !(e.currentTarget as HTMLElement).contains(next)) dragging = false;
+  }
+  function dropFiles(e: DragEvent) {
+    dragging = false;
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    addFiles(Array.from(e.dataTransfer?.files ?? []));
+  }
+
+  function addFiles(chosen: File[]) {
     if (picker) picker.value = "";
+    if (!chosen.length || sending || closing || !sameAccount) return;
+    error = "";
     // Cada leitura devolve o próprio erro: o envio que esperou por ela o
     // vê mesmo que `error` tenha sido limpo ou trocado no meio.
     const job = (async (): Promise<string | null> => {
       let failed: string | null = null;
       for (const file of chosen) {
         if (total + pendingBytes + file.size > MAX_TOTAL) {
-          failed ??= t("Os anexos passam de 25 MB.");
+          failed ??= tooBig();
           error = failed;
           break;
         }
@@ -606,12 +677,7 @@
       }
       return failed;
     })();
-    reading = new Set(reading).add(job);
-    void job.finally(() => {
-      const next = new Set(reading);
-      next.delete(job);
-      reading = next;
-    });
+    track(job);
   }
 
   function canSubmit(ticket: number, failed?: string | null): boolean {
@@ -663,6 +729,7 @@
   let schedDate = $state("");
   let schedTime = $state("");
   let schedError = $state("");
+  let schedulePanel = $state<HTMLElement>();
   const shortcuts = $derived(scheduling ? scheduleTimes(new Date()) : []);
 
   function openSchedule() {
@@ -672,6 +739,14 @@
     schedTime = toTimeInput(next.at);
     schedError = "";
     scheduling = !scheduling;
+    if (scheduling) void tick().then(() => schedulePanel?.querySelector("button")?.focus());
+  }
+
+  /** Enter na data ou na hora agenda; sem isto, enviaria o formulário na hora. */
+  function scheduleKey(e: KeyboardEvent) {
+    if (e.key !== "Enter" || e.ctrlKey || e.metaKey) return;
+    e.preventDefault();
+    void schedule(fromInputs(schedDate, schedTime));
   }
 
   /** Confere e guarda na fila local; o editor fecha (R3). Sem a espera para
@@ -711,6 +786,7 @@
     if (e.key === "Escape" && scheduling) {
       e.stopPropagation();
       scheduling = false;
+      options?.focus();
       return;
     }
     if (e.key === "Escape" && !sending) {
@@ -725,7 +801,11 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<form class="composer" onsubmit={send} onkeydown={keydown} aria-label={t("Escrever e-mail")} inert={popping}>
+<form class="composer" onsubmit={send} onkeydown={keydown} aria-label={t("Escrever e-mail")} inert={popping}
+  ondragenter={dragOver} ondragover={dragOver} ondragleave={dragLeave} ondrop={dropFiles}>
+  {#if dragging}
+    <div class="drop-here"><p><Paperclip size={18} /> {t("Solte para anexar")}</p></div>
+  {/if}
   <header>
     <div class="sender">
       <h2>{start.inReplyTo ? t("Responder") : t("Nova mensagem")}</h2>
@@ -781,6 +861,9 @@
     initialHtml={start.bodyHtml ?? null}
     signature={service.mail?.signature ?? ""}
     label={t("Texto do e-mail")}
+    {images}
+    onfiles={addFiles}
+    onimages={addImages}
   />
   {#if service.signatureRich && service.mail?.signature}
     {#if richIntact && sigDoc}
@@ -799,48 +882,32 @@
     </p>
   {/if}
   {#if files.length || unavailable.length}
-    <ul class="files">
-      {#each files as file, i (i)}
-        <li>
-          <Paperclip size={13} />
-          <span class="name">{file.name}</span>
-          <span class="size">{size(file.size)}</span>
-          <button type="button" class="icon-btn ghost" aria-label={t("Tirar {nome}", { nome: file.name })} onclick={() => (files = files.filter((_, j) => j !== i))}>
-            <X size={14} />
-          </button>
-        </li>
-      {/each}
-      {#each unavailable as file, i (i)}
-        <li class="missing" title={file.reason}>
-          <CircleAlert size={13} />
-          <span class="name">{file.name}</span>
-          <span class="reason">{t("Indisponível: {razao}", { razao: file.reason })}</span>
-          <button
-            type="button"
-            class="icon-btn ghost"
-            aria-label={t("Tirar {nome}", { nome: file.name })}
-            onclick={() => (unavailable = unavailable.filter((_, j) => j !== i))}
-          >
-            <X size={14} />
-          </button>
-        </li>
-      {/each}
-    </ul>
+    <MailAttachments
+      bind:files
+      bind:unavailable
+      limit={MAX_TOTAL}
+      locked={sending || closing || reading.size > 0}
+      onclear={() => {
+        clearFrom = document.activeElement as HTMLElement | null;
+        clearAsk = true;
+      }}
+      onempty={() => bodyField?.focus()}
+    />
   {/if}
   {#if reading.size}<p class="reading" role="status"><LoaderCircle size={13} class="spin" /> {t("Lendo anexos…")}</p>{/if}
   {#if !sameAccount}<p class="error" role="alert">{t("A conta original mudou ou saiu deste modo. O envio e o salvamento estão bloqueados.")}</p>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if draftError}<p class="error" role="alert">{draftError}</p>{/if}
   {#if scheduling}
-    <div class="schedule" role="group" aria-label={t("Agendar envio")}>
+    <div class="schedule" bind:this={schedulePanel} role="group" aria-label={t("Agendar envio")}>
       <div class="sched-quick">
         {#each shortcuts as q (q.at)}
           <button type="button" class="chip" disabled={sending || empty} onclick={() => schedule(q.at)}>{t(q.label)}</button>
         {/each}
       </div>
       <div class="sched-custom">
-        <input type="date" bind:value={schedDate} aria-label={t("Data do envio")} />
-        <input type="time" bind:value={schedTime} aria-label={t("Hora do envio")} />
+        <input type="date" bind:value={schedDate} onkeydown={scheduleKey} aria-label={t("Data do envio")} />
+        <input type="time" bind:value={schedTime} onkeydown={scheduleKey} aria-label={t("Hora do envio")} />
         <button type="button" class="btn btn-primary" disabled={sending || empty} onclick={() => schedule(fromInputs(schedDate, schedTime))}>
           <CalendarClock size={15} /> {t("Agendar")}
         </button>
@@ -852,56 +919,34 @@
   {#if delivery}
     <p class="delivery-note">{t("A confirmação de entrega depende dos servidores e pode nunca chegar. A falta dela não quer dizer que o e-mail não chegou.")}</p>
   {/if}
+  {#if receipt || delivery || remind}
+    <!-- O que está ligado em "Mais opções" fica à vista até o envio. -->
+    <div class="chosen" role="group" aria-label={t("Opções ligadas")}>
+      {#if remind}{@render chosen(remind === 1 ? t("Lembrar em 1 dia sem resposta") : t("Lembrar em {n} dias sem resposta", { n: remind }), () => (remind = null))}{/if}
+      {#if receipt}{@render chosen(t("Confirmação de leitura"), () => (receipt = false))}{/if}
+      {#if delivery}{@render chosen(t("Confirmação de entrega"), () => (delivery = false))}{/if}
+    </div>
+  {/if}
   <footer>
     <button type="submit" class="btn btn-primary" disabled={sending || empty || !sameAccount}
       title={t("De {conta}",{conta:owner.mail?.[0] ?? ""})}>
       {#if sending}<LoaderCircle size={15} class="spin" /> {t("Enviando…")}{:else}<Send size={15} /> {t("Enviar")}{/if}
     </button>
     <span class="sending-as" title={owner.mail?.[0]}>{owner.mail?.[0]}</span>
-    {#if onscheduled}
-      <button
-        type="button"
-        class="btn"
-        class:active={scheduling}
-        onclick={openSchedule}
-        disabled={sending || empty || !sameAccount}
-        aria-expanded={scheduling}
-        title={t("Agendar envio")}
-      >
-        <CalendarClock size={15} /> {t("Agendar envio")}
-      </button>
-    {/if}
     <button type="button" class="btn" onclick={() => picker?.click()} disabled={sending}>
       <Paperclip size={15} /> {t("Anexar")}
     </button>
-    <input bind:this={picker} type="file" multiple hidden onchange={(e) => addFiles(e.currentTarget.files)} />
-    <button
-      type="button"
-      class="btn"
-      class:active={receipt}
-      onclick={() => (receipt = !receipt)}
-      disabled={sending}
-      aria-pressed={receipt}
-      title={t("Pedir confirmação de leitura: quem receber decide se confirma que abriu o e-mail.")}
-    >
-      <MailCheck size={15} /> {t("Confirmação de leitura")}
-    </button>
-    <button
-      type="button"
-      class="btn"
-      class:active={delivery}
-      onclick={() => (delivery = !delivery)}
-      disabled={sending}
-      aria-pressed={delivery}
-      title={t("Pedir confirmação de entrega: o servidor avisa quando o e-mail chega à caixa de quem recebe. Depende dos servidores e pode nunca chegar.")}
-    >
-      <PackageCheck size={15} /> {t("Confirmação de entrega")}
-    </button>
-    {#if hasCloud}
-      <button type="button" class="btn" bind:this={cloudButton} onclick={() => (cloudPicking = true)} disabled={sending}>
-        <Cloud size={15} /> {t("Do Nextcloud")}
-      </button>
-    {/if}
+    <input bind:this={picker} type="file" multiple hidden onchange={(e) => addFiles(Array.from(e.currentTarget.files ?? []))} />
+    <ComposeOptions
+      bind:this={options}
+      bind:receipt
+      bind:delivery
+      bind:remind
+      disabled={sending || closing}
+      onschedule={onscheduled ? openSchedule : undefined}
+      canSchedule={!empty && sameAccount}
+      oncloud={hasCloud ? () => (cloudPicking = true) : undefined}
+    />
     <button type="button" class="btn ghost-danger" onclick={discard} disabled={sending || closing}>
       <Trash2 size={15} /> {t("Descartar")}
     </button>
@@ -911,6 +956,21 @@
     </span>
   </footer>
 </form>
+
+{#snippet chosen(label: string, off: () => void)}
+  <span class="option">
+    {label}
+    <button
+      type="button"
+      aria-label={t("Desligar {nome}", { nome: label })}
+      title={t("Desligar")}
+      disabled={sending}
+      onclick={() => {
+        off();
+        options?.focus();
+      }}><X size={13} /></button>
+  </span>
+{/snippet}
 
 {#if cloudPicking}
   <CloudPicker
@@ -975,6 +1035,24 @@
     }}/>
 {/if}
 
+{#if clearAsk}
+  <ConfirmDialog
+    title={t("Remover todos os anexos?")}
+    message={t("Os arquivos saem só deste e-mail. Os originais não são apagados.")}
+    confirmLabel={t("Remover todos")}
+    onclose={() => {
+      clearAsk = false;
+      void tick().then(() => clearFrom?.focus());
+    }}
+    onconfirm={() => {
+      clearAsk = false;
+      files = [];
+      unavailable = [];
+      void tick().then(() => bodyField?.focus());
+    }}
+  />
+{/if}
+
 {#if attachmentAsk && sameAccount}
   {@const pending = attachmentAsk}
   <ConfirmDialog title={t("Faltou o anexo?")}
@@ -1025,6 +1103,7 @@
     color: var(--text-muted);
   }
   .composer {
+    position: relative;
     display: flex;
     flex-direction: column;
     height: 100%;
@@ -1080,52 +1159,6 @@
     padding: 9px 0;
     font: inherit;
     outline: none;
-  }
-  .files {
-    list-style: none;
-    margin: 0;
-    padding: 6px 16px;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    border-top: 1px solid var(--border);
-  }
-  .files li {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 2px 4px 2px 8px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    font-size: 12.5px;
-    max-width: 260px;
-  }
-  .files .name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .files .size {
-    color: var(--text-faint);
-  }
-  /* Anexo da original que não veio (spec 42, R28): à vista, sem ir. */
-  .files li.missing {
-    max-width: 100%;
-    border-style: dashed;
-    color: var(--warn-text);
-  }
-  .files li.missing {
-    flex-wrap: wrap;
-  }
-  .files li.missing .name {
-    flex: 1;
-    min-width: 0;
-  }
-  .files .reason {
-    order: 1;
-    flex-basis: 100%;
-    padding: 0 4px 4px 19px;
-    color: var(--text-muted);
   }
   .error {
     margin: 0;
@@ -1185,9 +1218,6 @@
     font-size: 12px;
     color: var(--text-muted);
   }
-  footer .btn.active {
-    background: var(--bg-hover);
-  }
   /* O aviso da confirmação de entrega (spec 61, R6), enquanto ligada. */
   .delivery-note {
     margin: 0;
@@ -1195,13 +1225,58 @@
     font-size: 12px;
     color: var(--text-muted);
   }
-  /* Opção ligada (confirmação de leitura ou de entrega): fica à vista até
-     o envio. */
-  footer .btn[aria-pressed="true"] {
-    border-color: var(--accent);
-    color: var(--accent);
+  .chosen {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 8px 16px;
+  }
+  .option {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 4px 2px 10px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--bg-subtle);
+    font-size: 12px;
+  }
+  .option button {
+    display: inline-grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--text-muted);
+  }
+  .option button:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+  /* Arquivo sobre o editor (spec 64, R1). */
+  .drop-here {
+    position: absolute;
+    inset: 8px;
+    z-index: 30;
+    display: grid;
+    place-items: center;
+    border: 2px dashed var(--primary);
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--bg) 88%, transparent);
+    pointer-events: none;
+  }
+  .drop-here p {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    font-weight: 600;
   }
   footer {
+    position: relative;
     display: flex;
     flex-wrap: wrap;
     align-items: center;

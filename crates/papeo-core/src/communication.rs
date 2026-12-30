@@ -297,6 +297,73 @@ impl Record {
     }
 }
 
+/// Chave das pendências criadas pelo lembrete sem resposta (spec 65). É a
+/// única diferença para uma feita à mão: o formato do quadro não muda, e uma
+/// versão antiga do Papeo continua lendo.
+const REMINDER: &str = "auto-";
+
+/// Lembrete ainda à espera de resposta.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reminder {
+    pub key: String,
+    pub sent: crate::mailbox::SentRef,
+    pub due: Option<u64>,
+}
+
+/// Texto de fora num campo da pendência: uma linha, no tamanho aceito.
+fn line(text: &str, max: usize) -> String {
+    let clean: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let mut end = clean.len().min(max);
+    while !clean.is_char_boundary(end) {
+        end -= 1;
+    }
+    clean[..end].trim().to_owned()
+}
+
+/// Pendência "Aguardando retorno" de um e-mail enviado. Sem a cópia em
+/// Enviados (`sent`), fica ligada só à conta. Datas em milissegundos.
+pub fn reminder(
+    id: &str,
+    sent: Option<crate::mailbox::SentRef>,
+    subject: &str,
+    person: &str,
+    peer: &str,
+    created: u64,
+    due: u64,
+) -> Record {
+    let title = line(subject, 1000);
+    let peer = line(peer, 512);
+    Record {
+        key: format!("{REMINDER}{id}"),
+        revision: 0,
+        data: Data::Follow {
+            origin: match sent {
+                Some(s) => Origin::Mail {
+                    folder: s.folder,
+                    uid: s.uid,
+                    validity: s.validity,
+                    message_id: Some(s.message_id),
+                    peer: (!peer.is_empty()).then_some(peer),
+                },
+                None => Origin::Site,
+            },
+            title: if title.is_empty() {
+                crate::i18n::tr("(sem assunto)").to_owned()
+            } else {
+                title
+            },
+            person: line(person, 512),
+            labels: Vec::new(),
+            state: Phase::Waiting,
+            due: Some(due),
+            created,
+        },
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(test, derive(Clone))]
 #[serde(deny_unknown_fields)]
@@ -349,6 +416,61 @@ impl Board {
         self.records
     }
 
+    /// Lembretes em que uma resposta ainda interessa: os que a pessoa não
+    /// tirou de "Aguardando retorno" e que têm a mensagem enviada.
+    pub fn reminders(&self) -> Vec<Reminder> {
+        self.records
+            .iter()
+            .filter(|r| r.key.starts_with(REMINDER))
+            .filter_map(|r| match &r.data {
+                Data::Follow {
+                    origin:
+                        Origin::Mail {
+                            folder,
+                            uid,
+                            validity,
+                            message_id: Some(message_id),
+                            ..
+                        },
+                    state: Phase::Waiting,
+                    due,
+                    ..
+                } => Some(Reminder {
+                    key: r.key.clone(),
+                    sent: crate::mailbox::SentRef {
+                        folder: folder.clone(),
+                        uid: *uid,
+                        validity: *validity,
+                        message_id: message_id.clone(),
+                    },
+                    due: *due,
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Conclui o lembrete respondido, se ele ainda espera (a pessoa pode ter
+    /// mexido nele durante a procura). `true`: mudou.
+    pub fn answered(&mut self, s: &Service, key: &str) -> Result<bool, Conflict> {
+        if !self.reminders().iter().any(|r| r.key == key) {
+            return Ok(false);
+        }
+        let Some(mut item) = self.records.iter().find(|r| r.key == key).cloned() else {
+            return Ok(false);
+        };
+        if let Data::Follow { state, .. } = &mut item.data {
+            *state = Phase::Done;
+        }
+        let at = self.records.iter().position(|r| r.key == key);
+        self.change(s, item, false, |_| true)?;
+        // Continua sendo do lembrete: só a pessoa o solta (ver `change`).
+        if let Some(row) = at.and_then(|i| self.records.get_mut(i)) {
+            row.key = key.to_owned();
+        }
+        Ok(true)
+    }
+
     pub fn change(
         &mut self,
         s: &Service,
@@ -387,6 +509,22 @@ impl Board {
             return Err(Conflict::Changed);
         } else if self.records.len() >= 2000 {
             return Err(Conflict::Full);
+        }
+        // A pessoa mudou o estado do lembrete: ele vira uma pendência comum,
+        // e a procura da resposta não mexe mais nele (spec 65, R7), nem se
+        // ele voltar a aguardar.
+        if let (
+            Some(Data::Follow { state: before, .. }),
+            Data::Follow { state: after, .. },
+            Some(plain),
+        ) = (
+            pos.map(|i| &self.records[i].data),
+            &item.data,
+            item.key.strip_prefix(REMINDER),
+        ) {
+            if before != after && !self.records.iter().any(|r| r.key == plain) {
+                item.key = plain.to_owned();
+            }
         }
         self.revision = self.revision.checked_add(1).ok_or(Conflict::Full)?;
         item.revision = self.revision;
@@ -435,6 +573,65 @@ mod tests {
         assert!(!new.active() && !other.active());
         assert!(access.grant(&a).active());
         assert!(!waiting.active());
+    }
+
+    #[test]
+    fn reminder_closes_only_while_it_waits() {
+        let s: Service = serde_json::from_value(serde_json::json!({
+            "id": "svc-1", "kind": "gmail", "name": "Conta", "url": "https://mail.google.com/", "session": "",
+            "mail": {"host": "imap.x.com", "port": 993, "user": "eu@x.com"}
+        }))
+        .unwrap();
+        let sent = crate::mailbox::SentRef {
+            folder: "Sent".into(),
+            uid: 2,
+            validity: 7,
+            message_id: "<meu@x.com>".into(),
+        };
+        let mut board = Board::new(Scope::of(&s));
+        let row = |id: &str, sent| reminder(id, sent, "Pro\nposta", "Ana", "ana@y.com", 5, 9);
+        board
+            .change(&s, row("a1", Some(sent.clone())), false, |_| true)
+            .unwrap();
+        // Sem a cópia em Enviados, e feita à mão: não são acompanhadas.
+        board.change(&s, row("a2", None), false, |_| true).unwrap();
+        let mut manual = row("a3", Some(sent.clone()));
+        manual.key = "manual".into();
+        board.change(&s, manual, false, |_| true).unwrap();
+        assert_eq!(
+            board.reminders(),
+            [Reminder {
+                key: "auto-a1".into(),
+                sent,
+                due: Some(9)
+            }]
+        );
+        assert!(!board.answered(&s, "auto-a2").unwrap());
+        assert!(!board.answered(&s, "manual").unwrap());
+        assert!(board.answered(&s, "auto-a1").unwrap());
+        assert!(!board.answered(&s, "auto-a1").unwrap());
+        assert!(board.reminders().is_empty());
+        assert!(board.records.iter().any(|r| matches!(&r.data,
+            Data::Follow { title, state: Phase::Done, .. } if title == "Pro posta")));
+        // A pessoa reabre a pendência concluída: a resposta antiga não a
+        // conclui de novo.
+        let mut again = board
+            .records
+            .iter()
+            .find(|r| r.key == "auto-a1")
+            .cloned()
+            .unwrap();
+        if let Data::Follow { state, .. } = &mut again.data {
+            *state = Phase::Waiting;
+        }
+        board.change(&s, again, false, |_| true).unwrap();
+        assert!(board.reminders().is_empty());
+        assert!(!board.answered(&s, "auto-a1").unwrap() && !board.answered(&s, "a1").unwrap());
+        assert_eq!(board.records.iter().filter(|r| r.key == "a1").count(), 1);
+        // Sem assunto, ou assunto longo com acento no corte: continua válida.
+        for subject in ["", &"é".repeat(900)] {
+            assert!(reminder("b", None, subject, "", "", 1, 2).valid(&s));
+        }
     }
 
     #[test]

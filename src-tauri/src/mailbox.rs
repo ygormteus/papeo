@@ -181,7 +181,7 @@ fn same_server(a: &MailAccount, b: &MailAccount) -> bool {
 }
 
 /// Roda `f` com a conexão de leitura da conta (abrindo ou reabrindo).
-fn with_reader<T>(
+pub(crate) fn with_reader<T>(
     app: &AppHandle,
     id: &str,
     f: impl FnOnce(&mut Reader<Tls>, &MailAccount) -> Result<T, ImapError>,
@@ -200,7 +200,7 @@ fn with_reader_cached<T>(
 
 /// Como `with_reader`, mas não espera uma conexão em uso: ocupada, `None`
 /// (a rodada de fundo pula e não atrasa a ação da pessoa; spec 40, R8).
-fn with_reader_idle<T>(
+pub(crate) fn with_reader_idle<T>(
     app: &AppHandle,
     id: &str,
     f: impl FnOnce(&mut Reader<Tls>, &MailAccount) -> Result<T, ImapError>,
@@ -353,7 +353,7 @@ fn describe(err: &ImapError) -> String {
 }
 
 /// O erro foi de conexão com o servidor (spec 42: só ele cai no guardado).
-fn is_offline(err: &str) -> bool {
+pub(crate) fn is_offline(err: &str) -> bool {
     err.starts_with(papeo_core::mail::OFFLINE_MARK)
 }
 
@@ -1496,6 +1496,10 @@ pub struct Draft {
     /// antes deste campo: não pede.
     #[serde(default)]
     pub delivery: bool,
+    /// Cria a pendência se ninguém responder em tantos dias (spec 65).
+    /// Arquivo de antes deste campo: não lembra.
+    #[serde(default)]
+    pub remind_days: Option<u32>,
 }
 
 /// Mensagem de uma pasta (rascunho de outro programa).
@@ -1550,6 +1554,8 @@ pub struct OpenedDraft {
     pub receipt: bool,
     /// O rascunho pede confirmação de entrega (spec 61).
     pub delivery: bool,
+    /// O rascunho pede o lembrete sem resposta (spec 65).
+    pub remind_days: Option<u32>,
 }
 
 /// A lista, o agendamento e a fila de devoluções podem sobreviver à
@@ -1707,8 +1713,29 @@ fn build_as(
     if to.len() + cc.len() + bcc.len() > RECIPIENTS_MAX {
         return Err(tr("Destinatários demais.").into());
     }
-    if draft.body.len() > BODY_MAX || draft.body_html.as_ref().is_some_and(|h| h.len() > BODY_MAX) {
+    // As imagens do texto (spec 64, R6) contam com os anexos, não no texto.
+    let (image_chars, image_bytes) = draft
+        .body_html
+        .as_deref()
+        .map(papeo_core::signature::embedded_images)
+        .unwrap_or_default();
+    if draft.body.len() > BODY_MAX
+        || draft
+            .body_html
+            .as_ref()
+            .is_some_and(|h| h.len() - image_chars > BODY_MAX)
+    {
         return Err(tr("Texto longo demais.").into());
+    }
+    let too_big = || {
+        if image_bytes > 0 {
+            tr("Os anexos e as imagens do texto passam de 25 MB.").to_owned()
+        } else {
+            tr("Os anexos passam de 25 MB.").to_owned()
+        }
+    };
+    if image_bytes > ATTACHMENTS_MAX {
+        return Err(too_big());
     }
     let subject: String = draft.subject.chars().filter(|c| !c.is_control()).collect();
     let mut builder = lettre::Message::builder()
@@ -1769,6 +1796,23 @@ fn build_as(
             "1".to_owned(),
         ));
     }
+    // Lembrete sem resposta (spec 65): a escolha fica só no rascunho; no
+    // envio, um identificador próprio para achar a cópia e a resposta.
+    if let Some(days) = core::remind_days(draft.remind_days) {
+        use lettre::message::header::{HeaderName, HeaderValue};
+        builder = if draft_id.is_some() {
+            builder.raw_header(HeaderValue::new(
+                HeaderName::new_from_ascii_str(core::REMIND_HEADER),
+                days.to_string(),
+            ))
+        } else {
+            builder.message_id(Some(format!(
+                "<{}@{}>",
+                crate::outbox::new_id(),
+                from.email.domain()
+            )))
+        };
+    }
     let msg_id = |id: &str| -> Option<String> {
         let id = id.trim().trim_start_matches('<').trim_end_matches('>');
         (!id.is_empty()
@@ -1824,7 +1868,7 @@ fn build_as(
         }
         .map_err(|e| e.to_string());
     }
-    let mut total = 0usize;
+    let mut total = image_bytes;
     let mut multipart = match rich {
         Some(alternative) => MultiPart::mixed().multipart(alternative),
         None => MultiPart::mixed().singlepart(text),
@@ -1835,7 +1879,7 @@ fn build_as(
             .map_err(|_| tr("Anexo inválido.").to_owned())?;
         total += bytes.len();
         if total > ATTACHMENTS_MAX {
-            return Err(tr("Os anexos passam de 25 MB.").into());
+            return Err(too_big());
         }
         let mime = ContentType::parse(&file.mime)
             .unwrap_or_else(|_| ContentType::parse("application/octet-stream").expect("tipo fixo"));
@@ -1929,6 +1973,7 @@ pub fn send_checked(
     expected: Option<&str>,
 ) -> Result<(), SendFailure> {
     let (account, mut saved) = account_of(&app, &id)?;
+    let built = crate::state::now_secs() as i64;
     let email = build(&account, &draft)?;
     verify_draft(&app, &id, &draft, &account)?;
     if expected.is_none() {
@@ -1961,6 +2006,7 @@ pub fn send_checked(
     }
     note_recipients(&app, &id, &account.user, &draft);
     let raw = email.formatted();
+    let reminder = reminder_of(&draft, &email, built);
     // Depois de enviado, o resto é melhor esforço: falhar aqui não
     // desfaz o envio.
     let _ = with_reader(&app, &id, |r, live| {
@@ -1985,7 +2031,44 @@ pub fn send_checked(
         }
         drop_draft(r, draft.draft_token.as_deref(), draft.replaces.as_ref())
     });
+    if let Some((scope, sent, days)) = reminder {
+        crate::reminders::after_send(&app, scope, sent, days);
+    }
     Ok(())
+}
+
+/// O lembrete sem resposta pedido neste e-mail (spec 65).
+fn reminder_of(
+    draft: &Draft,
+    email: &lettre::Message,
+    built: i64,
+) -> Option<(Scope, crate::reminders::Sent, u32)> {
+    let days = core::remind_days(draft.remind_days)?;
+    let scope = draft.owner.clone()?;
+    let headers = email.headers();
+    let person = [&draft.to, &draft.cc, &draft.bcc]
+        .into_iter()
+        .flatten()
+        .map(|a| a.trim())
+        .find(|a| !a.is_empty())?;
+    let address: lettre::message::Mailbox = person.parse().ok()?;
+    let sent = crate::reminders::Sent {
+        message_id: headers
+            .get::<lettre::message::header::MessageId>()?
+            .as_ref()
+            .to_owned(),
+        subject: headers
+            .get::<lettre::message::header::Subject>()
+            .map(|s| s.as_ref().to_owned())
+            .unwrap_or_default(),
+        person: address
+            .name
+            .clone()
+            .unwrap_or_else(|| address.email.to_string()),
+        peer: address.email.to_string(),
+        built,
+    };
+    Some((scope, sent, days))
 }
 
 /// Entrega `email` pelo servidor de envio da conta (login por senha ou
@@ -2498,6 +2581,7 @@ pub async fn open_draft(
             draft_token: token,
             receipt: view.receipt,
             delivery: view.delivery,
+            remind_days: view.remind_days,
         })
     })
     .await
@@ -2891,7 +2975,96 @@ mod tests {
             replaces: None,
             receipt: false,
             delivery: false,
+            remind_days: None,
         }
+    }
+
+    #[test]
+    fn reminder_choice_stays_in_the_draft_only() {
+        let acc = account();
+        let mut d = draft();
+        let plain = String::from_utf8(build(&acc, &d).unwrap().formatted()).unwrap();
+        assert!(!plain.contains("Message-ID:"), "{plain}");
+        assert!(reminder_of(&d, &build(&acc, &d).unwrap(), 5).is_none());
+        d.remind_days = Some(3);
+        d.owner = Some(papeo_core::communication::Scope {
+            id: "svc-1".into(),
+            session: String::new(),
+            url: String::new(),
+            mail: None,
+            talk: None,
+            whatsapp: false,
+        });
+        // No envio: só um identificador próprio, sem o prazo.
+        let email = build(&acc, &d).unwrap();
+        let sent = String::from_utf8(email.formatted()).unwrap();
+        assert!(!sent.contains(core::REMIND_HEADER), "{sent}");
+        let (_, info, days) = reminder_of(&d, &email, 5).unwrap();
+        assert!(
+            sent.contains(&format!("Message-ID: {}", info.message_id)),
+            "{sent}"
+        );
+        assert_eq!(
+            (info.person.as_str(), info.peer.as_str()),
+            ("Bia", "bia@y.com")
+        );
+        assert_eq!(
+            (info.subject.as_str(), info.built, days),
+            ("Re: OláBcc: x@y", 5, 3)
+        );
+        // No rascunho: volta ao editor, com o identificador do rascunho.
+        let id = draft_message_id(&crate::outbox::new_id()).unwrap();
+        let saved = build_as(&acc, &d, Some(&id)).unwrap().formatted();
+        assert_eq!(core::draft_view(&saved).unwrap().remind_days, Some(3));
+        let text = String::from_utf8(saved).unwrap();
+        assert_eq!(text.matches("Message-ID:").count(), 1, "{text}");
+        // Prazo fora da lista e arquivo antigo: não lembra.
+        d.remind_days = Some(0);
+        assert!(reminder_of(&d, &build(&acc, &d).unwrap(), 5).is_none());
+        let old: Draft = serde_json::from_value(serde_json::json!({
+            "to": ["a@x.com"], "subject": "s", "body": "b",
+        }))
+        .unwrap();
+        assert_eq!(old.remind_days, None);
+    }
+
+    #[test]
+    fn body_images_go_inside_the_email_and_count_with_the_attachments() {
+        use base64::Engine;
+        let image = |n: usize| {
+            format!(
+                "<b>veja</b><img src=\"data:image/png;base64,{}\" width=\"700\">",
+                base64::engine::general_purpose::STANDARD.encode(vec![7u8; n])
+            )
+        };
+        let acc = account();
+        let mut d = draft();
+        d.body_html = Some(image(300));
+        let raw = build(&acc, &d).unwrap().formatted();
+        let text = String::from_utf8_lossy(&raw);
+        assert!(text.contains("multipart/related") && text.contains("Content-ID: <imagem1."));
+        assert!(!text.contains("data:image"), "{text}");
+        // O rascunho reaberto devolve a imagem ao texto, fora dos anexos.
+        let id = draft_message_id(&crate::outbox::new_id()).unwrap();
+        let saved = build_as(&acc, &d, Some(&id)).unwrap().formatted();
+        let view = core::draft_view(&saved).unwrap();
+        assert!(view.html.unwrap().contains("src=\"data:image/png;base64,"));
+        assert!(view.attachments.is_empty());
+        // Maior que o teto do texto: a imagem não conta nele.
+        d.body_html = Some(image(BODY_MAX + 10));
+        assert!(build(&acc, &d).is_ok());
+        // Soma com os anexos.
+        d.attachments = vec![DraftAttachment {
+            name: "a.bin".into(),
+            mime: "application/octet-stream".into(),
+            data: base64::engine::general_purpose::STANDARD
+                .encode(vec![1u8; ATTACHMENTS_MAX - BODY_MAX]),
+        }];
+        let err = build(&acc, &d).unwrap_err();
+        assert!(err.contains("25 MB"), "{err}");
+        d.attachments.clear();
+        d.body_html = Some("a".repeat(BODY_MAX + 1));
+        assert!(build(&acc, &d).is_err());
     }
 
     #[test]
@@ -3067,7 +3240,7 @@ mod tests {
             !flat.contains("onerror") && !flat.contains("src=x"),
             "{flat}"
         );
-        assert!(flat.contains("Content-ID: <assinatura1."), "{flat}");
+        assert!(flat.contains("Content-ID: <imagem1."), "{flat}");
         // Parte de texto continua.
         assert!(raw.contains("Content-Type: text/plain"), "{raw}");
         // HTML grande demais.
@@ -3088,7 +3261,7 @@ mod tests {
         assert!(raw.contains("multipart/related"), "{raw}");
         assert!(raw.contains("Content-Type: text/html"), "{raw}");
         assert!(raw.contains("Content-Disposition: inline"), "{raw}");
-        assert!(raw.contains("Content-ID: <assinatura1."), "{raw}");
+        assert!(raw.contains("Content-ID: <imagem1."), "{raw}");
         assert!(!raw.contains("data:image"), "{raw}");
         // Assinatura apagada no editor: só texto.
         d.body = "Olá".into();

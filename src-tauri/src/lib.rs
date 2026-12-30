@@ -41,6 +41,7 @@ mod pdf_worker;
 mod popover;
 mod preview;
 mod relay;
+mod reminders;
 mod reply;
 mod scheduled;
 mod secrets;
@@ -380,6 +381,8 @@ fn spawn_maintenance(app: AppHandle) {
             organizer::tick(&app);
             // Envio agendado (spec 41): também bloqueado.
             scheduled::tick(&app);
+            // Lembrete sem resposta (spec 65): também bloqueado.
+            reminders::tick(&app);
             sync::tick(&app, woke);
             updater::tick(&app, started);
         }

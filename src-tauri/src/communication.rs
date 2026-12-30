@@ -48,15 +48,23 @@ pub fn service(app: &AppHandle, scope: &Scope) -> Result<Service, String> {
     check_scope(&inner, scope).cloned()
 }
 
-fn read_write(
+/// O quadro da conta, já decifrado, com a chave e o lugar dele no disco.
+struct Opened {
+    board: Board,
+    key: papeo_core::sync::SyncKey,
+    path: PathBuf,
+    aad: String,
+}
+
+/// Abre o quadro sob `boards.lock`. Sem arquivo: `None`, ou um novo com
+/// `create`. `s` já foi conferido contra `scope`.
+fn open_board(
     app: &AppHandle,
+    boards: &Boards,
+    s: &Service,
     scope: &Scope,
-    change: Option<(Record, bool)>,
-    templates_only: bool,
-) -> Result<Vec<Record>, String> {
-    let boards = app.state::<Boards>();
-    let _guard = boards.lock.lock().unwrap_or_else(|e| e.into_inner());
-    let s = service(app, scope)?;
+    create: bool,
+) -> Result<Option<Opened>, String> {
     // Abrir o site no lugar do leitor ou trocar o endereço não deve
     // sobrescrever os dados de outra conta ou sessão.
     let identity = Sha256::digest(serde_json::to_vec(scope).map_err(|_| error())?);
@@ -67,13 +75,13 @@ fn read_write(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => return Err(error()),
     };
-    if bytes.is_none() && change.is_none() {
-        return Ok(vec![]);
+    if bytes.is_none() && !create {
+        return Ok(None);
     }
     let key = vault_key::get(app, &boards.key, bytes.is_none())
         .map_err(|_| error())?
         .ok_or_else(error)?;
-    let mut board = match bytes {
+    let board = match bytes {
         Some(bytes) => {
             let plain = vault_key::open_bytes(&key, &aad, &bytes).ok_or_else(error)?;
             let board: Board = serde_json::from_slice(&plain).map_err(|_| error())?;
@@ -86,6 +94,76 @@ fn read_write(
             board
         }
         None => Board::new(scope.clone()),
+    };
+    Ok(Some(Opened {
+        board,
+        key,
+        path,
+        aad,
+    }))
+}
+
+impl Opened {
+    /// `verify` roda por último, logo antes de gravar.
+    fn save(&self, verify: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        let plain = serde_json::to_vec(&self.board).map_err(|_| error())?;
+        if plain.len() > 4 * 1024 * 1024 {
+            return Err(error());
+        }
+        let sealed = vault_key::seal_bytes(&self.key, &self.aad, &plain).map_err(|_| error())?;
+        verify()?;
+        crate::secrets::write_private(&self.path, &sealed).map_err(|_| error())
+    }
+}
+
+/// Lembretes de e-mail (spec 65): lê e muda o quadro também com o Papeo
+/// bloqueado ou a conta fora do modo, então confere só a identidade e nada
+/// do quadro sai daqui para uma tela. `f` devolve se mudou algo.
+pub fn automatic(
+    app: &AppHandle,
+    scope: &Scope,
+    create: bool,
+    f: impl FnOnce(&Service, &mut Board) -> Result<bool, Conflict>,
+) -> Result<bool, String> {
+    let boards = app.state::<Boards>();
+    let saved = {
+        let _guard = boards.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let identity = || {
+            let state = app.state::<AppState>();
+            let inner = state.lock();
+            let s = inner.service(&scope.id)?;
+            if !crate::mail_cache::valid_id(&s.id) || *scope != Scope::of(s) {
+                return Err(tr("Conta inválida.").to_owned());
+            }
+            Ok(s.clone())
+        };
+        let s = identity()?;
+        let Some(mut opened) = open_board(app, &boards, &s, scope, create)? else {
+            return Ok(false);
+        };
+        let saved = f(&s, &mut opened.board).map_err(|_| error())?;
+        if saved {
+            opened.save(|| identity().map(|_| ()))?;
+        }
+        saved
+    };
+    if saved {
+        changed(app, &scope.id);
+    }
+    Ok(saved)
+}
+
+fn read_write(
+    app: &AppHandle,
+    scope: &Scope,
+    change: Option<(Record, bool)>,
+    templates_only: bool,
+) -> Result<Vec<Record>, String> {
+    let boards = app.state::<Boards>();
+    let _guard = boards.lock.lock().unwrap_or_else(|e| e.into_inner());
+    let s = service(app, scope)?;
+    let Some(mut opened) = open_board(app, &boards, &s, scope, change.is_some())? else {
+        return Ok(vec![]);
     };
     let allowed = |row: &Record| {
         (!templates_only || matches!(row.data, papeo_core::communication::Data::Template { .. }))
@@ -100,7 +178,8 @@ fn read_write(
                 validate_workspace(&state.lock(), panes)?;
             }
         }
-        board
+        opened
+            .board
             .change(&s, item, remove, allowed)
             .map_err(|e| match e {
                 Conflict::Changed => {
@@ -112,19 +191,13 @@ fn read_write(
                 }
                 _ => tr("Conta inválida.").to_owned(),
             })?;
-        let plain = serde_json::to_vec(&board).map_err(|_| error())?;
-        if plain.len() > 4 * 1024 * 1024 {
-            return Err(error());
-        }
-        let sealed = vault_key::seal_bytes(&key, &aad, &plain).map_err(|_| error())?;
-        service(app, scope)?;
-        crate::secrets::write_private(&path, &sealed).map_err(|_| error())?;
+        opened.save(|| service(app, scope).map(|_| ()))?;
     }
     // Só trava o estado depois de terminar as consultas ao WhatsApp.
     // A mesma visão valida o dono e todos os painéis retornados.
     let state = app.state::<AppState>();
     let mut selection = None;
-    let rows = board.into_visible(allowed, |pane| {
+    let rows = opened.board.into_visible(allowed, |pane| {
         workspace_pane(selection.get_or_insert_with(|| state.lock()), pane)
     });
     check_scope(selection.get_or_insert_with(|| state.lock()), scope)?;
