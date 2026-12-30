@@ -1,7 +1,7 @@
 # 29 — Leitor do Nextcloud Talk
 
 - **Estado:** implementada; R18–R20 implementados (conferência no app nativo pendente)
-- **Versão:** 0.17.0; R18–R20 na 0.29.0
+- **Versão:** 0.17.0; R18–R20 na 0.29.0; correção do R2 na 0.31.2
 - **Relacionadas:** 09 (leitor de e-mail, mesmo padrão), 26 (Nextcloud
   Talk pelo site), 11 (backup)
 
