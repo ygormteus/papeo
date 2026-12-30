@@ -2,7 +2,7 @@
 
 - **Estado:** implementada; conferência com contas reais e no app nativo
   pendente (pedido do usuário, 2026-12-30)
-- **Versão:** —
+- **Versão:** 0.32.0
 - **Relacionadas:** 16 (desfazer envio), 18 (rascunhos), 41 (agendar), 62
   (central e pendências), 64 (Mais opções)
 
