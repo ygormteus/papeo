@@ -158,6 +158,7 @@ WhatsApp e no Talk; aí abro o aplicativo do Talk para mandar".
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
 | R2, R3 | testes `talk_base`, `login_urls_must_match` | não verificado (servidor real) | — |
+| R2 (botões da tela de conectar) | `tests/talk-connect.test.mjs`; mock no navegador, 700 e 1280 px, temas claro e escuro | não verificado no app | não verificado no app |
 | R5, R8 | testes de leitura das conversas e dos marcadores | não verificado | — |
 | R6, R7, R9–R12 | não verificado no app | — | — |
 | Segurança | revisão crítica independente (2 médios e 6 leves corrigidos: leitura com teto, backup que apagava a senha sem revogar, `https_only`, cancelar o login, marcar como lida na conversa errada, cache por bytes, `talk:` só no Nextcloud, botão e "desconectar" no leitor) | — | — |

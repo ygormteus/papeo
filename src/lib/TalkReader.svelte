@@ -1863,7 +1863,8 @@
   .reaction.mine {
     border-color: var(--primary);
   }
-  .actions {
+  /* Só a barrinha da mensagem: os botões da tela de conectar usam a mesma classe. */
+  .msg .actions {
     position: absolute;
     top: -6px;
     right: -8px;
@@ -1884,7 +1885,7 @@
   }
   .msg:hover .actions,
   .msg:focus-within .actions,
-  .actions.open {
+  .msg .actions.open {
     opacity: 1;
     pointer-events:auto;
   }
