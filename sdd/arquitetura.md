@@ -1436,6 +1436,16 @@ qualquer domínio: a tela de visitante (`#body-login`) marca
   `DeliveryLine` (vão à cópia guardada sem rede; campo ausente lê vazio) e
   `MailDraft.delivery`/`MailMessage.delivery`/`MailDeliveryLine` em
   `api.ts`.
+- Imagem no texto do e-mail (spec 64): `Draft.body_html` pode levar `img`
+  com `data:` (PNG, JPG, GIF ou WebP), também no agendado e na espera do
+  envio. `signature::sanitize_body_html` é a única porta: outra origem de
+  imagem é retirada. No envio elas viram partes `cid:`, e
+  `mailbox::draft_view` as devolve como `data:`.
+- Lembrete sem resposta (spec 65): `Draft.remind_days` (`serde(default)`) e
+  `MailDraft.remindDays`, o cabeçalho de rascunho
+  `papeo_core::mailbox::REMIND_HEADER` e a chave `auto-` das pendências da
+  central (`communication::REMINDER`), por onde a procura as reconhece:
+  mudá-la solta os lembretes já criados.
 - Etiquetas do Talk (spec 60): `papeo_core::talk_labels` (`Label`, `Kept`,
   `Owner` e a versão de `labels.json`; mudar um campo muda o arquivo
   guardado) e `TalkLabel`/`TalkKept` em `api.ts`, que `lib/talkLabels.ts`

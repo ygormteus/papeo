@@ -65,6 +65,9 @@ Como escrever e o ciclo de cada uma: [`../README.md`](../README.md). Modelo:
 | 60 | [Etiquetas em mensagens no leitor do Talk](60-etiquetas-no-talk.md) | implementada (conferência no app nativo pendente) |
 | 61 | [Confirmação de entrega no e-mail](61-confirmacao-de-entrega.md) | implementada (conferência com contas reais e no app nativo pendente) |
 | 62 | [Central de comunicação, redes sociais e desempenho](62-central-e-comunicacao.md) | em andamento (0.31.1 em preparação, validação nativa e publicação pendentes) |
+| 63 | [Anexos recolhidos no editor de e-mail](63-anexos-recolhidos.md) | implementada (conferência no app nativo pendente) |
+| 64 | [Arrastar, colar e rodapé enxuto no editor de e-mail](64-editor-arrastar-colar-e-rodape.md) | implementada (conferência no app nativo pendente) |
+| 65 | [Lembrar se ninguém responder](65-lembrete-sem-resposta.md) | implementada (conferência com contas reais e no app nativo pendente) |
 
 Nas tabelas de verificação, "não verificado" é dívida conhecida: o
 requisito existe no código, mas ninguém o viu funcionar naquela

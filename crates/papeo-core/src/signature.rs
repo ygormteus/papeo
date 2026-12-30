@@ -3,9 +3,10 @@
 
 use crate::i18n::tr;
 use base64::Engine;
-use std::collections::HashSet;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Teto da assinatura formatada (com as imagens em base64).
 pub const SIGNATURE_HTML_MAX: usize = 600 * 1024;
@@ -304,20 +305,43 @@ pub fn html_message(body: &str, signature_text: &str, signature_html: &str) -> O
 /// troca o bloco por ele e o envio põe a assinatura no lugar.
 pub const SIGNATURE_TOKEN: &str = "\u{E000}papeo-signature\u{E000}";
 
+/// Teto das imagens `cid:` postas de volta no HTML, em base64: os 25 MB que
+/// um e-mail leva, com folga para uma ou outra repetida.
+const EXPANDED_MAX: usize = 48 * 1024 * 1024;
+
 /// Limpa o HTML do texto do editor (spec 31): a mesma lista fechada da
-/// assinatura, sem imagens; `div.papeo-signature` marca a assinatura num
-/// rascunho reaberto.
+/// assinatura, com imagem só embutida (`data:` dos tipos aceitos; spec 64,
+/// R7); `div.papeo-signature` marca a assinatura num rascunho reaberto.
 pub fn sanitize_body_html(raw: &str) -> String {
+    sanitize_body_html_with(raw, HashMap::new()).0
+}
+
+/// Como `sanitize_body_html`, trocando as `cid:` pelas imagens de `inline`
+/// (identificador em minúsculas → `data:`). Devolve também as usadas.
+pub fn sanitize_body_html_with(
+    raw: &str,
+    inline: HashMap<String, String>,
+) -> (String, HashSet<String>) {
+    // Cada imagem é conferida uma vez; a que o HTML repete conta de novo no
+    // teto (o texto citado pode vir de terceiros).
+    let inline: HashMap<String, String> = inline
+        .into_iter()
+        .filter(|(_, data)| data_image(data).is_some())
+        .collect();
+    let used = Arc::new(Mutex::new((HashSet::new(), 0usize)));
+    let seen = used.clone();
     let mut tags: HashSet<&str> = TAGS.iter().copied().collect();
-    tags.remove("img");
     tags.insert("strike");
     let mut builder = ammonia::Builder::default();
     builder
         .tags(tags)
         .tag_attributes(
-            [("a", ["href", "title"].into_iter().collect())]
-                .into_iter()
-                .collect(),
+            [
+                ("a", ["href", "title"].into_iter().collect()),
+                ("img", ["src", "alt"].into_iter().collect()),
+            ]
+            .into_iter()
+            .collect(),
         )
         .generic_attributes(ATTRIBUTES.iter().copied().collect())
         .allowed_classes(
@@ -326,10 +350,87 @@ pub fn sanitize_body_html(raw: &str) -> String {
                 .collect(),
         )
         .filter_style_properties(STYLES.iter().copied().collect::<HashSet<_>>())
-        .url_schemes(["http", "https", "mailto", "tel"].into_iter().collect())
+        .url_schemes(
+            ["http", "https", "mailto", "tel", "data", "cid"]
+                .into_iter()
+                .collect(),
+        )
         .url_relative(ammonia::UrlRelative::Deny)
-        .link_rel(None);
-    builder.clean(raw).to_string()
+        .link_rel(None)
+        .attribute_filter(move |element, attribute, value| {
+            let url = value.trim();
+            if element == "img" && attribute == "src" {
+                if let Some(cid) = strip_scheme(url, "cid:") {
+                    let cid = cid.to_ascii_lowercase();
+                    let data = inline.get(&cid)?;
+                    let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
+                    if seen.1 + data.len() > EXPANDED_MAX {
+                        return None;
+                    }
+                    seen.1 += data.len();
+                    seen.0.insert(cid);
+                    return Some(Cow::Owned(data.clone()));
+                }
+                data_image(url)?;
+            } else if attribute == "href"
+                && (strip_scheme(url, "data:").is_some() || strip_scheme(url, "cid:").is_some())
+            {
+                return None;
+            }
+            Some(value.into())
+        });
+    let clean = builder.clean(raw).to_string();
+    drop(builder);
+    let used = std::mem::take(&mut used.lock().unwrap_or_else(|e| e.into_inner()).0);
+    (clean, used)
+}
+
+fn strip_scheme<'a>(url: &'a str, scheme: &str) -> Option<&'a str> {
+    url.get(..scheme.len())
+        .filter(|s| s.eq_ignore_ascii_case(scheme))
+        .map(|_| &url[scheme.len()..])
+}
+
+/// Caracteres que as imagens `data:` ocupam no HTML (o limite do texto não
+/// as conta) e os bytes delas (contam no limite dos anexos; spec 64, R6).
+pub fn embedded_images(html: &str) -> (usize, usize) {
+    let mut chars = 0;
+    let mut bytes = 0;
+    let mut at = 0;
+    // Percorre as tags pulando os valores entre aspas: os navegadores nem
+    // sempre escapam `<` e `>` dentro deles.
+    while let Some(start) = html[at..].find('<').map(|i| at + i) {
+        let image = html[start..].starts_with("<img");
+        at = start + 1;
+        while let Some(i) = html[at..].find(['"', '>']).map(|i| at + i) {
+            at = i + 1;
+            if html.as_bytes()[i] == b'>' {
+                break;
+            }
+            let Some(len) = html[at..].find('"') else {
+                return (chars, bytes);
+            };
+            if image && html[..i].ends_with(" src=") {
+                if let Some((_, data)) = data_image(&html[at..at + len]) {
+                    chars += len;
+                    bytes += data.len();
+                }
+            }
+            at += len + 1;
+        }
+    }
+    (chars, bytes)
+}
+
+/// Endereço de imagem embutida no HTML já serializado.
+const NEEDLE: &str = "src=\"data:";
+
+/// O que vem antes termina dentro de uma tag `<img` (e não no texto, onde a
+/// pessoa pode ter escrito `src="data:`).
+fn in_image(before: &str) -> bool {
+    before
+        .rfind('<')
+        .is_some_and(|i| before[i..].starts_with("<img") && !before[i..].contains('>'))
 }
 
 /// Versão HTML de uma mensagem escrita com formatação (spec 31): o HTML do
@@ -376,7 +477,6 @@ pub struct InlineImage {
 /// Troca as imagens `data:` do HTML por `cid:` e devolve as imagens (cada
 /// imagem repetida vai uma vez). `tag` deixa o `Content-ID` único.
 pub fn inline_images(html: &str, tag: &str) -> (String, Vec<InlineImage>) {
-    const NEEDLE: &str = "src=\"data:";
     let mut out = String::with_capacity(html.len());
     let mut images: Vec<InlineImage> = Vec::new();
     let mut rest = html;
@@ -385,6 +485,11 @@ pub fn inline_images(html: &str, tag: &str) -> (String, Vec<InlineImage>) {
         let Some(len) = rest[value_start..].find('"') else {
             break;
         };
+        if !in_image(&rest[..at]) {
+            out.push_str(&rest[..value_start + len + 1]);
+            rest = &rest[value_start + len + 1..];
+            continue;
+        }
         let url = &rest[value_start..value_start + len];
         out.push_str(&rest[..at]);
         match data_image(url) {
@@ -392,7 +497,7 @@ pub fn inline_images(html: &str, tag: &str) -> (String, Vec<InlineImage>) {
                 let cid = match images.iter().find(|i| i.bytes == bytes) {
                     Some(same) => same.cid.clone(),
                     None => {
-                        let cid = format!("assinatura{}.{tag}@papeo", images.len() + 1);
+                        let cid = format!("imagem{}.{tag}@papeo", images.len() + 1);
                         images.push(InlineImage {
                             cid: cid.clone(),
                             mime,
@@ -426,7 +531,7 @@ mod body_tests {
             "{clean}"
         );
         assert!(
-            !clean.contains("onclick") && !clean.contains("script") && !clean.contains("<img"),
+            !clean.contains("onclick") && !clean.contains("script") && !clean.contains("y.png"),
             "{clean}"
         );
         assert!(
@@ -444,6 +549,60 @@ mod body_tests {
         assert!(
             !clean.contains("class=\"z\"") && clean.contains("<strike>"),
             "{clean}"
+        );
+    }
+
+    #[test]
+    fn body_images_are_embedded_only() {
+        let png = "data:image/png;base64,AAAA";
+        let raw = format!(
+            r#"<img src="{png}" width="300" onerror="x()"><img src="https://x/r.png"><img src="data:image/svg+xml;base64,AAAA"><img src="data:image/png;base64,%%"><img src="//x/s.png"><img src="cid:fora@x"><a href="{png}">a</a><a href="cid:um@x">b</a>"#
+        );
+        let clean = sanitize_body_html(&raw);
+        assert_eq!(clean.matches("src=").count(), 1, "{clean}");
+        assert!(clean.contains(&format!(r#"src="{png}""#)) && clean.contains(r#"width="300""#));
+        assert!(
+            !clean.contains("onerror") && !clean.contains("href"),
+            "{clean}"
+        );
+        // `cid:` do próprio e-mail volta como imagem; tipo não aceito, não.
+        let inline = HashMap::from([
+            ("um@x".to_owned(), png.to_owned()),
+            (
+                "dois@x".to_owned(),
+                "data:image/svg+xml;base64,AAAA".to_owned(),
+            ),
+        ]);
+        let (clean, used) =
+            sanitize_body_html_with(r#"<img src="CID:Um@x"><img src="cid:dois@x">"#, inline);
+        assert_eq!(clean.matches(png).count(), 1, "{clean}");
+        assert!(!clean.contains("cid:") && !clean.contains("svg"), "{clean}");
+        assert_eq!(used, HashSet::from(["um@x".to_owned()]));
+        // A mesma imagem repetida mil vezes para no teto.
+        let big = format!("data:image/png;base64,{}", "A".repeat(10 * 1024 * 1024));
+        let inline = HashMap::from([("g@x".to_owned(), big)]);
+        let (clean, used) = sanitize_body_html_with(&r#"<img src="cid:g@x">"#.repeat(1000), inline);
+        assert_eq!(clean.matches("src=").count(), 4);
+        assert_eq!(used.len(), 1);
+    }
+
+    #[test]
+    fn embedded_size_ignores_text_that_looks_like_an_image() {
+        let png = "data:image/png;base64,AAAA";
+        let html = format!(r#"<p>src="{png}"</p><img width="1" src="{png}">"#);
+        assert_eq!(embedded_images(&html), (png.len(), 3));
+        let (out, images) = inline_images(&html, "t");
+        assert_eq!(images.len(), 1);
+        assert!(out.starts_with(&format!(r#"<p>src="{png}"</p><img width="1" src="cid:"#)));
+        assert_eq!(embedded_images("sem imagem"), (0, 0));
+        // Navegador que não escapa os sinais dentro do atributo.
+        assert_eq!(
+            embedded_images(&format!(r#"<p>a</p><img alt="1 < 2 > 0" src="{png}">b"#)),
+            (png.len(), 3)
+        );
+        assert_eq!(
+            embedded_images("<img src=\"data:image/png;base64,AA"),
+            (0, 0)
         );
     }
 
@@ -563,8 +722,8 @@ mod tests {
         );
         assert_eq!(images.len(), 1);
         assert_eq!(images[0].mime, "image/png");
-        assert_eq!(images[0].cid, "assinatura1.abc@papeo");
-        assert_eq!(out.matches("cid:assinatura1.abc@papeo").count(), 2);
+        assert_eq!(images[0].cid, "imagem1.abc@papeo");
+        assert_eq!(out.matches("cid:imagem1.abc@papeo").count(), 2);
         assert!(out.contains("https://x/y.png"));
         assert!(!out.contains("data:"));
     }

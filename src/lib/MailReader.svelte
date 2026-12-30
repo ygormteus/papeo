@@ -465,6 +465,7 @@
           replaces: d.replaces ?? null,
           receipt: d.receipt ?? false,
           delivery: d.delivery ?? false,
+          remindDays: d.remindDays ?? null,
           unsaved: true,
         });
       }
@@ -654,6 +655,7 @@
       replaces: d.replaces ?? null,
       receipt: d.receipt ?? false,
       delivery: d.delivery ?? false,
+      remindDays: d.remindDays ?? null,
       unsaved: true,
       notice: r.notice,
       noticeError: r.error,
@@ -905,6 +907,7 @@
         replaces: d.replaces,
         receipt: d.receipt ?? false,
         delivery: d.delivery ?? false,
+        remindDays: d.remindDays ?? null,
       });
     } catch (err) {
       if (seq !== openSeq) return;

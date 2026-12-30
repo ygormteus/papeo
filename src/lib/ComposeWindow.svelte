@@ -44,6 +44,13 @@
     toastTimer = setTimeout(() => (toast = ""), 5000);
   }
 
+  function blockFiles(e: DragEvent) {
+    if (!e.defaultPrevented && e.dataTransfer?.types.includes("Files")) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "none";
+    }
+  }
+
   function done() {
     api.mailComposeClose().catch((err) => showToast(errorMessage(err)));
   }
@@ -100,6 +107,7 @@
       replaces: d.replaces ?? null,
       receipt: d.receipt ?? false,
       delivery: d.delivery ?? false,
+      remindDays: d.remindDays ?? null,
       unsaved: true,
       notice: r.notice,
       noticeError: r.error,
@@ -170,6 +178,9 @@
     };
   });
 </script>
+
+<!-- Arquivo solto fora do editor não abre na janela (spec 64, R8). -->
+<svelte:window ondragover={blockFiles} ondrop={blockFiles} />
 
 <!-- Bloqueado: a janela some (backend) e o editor fica montado, inerte;
      desmontar salvaria e perderia o que está na tela (R6). -->

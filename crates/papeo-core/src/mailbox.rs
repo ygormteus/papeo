@@ -769,7 +769,7 @@ fn summary(items: &HashMap<String, &Tok>) -> Option<Summary> {
         if !cc.is_empty() || header_field(header, "Cc").is_none() {
             out.cc = Some(cc);
         }
-        out.subject = crate::clip(&subject_of(message, &raw), 300);
+        out.subject = crate::clip(&subject_of(message, &raw), SUBJECT_MAX);
         out.date = message.date().map(|d| d.to_timestamp()).unwrap_or(0);
         out.preview = body_preview(message, PREVIEW_CHARS * 2)
             .map(|p| one_line(&p, PREVIEW_CHARS))
@@ -1727,6 +1727,20 @@ pub struct DraftView {
     pub receipt: bool,
     /// O rascunho pede confirmação de entrega (spec 61).
     pub delivery: bool,
+    /// Lembrar em tantos dias se ninguém responder (spec 65).
+    pub remind_days: Option<u32>,
+}
+
+/// Corte do assunto nos resumos das listas.
+const SUBJECT_MAX: usize = 300;
+
+/// Cabeçalho do Papeo que guarda, só no rascunho, o prazo do lembrete sem
+/// resposta (spec 65), em dias.
+pub const REMIND_HEADER: &str = "X-Papeo-Remind";
+
+/// Prazo aceito para o lembrete sem resposta, em dias (spec 65).
+pub fn remind_days(days: Option<u32>) -> Option<u32> {
+    days.filter(|d| (1..=60).contains(d))
 }
 
 /// Cabeçalho do Papeo que guarda, só no rascunho, o pedido de confirmação
@@ -1834,6 +1848,36 @@ pub fn draft_view(raw: &[u8]) -> Option<DraftView> {
             .take(50)
             .collect()
     };
+    // Imagens do texto (spec 64, R5): voltam ao lugar como `data:` e não
+    // aparecem de novo nos anexos.
+    let cid_of = |part: &mail_parser::MessagePart<'_>| {
+        part.content_id()
+            .map(|c| {
+                c.trim()
+                    .trim_start_matches('<')
+                    .trim_end_matches('>')
+                    .to_ascii_lowercase()
+            })
+            .filter(|c| !c.is_empty())
+    };
+    let mut inline = HashMap::new();
+    let mut inline_total = 0usize;
+    for part in message.attachments() {
+        let (Some(cid), Some(ct)) = (cid_of(&part), part.content_type()) else {
+            continue;
+        };
+        let body = part.decoded();
+        inline_total += body.len();
+        if ct.ctype().eq_ignore_ascii_case("image") && inline_total <= DRAFT_ATTACHMENTS_MAX {
+            use base64::Engine;
+            let data = base64::engine::general_purpose::STANDARD.encode(&body);
+            let kind = ct.subtype().unwrap_or_default().to_ascii_lowercase();
+            inline.insert(cid, format!("data:image/{kind};base64,{data}"));
+        }
+    }
+    let (html, used) = body_html(&message)
+        .map(|h| crate::signature::sanitize_body_html_with(&h, inline))
+        .unwrap_or_default();
     let mut view = DraftView {
         to: list(message.to().as_ref()),
         cc: list(message.cc().as_ref()),
@@ -1849,12 +1893,13 @@ pub fn draft_view(raw: &[u8]) -> Option<DraftView> {
         references: ids(message
             .references()
             .map(|l| l.iter().map(|r| r.to_string()).collect())),
-        html: body_html(&message)
-            .map(|h| crate::signature::sanitize_body_html(&h))
-            .filter(|h| !h.trim().is_empty()),
+        html: Some(html).filter(|h| !h.trim().is_empty()),
         attachments: Vec::new(),
         receipt: header_field(raw, RECEIPT_HEADER).is_some(),
         delivery: header_field(raw, DELIVERY_HEADER).is_some(),
+        remind_days: remind_days(
+            header_field(raw, REMIND_HEADER).and_then(|v| v.trim().parse().ok()),
+        ),
     };
     view.to.extend(unparsed(raw, UNPARSED_TO));
     view.cc.extend(unparsed(raw, UNPARSED_CC));
@@ -1873,6 +1918,9 @@ pub fn draft_view(raw: &[u8]) -> Option<DraftView> {
         total += body.len();
         if total > DRAFT_ATTACHMENTS_MAX {
             return None;
+        }
+        if cid_of(&part).is_some_and(|c| used.contains(&c)) {
+            continue;
         }
         let name = part
             .attachment_name()
@@ -2931,6 +2979,127 @@ impl<S: Transport> Reader<S> {
         self.search_criteria(parts)
     }
 
+    /// Resumos com os cabeçalhos de conversa, mesmo com a opção desligada.
+    fn threaded(&mut self, set: &str, by_uid: bool) -> ImapResult<Vec<Summary>> {
+        let before = std::mem::replace(&mut self.threads, true);
+        let result = self.fetch_summaries(set, by_uid);
+        self.threads = before;
+        result
+    }
+
+    /// A cópia em Enviados do e-mail que acabou de sair (spec 65, R2), pelo
+    /// `Message-ID`. `loose`: o servidor pode ter trocado o `Message-ID`;
+    /// vale a única das últimas com o mesmo assunto e destinatário, enviada
+    /// desde `since` (segundos).
+    pub fn find_sent(
+        &mut self,
+        message_id: &str,
+        loose: Option<(&str, &str, i64)>,
+    ) -> ImapResult<Option<SentRef>> {
+        let Some(folder) = self.role_path(Role::Sent)? else {
+            return Ok(None);
+        };
+        // De novo: a cópia chegou depois da última abertura da pasta.
+        let total = self.select(&folder)?;
+        let Some(validity) = self
+            .selected
+            .as_ref()
+            .and_then(|s| s.validity)
+            .filter(|v| *v > 0)
+        else {
+            return Ok(None);
+        };
+        let found = |uid, message_id: &str| SentRef {
+            folder: folder.clone(),
+            uid,
+            validity,
+            message_id: message_id.to_owned(),
+        };
+        if let Some(uid) = self.with_message_id(&folder, message_id)?.last() {
+            return Ok(Some(found(*uid, message_id)));
+        }
+        let Some((subject, to, since)) = loose.filter(|_| total > 0) else {
+            return Ok(None);
+        };
+        let rows = self.threaded(
+            &format!("{}:{total}", total.saturating_sub(9).max(1)),
+            false,
+        )?;
+        // O resumo corta o assunto longo.
+        let subject = crate::clip(subject, SUBJECT_MAX);
+        let mut same = rows.iter().filter(|m| {
+            m.date >= since
+                && m.subject.trim() == subject.trim()
+                && searchable_id(&m.message_id)
+                && m.to.iter().any(|a| a.email.eq_ignore_ascii_case(to))
+        });
+        Ok(match (same.next(), same.next()) {
+            (Some(m), None) => Some(found(m.uid, &m.message_id)),
+            _ => None,
+        })
+    }
+
+    /// Outra pessoa já respondeu a `sent` (spec 65, R4, R6)? Procura na
+    /// Caixa de Entrada e no arquivo; no Gmail, em Todos os e-mails, pela
+    /// conversa. `own`: endereços da própria pessoa.
+    pub fn answered(&mut self, sent: &SentRef, own: &[String]) -> ImapResult<bool> {
+        let id = format!("<{}>", bare_id(&sent.message_id));
+        if !searchable_id(&id) {
+            return Ok(false);
+        }
+        let gmail = self.gmail && self.has_cap("X-GM-EXT-1");
+        let mut thread = None;
+        if gmail {
+            match self.check_validity(&sent.folder, Some(sent.validity), true) {
+                Ok(()) => {
+                    thread = self
+                        .threaded(&sent.uid.to_string(), true)?
+                        .into_iter()
+                        .find(|m| m.uid == sent.uid && bare_id(&m.message_id) == bare_id(&id))
+                        .and_then(|m| m.thread);
+                }
+                Err(ImapError::Stale) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let mut folders = Vec::new();
+        if gmail {
+            folders.extend(self.role_path(Role::All)?);
+        }
+        if folders.is_empty() {
+            for role in [Role::Inbox, Role::Archive] {
+                folders.extend(self.role_path(role)?);
+            }
+        }
+        for folder in folders {
+            self.select(&folder)?;
+            let mut parts = vec![Part::Text("UID SEARCH".into())];
+            match &thread {
+                Some(thread) => parts.push(Part::Text(format!("X-GM-THRID {thread}"))),
+                None => {
+                    parts.push(Part::Text("OR HEADER In-Reply-To".into()));
+                    push_string(&mut parts, &id);
+                    parts.push(Part::Text("HEADER References".into()));
+                    push_string(&mut parts, &id);
+                }
+            }
+            let uids = self.search_criteria(parts)?;
+            // As mais novas bastam: uma resposta de verdade já conclui.
+            let recent = &uids[uids.len().saturating_sub(50)..];
+            if recent.is_empty() {
+                continue;
+            }
+            if self
+                .threaded(&uid_set(recent), true)?
+                .iter()
+                .any(|m| replies_to(m, &id, own))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Grava o rascunho e só então apaga as versões anteriores dele (mesmo
     /// `Message-ID`).
     pub fn save_draft(&mut self, path: &str, message: &[u8], message_id: &str) -> ImapResult<()> {
@@ -2997,6 +3166,53 @@ impl<S: Transport> Reader<S> {
         self.imap.command(parts)?;
         Ok(())
     }
+}
+
+/// A cópia em Enviados de um e-mail com lembrete (spec 65).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentRef {
+    pub folder: String,
+    pub uid: u32,
+    pub validity: u32,
+    pub message_id: String,
+}
+
+fn bare_id(id: &str) -> &str {
+    id.trim().trim_start_matches('<').trim_end_matches('>')
+}
+
+/// Resposta automática de servidor que não a marca nos cabeçalhos (as mesmas
+/// regras da sugestão em `communication/mail.ts`). Na dúvida, o lembrete
+/// continua aberto.
+fn looks_automatic(from: &str, subject: &str) -> bool {
+    let user = from.split('@').next().unwrap_or("").to_lowercase();
+    let subject = subject.trim().to_lowercase();
+    ["postmaster", "mailer-daemon", "no-reply", "noreply"].contains(&user.as_str())
+        || [
+            "automatic reply",
+            "out of office",
+            "out of the office",
+            "resposta automática",
+            "resposta automatica",
+            "ausente",
+            "delivery status notification",
+            "confirmação de leitura",
+            "read receipt",
+        ]
+        .iter()
+        .any(|s| subject.starts_with(s))
+}
+
+/// `m` é resposta de outra pessoa, escrita por ela, à mensagem `id`?
+fn replies_to(m: &Summary, id: &str, own: &[String]) -> bool {
+    let same = |other: &str| bare_id(other) == bare_id(id);
+    !m.from.email.is_empty()
+        && !own
+            .iter()
+            .any(|o| o.trim().eq_ignore_ascii_case(&m.from.email))
+        && m.automated == Some(false)
+        && !looks_automatic(&m.from.email, &m.subject)
+        && (same(&m.in_reply_to) || m.references.iter().any(|r| same(r)))
 }
 
 /// Identificador que pode ir numa busca de cabeçalho (sem aspas, espaços
@@ -4216,6 +4432,138 @@ mod tests {
         assert!(reader.move_to("INBOX", &[1], "a\r\nb").is_err());
         drop(reader);
         server.join().unwrap();
+    }
+
+    fn reply_mail(from: &str, extra: &str) -> Vec<u8> {
+        format!(
+            "From: {from}\r\nTo: eu@x.com\r\nSubject: Re: Proposta\r\nDate: Tue, 01 Dec 2026 12:00:00 +0000\r\nMessage-ID: <r-{from}>\r\n{extra}\r\noi\r\n"
+        )
+        .into_bytes()
+    }
+
+    fn reminder_server(inbox: &[Vec<u8>]) -> crate::fake_imap::FakeImap {
+        use crate::fake_imap::{FakeFolder, FakeImap};
+        let sent = |id: &str, subject: &str| {
+            format!("From: eu@x.com\r\nTo: Ana <ana@y.com>\r\nSubject: {subject}\r\nDate: Tue, 01 Dec 2026 10:00:00 +0000\r\nMessage-ID: {id}\r\n\r\noi\r\n").into_bytes()
+        };
+        let mut entry = FakeFolder::new("INBOX", 1);
+        for raw in inbox {
+            entry.add(raw.clone(), &[]);
+        }
+        let mut out = FakeFolder::new("Sent", 1).special("\\Sent");
+        out.add(sent("<velho@x.com>", "Outra"), &["\\Seen"]);
+        out.add(sent("<meu@x.com>", "Proposta"), &["\\Seen"]);
+        FakeImap::start(vec![
+            entry,
+            out,
+            FakeFolder::new("Arquivo", 1).special("\\Archive"),
+        ])
+    }
+
+    #[test]
+    fn sent_copy_is_found_by_id_or_by_the_only_match() {
+        let server = reminder_server(&[]);
+        let mut r = server.reader(false);
+        let found = r.find_sent("<meu@x.com>", None).unwrap().unwrap();
+        assert_eq!((found.folder.as_str(), found.uid), ("Sent", 2));
+        assert!(found.validity > 0);
+        assert_eq!(found.message_id, "<meu@x.com>");
+        // O servidor trocou o identificador.
+        let since = 1_796_119_200; // 2026-12-01 10:00 UTC
+        assert_eq!(r.find_sent("<sumiu@x.com>", None).unwrap(), None);
+        let loose = |subject, to, since| Some((subject, to, since));
+        let found = r
+            .find_sent("<sumiu@x.com>", loose("Proposta", "ANA@y.com", since))
+            .unwrap()
+            .unwrap();
+        assert_eq!((found.uid, found.message_id.as_str()), (2, "<meu@x.com>"));
+        for other in [
+            loose("Proposta 2", "ana@y.com", since),
+            loose("Proposta", "bia@y.com", since),
+            loose("Proposta", "ana@y.com", since + 1),
+        ] {
+            assert_eq!(r.find_sent("<sumiu@x.com>", other).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn only_a_real_reply_answers_the_reminder() {
+        let own = ["eu@x.com".to_owned(), "vendas@x.com".to_owned()];
+        let re = "In-Reply-To: <meu@x.com>\r\n";
+        let ignored = [
+            reply_mail("ana@y.com", "In-Reply-To: <outro@x.com>\r\n"),
+            reply_mail("ana@y.com", ""),
+            reply_mail("EU@x.com", re),
+            reply_mail("vendas@x.com", re),
+            reply_mail("no-reply@y.com", re),
+            reply_mail(
+                "ana@y.com",
+                &format!("{re}Auto-Submitted: auto-replied\r\n"),
+            ),
+            reply_mail(
+                "robo@y.com",
+                &format!("{re}Content-Type: multipart/report; boundary=b\r\n"),
+            ),
+        ];
+        let sent = SentRef {
+            folder: "Sent".into(),
+            uid: 2,
+            validity: 1,
+            message_id: "<meu@x.com>".into(),
+        };
+        let server = reminder_server(&ignored);
+        assert!(!server.reader(false).answered(&sent, &own).unwrap());
+        // Fora do escritório, sem cabeçalho que o diga.
+        assert!(looks_automatic("ana@y.com", "Resposta automática: férias"));
+        assert!(!looks_automatic("ana@y.com", "Re: Proposta"));
+
+        // Resposta direta e resposta mais adiante na conversa.
+        for extra in [
+            re,
+            "In-Reply-To: <r1@y.com>\r\nReferences: <meu@x.com> <r1@y.com>\r\n",
+        ] {
+            let server = reminder_server(&[reply_mail("ana@y.com", extra)]);
+            assert!(server.reader(false).answered(&sent, &own).unwrap());
+        }
+        // Já arquivada.
+        let server = reminder_server(&[]);
+        server
+            .state()
+            .folder_mut("Arquivo")
+            .unwrap()
+            .add(reply_mail("ana@y.com", re), &[]);
+        assert!(server.reader(false).answered(&sent, &own).unwrap());
+        // Identificador que quebraria o comando não vai ao servidor.
+        let bad = SentRef {
+            message_id: "<a\" b>".into(),
+            ..sent
+        };
+        assert!(!server.reader(false).answered(&bad, &own).unwrap());
+    }
+
+    #[test]
+    fn draft_images_go_back_to_the_text() {
+        let raw = concat!(
+            "From: eu@x.com\r\nX-Papeo-Remind: 3\r\nMIME-Version: 1.0\r\n",
+            "Content-Type: multipart/related; boundary=b\r\n\r\n",
+            "--b\r\nContent-Type: text/html\r\n\r\n<p>a<img src=\"cid:Um@papeo\" width=\"9\"><img src=\"https://x/r.png\"></p>\r\n",
+            "--b\r\nContent-Type: image/png\r\nContent-ID: <um@papeo>\r\nContent-Disposition: inline\r\nContent-Transfer-Encoding: base64\r\n\r\nAAAA\r\n",
+            "--b\r\nContent-Type: image/png; name=solta.png\r\nContent-ID: <dois@papeo>\r\nContent-Disposition: attachment; filename=solta.png\r\nContent-Transfer-Encoding: base64\r\n\r\nAAAA\r\n",
+            "--b--\r\n"
+        );
+        let v = draft_view(raw.as_bytes()).unwrap();
+        let html = v.html.unwrap();
+        assert!(
+            html.contains("src=\"data:image/png;base64,AAAA\"") && html.contains("width=\"9\""),
+            "{html}"
+        );
+        assert!(!html.contains("https:") && !html.contains("cid:"), "{html}");
+        // A que não está no texto continua anexo.
+        assert_eq!(v.attachments.len(), 1);
+        assert_eq!(v.attachments[0].0, "solta.png");
+        assert_eq!(v.remind_days, Some(3));
+        let v = draft_view(b"X-Papeo-Remind: 900\r\n\r\noi").unwrap();
+        assert_eq!(v.remind_days, None);
     }
 
     #[test]

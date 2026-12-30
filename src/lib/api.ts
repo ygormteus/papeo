@@ -1559,6 +1559,8 @@ export interface MailDraft {
   receipt?: boolean;
   /** Pede ao servidor a confirmação de entrega (spec 61). */
   delivery?: boolean;
+  /** Cria a pendência se ninguém responder em tantos dias (spec 65). */
+  remindDays?: number | null;
 }
 
 /** Uma linha do relatório de entrega (spec 61). É dado de fora: mostrado
@@ -1587,6 +1589,7 @@ export interface MailOpenedDraft {
   replaces: MailRef | null;
   receipt?: boolean;
   delivery?: boolean;
+  remindDays?: number | null;
 }
 
 export interface MailHold {
