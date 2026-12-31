@@ -12,8 +12,8 @@
 //! `RETURN (STATUS (UNSEEN))`), `STATUS`, `SELECT`/`EXAMINE`, `FETCH` por
 //! número de sequência e `UID FETCH` (resumo, `BODY[]`/`BODY.PEEK[]`,
 //! `RFC822.SIZE`, `BODYSTRUCTURE` respondido sem estrutura), `UID SEARCH`
-//! (`ALL`, `UNSEEN`, `FLAGGED`, `TEXT`) e `UID STORE`/`STORE` de
-//! marcações. O resto recebe `BAD`.
+//! (`ALL`, `UNSEEN`, `FLAGGED`, `TEXT`, `HEADER`), `UID STORE`/`STORE` de
+//! marcações e `APPEND`. O resto recebe `BAD`.
 
 #[cfg(test)]
 use crate::mail::Imap;
@@ -320,6 +320,14 @@ fn answer(
                 out.extend(format!("{tag} NO pasta inexistente\r\n").bytes());
             }
         }
+    } else if let Some(rest) = strip_ci(command, "APPEND ") {
+        match first_string(rest).and_then(|p| state.folder_mut(&p)) {
+            Some(f) => {
+                append(f, rest);
+                out.extend(ok("APPEND"));
+            }
+            None => out.extend(format!("{tag} NO [TRYCREATE] pasta inexistente\r\n").bytes()),
+        }
     } else if let Some(folder) = selected.as_deref().and_then(|p| state.folder_mut(p)) {
         if let Some(rest) = strip_ci(command, "UID FETCH ") {
             fetch(folder, rest, true, &mut out);
@@ -535,6 +543,18 @@ fn search(folder: &FakeFolder, criteria: &str) -> Vec<u32> {
         .collect()
 }
 
+/// `"Enviados" (\Seen) "mensagem"`: a mensagem é o literal, já entre aspas.
+fn append(folder: &mut FakeFolder, args: &str) {
+    let Some((head, raw)) = args.split_once(") \"") else {
+        return;
+    };
+    let flags: Vec<&str> = head
+        .rsplit_once('(')
+        .map(|(_, flags)| flags.split_whitespace().collect())
+        .unwrap_or_default();
+    folder.add(raw.strip_suffix('"').unwrap_or(raw), &flags);
+}
+
 /// `UID STORE 5 +FLAGS.SILENT (\Seen)` e parecidos.
 fn store(folder: &mut FakeFolder, args: &str, by_uid: bool) {
     let mut words = args.splitn(3, ' ');
@@ -619,6 +639,21 @@ mod tests {
             .unwrap()
             .flags
             .is_empty());
+    }
+
+    #[test]
+    fn append_keeps_the_whole_message() {
+        let server = server();
+        let mut r = server.reader(false);
+        let raw = b"Subject: \"oi\" (1)\r\nMessage-ID: <a@b>\r\n\r\nlinha \"1\"\r\n{3}\r\n";
+        r.append("Lixeira", raw).unwrap();
+        {
+            let state = server.state();
+            let kept = state.folder("Lixeira").unwrap().message(1).unwrap();
+            assert_eq!(kept.raw, raw);
+            assert_eq!(kept.flags, ["\\Seen"]);
+        }
+        assert!(r.append("Outra", raw).is_err());
     }
 
     #[test]
