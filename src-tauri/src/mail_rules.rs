@@ -477,6 +477,8 @@ mod tests {
         p.next(1000, Outcome::Refused);
         p.asked = true;
         assert!(!p.ready(1000 + FAILED_SECS - 1) && p.ready(1000 + FAILED_SECS));
+        // `tick` limpa o pedido antes de cada rodada.
+        p.asked = false;
         p.next(1000, Outcome::Done);
         assert!(!p.ready(1001));
         p.asked = true;
