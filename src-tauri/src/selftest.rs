@@ -2303,15 +2303,17 @@ fn dir_leaks(dir: &std::path::Path, needles: &[&str]) -> Result<Option<String>, 
 
 /// E-mail no app de verdade, contra servidores IMAP e SMTP falsos com TLS:
 /// não lidas por pasta (spec 40), busca global (spec 47), adiantamento sem
-/// rede sem marcar como lido (specs 42 e 49), desfazer envio (spec 16) e
-/// envio agendado (spec 41).
+/// rede sem marcar como lido (specs 42 e 49), desfazer envio (spec 16),
+/// envio agendado (spec 41) e o editor com imagem, anexo e lembrete (specs
+/// 63 a 65).
 fn mail_cases(app: &AppHandle) -> Result<(), String> {
     let bed = mail_bed(app)?;
     mail_counts_case(app, &bed)?;
     mail_search_case(app, &bed)?;
     mail_prefetch_case(app, &bed)?;
     mail_undo_case(app, &bed)?;
-    mail_scheduled_case(app, &bed)
+    mail_scheduled_case(app, &bed)?;
+    mail_compose_case(app, &bed)
 }
 
 /// Spec 40: não lidas por pasta; Lixeira não conta; a segunda rodada em
@@ -2655,6 +2657,296 @@ fn mail_scheduled_case(app: &AppHandle, bed: &MailBed) -> Result<(), String> {
     }
     println!("SELFTEST ok   e-mail: dúvida depois do corpo vira \"pode ter sido enviado\" e recusa vira falha (spec 41)");
     Ok(())
+}
+
+/// Assunto e nome do anexo do `mail_compose_case`.
+const COMPOSE_SUBJECT: &str = "Autoteste editor 6601";
+const COMPOSE_FILE: &str = "proposta-6601.txt";
+
+/// O que a pessoa faz na janela do editor: cola uma imagem, solta um
+/// arquivo, liga o lembrete de 3 dias e envia. Os eventos são sintéticos: o
+/// arrastar do Finder e do Explorer não passa por aqui.
+const COMPOSE_JS: &str = r##"(async () => {
+  const say = (payload) => window.__TAURI_INTERNALS__.invoke("plugin:event|emit", { event: "papeo-selftest", payload });
+  let step = "editor";
+  const until = async (what, get) => {
+    step = what;
+    for (let n = 0; n < 200; n++) {
+      const got = get();
+      if (got) return got;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error("tempo esgotado");
+  };
+  const $ = (q) => document.querySelector(q);
+  try {
+    const body = await until("editor abrir", () => $(".mail-editor .body"));
+    await until("texto inicial", () => body.innerText.includes("corpo-do-editor"));
+    const canvas = document.createElement("canvas");
+    canvas.width = 40; canvas.height = 20;
+    const pen = canvas.getContext("2d");
+    pen.fillStyle = "#0969da"; pen.fillRect(0, 0, 40, 20);
+    const url = canvas.toDataURL("image/png");
+    const bytes = Uint8Array.from(atob(url.split(",")[1]), (c) => c.charCodeAt(0));
+
+    step = "colar a imagem";
+    body.focus();
+    const range = document.createRange();
+    range.selectNodeContents(body); range.collapse(false);
+    const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range);
+    const clip = new DataTransfer();
+    clip.items.add(new File([bytes], "image.png", { type: "image/png" }));
+    body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: clip, bubbles: true, cancelable: true }));
+    await until("imagem no texto", () => $(".mail-editor .body img[data-img]"));
+    if ($(".attachments li")) throw new Error("a imagem colada virou anexo");
+
+    const files = new DataTransfer();
+    files.items.add(new File(["conteudo do arquivo 6601"], "@FILE@", { type: "text/plain" }));
+    const fire = (type) => {
+      const e = new DragEvent(type, { dataTransfer: files, bubbles: true, cancelable: true });
+      body.dispatchEvent(e);
+      return e;
+    };
+    step = "arrastar o arquivo";
+    fire("dragenter");
+    if (!fire("dragover").defaultPrevented) throw new Error("o editor não aceitou o arquivo");
+    await until("aviso de soltar", () => $(".drop-here"));
+    fire("drop");
+    await until("arquivo nos anexos", () => document.querySelectorAll(".attachments li").length === 1);
+    if ($(".drop-here")) throw new Error("o aviso de soltar ficou na tela");
+
+    step = "abrir Mais opções";
+    $("footer button[aria-expanded]").click();
+    const select = await until("lembrete em Mais opções", () => $(".options select"));
+    const at = Array.from(select.options).findIndex((o) => /\b3\b/.test(o.textContent));
+    if (at < 0) throw new Error("sem a opção de 3 dias");
+    select.selectedIndex = at;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await until("lembrete ligado à vista", () => /\b3\b/.test($(".chosen .option")?.textContent ?? ""));
+
+    const send = await until("botão Enviar", () => $("footer button[type=submit]:not(:disabled)"));
+    say("editor ok");
+    send.click();
+  } catch (e) {
+    say("editor erro em " + step + ": " + String(e) + " [" + ($(".error")?.textContent ?? "") + "]");
+  }
+})()"##;
+
+/// Specs 63 a 65: na janela do editor, imagem colada e arquivo solto saem no
+/// e-mail; o lembrete vira pendência, a resposta automática não a conclui e
+/// a resposta de uma pessoa conclui.
+fn mail_compose_case(app: &AppHandle, bed: &MailBed) -> Result<(), String> {
+    use crate::compose_window as editor;
+    use papeo_core::communication::{Data, Phase};
+    static REPLY: Mutex<Option<String>> = Mutex::new(None);
+    let id = &bed.id;
+    let scope = crate::mailbox::sender_scope(app, id)?;
+    let before = bed.smtp.received().len();
+    let known = editor::labels();
+    tauri::async_runtime::block_on(editor::mail_compose_window(
+        app.clone(),
+        id.clone(),
+        serde_json::json!({
+            "owner": scope,
+            "to": "Destino <destino@exemplo.invalid>",
+            "subject": COMPOSE_SUBJECT,
+            "body": "corpo-do-editor",
+        }),
+    ))?;
+    let label = editor::labels()
+        .into_iter()
+        .find(|l| !known.contains(l))
+        .ok_or("e-mail (editor): a janela não abriu")?;
+    // A página pode ainda não ter trocado o `about:blank`: o roteiro só roda
+    // uma vez, na página do app.
+    let listener = app.listen_any("papeo-selftest", |event| {
+        if let Ok(text) = serde_json::from_str::<String>(event.payload()) {
+            if text.starts_with("editor ") {
+                *lock(&REPLY) = Some(text);
+            }
+        }
+    });
+    let js = format!(
+        "if (window.__TAURI_INTERNALS__ && !window.__papeoCompose && document.querySelector('.mail-editor .body')) {{ window.__papeoCompose = true; {} }}",
+        COMPOSE_JS.replace("@FILE@", COMPOSE_FILE)
+    );
+    let mut last = Instant::now() - Duration::from_secs(1);
+    let done = wait_for("editor de e-mail", Duration::from_secs(90), || {
+        if last.elapsed() >= Duration::from_millis(500) && lock(&REPLY).is_none() {
+            last = Instant::now();
+            let _ = eval(app, &label, &js);
+        }
+        lock(&REPLY).is_some()
+    });
+    app.unlisten(listener);
+    done?;
+    match lock(&REPLY).take() {
+        Some(r) if r == "editor ok" => {}
+        other => return Err(format!("e-mail (editor): {other:?}")),
+    }
+
+    // Sai depois da espera do "Desfazer", e a janela fecha sozinha.
+    wait_for(
+        "e-mail do editor chegar ao SMTP",
+        Duration::from_secs(40),
+        || bed.smtp.received().len() > before,
+    )?;
+    wait_for(
+        "janela do editor fechar depois do envio",
+        Duration::from_secs(15),
+        || !editor::labels().contains(&label),
+    )?;
+    let received = bed.smtp.received();
+    if received.len() != before + 1 {
+        return Err(format!(
+            "e-mail (editor): saíram {} e-mails",
+            received.len() - before
+        ));
+    }
+    let raw = &received[before];
+    let message_id = compose_check(raw)?;
+    println!("SELFTEST ok   e-mail: imagem colada e arquivo solto na janela do editor chegam ao SMTP (specs 63 e 64)");
+
+    // A pendência nasce depois do envio, ligada à cópia em Enviados.
+    let open = || {
+        let mut rows = Vec::new();
+        crate::communication::automatic(app, &scope, false, |_, board| {
+            rows = board.reminders();
+            Ok(false)
+        })
+        .map(|_| rows)
+    };
+    wait_for("lembrete na central", Duration::from_secs(40), || {
+        open().is_ok_and(|r| r.len() == 1)
+    })?;
+    let row = open()?.remove(0);
+    let left = row
+        .due
+        .unwrap_or_default()
+        .saturating_sub(crate::state::now_secs() * 1000);
+    let days = 3 * 86_400_000;
+    let bare = |s: &str| s.trim_matches(['<', '>']).to_owned();
+    if bare(&row.sent.message_id) != bare(&message_id)
+        || row.sent.folder != "Enviados"
+        || left > days
+        || left < days - 600_000
+    {
+        return Err(format!(
+            "e-mail (lembrete): pendência {:?}, prazo em {left} ms, enviado {message_id}",
+            row.sent
+        ));
+    }
+
+    // Uma rodada de procura completa. O laço de manutenção não roda no
+    // autoteste: `tick` faz o papel dele.
+    let searches = || bed.imap.sent("UID SEARCH OR HEADER IN-REPLY-TO").len();
+    let round = |what: &str| {
+        let from = searches();
+        crate::reminders::new_mail(id);
+        // Caixa de Entrada e Arquivo.
+        wait_for(what, Duration::from_secs(30), || {
+            crate::reminders::tick(app);
+            searches() >= from + 2
+        })?;
+        std::thread::sleep(Duration::from_secs(1));
+        Ok::<(), String>(())
+    };
+    let answer = |n: u32, extra: &str| {
+        let mail = String::from_utf8_lossy(&raw_mail(n, "Re: Autoteste editor 6601", "Recebi"))
+            .replacen(
+                "Subject:",
+                &format!("In-Reply-To: <{}>\r\n{extra}Subject:", bare(&message_id)),
+                1,
+            );
+        if let Some(inbox) = bed.imap.state().folder_mut("INBOX") {
+            inbox.add(mail, &[]);
+        }
+    };
+    round("procura sem resposta")?;
+    if open()?.len() != 1 {
+        return Err("e-mail (lembrete): concluído sem resposta".into());
+    }
+    answer(61, "Auto-Submitted: auto-replied\r\n");
+    round("procura com resposta automática")?;
+    if open()?.len() != 1 {
+        return Err("e-mail (lembrete): a resposta automática concluiu".into());
+    }
+    answer(62, "");
+    crate::reminders::new_mail(id);
+    wait_for(
+        "resposta concluir o lembrete",
+        Duration::from_secs(30),
+        || {
+            crate::reminders::tick(app);
+            open().is_ok_and(|r| r.is_empty())
+        },
+    )?;
+    let rows = tauri::async_runtime::block_on(crate::communication::access(
+        app.clone(),
+        scope.clone(),
+        None,
+        false,
+    ))?;
+    let states: Vec<Phase> = rows
+        .iter()
+        .filter_map(|r| match &r.data {
+            Data::Follow { title, state, .. } if title == COMPOSE_SUBJECT => Some(*state),
+            _ => None,
+        })
+        .collect();
+    if states != [Phase::Done] {
+        return Err(format!("e-mail (lembrete): na central, {states:?}"));
+    }
+    if bed.smtp.received().len() != before + 1 {
+        return Err("e-mail (lembrete): a procura enviou um e-mail".into());
+    }
+    println!("SELFTEST ok   e-mail: lembrete espera a resposta de uma pessoa e se conclui com ela (spec 65)");
+    Ok(())
+}
+
+/// O e-mail do editor como chegou ao servidor: a imagem embutida, o anexo e
+/// nada que seja só do Papeo. Devolve o `Message-ID`.
+fn compose_check(raw: &str) -> Result<String, String> {
+    let view = papeo_core::mailbox::draft_view(raw.as_bytes())
+        .ok_or("e-mail (editor): o recebido não abre")?;
+    let html = view.html.unwrap_or_default();
+    let files: Vec<(&str, &str)> = view
+        .attachments
+        .iter()
+        .map(|(name, _, bytes)| (name.as_str(), std::str::from_utf8(bytes).unwrap_or("?")))
+        .collect();
+    let lower = raw.to_lowercase();
+    let checks = [
+        ("assunto", view.subject == COMPOSE_SUBJECT),
+        ("texto", view.text.contains("corpo-do-editor")),
+        ("texto no HTML", html.contains("corpo-do-editor")),
+        // `draft_view` troca o `cid:` pela imagem embutida: só acha a certa.
+        ("imagem", html.contains("src=\"data:image/png;base64,")),
+        ("multipart/related", lower.contains("multipart/related")),
+        ("Content-ID", lower.contains("content-id: <")),
+        ("sem data: na mensagem", !lower.contains("data:image/")),
+        (
+            "anexo",
+            files == [(COMPOSE_FILE, "conteudo do arquivo 6601")],
+        ),
+        (
+            "sem cabeçalho do Papeo",
+            !lower.contains("\nx-papeo-") && view.remind_days.is_none(),
+        ),
+        (
+            "sem marcador",
+            !html.contains('\u{E000}') && !view.text.contains('\u{E000}'),
+        ),
+        ("Message-ID", !view.message_id.is_empty()),
+    ];
+    let bad: Vec<&str> = checks.iter().filter(|c| !c.1).map(|c| c.0).collect();
+    if !bad.is_empty() {
+        let head: String = raw.chars().take(2500).collect();
+        return Err(format!(
+            "e-mail (editor): errado em {bad:?}; anexos {files:?}; recebido:\n{head}"
+        ));
+    }
+    Ok(view.message_id)
 }
 
 mod perf;
