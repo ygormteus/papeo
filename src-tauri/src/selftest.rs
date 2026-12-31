@@ -2953,10 +2953,17 @@ fn mail_alias_case(app: &AppHandle, bed: &MailBed) -> Result<(), String> {
     let send = |from: &str| -> Result<(), String> {
         let mut draft = mail_draft("Autoteste remetente 6701")?;
         draft.from = Some(from.into());
+        // Como a tela: o envio direto exige a conta dona do rascunho.
+        draft.owner = Some(scope.clone());
+        let draft = crate::mailbox::authorize_draft(app, &bed.id, draft)?;
         tauri::async_runtime::block_on(crate::mailbox::send(app.clone(), bed.id.clone(), draft))
     };
-    if send("outro@exemplo.invalid").is_ok() || bed.smtp.received().len() != before {
-        return Err("e-mail (remetente): enviou por um endereço que não é da pessoa".into());
+    let refused = send("outro@exemplo.invalid");
+    let why = refused.as_ref().err().map(String::as_str).unwrap_or("");
+    if !why.contains("outro@exemplo.invalid") || bed.smtp.received().len() != before {
+        return Err(format!(
+            "e-mail (remetente): endereço que não é da pessoa: {refused:?}"
+        ));
     }
     send(ALIAS)?;
     let received = bed.smtp.received();
