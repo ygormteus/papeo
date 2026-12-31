@@ -24,6 +24,7 @@ mod lock;
 mod mail;
 mod mail_cache;
 mod mail_offline;
+mod mail_rules;
 mod mail_view;
 mod mailbox;
 mod memory;
@@ -383,6 +384,8 @@ fn spawn_maintenance(app: AppHandle) {
             scheduled::tick(&app);
             // Lembrete sem resposta (spec 65): também bloqueado.
             reminders::tick(&app);
+            // Regras para e-mails novos (spec 71): também bloqueado.
+            mail_rules::tick(&app);
             sync::tick(&app, woke);
             updater::tick(&app, started);
         }
@@ -583,6 +586,10 @@ pub fn run() {
                     handle,
                     app.path().app_local_data_dir()?.join("mail-contacts.json"),
                 );
+                mail_rules::init(
+                    handle,
+                    app.path().app_local_data_dir()?.join("mail-rules.json"),
+                );
                 outbox::init(handle, &app.path().app_local_data_dir()?);
                 scheduled::init(handle, &app.path().app_local_data_dir()?);
                 mail_cache::init(handle, app.path().app_local_data_dir()?.join("mail-cache"));
@@ -778,6 +785,12 @@ pub fn run() {
             commands::mail_discard_draft,
             commands::mail_open_draft,
             commands::mail_receipt,
+            commands::mail_search_folder,
+            commands::mail_invitation_reply,
+            commands::mail_sender_check,
+            commands::mail_sender_known,
+            commands::set_mail_rules,
+            commands::mail_apply_rules,
             commands::mail_send_later,
             commands::mail_send_cancel,
             commands::mail_send_waiting,

@@ -7,7 +7,16 @@ export interface Invitation {
   endZone: string;
   recurring: boolean;
   cancelled: boolean;
+  /** O convite pede resposta de um endereço da pessoa (spec 69). */
+  reply?: InvitationReply | null;
 }
+export interface InvitationReply {
+  from: string;
+  organizer: string;
+  /** Participação no convite (`ACCEPTED`…). */
+  status: string;
+}
+export type InvitationAnswer = "accepted" | "tentative" | "declined";
 
 // Resolve um horário civil no fuso do convite. Datas flutuantes permanecem
 // no horário da pessoa. Em lacunas de horário de verão, não inventar a hora.

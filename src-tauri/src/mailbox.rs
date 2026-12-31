@@ -12,8 +12,10 @@ use crate::state::AppState;
 use papeo_core::address_book::Seen;
 use papeo_core::communication::{MailPermit, Scope};
 use papeo_core::i18n::{tr, trf};
+use papeo_core::invitation::Answer;
 use papeo_core::mail::{ImapError, MailAccount, MailAuth};
 use papeo_core::mail_cache::MailCache;
+use papeo_core::mail_search::SearchTerms;
 use papeo_core::mailbox::{self as core, Filter, Folder, MessageView, Page, Reader, Role};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -175,6 +177,7 @@ fn same_server(a: &MailAccount, b: &MailAccount) -> bool {
         signature: String::new(),
         signature_html: Default::default(),
         aliases: Vec::new(),
+        rules: Vec::new(),
         ..m.clone()
     };
     strip(a) == strip(b)
@@ -608,8 +611,11 @@ pub async fn search_global(
     .await
 }
 
+#[derive(Default)]
 pub struct ListOptions {
     pub filter: Filter,
+    /// Filtros da pesquisa (spec 66).
+    pub terms: SearchTerms,
     pub validity: Option<u32>,
     pub hub: bool,
 }
@@ -627,6 +633,7 @@ pub async fn list(
         let id = scope.id.clone();
         let ListOptions {
             filter,
+            terms,
             validity,
             hub,
         } = options;
@@ -635,14 +642,15 @@ pub async fn list(
         // A seguinte continua a lista da tela: precisa ser da mesma geração.
         let result = with_scoped_reader(&app, &scope, |r, account, _| {
             r.set_threads(threads);
-            let page = r.list_from(&folder, skip, &query, filter)?;
+            let page = r.list_terms(&folder, skip, &query, filter, &terms)?;
             if skip > 0 && !core::generation_matches(validity, page.validity) {
                 return Err(ImapError::Stale);
             }
-            Ok((page, account.clone()))
+            let sent = r.role_path(Role::Sent)?.as_deref() == Some(folder.as_str());
+            Ok((page, account.clone(), sent))
         });
-        let (page, account) = stale_check(&app, &id, &folder, result)?;
-        if skip == 0 && query.trim().is_empty() && filter == Filter::All {
+        let (page, account, sent) = stale_check(&app, &id, &folder, result)?;
+        if skip == 0 && query.trim().is_empty() && filter == Filter::All && terms.is_empty() {
             crate::mail_cache::put_list(&app, &id, &account, &folder, &page);
             // Guardadas que a lista nova não trouxe na faixa dela, ou de
             // outra geração da pasta (spec 42, R11, R12).
@@ -656,23 +664,46 @@ pub async fn list(
             scoped_account(&app, &scope)?;
             return Ok(page);
         }
-        let own = account.user;
         // Endereços conhecidos (spec 25): de quem escreveu e, nos enviados
-        // pela própria conta, para quem.
-        let mine = |a: &core::Addr| a.email.eq_ignore_ascii_case(own.trim());
+        // pela própria conta, para quem. Só na pasta Enviados: em outra, um
+        // `De` forjado faria de um golpista alguém conhecido (spec 70).
+        let mine = |a: &core::Addr| account.owns(&a.email);
         crate::address_book::note(
             &app,
             &id,
-            &own,
+            &account.user,
             page.messages.iter().flat_map(|m| {
-                if mine(&m.from) {
-                    m.to.iter().map(|a| (a, Seen::Sent)).collect::<Vec<_>>()
+                if mine(&m.from) && !sent {
+                    Vec::new()
+                } else if mine(&m.from) {
+                    m.to.iter()
+                        .filter(|a| !mine(a))
+                        .map(|a| (a, Seen::Sent))
+                        .collect::<Vec<_>>()
                 } else {
                     vec![(&m.from, Seen::Received)]
                 }
             }),
         );
         Ok(page)
+    })
+    .await
+}
+
+/// Quantas mensagens de uma pasta batem com a pesquisa (spec 66, R3). A
+/// tela pergunta pasta por pasta: uma ação da pessoa entra entre duas.
+pub async fn search_count(
+    app: AppHandle,
+    scope: Scope,
+    folder: String,
+    query: String,
+    filter: Filter,
+    terms: SearchTerms,
+) -> Result<u32, String> {
+    blocking(move || {
+        with_scoped_reader(&app, &scope, |r, _, _| {
+            r.count_terms(&folder, &query, filter, &terms)
+        })
     })
     .await
 }
@@ -709,11 +740,32 @@ pub async fn open(
                     opened.view.receipt_to = None;
                 }
             }
+            // Convite que pede resposta (spec 69, R1): só onde cabe responder.
+            if let Some(item) = opened.view.invitation.as_mut() {
+                item.claim(&account.own_addresses());
+                if item.reply.is_some() {
+                    let applies = match incoming_folder(r, &folder) {
+                        Ok(applies) => applies,
+                        Err(e @ (ImapError::Io(_) | ImapError::Protocol(_))) => return Err(e),
+                        Err(_) => false,
+                    };
+                    if !applies {
+                        item.reply = None;
+                    }
+                }
+                let key: ReceiptKey = (scope.clone(), folder.clone(), validity, uid);
+                if let (Some(to), Some(Some(answer))) =
+                    (item.reply.as_mut(), invites(|map| map.get(&key).copied()))
+                {
+                    to.status = answer.partstat().into();
+                }
+            }
             // Veio aos pedaços (spec 28): o anexo baixa a mensagem inteira.
             if let Some(raw) = opened.raw {
                 *last = Some((folder.clone(), uid, validity, Arc::new(raw)));
             }
-            Ok((opened.view, account.clone()))
+            let sent = r.role_path(Role::Sent)?.as_deref() == Some(folder.as_str());
+            Ok((opened.view, account.clone(), sent))
         });
         // Sem conexão: a cópia guardada, se houver (spec 42, R7); a marca de
         // lida não vai para o servidor depois (R15).
@@ -732,8 +784,8 @@ pub async fn open(
             }
             other => other,
         };
-        stale_check(&app, &id, &folder, result).map(|(mut view, account)| {
-            let own = account.user.clone();
+        stale_check(&app, &id, &folder, result).map(|(mut view, account, sent)| {
+            let owner = account.clone();
             // Guarda para ler sem rede, depois de responder (spec 42, R1,
             // R24). O adiantamento da lista (`peek`) não conta como aberta.
             if let Some(v) = validity {
@@ -751,18 +803,19 @@ pub async fn open(
                 }
             }
             if !peek {
-                let how = if view
-                    .from
-                    .iter()
-                    .any(|a| a.email.eq_ignore_ascii_case(own.trim()))
-                {
+                let how = if sent && view.from.iter().any(|a| owner.owns(&a.email)) {
                     Seen::Sent
                 } else {
                     Seen::Received
                 };
                 let others = view.to.iter().chain(&view.cc).map(|a| (a, how));
                 let from = view.from.iter().map(|a| (a, Seen::Received));
-                crate::address_book::note(&app, &id, &own, from.chain(others));
+                crate::address_book::note(
+                    &app,
+                    &id,
+                    &owner.user,
+                    from.chain(others).filter(|(a, _)| !owner.owns(&a.email)),
+                );
             }
             view
         })
@@ -1500,6 +1553,10 @@ pub struct Draft {
     /// Arquivo de antes deste campo: não lembra.
     #[serde(default)]
     pub remind_days: Option<u32>,
+    /// De qual dos "Meus endereços" sai (spec 67). Sem valor, e em arquivo
+    /// de antes deste campo: o principal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 /// Mensagem de uma pasta (rascunho de outro programa).
@@ -1556,6 +1613,9 @@ pub struct OpenedDraft {
     pub delivery: bool,
     /// O rascunho pede o lembrete sem resposta (spec 65).
     pub remind_days: Option<u32>,
+    /// O outro endereço escolhido no rascunho, se ainda é da pessoa
+    /// (spec 67).
+    pub from: Option<String>,
 }
 
 /// A lista, o agendamento e a fila de devoluções podem sobreviver à
@@ -1677,8 +1737,20 @@ fn build_as(
     use base64::Engine;
     use lettre::message::header::ContentType;
     use lettre::message::{Attachment, Mailbox, MultiPart, SinglePart};
-    let from: Mailbox = account
-        .user
+    // Só um endereço cadastrado pela pessoa (spec 67, R4). O rascunho salva
+    // mesmo assim, pelo principal: quem recusa é o envio.
+    let sender = match draft.from.as_deref().map(str::trim) {
+        None | Some("") => account.user.as_str(),
+        Some(chosen) if account.owns(chosen) => chosen,
+        Some(_) if draft_id.is_some() => account.user.as_str(),
+        Some(chosen) => {
+            return Err(trf(
+                "{endereco} não está mais em Meus endereços. Escolha outro remetente.",
+                &[("endereco", &papeo_core::clip(chosen, 80))],
+            ))
+        }
+    };
+    let from: Mailbox = sender
         .parse()
         .map_err(|_| tr("O usuário da conta não é um endereço de e-mail.").to_owned())?;
     // Rascunho: endereço ainda incompleto ("ana@") não impede salvar; vai
@@ -1795,6 +1867,16 @@ fn build_as(
             HeaderName::new_from_ascii_str(core::DELIVERY_HEADER),
             "1".to_owned(),
         ));
+    }
+    // Remetente que saiu de Meus endereços (spec 67, R4): volta ao editor.
+    if let Some(chosen) = draft.from.as_deref().map(str::trim) {
+        if draft_id.is_some() && !account.owns(chosen) && core::from_header(chosen) {
+            use lettre::message::header::{HeaderName, HeaderValue};
+            builder = builder.raw_header(HeaderValue::new(
+                HeaderName::new_from_ascii_str(core::FROM_HEADER),
+                chosen.to_owned(),
+            ));
+        }
     }
     // Lembrete sem resposta (spec 65): a escolha fica só no rascunho; no
     // envio, um identificador próprio para achar a cópia e a resposta.
@@ -2004,7 +2086,7 @@ pub fn send_checked(
     if verify_draft(&app, &id, &draft, &account).is_err() {
         return Ok(());
     }
-    note_recipients(&app, &id, &account.user, &draft);
+    note_recipients(&app, &id, &account, &draft);
     let raw = email.formatted();
     let reminder = reminder_of(&draft, &email, built);
     // Depois de enviado, o resto é melhor esforço: falhar aqui não
@@ -2195,20 +2277,18 @@ fn receipt_applies(
     from: &[core::Addr],
     to: &str,
 ) -> Result<bool, ImapError> {
-    let own = |email: &str| {
-        let email = email.trim();
-        email.eq_ignore_ascii_case(account.user.trim())
-            || account
-                .aliases
-                .iter()
-                .any(|a| a.eq_ignore_ascii_case(email))
-    };
+    let own = |email: &str| account.owns(email);
     if own(to) || from.iter().any(|a| own(&a.email)) {
         return Ok(false);
     }
     if core::receipt_address(account.user.trim()).is_none() {
         return Ok(false);
     }
+    incoming_folder(r, folder)
+}
+
+/// Pasta de mensagens recebidas: nem Enviados, Rascunhos ou Spam.
+fn incoming_folder(r: &mut Reader<Tls>, folder: &str) -> Result<bool, ImapError> {
     for role in [Role::Sent, Role::Drafts, Role::Junk] {
         if r.role_path(role)?.as_deref() == Some(folder) {
             return Ok(false);
@@ -2400,8 +2480,212 @@ fn receipt_now(
     Ok(notice)
 }
 
+/// Convites respondidos (com a resposta) ou sendo respondidos (`None`)
+/// nesta execução (spec 69): dois cliques não enviam duas respostas.
+static INVITES: Mutex<Option<HashMap<ReceiptKey, Option<Answer>>>> = Mutex::new(None);
+
+fn invites<T>(f: impl FnOnce(&mut HashMap<ReceiptKey, Option<Answer>>) -> T) -> T {
+    let mut guard = INVITES.lock().unwrap_or_else(|e| e.into_inner());
+    f(guard.get_or_insert_with(HashMap::new))
+}
+
+/// Resposta em curso: ao sair, guarda a resposta que foi ou volta à de
+/// antes (nada saiu, ou o pedido parou no meio).
+struct InviteHold {
+    key: ReceiptKey,
+    answer: Option<Answer>,
+}
+
+impl InviteHold {
+    fn reserve(key: ReceiptKey) -> Option<Self> {
+        invites(|map| match map.insert(key.clone(), None) {
+            // Já em curso.
+            Some(None) => None,
+            Some(before) => Some(Self {
+                key,
+                answer: before,
+            }),
+            None => Some(Self { key, answer: None }),
+        })
+    }
+}
+
+impl Drop for InviteHold {
+    fn drop(&mut self) {
+        invites(|map| match self.answer {
+            Some(answer) => {
+                map.insert(self.key.clone(), Some(answer));
+            }
+            None => {
+                map.remove(&self.key);
+            }
+        });
+    }
+}
+
+/// A mensagem da resposta: um texto para quem lê e o `REPLY` para a agenda
+/// do organizador.
+fn invitation_message(
+    request: &papeo_core::invitation::Request,
+    answer: Answer,
+    stamp: &str,
+) -> Result<lettre::Message, String> {
+    use lettre::message::header::ContentType;
+    use lettre::message::{Mailbox, MultiPart, SinglePart};
+    let failed = || tr("Não foi possível montar a resposta do convite.").to_owned();
+    let from: Mailbox = request.to.from.parse().map_err(|_| failed())?;
+    let to: Mailbox = request.to.organizer.parse().map_err(|_| failed())?;
+    let title = if request.title.is_empty() {
+        tr("(sem título)")
+    } else {
+        request.title.as_str()
+    };
+    let subject = match answer {
+        Answer::Accepted => trf("Aceito: {titulo}", &[("titulo", &title)]),
+        Answer::Tentative => trf("Talvez: {titulo}", &[("titulo", &title)]),
+        Answer::Declined => trf("Recusado: {titulo}", &[("titulo", &title)]),
+    };
+    let calendar =
+        ContentType::parse("text/calendar; method=REPLY; charset=utf-8").map_err(|_| failed())?;
+    lettre::Message::builder()
+        .from(from)
+        .to(to)
+        .subject(papeo_core::clip(&subject, 500))
+        .multipart(
+            MultiPart::alternative()
+                .singlepart(SinglePart::plain(format!(
+                    "{subject}\n{}\n",
+                    request.to.from
+                )))
+                .singlepart(
+                    SinglePart::builder()
+                        .header(calendar)
+                        .body(request.reply(answer, stamp)),
+                ),
+        )
+        .map_err(|_| failed())
+}
+
+/// Responde a um convite de reunião (spec 69), só pelo clique da pessoa.
+/// Vale o convite lido agora no servidor. `Ok` com texto: há algo a dizer
+/// (a resposta pode ter saído). `Err`: nada saiu.
+pub async fn invitation_reply(
+    app: AppHandle,
+    scope: Scope,
+    folder: String,
+    uid: u32,
+    validity: Option<u32>,
+    answer: Answer,
+) -> Result<Option<String>, String> {
+    let permit = app.state::<AppState>().lock().mail_permit(&scope)?;
+    blocking(move || {
+        scoped_account(&app, &scope)?;
+        let key: ReceiptKey = (scope.clone(), folder.clone(), validity, uid);
+        let mut hold =
+            InviteHold::reserve(key).ok_or(tr("Este convite já está sendo respondido."))?;
+        let id = scope.id.as_str();
+        let (account, mut saved) = account_of(&app, id)?;
+        let active = || -> Result<(), String> {
+            if !permit.active() || !same_server(&scoped_account(&app, &scope)?, &account) {
+                return Err(tr("Conta inválida.").into());
+            }
+            Ok(())
+        };
+        active()?;
+        let result = with_scoped_reader(&app, &scope, |r, live, _| {
+            r.check_validity(&folder, validity, true)?;
+            if !incoming_folder(r, &folder)? {
+                return Ok(None);
+            }
+            let (raw, ..) = r.fetch_raw(&folder, uid, false)?;
+            Ok(core::invitation_body(&raw)
+                .and_then(|b| papeo_core::invitation::request(&b, &live.own_addresses())))
+        });
+        let request =
+            stale_check(&app, id, &folder, result)?.ok_or(tr("Este convite não pede resposta."))?;
+        let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+        let email = invitation_message(&request, answer, &stamp)?;
+        active()?;
+        match submit(
+            &app,
+            id,
+            &account,
+            &mut saved,
+            Outgoing {
+                email: &email,
+                delivery: false,
+                permit: Some(&permit),
+            },
+            None,
+        ) {
+            Ok(_) => {}
+            Err(f) if f.unsure => {
+                // Na dúvida, a mensagem não fica como respondida.
+                return Ok(Some(trf(
+                    "A resposta do convite pode ter sido enviada: {erro}",
+                    &[("erro", &f.text)],
+                )));
+            }
+            Err(f) => {
+                return Err(trf(
+                    "Não foi possível responder ao convite: {erro}",
+                    &[("erro", &f.text)],
+                ));
+            }
+        }
+        hold.answer = Some(answer);
+        // Já saiu: a cópia em Enviados e a marca são melhor esforço.
+        let raw = email.formatted();
+        let _ = with_scoped_reader(&app, &scope, |r, live, _| {
+            if !same_server(&account, live) {
+                return Ok(());
+            }
+            if !live.saves_sent() {
+                if let Some(sent) = r.role_path(Role::Sent)? {
+                    r.append(&sent, &raw)?;
+                }
+            }
+            r.check_validity(&folder, validity, true)?;
+            r.set_flags(&folder, &[uid], &["\\Answered"], true)
+        });
+        Ok(None)
+    })
+    .await
+}
+
+/// Aplica as regras da conta à Caixa de Entrada inteira (spec 71, R3), uma
+/// leva por vez: entre elas, a conta é conferida de novo e outra ação da
+/// pessoa pode entrar. O que já foi feito fica marcado mesmo se cair.
+pub async fn apply_rules(app: AppHandle, scope: Scope) -> Result<core::RuleRun, String> {
+    blocking(move || {
+        let mut run = core::RuleRun::default();
+        let Some((inbox, uids, validity)) = with_scoped_reader(&app, &scope, |r, account, _| {
+            let Some(inbox) = r.role_path(Role::Inbox)? else {
+                return Ok(None);
+            };
+            let (last, gen) = r.newest(&inbox)?;
+            crate::mail_rules::begin(&app, &scope, account, last, gen);
+            let (uids, validity) = r.rules_find(&inbox, &account.rules)?;
+            Ok(Some((inbox, uids, validity)))
+        })?
+        else {
+            return Ok(run);
+        };
+        for chunk in uids.chunks(core::RULES_BATCH) {
+            let known = run.done.len();
+            let result = with_scoped_reader(&app, &scope, |r, account, _| {
+                r.rules_on(&inbox, validity, chunk, &account.rules, &mut run)
+            });
+            crate::mail_rules::remember(&app, &scope, &run.done[known..]);
+            result?;
+        }
+        Ok(run)
+    })
+    .await
+}
+
 /// Destinatários de um e-mail enviado entram nos endereços conhecidos.
-fn note_recipients(app: &AppHandle, id: &str, own: &str, draft: &Draft) {
+fn note_recipients(app: &AppHandle, id: &str, account: &MailAccount, draft: &Draft) {
     use lettre::message::Mailbox;
     let addrs: Vec<core::Addr> = draft
         .to
@@ -2413,8 +2697,14 @@ fn note_recipients(app: &AppHandle, id: &str, own: &str, draft: &Draft) {
             name: m.name.unwrap_or_default(),
             email: m.email.to_string(),
         })
+        .filter(|a: &core::Addr| !account.owns(&a.email))
         .collect();
-    crate::address_book::note(app, id, own, addrs.iter().map(|a| (a, Seen::Sent)));
+    crate::address_book::note(
+        app,
+        id,
+        &account.user,
+        addrs.iter().map(|a| (a, Seen::Sent)),
+    );
 }
 
 /// Lê os destinatários dos últimos enviados (uma vez por conta), para a
@@ -2433,6 +2723,7 @@ pub fn backfill_contacts(app: AppHandle, id: String) {
                     }
                 }
             }
+            seen.retain(|a| !account.owns(&a.email));
             Ok((seen, account.user.clone()))
         });
         let ok = match result {
@@ -2547,14 +2838,20 @@ pub async fn open_draft(
     use base64::Engine;
     blocking(move || {
         let id = scope.id.clone();
-        let result = with_scoped_reader(&app, &scope, |r, _, _| {
+        let result = with_scoped_reader(&app, &scope, |r, account, _| {
             r.check_validity(&folder, validity, false)?;
-            r.fetch_raw(&folder, uid, false).map(|(raw, ..)| raw)
+            r.fetch_raw(&folder, uid, false)
+                .map(|(raw, ..)| (raw, account.clone()))
         });
-        let raw = stale_check(&app, &id, &folder, result)?;
+        let (raw, account) = stale_check(&app, &id, &folder, result)?;
         let view = core::draft_view(&raw).ok_or(tr("Os anexos deste rascunho passam de 25 MB."))?;
         let token = token_of(&view.message_id);
+        let other =
+            account.owns(&view.from) && !view.from.eq_ignore_ascii_case(account.user.trim());
         Ok(OpenedDraft {
+            from: view
+                .chosen_from
+                .or_else(|| other.then(|| view.from.clone())),
             to: view.to,
             cc: view.cc,
             bcc: view.bcc,
@@ -2952,6 +3249,7 @@ mod tests {
             signature: String::new(),
             signature_html: Default::default(),
             aliases: Vec::new(),
+            rules: Vec::new(),
         }
     }
 
@@ -2975,8 +3273,26 @@ mod tests {
             replaces: None,
             receipt: false,
             delivery: false,
+            from: None,
             remind_days: None,
         }
+    }
+
+    #[test]
+    fn a_removed_sender_stays_in_the_draft_and_blocks_the_send() {
+        let mut acc = account();
+        let mut d = draft();
+        d.from = Some("vendas@x.com".into());
+        assert!(build(&acc, &d).is_err());
+        let raw = build_as(&acc, &d, Some("t1")).unwrap().formatted();
+        let view = core::draft_view(&raw).unwrap();
+        assert_eq!(view.chosen_from.as_deref(), Some("vendas@x.com"));
+        assert!(view.from.eq_ignore_ascii_case(&acc.user));
+        // Cadastrado: é o remetente, e nada do Papeo sai na mensagem.
+        acc.aliases = vec!["vendas@x.com".into()];
+        let sent = String::from_utf8(build(&acc, &d).unwrap().formatted()).unwrap();
+        assert!(sent.contains("From: vendas@x.com"), "{sent}");
+        assert!(!sent.contains(core::FROM_HEADER), "{sent}");
     }
 
     #[test]

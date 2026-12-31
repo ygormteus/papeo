@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mail-apply-rules"
+description = "Enables the mail_apply_rules command without any pre-configured scope."
+commands.allow = ["mail_apply_rules"]
+
+[[permission]]
+identifier = "deny-mail-apply-rules"
+description = "Denies the mail_apply_rules command without any pre-configured scope."
+commands.deny = ["mail_apply_rules"]

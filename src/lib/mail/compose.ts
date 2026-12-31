@@ -3,7 +3,8 @@
 import { locale, t } from "../i18n.svelte";
 import type { ComposeStart } from "../MailComposer.svelte";
 import type { MailAddr, MailMessage, MailValidity } from "../api";
-import { replyRecipients } from "./recipients";
+import { replyFrom, replyRecipients } from "./recipients";
+import { replyElsewhere } from "./suspicious";
 
 export function addr(a: MailAddr) {
   if (!a.name) return a.email;
@@ -39,7 +40,19 @@ export function replyStart(
   const { to, cc } = replyRecipients(m, all, [o.me, ...(o.aliases ?? [])]);
   const toList = to.map(addr);
   const ccList = cc.map(addr);
+  // A própria mensagem vai para quem a recebeu: não há desvio a avisar.
+  const sentByMe = m.from.some((a) => [o.me, ...(o.aliases ?? [])].some((e) => e.toLowerCase() === a.email.toLowerCase()));
+  const away = sentByMe ? null : replyElsewhere(m, to);
   return {
+    from: replyFrom(m, o.me, o.aliases ?? []),
+    ...(away
+      ? {
+          notice: t("Atenção: quem escreveu foi {de}, mas a resposta vai para {para}. Confira antes de enviar.", {
+            de: m.from[0].email,
+            para: away.email,
+          }),
+        }
+      : {}),
     to: toList.join(", "),
     cc: ccList.join(", "),
     subject: prefixed(m.subject, "Re"),

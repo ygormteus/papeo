@@ -737,6 +737,7 @@ mod tests {
             signature: String::new(),
             signature_html: Default::default(),
             aliases: Vec::new(),
+            rules: Vec::new(),
         };
         let mut gmail = Service::new(ServiceKind::Gmail, None, None).unwrap();
         gmail.mail = Some(account.clone());

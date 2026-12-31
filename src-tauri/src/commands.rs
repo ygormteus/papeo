@@ -309,6 +309,15 @@ pub async fn set_mail_account(
     if !kind.supports_mail_watch() {
         return Err(tr("Esta conta ainda não aceita avisos por IMAP.").into());
     }
+    // Pastas de outra conta não servem para as regras (spec 71).
+    let rules = previous
+        .as_ref()
+        .filter(|m| {
+            m.user.eq_ignore_ascii_case(input.user.trim())
+                && m.host.eq_ignore_ascii_case(input.host.trim())
+        })
+        .map(|m| m.rules.clone())
+        .unwrap_or_default();
     let account = papeo_core::mail::MailAccount {
         host: input.host,
         port: input.port.unwrap_or(if input.starttls {
@@ -333,6 +342,7 @@ pub async fn set_mail_account(
             .as_ref()
             .map(|m| m.aliases.clone())
             .unwrap_or_default(),
+        rules,
     }
     .sanitized()?;
     if previous.as_ref().is_some_and(|old| {
@@ -473,6 +483,12 @@ pub async fn mail_microsoft_login(
     }
     let previous = state.lock().service(&id)?.mail.clone();
     let slept = previous.as_ref().is_some_and(|m| m.sleep_site);
+    // Pastas de outra conta não servem para as regras (spec 71).
+    let rules = previous
+        .as_ref()
+        .filter(|m| m.auth == MailAuth::Microsoft && m.user.eq_ignore_ascii_case(user.trim()))
+        .map(|m| m.rules.clone())
+        .unwrap_or_default();
     let account = MailAccount {
         host: OUTLOOK_HOST.to_owned(),
         port: IMAPS_PORT,
@@ -493,6 +509,7 @@ pub async fn mail_microsoft_login(
             .as_ref()
             .map(|m| m.aliases.clone())
             .unwrap_or_default(),
+        rules,
     }
     .sanitized()?;
     crate::compose_window::can_switch(&id)?;
@@ -1595,6 +1612,10 @@ pub async fn import_config(app: AppHandle, state: State<'_, AppState>, path: Str
         return Err(err);
     }
     crate::talk::revoke_all(revoke);
+    // As regras do backup não alcançam o que chegou antes dele (spec 71, R3).
+    if let Err(e) = crate::mail_rules::forget_all(&app) {
+        eprintln!("papeo: não deu para reiniciar as regras de e-mail: {e}");
+    }
     for id in removed {
         crate::mail::forget_logged(&app, &id);
     }
@@ -1931,8 +1952,10 @@ pub async fn mail_list(
     filter: Option<papeo_core::mailbox::Filter>,
     validity: Option<u32>,
     hub: bool,
+    terms: Option<papeo_core::mail_search::SearchTerms>,
 ) -> CmdResult<papeo_core::mailbox::Page> {
     ensure_unlocked(&app)?;
+    let terms = checked_terms(terms)?;
     let filter = filter.unwrap_or_default();
     crate::mailbox::list(
         app,
@@ -1942,11 +1965,37 @@ pub async fn mail_list(
         query,
         crate::mailbox::ListOptions {
             filter,
+            terms,
             validity,
             hub,
         },
     )
     .await
+}
+
+fn checked_terms(
+    terms: Option<papeo_core::mail_search::SearchTerms>,
+) -> CmdResult<papeo_core::mail_search::SearchTerms> {
+    terms
+        .unwrap_or_default()
+        .checked()
+        .ok_or_else(|| tr("Confira as datas da pesquisa.").into())
+}
+
+/// Quantas mensagens de uma pasta batem com a pesquisa (spec 66, R3).
+#[tauri::command]
+pub async fn mail_search_folder(
+    app: AppHandle,
+    scope: papeo_core::communication::Scope,
+    folder: String,
+    query: String,
+    filter: Option<papeo_core::mailbox::Filter>,
+    terms: Option<papeo_core::mail_search::SearchTerms>,
+) -> CmdResult<u32> {
+    ensure_unlocked(&app)?;
+    let terms = checked_terms(terms)?;
+    let filter = filter.unwrap_or_default();
+    crate::mailbox::search_count(app, scope, folder, query, filter, terms).await
 }
 
 /// Busca global (spec 47 R9–R12): até 5 mensagens da Caixa de Entrada e
@@ -2351,6 +2400,55 @@ pub async fn mail_receipt(
     crate::mailbox::receipt(app, scope, folder, uid, validity, send).await
 }
 
+/// Responde a um convite de reunião (spec 69).
+#[tauri::command]
+pub async fn mail_invitation_reply(
+    app: AppHandle,
+    scope: papeo_core::communication::Scope,
+    folder: String,
+    uid: u32,
+    validity: Option<u32>,
+    answer: papeo_core::invitation::Answer,
+) -> CmdResult<Option<String>> {
+    ensure_unlocked(&app)?;
+    crate::mailbox::invitation_reply(app, scope, folder, uid, validity, answer).await
+}
+
+/// Se o remetente pede atenção (spec 70): só olha os contatos guardados.
+#[tauri::command]
+pub async fn mail_sender_check(
+    app: AppHandle,
+    scope: papeo_core::communication::Scope,
+    from: papeo_core::mailbox::Addr,
+) -> CmdResult<Option<papeo_core::address_book::Suspicion>> {
+    ensure_unlocked(&app)?;
+    let account = crate::mailbox::scoped_account(&app, &scope)?;
+    if account.owns(&from.email) {
+        return Ok(None);
+    }
+    let (found, backfill) = crate::address_book::suspicion(&app, &scope.id, &from);
+    if backfill {
+        crate::mailbox::backfill_contacts(app, scope.id);
+    }
+    Ok(found)
+}
+
+/// "Conheço este endereço" (spec 70, R4).
+#[tauri::command]
+pub async fn mail_sender_known(
+    app: AppHandle,
+    scope: papeo_core::communication::Scope,
+    from: papeo_core::mailbox::Addr,
+) -> CmdResult<()> {
+    ensure_unlocked(&app)?;
+    crate::mailbox::scoped_account(&app, &scope)?;
+    if crate::address_book::trust(&app, &scope.id, &from) {
+        Ok(())
+    } else {
+        Err(tr("Endereço inválido.").into())
+    }
+}
+
 /// Envio com espera para desfazer (spec 16): confere, guarda e agenda.
 #[tauri::command]
 pub async fn mail_send_later(
@@ -2520,6 +2618,43 @@ pub async fn set_mail_aliases(
         Ok(())
     })?;
     Ok(publish(&app))
+}
+
+/// Regras para e-mails novos de uma conta (spec 71).
+#[tauri::command]
+pub async fn set_mail_rules(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    rules: Vec<papeo_core::mail_rules::MailRule>,
+) -> CmdResult {
+    ensure_unlocked(&app)?;
+    let rules = papeo_core::mail_rules::checked(rules)?;
+    let on = rules.iter().any(|r| r.enabled);
+    let idle = state.update(|inner| {
+        let mail = inner
+            .service_mut(&id)?
+            .mail
+            .as_mut()
+            .ok_or(tr("Esta conta não tem o e-mail por IMAP configurado."))?;
+        let idle = !mail.rules.iter().any(|r| r.enabled);
+        mail.rules = rules;
+        Ok(idle)
+    })?;
+    // Sem regra ligada até agora (ou daqui em diante), ninguém acompanha a
+    // pasta: começa do e-mail mais novo (R3).
+    crate::mail_rules::changed(&app, &id, idle || !on);
+    Ok(publish(&app))
+}
+
+/// "Aplicar agora": as regras na Caixa de Entrada inteira (spec 71, R3).
+#[tauri::command]
+pub async fn mail_apply_rules(
+    app: AppHandle,
+    scope: papeo_core::communication::Scope,
+) -> CmdResult<papeo_core::mailbox::RuleRun> {
+    ensure_unlocked(&app)?;
+    crate::mailbox::apply_rules(app, scope).await
 }
 
 /// Assinatura de uma conta para o editor (spec 22): a formatada não vai no

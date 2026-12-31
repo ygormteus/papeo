@@ -7,6 +7,7 @@ import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import notes020 from "../../release-notes/0.2.0.md?raw";
 import {
+  type MailAddr,
   EMPTY_SNAPSHOT,
   type CloudEntry,
   type Contact,
@@ -788,7 +789,8 @@ export function installDevMock() {
         "mail_delete", "mail_mark_all_read", "mail_open_draft", "mail_discard_draft", "mail_receipt",
         "mail_preview_attachment", "mail_save_attachment", "mail_save_attachments", "mail_forward_attachments",
         "mail_transcribe", "mail_view_window", "mail_scheduled", "mail_schedule_now",
-        "mail_schedule_edit", "mail_schedule_cancel"].includes(cmd)) {
+        "mail_schedule_edit", "mail_schedule_cancel", "mail_search_folder", "mail_sender_check",
+        "mail_sender_known", "mail_invitation_reply", "mail_apply_rules"].includes(cmd)) {
       const start = draftCommand ? args.draft : cmd === "mail_compose_window" ? args.start : null;
       const scope = (start ? (start as {owner?: AccountScope}).owner : args.scope) as AccountScope | undefined;
       const current = services.find(s => s.id === scope?.id);
@@ -1099,13 +1101,43 @@ export function installDevMock() {
         return mailbox.counts();
       case "mail_list": {
         needNet();
-        const q = String(args.query ?? "").toLowerCase();
-        const all = mailbox.messages(String(args.folder)).filter(
-          (m) => !q || `${m.subject} ${m.from.name} ${m.preview}`.toLowerCase().includes(q),
-        );
+        const all = mailbox.search(String(args.folder), args);
         const skip = Number(args.skip ?? 0);
         if (skip > 0) checkGen(args);
         return { messages: all.slice(skip, skip + 50), total: all.length, validity: gen(args.folder) };
+      }
+      case "mail_search_folder":
+        // `?buscafalha`: uma das pastas não responde (spec 66, R4).
+        if (params.has("buscafalha") && args.folder === "Projetos") throw "O servidor não respondeu.";
+        return new Promise((r) => setTimeout(() => r(mailbox.search(String(args.folder), args).length), 250));
+      case "mail_sender_check":
+        return mailbox.suspicion((args.from as MailAddr).email);
+      case "mail_sender_known":
+        mailbox.trust((args.from as MailAddr).email);
+        return undefined;
+      case "mail_invitation_reply": {
+        needNet();
+        checkGen(args);
+        if (params.has("convitefalha")) throw "Não foi possível responder ao convite: o servidor recusou.";
+        mailbox.invite(String(args.answer).toUpperCase());
+        return new Promise((r) => setTimeout(() => r(params.has("convitetalvez")
+          ? "A resposta do convite pode ter sido enviada: o servidor não respondeu." : null), 400));
+      }
+      case "set_mail_rules": {
+        const s = find();
+        if (!s.mail) throw "Esta conta não tem o e-mail por IMAP configurado.";
+        const rules = args.rules as import("./api").MailRule[];
+        if (rules.some((r) => !r.from.trim() && !r.to.trim() && !r.subject.trim())) throw "Informe de quem, para quem ou o assunto da regra.";
+        if (rules.some((r) => !r.folder && !r.seen && !r.flagged)) throw "Escolha o que a regra faz.";
+        s.mail = { ...s.mail, rules: rules.length ? structuredClone(rules) : undefined };
+        const out = snap();
+        void emit("papeo://state", out);
+        return out;
+      }
+      case "mail_apply_rules": {
+        needNet();
+        const rules = (find().mail?.rules ?? []).filter((r) => r.enabled);
+        return new Promise((r) => setTimeout(() => r({ ...mailbox.apply(rules), validity: gen("INBOX") }), 400));
       }
       case "mail_cached":
         // Lista guardada (spec 27): as 50 mais novas da Caixa de Entrada.
@@ -2075,9 +2107,69 @@ function mockMailbox() {
     [996, "controle@outro-exemplo.com"],
   ]);
   const answered = new Set<string>();
+  // Remetentes que pedem atenção (spec 70) e a resposta ao convite (spec 69).
+  const odd = new Map<string, import("./api").MailSuspicion>([
+    ["contato3@exemplo.com", { kind: "known", email: "ana.souza@exemplo.com" }],
+    ["contato2@exemplo.com", { kind: "shown", email: "suporte@banco-exemplo.com" }],
+  ]);
+  let invited = "NEEDS-ACTION";
+  const has = (text: string, part: string) => text.toLowerCase().includes(part.trim().toLowerCase());
   return {
     folders,
     messages: list,
+    suspicion: (email: string) => odd.get(email) ?? null,
+    trust: (email: string) => void odd.delete(email),
+    invite(status: string) {
+      invited = status;
+    },
+    /** Texto, filtro rápido e filtros da pesquisa (spec 66). */
+    search(folder: string, args: Record<string, unknown>) {
+      const q = String(args.query ?? "");
+      const w = args.terms as import("./api").MailSearchTerms | null | undefined;
+      const day = (secs: number) => {
+        const d = new Date(secs * 1000);
+        return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+      };
+      const who = (a: MailAddr) => `${a.name} ${a.email}`;
+      return list(folder).filter(
+        (m) =>
+          has(`${m.subject} ${m.from.name} ${m.preview}`, q) &&
+          (args.filter !== "unread" || !m.seen) &&
+          (args.filter !== "flagged" || m.flagged) &&
+          (args.filter !== "attachments" || m.hasAttachments) &&
+          (!w ||
+            (has(who(m.from), w.from) &&
+              has([...m.to, ...(m.cc ?? [])].map(who).join(" "), w.to) &&
+              has(m.subject, w.subject) &&
+              (!w.since || day(m.date) >= w.since) &&
+              (!w.until || day(m.date) <= w.until))),
+      );
+    },
+    apply(rules: import("./api").MailRule[]): import("./api").MailRuleRun {
+      const run = { moved: 0, marked: 0, more: false, failed: [] as string[], unmarked: false, gone: [] as number[], validity: null as import("./api").MailValidity };
+      for (const m of [...list("INBOX")]) {
+        const r = rules.find(
+          (x) =>
+            has(`${m.from.name} ${m.from.email}`, x.from) &&
+            has(m.to.map((a) => `${a.name} ${a.email}`).join(" "), x.to) &&
+            has(m.subject, x.subject),
+        );
+        if (!r) continue;
+        if (r.seen) m.seen = true;
+        if (r.flagged) m.flagged = true;
+        if (r.folder && !folders.some((f) => f.path === r.folder)) {
+          if (!run.failed.includes(r.folder)) run.failed.push(r.folder);
+          continue;
+        }
+        if (r.folder) {
+          this.remove("INBOX", [m.uid]);
+          run.gone.push(m.uid);
+          boxes.set(r.folder, [m, ...list(r.folder)]);
+          run.moved++;
+        } else run.marked++;
+      }
+      return run;
+    },
     /** Não lidas por pasta (spec 40), como o `STATUS` devolve. */
     counts(): import("./api").MailFolder[] {
       return folders.map((f) => ({
@@ -2105,7 +2197,8 @@ function mockMailbox() {
             : null,
         hasRemote: uid % 2 === 0,
         invitation: uid===999 ? {title:"Revisão da proposta",location:"Sala 2",recurring:false,cancelled:false,
-          start:"20270106T130000Z",end:"20270106T141500Z",zone:"",endZone:""}:null,
+          start:"20270106T130000Z",end:"20270106T141500Z",zone:"",endZone:"",
+          reply:{from:"voce@exemplo.com",organizer:"agenda@exemplo.com",status:invited}}:null,
         text: `Olá!\n\nSegue o que combinamos.\n\n${m.from.name}`,
         // Múltiplos de 3 têm também um vídeo grande (acima de 10 MB: não é
         // guardado para ler sem rede; encaminhar sem rede o mostra indisponível).

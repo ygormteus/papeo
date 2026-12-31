@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-mail-rules"
+description = "Enables the set_mail_rules command without any pre-configured scope."
+commands.allow = ["set_mail_rules"]
+
+[[permission]]
+identifier = "deny-set-mail-rules"
+description = "Denies the set_mail_rules command without any pre-configured scope."
+commands.deny = ["set_mail_rules"]

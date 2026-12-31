@@ -24,11 +24,93 @@ pub struct KnownAddress {
     /// Última vez (segundos desde 1970).
     #[serde(default)]
     pub last: i64,
+    /// A pessoa disse que conhece este endereço (spec 70, R4).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trusted: bool,
+}
+
+/// Remetente que pede atenção (spec 70).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Suspicion {
+    /// O nome é o de alguém para quem a pessoa já escreveu, em outro
+    /// endereço.
+    Known { email: String },
+    /// O nome mostra um endereço que não é o de quem escreveu.
+    Shown { email: String },
+}
+
+/// Provedores em que qualquer um abre conta: domínio igual não diz nada.
+const PUBLIC: [&str; 16] = [
+    "gmail.",
+    "googlemail.",
+    "hotmail.",
+    "outlook.",
+    "live.",
+    "msn.",
+    "yahoo.",
+    "ymail.",
+    "icloud.",
+    "me.com",
+    "proton.",
+    "protonmail.",
+    "uol.com.br",
+    "bol.com.br",
+    "terra.com.br",
+    "ig.com.br",
+];
+
+fn domain(email: &str) -> String {
+    email
+        .rsplit_once('@')
+        .map(|(_, d)| d.trim().to_lowercase())
+        .unwrap_or_default()
+}
+
+/// Mesma casa: domínio igual ou um dentro do outro, fora dos públicos.
+fn same_house(a: &str, b: &str) -> bool {
+    let (a, b) = (domain(a), domain(b));
+    let inside = |x: &str, y: &str| x.strip_suffix(y).is_some_and(|rest| rest.ends_with('.'));
+    !a.is_empty()
+        && !b.is_empty()
+        && !PUBLIC.iter().any(|p| a.starts_with(p) || b.starts_with(p))
+        && (a == b || inside(&a, &b) || inside(&b, &a))
+}
+
+/// Nome para comparar: sem acento, caixa, pontuação nem marcas invisíveis.
+fn plain_name(name: &str) -> String {
+    let flat: String = name
+        .to_lowercase()
+        .chars()
+        .filter_map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => Some('a'),
+            'é' | 'è' | 'ê' | 'ë' => Some('e'),
+            'í' | 'ì' | 'î' | 'ï' => Some('i'),
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => Some('o'),
+            'ú' | 'ù' | 'û' | 'ü' => Some('u'),
+            'ç' => Some('c'),
+            'ñ' => Some('n'),
+            c if c.is_alphanumeric() => Some(c),
+            c if c.is_whitespace() || c.is_ascii_punctuation() => Some(' '),
+            _ => None,
+        })
+        .collect();
+    flat.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Endereço escrito dentro de um nome.
+fn shown_address(name: &str) -> Option<String> {
+    name.split(|c: char| c.is_whitespace() || "<>()[]\"',;:".contains(c))
+        .map(|w| w.trim_matches('.'))
+        .find(|w| valid(w))
+        .map(str::to_lowercase)
 }
 
 impl KnownAddress {
     fn score(&self) -> u64 {
-        u64::from(self.sent) * 20 + u64::from(self.received.min(50))
+        u64::from(self.trusted) * 1_000
+            + u64::from(self.sent) * 20
+            + u64::from(self.received.min(50))
     }
 }
 
@@ -141,6 +223,67 @@ impl AccountBook {
         true
     }
 
+    /// O remetente pede atenção (spec 70, R1, R2, R5)? Robôs que mandam em
+    /// nome de alguém (avisos de sites) e listas ficam de fora do nome igual.
+    pub fn suspicion(&self, from: &Addr) -> Option<Suspicion> {
+        let email = from.email.trim();
+        if self
+            .addresses
+            .iter()
+            .any(|a| a.email.eq_ignore_ascii_case(email) && (a.trusted || a.sent > 0))
+        {
+            return None;
+        }
+        let via = from.name.to_lowercase().contains(" via ");
+        if let Some(shown) = shown_address(&from.name) {
+            if !via && !shown.eq_ignore_ascii_case(email) && !same_house(&shown, email) {
+                return Some(Suspicion::Shown { email: shown });
+            }
+        }
+        let name = plain_name(&from.name);
+        let local = email.split('@').next().unwrap_or_default().to_lowercase();
+        if via || !name.contains(' ') || automated(&local) || local.contains("notif") {
+            return None;
+        }
+        let known: Vec<&KnownAddress> = self
+            .addresses
+            .iter()
+            .filter(|a| a.sent > 0 && plain_name(&a.name) == name)
+            .collect();
+        if known.iter().any(|a| same_house(&a.email, email)) {
+            return None;
+        }
+        known
+            .into_iter()
+            .max_by_key(|a| a.score())
+            .map(|a| Suspicion::Known {
+                email: a.email.clone(),
+            })
+    }
+
+    /// "Conheço este endereço" (spec 70, R4).
+    pub fn trust(&mut self, from: &Addr, when: i64) -> bool {
+        let email = from.email.trim();
+        if !valid(email) {
+            return false;
+        }
+        match self
+            .addresses
+            .iter_mut()
+            .find(|a| a.email.eq_ignore_ascii_case(email))
+        {
+            Some(entry) => entry.trusted = true,
+            None => self.addresses.push(KnownAddress {
+                email: email.to_owned(),
+                name: clean_name(&from.name, email),
+                last: when,
+                trusted: true,
+                ..Default::default()
+            }),
+        }
+        true
+    }
+
     fn trim(&mut self) {
         self.addresses
             .sort_by(|a, b| b.score().cmp(&a.score()).then(b.last.cmp(&a.last)));
@@ -249,6 +392,57 @@ mod tests {
         // Nome igual ao endereço não vale como nome.
         book.note(&addr("carlos@x.com", "carlos@x.com"), Seen::Received, 1, "");
         assert_eq!(book.addresses[1].name, "");
+    }
+
+    #[test]
+    fn warns_when_a_known_name_comes_from_another_address() {
+        let mut book = AccountBook::default();
+        book.note(
+            &addr("João da Silva", "joao@empresa.com"),
+            Seen::Sent,
+            1,
+            "",
+        );
+        book.note(&addr("Ana", "ana@gmail.com"), Seen::Sent, 1, "");
+        book.note(&addr("Rui Reis", "rui@x.com"), Seen::Received, 1, "");
+        let known = |name: &str, email: &str| book.suspicion(&addr(name, email));
+        assert_eq!(
+            known("Joao  da SILVA", "joao.empresa@gmail.com"),
+            Some(Suspicion::Known {
+                email: "joao@empresa.com".into()
+            })
+        );
+        // O verdadeiro, o da mesma empresa, uma palavra só, nome que a
+        // pessoa nunca escreveu e aviso automático de um site.
+        assert_eq!(known("João da Silva", "JOAO@empresa.com"), None);
+        assert_eq!(known("João da Silva", "js@rh.empresa.com"), None);
+        assert_eq!(known("Ana", "ana@outra.com"), None);
+        assert_eq!(known("Rui Reis", "rui@y.com"), None);
+        assert_eq!(known("João da Silva", "notifications@site.com"), None);
+        assert_eq!(known("João da Silva via Docs", "docs@site.com"), None);
+    }
+
+    #[test]
+    fn warns_when_the_name_shows_another_address_until_trusted() {
+        let mut book = AccountBook::default();
+        let fake = addr("suporte@banco.com", "x@golpe.net");
+        assert_eq!(
+            book.suspicion(&fake),
+            Some(Suspicion::Shown {
+                email: "suporte@banco.com".into()
+            })
+        );
+        assert_eq!(
+            book.suspicion(&addr("Loja <a@loja.com>", "b@loja.com")),
+            None
+        );
+        // Gmail igual não é a mesma casa.
+        assert!(book
+            .suspicion(&addr("a@gmail.com", "b@gmail.com"))
+            .is_some());
+        assert!(book.trust(&fake, 1));
+        assert_eq!(book.suspicion(&fake), None);
+        assert!(!book.trust(&addr("", "nada"), 1));
     }
 
     #[test]

@@ -107,6 +107,7 @@
       replaces: d.replaces ?? null,
       receipt: d.receipt ?? false,
       delivery: d.delivery ?? false,
+      from: d.from ?? null,
       remindDays: d.remindDays ?? null,
       unsaved: true,
       notice: r.notice,

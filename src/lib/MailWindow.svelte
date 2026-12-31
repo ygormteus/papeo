@@ -329,6 +329,7 @@
     <div class="zoom" style:zoom={service.zoom}>
       <MailMessageView
         windowed
+        account={service}
         {message}
         role={null}
         hasArchive={false}

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { AtSign, CalendarClock, CircleAlert, Folder, Globe, PenLine, Signature } from "@lucide/svelte";
+  import { AtSign, CalendarClock, CircleAlert, Folder, Globe, ListFilter, PenLine, Signature } from "@lucide/svelte";
   import { t } from "../i18n.svelte";
   import type { MailFolder, ServiceView } from "../api";
   import { ROLE_ICON, folderName, unseenOf } from "./folders";
@@ -16,6 +16,7 @@
     ondrop,
     onsignature,
     onaliases,
+    onrules,
     onsite,
     scheduled = 0,
     scheduledOn = false,
@@ -35,6 +36,7 @@
     ondrop: (e: DragEvent, f: MailFolder) => void;
     onsignature: () => void;
     onaliases: () => void;
+    onrules: () => void;
     onsite: () => void;
     /** Agendados da conta (spec 41): a pasta virtual só aparece com itens. */
     scheduled?: number;
@@ -94,6 +96,7 @@
     {/if}
     <button class="link-btn" onclick={onsignature}><Signature size={13} /> {t("Assinatura")}</button>
     <button class="link-btn" onclick={onaliases}><AtSign size={13} /> {t("Meus endereços")}</button>
+    <button class="link-btn" onclick={onrules}><ListFilter size={13} /> {t("Regras")}</button>
     <button class="link-btn" onclick={onsite}><Globe size={13} /> {t("Abrir no site")}</button>
   </div>
 </nav>

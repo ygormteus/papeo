@@ -1,15 +1,23 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { CircleAlert, Folder, Globe, LoaderCircle, Mail } from "@lucide/svelte";
   import { locale, t } from "./i18n.svelte";
   import { stringBytes, trimCache } from "./mediaCache";
   import MailComposer, { type ComposeStart } from "./MailComposer.svelte";
   import SignatureDialog from "./SignatureDialog.svelte";
   import MailAliasesDialog from "./MailAliasesDialog.svelte";
+  import MailRulesDialog from "./MailRulesDialog.svelte";
   import ContextMenu from "./ContextMenu.svelte";
   import MailDraftTabs from "./mail/MailDraftTabs.svelte";
   import MailFolderBar from "./mail/MailFolderBar.svelte";
   import MailList from "./mail/MailList.svelte";
   import { scopeOf, matchesScope, type AccountScope } from "./communication/records";
+  import MailSearch from "./mail/MailSearch.svelte";
+  import MailSnooze from "./mail/MailSnooze.svelte";
+  import MailSnoozed from "./mail/MailSnoozed.svelte";
+  import { snoozedIn, snoozeKey, splitSnoozed, type Snoozed } from "./communication/snooze";
+  import { cleanLabel, createItem, type Follow, type Item } from "./communication/records";
+  import type { InvitationAnswer } from "./mail/invitation";
   import MailMessageView from "./mail/MailMessage.svelte";
   import MailSending from "./mail/MailSending.svelte";
   import MailScheduledList from "./mail/MailScheduled.svelte";
@@ -31,11 +39,15 @@
     type MailFolder,
     type MailMessage,
     type MailRole,
+    type MailRuleRun,
+    type MailSearchTerms,
     type MailSummary,
     type MailValidity,
     type MailMoved,
     type MailScheduled,
     type ServiceView,
+    onCentralChange,
+    onMailRules,
     onMailScheduled,
     type MenuItem,
   } from "./api";
@@ -82,6 +94,7 @@
   /** Editor da assinatura aberto (spec 16). */
   let signing = $state(false);
   let aliasing = $state(false);
+  let ruling = $state(false);
   let folders = $state<MailFolder[]>([]);
   let folder = $state("INBOX");
   let messages = $state<MailSummary[]>([]);
@@ -94,6 +107,22 @@
   let moreError = $state("");
   let query = $state("");
   let searched = $state("");
+  // Filtros da pesquisa (spec 66): os do painel e os que valem na lista.
+  const noTerms = (): MailSearchTerms => ({ from: "", to: "", subject: "", since: "", until: "" });
+  let asking = $state<MailSearchTerms>(noTerms());
+  let terms = $state.raw<MailSearchTerms | null>(null);
+  let advanced = $state(false);
+  const searching = $derived(!!searched || terms !== null);
+  /** Os filtros do painel, se algum está preenchido. */
+  function filled(): MailSearchTerms | null {
+    const next = $state.snapshot(asking);
+    return Object.values(next).some((v) => v.trim()) ? next : null;
+  }
+  function resetSearch() {
+    query = searched = "";
+    terms = null;
+    asking = noTerms();
+  }
   /** Filtro rápido (spec 28). */
   let filter = $state<MailFilter>("all");
   /** Seleção com Cmd/Ctrl ou Shift (spec 28): várias de uma vez. */
@@ -315,11 +344,154 @@
     );
   }
 
+  // ---- Adiados (spec 68)
+
+  let board = $state.raw<Item[]>([]);
+  let boardSeq = 0;
+  let clock = $state(Date.now());
+  /** Mensagem que a pessoa está adiando. */
+  let snoozing = $state<{ message: MailMessage; folder: string; gen: number } | null>(null);
+  async function loadBoard() {
+    if (paused) return;
+    const owner = scopeOf(service);
+    const seq = ++boardSeq;
+    const rows = await api.centralList(service).catch(() => null);
+    // Sem leitura, nada fica escondido (R5, R6).
+    if (paused || seq !== boardSeq || !matchesScope(service, owner)) return;
+    clock = Date.now();
+    board = rows ?? [];
+  }
+  $effect(() => {
+    // Só a identidade da conta: um contador novo não relê (nem pisca) a lista.
+    void editorOwner;
+    if (paused || unset || noPassword) return;
+    const id = untrack(() => service.id);
+    board = [];
+    untrack(() => void loadBoard());
+    let stop: (() => void) | undefined;
+    let gone = false;
+    void onCentralChange((changed) => {
+      if (changed === id) void loadBoard();
+    }).then((u) => {
+      if (gone) u();
+      else stop = u;
+    });
+    return () => {
+      gone = true;
+      boardSeq++;
+      stop?.();
+    };
+  });
+  /** Adiados desta lista: só na Caixa de Entrada, sem busca nem filtro (R2). */
+  const snoozed = $derived(
+    current?.role === "inbox" && !searching && filter === "all" ? snoozedIn(board, folder, validity) : [],
+  );
+  const naps = $derived(splitSnoozed(snoozed, clock));
+  // A hora também passa com o computador dormindo: confere o relógio.
+  $effect(() => {
+    const next = naps.waiting[0]?.data.due;
+    if (paused || next === undefined) return;
+    const timer = setInterval(() => {
+      if (Date.now() >= next) clock = Date.now();
+    }, 5000);
+    return () => clearInterval(timer);
+  });
+  /** A lista à vista: as adiadas (e as de volta, que estão no topo) saem. A
+   * paginação continua contando `messages`. */
+  const listed = $derived.by(() => {
+    if (!snoozed.length) return messages;
+    const away = new Set(snoozed.map((s) => s.data.origin.uid));
+    return messages.filter((m) => !away.has(m.uid));
+  });
+
+  /** Grava o adiamento; erro sobe para o diálogo e a mensagem fica (R6). */
+  async function snooze(at: number) {
+    if (!snoozing) return;
+    const { message: m, folder: path, gen } = snoozing;
+    const owner = scopeOf(service);
+    const known = snoozedIn(board, path, gen).find((s) => s.data.origin.uid === m.uid);
+    const peer = m.from[0]?.email || null;
+    const data: Follow = {
+      kind: "follow",
+      origin: { kind: "mail", folder: path, uid: m.uid, validity: gen, messageId: m.messageId || null, peer },
+      title: cleanLabel(m.subject).slice(0, 240) || t("(sem assunto)"),
+      person: cleanLabel(m.from[0] ? who(m.from[0]) : "").slice(0, 124),
+      labels: known?.data.labels ?? [],
+      state: "snoozed",
+      due: at,
+      created: known?.data.created ?? Date.now(),
+    };
+    const key = known?.key ?? snoozeKey(crypto.randomUUID());
+    const rows = await api.centralChange(service, known ? { ...known, data } : createItem(data, key));
+    snoozing = null;
+    if (!matchesScope(service, owner)) return;
+    boardSeq++;
+    clock = Date.now();
+    board = rows;
+    picked = picked.filter((u) => u !== m.uid);
+    if (folder === path && selected === m.uid && !searching) closeMessage();
+    ontoast(t("Adiado até {quando}", { quando: whenLabel(at / 1000) }), {
+      label: t("Desfazer"),
+      run: () => {
+        const row = board.find((r) => r.key === key);
+        if (row && matchesScope(service, owner)) void endSnooze(row);
+      },
+    });
+  }
+  async function endSnooze(s: Item) {
+    const owner = scopeOf(service);
+    try {
+      const rows = await api.centralChange(service, s, true);
+      if (!matchesScope(service, owner)) return;
+      boardSeq++;
+      board = rows;
+    } catch (err) {
+      ontoast(errorMessage(err));
+      void loadBoard();
+    }
+  }
+  /** As que saíram da pasta não têm mais o que esperar nela. */
+  async function endSnoozed(path: string, gen: MailValidity, gone: Set<number>) {
+    for (const s of snoozedIn(board, path, gen ?? null)) if (gone.has(s.data.origin.uid)) await endSnooze(s);
+  }
+  function rulesApplied(run?: MailRuleRun) {
+    const inbox = folders.find((f) => f.role === "inbox")?.path;
+    if (run?.gone.length && inbox) void endSnoozed(inbox, run.validity, new Set(run.gone));
+    void loadList().then(() => loadCounts());
+  }
+  /** Abre uma adiada; a que já voltou se conclui ao abrir (R3). */
+  async function openSnoozed(s: Snoozed, returned: boolean) {
+    picked = [];
+    const result = await openMessage(s.data.origin.uid, s.data.origin.validity);
+    if (result === "ok" && returned) await endSnooze(s);
+  }
+
+  // ---- Regras (spec 71): a rodada em segundo plano mexeu na caixa.
+  $effect(() => {
+    void editorOwner;
+    if (paused || unset || noPassword) return;
+    const id = untrack(() => service.id);
+    let stop: (() => void) | undefined;
+    let gone = false;
+    void onMailRules((changed) => {
+      if (changed !== id || searching) return;
+      void loadList(true);
+      void loadCounts();
+    }).then((u) => {
+      if (gone) u();
+      else stop = u;
+    });
+    return () => {
+      gone = true;
+      stop?.();
+    };
+  });
+
   // ---- Conversas (spec 40)
 
   /** Agrupada só na lista de uma pasta, sem busca nem filtro (R9, R15). */
-  const threads = $derived<MailThread[] | null>(mailThreads && !searched && filter === "all"
-    ? group(messages, validity, [service.mail?.user ?? "", ...(service.mail?.aliases ?? [])]) : null);
+  const threads = $derived<MailThread[] | null>(mailThreads && !searching && filter === "all"
+    ? group(listed, validity, [service.mail?.user ?? "", ...(service.mail?.aliases ?? [])]) : null);
   /** Expandidas: por geração e UID (outra geração nunca reaproveita, R18). */
   let expandedSet = $state(new Set<string>());
   const expKey = (uid: number) => `${validity ?? ""}:${uid}`;
@@ -465,6 +637,7 @@
           replaces: d.replaces ?? null,
           receipt: d.receipt ?? false,
           delivery: d.delivery ?? false,
+          from: d.from ?? null,
           remindDays: d.remindDays ?? null,
           unsaved: true,
         });
@@ -483,7 +656,7 @@
 
   /** Mostra o guardado de `path`, se houver, enquanto o servidor responde. */
   function showRecent(path: string) {
-    const kept = filter === "all" ? recent.get(path) : undefined;
+    const kept = filter === "all" && !searching ? recent.get(path) : undefined;
     messages = kept ? kept.messages : [];
     total = kept ? kept.total : 0;
     // Lista guardada antes da geração: `null`, e o servidor recusa agir
@@ -523,9 +696,9 @@
     moreError = "";
     // Pasta e filtros deste pedido (a resposta é guardada sob eles).
     const path = folder;
-    const plain = !searched && filter === "all";
+    const plain = !searching && filter === "all";
     try {
-      const result = await api.mailList(service, path, 0, searched, filter);
+      const result = await api.mailList(service, path, 0, searched, filter, null, false, terms);
       if (seq !== listSeq) return false;
       const fresh = result.messages;
       // Atualização sozinha com mais levas na tela: troca só as mais novas e
@@ -569,7 +742,7 @@
     more = true;
     moreError = "";
     try {
-      const result = await api.mailList(service, path, messages.length, searched, filter, validity);
+      const result = await api.mailList(service, path, messages.length, searched, filter, validity, false, terms);
       if (seq !== listSeq) return;
       // Mensagem nova no meio empurra as outras: a repetida não entra.
       const have = new Set(messages.map((m) => m.uid));
@@ -598,7 +771,7 @@
     validity = null;
     total = 0;
     recent = new Map();
-    query = searched = "";
+    resetSearch();
     filter = "all";
     picked = [];
     closeMessage();
@@ -613,7 +786,7 @@
           : (stored.folders.find((f) => f.role === "inbox")?.path ?? stored.folders[0].path);
       }
       for (const l of stored?.lists ?? []) recent.set(l.path, l);
-      if (!messages.length && !searched) showRecent(folder);
+      if (!messages.length && !searching) showRecent(folder);
       await loadFolders();
       if (loadedFor === id) await loadList();
       if (loadedFor === id) await loadCounts();
@@ -655,6 +828,7 @@
       replaces: d.replaces ?? null,
       receipt: d.receipt ?? false,
       delivery: d.delivery ?? false,
+      from: d.from ?? null,
       remindDays: d.remindDays ?? null,
       unsaved: true,
       notice: r.notice,
@@ -702,7 +876,7 @@
       return;
     }
     const unread = service.unread;
-    if (lastUnread !== null && unread !== lastUnread && !searched) {
+    if (lastUnread !== null && unread !== lastUnread && !searching) {
       clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => loadList(true), 800);
     }
@@ -727,6 +901,7 @@
     const uid = reveal.uid;
     folder = inbox;
     filter = "all";
+    resetSearch();
     picked = [];
     shown = null;
     const bySubject = () => {
@@ -748,14 +923,13 @@
     if (uid) {
       const gen = reveal.validity ?? null;
       const n = reveal.n;
-      query = searched = "";
       closeMessage();
       showRecent(inbox);
       void (async () => {
         // Outra leitura (a da troca de conta, a do contador) pode passar na
         // frente desta: então espera a dela com mais uma leitura.
         if (!(await loadList()) && revealed === n) await loadList();
-        if (revealed !== n || folder !== inbox || searched || filter !== "all") return;
+        if (revealed !== n || folder !== inbox || searching || filter !== "all") return;
         if (owner && !matchesScope(service,owner)) return;
         if (validity !== gen) return bySubject();
         const result = await openMessage(uid, gen);
@@ -766,9 +940,9 @@
 
   function chooseFolder(path: string) {
     showScheduled = false;
-    if (path === folder && !searched) return void loadList();
+    if (path === folder && !searching) return void loadList();
     folder = path;
-    query = searched = "";
+    resetSearch();
     filter = "all";
     picked = [];
     closeMessage();
@@ -778,16 +952,27 @@
     });
   }
 
-  function search(e: SubmitEvent) {
-    e.preventDefault();
+  function search(e?: SubmitEvent) {
+    e?.preventDefault();
     searched = query.trim();
+    terms = filled();
     picked = [];
     closeMessage();
     void loadList();
   }
 
+  /** A mesma busca em outra pasta (spec 66, R3). */
+  function searchIn(path: string) {
+    folder = path;
+    // As linhas da pasta anterior não valem nesta (os UIDs são de lá).
+    messages = [];
+    total = 0;
+    validity = null;
+    search();
+  }
+
   function clearSearch() {
-    query = searched = "";
+    resetSearch();
     picked = [];
     showRecent(folder);
     void loadList();
@@ -907,6 +1092,7 @@
         replaces: d.replaces,
         receipt: d.receipt ?? false,
         delivery: d.delivery ?? false,
+        from: d.from ?? null,
         remindDays: d.remindDays ?? null,
       });
     } catch (err) {
@@ -1036,7 +1222,7 @@
     // números são outras mensagens).
     const inList = gen === validity;
     const before = messages;
-    const index = inList ? messages.findIndex((m) => gone.has(m.uid)) : -1;
+    const index = inList ? listed.findIndex((m) => gone.has(m.uid)) : -1;
     // Não lidas que saem desta pasta e entram no destino (spec 40, R4).
     const unread = inList ? before.filter((m) => gone.has(m.uid) && !m.seen).length : 0;
     bump(path, -unread);
@@ -1045,12 +1231,13 @@
     total = Math.max(0, total - (before.length - messages.length));
     picked = [];
     if (selected !== null && gone.has(selected)) {
-      const next = inList ? messages[Math.min(index, messages.length - 1)] : undefined;
+      const next = inList ? listed[Math.min(index, listed.length - 1)] : undefined;
       if (next && uids.length === 1) void openMessage(next.uid);
       else closeMessage();
     }
     try {
       const moved = await action(gen);
+      void endSnoozed(path, gen, gone);
       const back = target && rolePath(target);
       // Desfazer age nos UIDs do destino, com a geração dele (COPYUID).
       if (back && moved.uids.length === uids.length) {
@@ -1152,10 +1339,10 @@
   function pick(e: MouseEvent, uid: number): boolean {
     if (e.shiftKey) {
       const from = anchor ?? selected;
-      const a = messages.findIndex((m) => m.uid === from);
-      const b = messages.findIndex((m) => m.uid === uid);
+      const a = listed.findIndex((m) => m.uid === from);
+      const b = listed.findIndex((m) => m.uid === uid);
       if (a < 0 || b < 0) return false;
-      picked = messages.slice(Math.min(a, b), Math.max(a, b) + 1).map((m) => m.uid);
+      picked = listed.slice(Math.min(a, b), Math.max(a, b) + 1).map((m) => m.uid);
       cursor = uid;
       return true;
     }
@@ -1172,8 +1359,8 @@
   /** Shift+seta: estende a seleção sem abrir (abrir marcaria como lida). */
   function extend(step: 1 | -1) {
     const from = cursor ?? selected;
-    const at = messages.findIndex((m) => m.uid === from);
-    const next = messages[at + step];
+    const at = listed.findIndex((m) => m.uid === from);
+    const next = listed[at + step];
     if (!next) return;
     if (anchor === null) anchor = from;
     pick(new MouseEvent("click", { shiftKey: true }), next.uid);
@@ -1318,6 +1505,41 @@
       ontoast(errorMessage(err));
     } finally {
       receiptBusy = false;
+    }
+  }
+
+  // ---- Convite de reunião (spec 69)
+
+  let inviteBusy = $state(false);
+  async function answerInvite(answer: InvitationAnswer) {
+    const m = message;
+    if (!m?.invitation?.reply || inviteBusy) return;
+    const path = folder;
+    const gen = messageGen;
+    const k = keyOf(path, gen, m.uid);
+    const owner = scopeOf(service);
+    inviteBusy = true;
+    try {
+      const notice = await api.mailInvitationReply(service, path, m.uid, gen, answer);
+      if (!matchesScope(service, owner)) return;
+      // Em dúvida não marca: a pessoa decide se responde de novo.
+      if (!notice) {
+        const mark = (v: MailMessage): MailMessage => ({
+          ...v,
+          invitation: v.invitation?.reply
+            ? { ...v.invitation, reply: { ...v.invitation.reply, status: answer.toUpperCase() } }
+            : v.invitation,
+        });
+        const kept = cache.get(k);
+        if (kept) cache.set(k, mark(kept));
+        if (message?.uid === m.uid && messageGen === gen && folder === path) message = mark(message);
+      }
+      ontoast(notice ?? t("Resposta enviada a quem convidou."));
+    } catch (err) {
+      if (isStaleMail(err)) return invalidate(path, err);
+      ontoast(errorMessage(err));
+    } finally {
+      inviteBusy = false;
     }
   }
 
@@ -1544,11 +1766,11 @@
   function listKey(e: KeyboardEvent) {
     if (composing || (e.target as HTMLElement).closest("input, textarea")) return;
     if (threadKey(e)) return;
-    const index = messages.findIndex((m) => m.uid === selected);
+    const index = listed.findIndex((m) => m.uid === selected);
     if (e.key === "ArrowDown" || e.key === "j") {
       e.preventDefault();
       if (e.shiftKey) return extend(1);
-      const next = messages[index + 1] ?? messages[0];
+      const next = listed[index + 1] ?? listed[0];
       if (next) {
         anchor = cursor = next.uid;
         picked = [];
@@ -1557,7 +1779,7 @@
     } else if (e.key === "ArrowUp" || e.key === "k") {
       e.preventDefault();
       if (e.shiftKey) return extend(-1);
-      const prev = messages[index - 1];
+      const prev = listed[index - 1];
       if (prev) {
         anchor = cursor = prev.uid;
         picked = [];
@@ -1568,7 +1790,7 @@
       remove();
     } else if (e.key === "a" && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
-      picked = messages.map((m) => m.uid);
+      picked = listed.map((m) => m.uid);
     }
   }
 
@@ -1714,6 +1936,7 @@
       ondrop={drop}
       onsignature={() => (signing = true)}
       onaliases={() => (aliasing = true)}
+      onrules={() => (ruling = true)}
       {onsite}
       scheduled={scheduledList.length}
       scheduledOn={showScheduled}
@@ -1739,14 +1962,15 @@
       {folders}
       {folder}
       {current}
-      {messages}
-      {total}
+      messages={listed}
+      total={total - (messages.length - listed.length)}
+      hidden={messages.length - listed.length}
       {selected}
       {loading}
       {error}
       {more}
       {moreError}
-      {searched}
+      {searching}
       {filter}
       {hasArchive}
       {hasJunk}
@@ -1756,9 +1980,11 @@
       bind:query
       bind:picked
       bind:searchInput
+      bind:advanced
       oncompose={() => compose()}
       onsignature={() => (signing = true)}
       onaliases={() => (aliasing = true)}
+      onrules={() => (ruling = true)}
       {onsite}
       onchoosefolder={chooseFolder}
       onsearch={search}
@@ -1789,6 +2015,23 @@
       onclickthread={clickThread}
       ontogglethreads={toggleThreads}
     >
+      {#snippet searchPanel()}
+        <MailSearch
+          {service}
+          {folders}
+          {folder}
+          {query}
+          {filter}
+          {offline}
+          bind:terms={asking}
+          onsearch={() => search()}
+          onclear={clearSearch}
+          onfolder={searchIn}
+        />
+      {/snippet}
+      {#snippet snoozedPanel()}
+        <MailSnoozed back={naps.back} asleep={naps.waiting} {selected} onopen={openSnoozed} onend={endSnooze} />
+      {/snippet}
       {#if drafts.length}{@render draftTabs()}{/if}
     </MailList>
     {/if}
@@ -1843,6 +2086,7 @@
         {@const m = message}
         <MailMessageView
           message={m}
+          account={service}
           follow={messageGen ? {service, folder, validity: messageGen} : undefined}
           role={current?.role}
           {hasArchive}
@@ -1879,6 +2123,11 @@
           onprint={() => openWindow(true)}
           {receiptBusy}
           onreceipt={answerReceipt}
+          {inviteBusy}
+          oninvite={answerInvite}
+          onsnooze={current?.role === "inbox" && messageGen !== null
+            ? () => (snoozing = { message: m, folder, gen: messageGen! })
+            : undefined}
           {offline}
           onretry={() => {
             const uid = message?.uid;
@@ -1901,6 +2150,19 @@
 
 {#if moveMenu}
   <ContextMenu x={moveMenu.x} y={moveMenu.y} items={moveMenu.items} maxX={window.innerWidth} onclose={() => (moveMenu = null)} />
+{/if}
+{#if snoozing}
+  <MailSnooze subject={snoozing.message.subject || t("(sem assunto)")} onsnooze={snooze} onclose={() => (snoozing = null)} />
+{/if}
+{#if ruling}
+  <MailRulesDialog
+    {service}
+    {folders}
+    {offline}
+    ontoast={(text) => ontoast(text)}
+    onapplied={rulesApplied}
+    onclose={() => (ruling = false)}
+  />
 {/if}
 {#if signing}<SignatureDialog {service} onclose={() => (signing = false)} />{/if}
 {#if aliasing}<MailAliasesDialog {service} onclose={() => (aliasing = false)} />{/if}

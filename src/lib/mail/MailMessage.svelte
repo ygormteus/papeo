@@ -1,9 +1,11 @@
 <script lang="ts">
-  import { invitationTime } from "./invitation";
+  import { untrack } from "svelte";
+  import { invitationTime, type InvitationAnswer } from "./invitation";
   import AssistButton from "../communication/AssistButton.svelte";
   import FollowButton from "../communication/FollowButton.svelte";
   import type { ServiceView } from "../api";
   import {
+    AlarmClock,
     Archive,
     ArrowLeft,
     AudioLines,
@@ -27,11 +29,12 @@
     WifiOff,
     Reply,
     ReplyAll,
+    ShieldAlert,
     Trash2,
   } from "@lucide/svelte";
-  import { locale, t } from "../i18n.svelte";
+  import { locale, t, tk } from "../i18n.svelte";
   import AddressList from "../AddressList.svelte";
-  import { api, type MailAddr, type MailDeliveryLine, type MailMessage, type MailRole } from "../api";
+  import { api, errorMessage, type MailAddr, type MailDeliveryLine, type MailMessage, type MailRole, type MailSuspicion } from "../api";
   import { addr } from "./compose";
   import { pieces, size, who } from "./format";
   import { mailCsp } from "./print";
@@ -42,6 +45,7 @@
     message,
     role,
     follow,
+    account,
     hasArchive,
     hasJunk,
     permanent,
@@ -76,11 +80,16 @@
     onprint = () => {},
     receiptBusy = false,
     onreceipt = () => {},
+    inviteBusy = false,
+    oninvite,
+    onsnooze,
   }: {
     message: MailMessage;
     /** Papel da pasta aberta. */
     role: MailRole | null | undefined;
     follow?: { service: ServiceView; folder: string; validity: number };
+    /** Conta da mensagem, para conferir o remetente (spec 70). */
+    account?: ServiceView;
     hasArchive: boolean;
     hasJunk: boolean;
     permanent: boolean;
@@ -129,6 +138,12 @@
     receiptBusy?: boolean;
     /** Enviar (`true`) ou não a confirmação de leitura. */
     onreceipt?: (send: boolean) => void;
+    /** Respondendo ao convite (spec 69). */
+    inviteBusy?: boolean;
+    /** Aceitar, talvez ou recusar; ausente: sem botões. */
+    oninvite?: (answer: InvitationAnswer) => void;
+    /** Adiar (spec 68); ausente: a pasta não deixa. */
+    onsnooze?: () => void;
   } = $props();
 
   const noNet = $derived(offline || !!message.offline);
@@ -156,6 +171,48 @@
   });
 
   const m = $derived(message);
+
+  // ---- Remetente que pede atenção (spec 70)
+
+  let alert = $state<MailSuspicion | null>(null);
+  let alertError = $state("");
+  const sender = $derived(message.from[0]);
+  const accountId = $derived(account?.id);
+  // Muda só com o remetente ou a conta: a mesma mensagem refeita (estrela,
+  // recibo) não repete a consulta.
+  const asked = $derived(role === "sent" || role === "drafts" || !sender ? "" : `${accountId ?? ""}\n${sender.name}\n${sender.email}`);
+  let alertSeq = 0;
+  $effect(() => {
+    const seq = ++alertSeq;
+    alert = null;
+    alertError = "";
+    if (!asked) return;
+    const from = untrack(() => ({ name: sender.name, email: sender.email }));
+    const s = untrack(() => account);
+    if (!s) return;
+    api
+      .mailSenderCheck(s, from)
+      .then((found) => {
+        if (seq === alertSeq) alert = found;
+      })
+      .catch(() => {});
+  });
+  async function knowSender() {
+    if (!account || !sender) return;
+    const seq = alertSeq;
+    try {
+      await api.mailSenderKnown(account, { name: sender.name, email: sender.email });
+      if (seq === alertSeq) alert = null;
+    } catch (err) {
+      if (seq === alertSeq) alertError = errorMessage(err);
+    }
+  }
+
+  const ANSWERS: { answer: InvitationAnswer; status: string; label: string; done: string }[] = [
+    { answer: "accepted", status: "ACCEPTED", label: tk("Aceitar"), done: tk("Você aceitou.") },
+    { answer: "tentative", status: "TENTATIVE", label: tk("Talvez"), done: tk("Você respondeu talvez.") },
+    { answer: "declined", status: "DECLINED", label: tk("Recusar"), done: tk("Você recusou.") },
+  ];
   const compose = (a: MailAddr) => oncompose(addr(a));
 
   // ---- Corpo do e-mail (HTML isolado num quadro sem scripts)
@@ -246,6 +303,9 @@
   <button class="icon-btn" onclick={() => onprint()} title={t("Imprimir")} aria-label={t("Imprimir")}><Printer size={16} /></button>
   {#if !windowed}
   <button class="icon-btn" onclick={() => onwindow()} title={t("Abrir em outra janela")} aria-label={t("Abrir em outra janela")}><Maximize2 size={16} /></button>
+  {#if onsnooze}
+    <button class="icon-btn" onclick={() => onsnooze()} title={t("Adiar")} aria-label={t("Adiar")}><AlarmClock size={16} /></button>
+  {/if}
   {#if hasArchive && role !== "archive" && role !== "all"}
     <button class="icon-btn" disabled={noNet} onclick={() => onmove(m.uid, "role:archive", t("Arquivada."))} title={tip(t("Arquivar"))} aria-label={t("Arquivar")}><Archive size={16} /></button>
   {/if}
@@ -309,6 +369,19 @@
       {#if m.cc.length}<AddressList label={t("Cc:")} list={m.cc} oncompose={compose} {oncopied} />{/if}
     {/key}
   </header>
+  {#if alert && sender}
+    <div class="images alert" role="alert">
+      <ShieldAlert size={16} />
+      <span>
+        {alert.kind === "known"
+          ? t("Este nome é o de alguém para quem você já escreveu, mas em {conhecido}. Esta mensagem veio de {endereco}.", { conhecido: alert.email, endereco: sender.email })
+          : t("O nome mostra {mostrado}, mas a mensagem veio de {endereco}.", { mostrado: alert.email, endereco: sender.email })}
+        {t("Desconfie de pedidos de dinheiro, senha ou código.")}
+        {#if alertError}<em>{alertError}</em>{/if}
+      </span>
+      <button class="link-btn" onclick={knowSender}>{t("Conheço este endereço")}</button>
+    </div>
+  {/if}
   {#if m.invitation}
     {@const inv=m.invitation}
     {@const date=invitationTime(inv,locale())}
@@ -321,6 +394,16 @@
       {/if}
       {#if inv.location}<span>{inv.location}</span>{/if}
       {#if inv.recurring}<span>{t("Evento recorrente. Confira as demais datas no convite.")}</span>{/if}
+      {#if inv.reply && oninvite && !windowed}
+        {@const now = ANSWERS.find((a) => a.status === inv.reply!.status.toUpperCase())}
+        <div class="answers" aria-busy={inviteBusy}>
+          {#each ANSWERS as a (a.answer)}
+            <button class="btn" class:btn-primary={now === a} aria-pressed={now === a} disabled={inviteBusy || noNet} title={noNet ? why : undefined} onclick={() => oninvite(a.answer)}>{t(a.label)}</button>
+          {/each}
+          {#if inviteBusy}<LoaderCircle size={15} class="spin" />{:else if now}<span role="status">{t(now.done)}</span>{/if}
+        </div>
+        <span class="small">{t("A resposta vai de {de} para {organizador}. O evento não entra sozinho na sua agenda.", { de: inv.reply.from, organizador: inv.reply.organizer })}</span>
+      {/if}
     </div>
   {/if}
   {#if m.receiptTo && !windowed && !noNet}
@@ -387,19 +470,19 @@
     </ul>
   {/if}
   {#if m.html}
-    {@const sender = m.from[0]?.email}
+    {@const address = m.from[0]?.email}
     {#if m.hasRemote && !showImages}
       <div class="images">
         <Image size={15} /> {t("Imagens de fora bloqueadas (protegem você de rastreamento).")}
         <button class="link-btn" disabled={noNet} title={noNet ? why : undefined} onclick={() => (showImages = true)}>{t("Mostrar imagens")}</button>
-        {#if sender && !windowed}
-          <button class="link-btn" onclick={() => ontrust(sender, true)}>{t("Sempre mostrar de {endereco}", { endereco: sender })}</button>
+        {#if address && !windowed}
+          <button class="link-btn" onclick={() => ontrust(address, true)}>{t("Sempre mostrar de {endereco}", { endereco: address })}</button>
         {/if}
       </div>
-    {:else if m.hasRemote && sender && !windowed && trusted(sender)}
+    {:else if m.hasRemote && address && !windowed && trusted(address)}
       <div class="images">
-        <Image size={15} /> {t("Imagens de {endereco} sempre aparecem.", { endereco: sender })}
-        <button class="link-btn" onclick={() => ontrust(sender, false)}>{t("Parar de mostrar")}</button>
+        <Image size={15} /> {t("Imagens de {endereco} sempre aparecem.", { endereco: address })}
+        <button class="link-btn" onclick={() => ontrust(address, false)}>{t("Parar de mostrar")}</button>
       </div>
     {/if}
     {#key srcdoc}
@@ -482,6 +565,16 @@
   }
   .invitation {display:grid;gap:4px;flex:none;background:var(--bg-subtle);font-size:13px;border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin:6px 20px;overflow-wrap:anywhere}
   .invitation span {color:var(--text-muted)}
+  .answers {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+  }
+  .invitation .small {
+    font-size: 12px;
+  }
   .head {
     padding: 16px 20px 10px;
   }
@@ -621,6 +714,17 @@
     font-size: 12px;
   }
   /* O texto fica ao lado do ícone e os botões descem se não couberem. */
+  .images.alert {
+    background: var(--warn-bg);
+    color: var(--warn-text);
+  }
+  .alert span {
+    overflow-wrap: anywhere;
+  }
+  .alert em {
+    display: block;
+  }
+  .alert span,
   .receipt span {
     flex: 1 1 220px;
     min-width: 0;

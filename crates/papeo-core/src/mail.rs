@@ -63,6 +63,9 @@ pub struct MailAccount {
     /// fora dos destinatários de "Responder a todos" (spec 09, R20).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
+    /// Regras para e-mails novos (spec 71).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<crate::mail_rules::MailRule>,
 }
 
 /// Teto de outros endereços por conta.
@@ -234,7 +237,23 @@ impl MailAccount {
                 .into()
         };
         self.aliases = normalize_aliases(&self.aliases, &self.user);
+        self.rules = crate::mail_rules::kept(self.rules);
         Ok(self)
+    }
+
+    /// Endereço da própria pessoa nesta conta: o principal ou um dos
+    /// "Meus endereços".
+    pub fn owns(&self, email: &str) -> bool {
+        let email = email.trim();
+        email.eq_ignore_ascii_case(self.user.trim())
+            || self.aliases.iter().any(|a| a.eq_ignore_ascii_case(email))
+    }
+
+    /// O principal e os outros endereços da pessoa.
+    pub fn own_addresses(&self) -> Vec<String> {
+        std::iter::once(self.user.trim().to_owned())
+            .chain(self.aliases.iter().cloned())
+            .collect()
     }
 
     /// Gmail com o contador da aba Principal (o número do site).
@@ -1422,6 +1441,7 @@ mod tests {
             signature: String::new(),
             signature_html: Default::default(),
             aliases: Vec::new(),
+            rules: Vec::new(),
         }
         .sanitized()
         .unwrap();
@@ -1695,6 +1715,7 @@ mod tests {
             signature: String::new(),
             signature_html: Default::default(),
             aliases: Vec::new(),
+            rules: Vec::new(),
         };
         let s = account("imap.gmail.com", "a@gmail.com").smtp();
         assert_eq!(

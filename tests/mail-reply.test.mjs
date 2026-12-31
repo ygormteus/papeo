@@ -1,6 +1,7 @@
 // Testa os destinatários da resposta (spec 09, R19–R21,
 // `src/lib/mail/recipients.ts`): `pnpm test`.
-const { replyRecipients } = await import("../src/lib/mail/recipients.ts");
+const { replyFrom, replyRecipients } = await import("../src/lib/mail/recipients.ts");
+const { replyElsewhere } = await import("../src/lib/mail/suspicious.ts");
 
 const failures = [];
 const a = (email) => ({ email });
@@ -64,6 +65,30 @@ check(
   "bia@x.com",
   "caio@x.com",
 );
+
+// De qual endereço responder (spec 67, R2).
+const from = (name, m, want) => {
+  const got = replyFrom({ from: [a("bia@x.com")], to: [], cc: [], ...m }, "ana@x.com", ["loja@x.com", "fiscal@x.com"]);
+  if (got !== want) failures.push(`${name}: ${got}`);
+};
+from("recebeu no alias", { to: [a("Loja@X.com"), a("caio@x.com")] }, "loja@x.com");
+from("alias só em cópia", { to: [a("caio@x.com")], cc: [a("fiscal@x.com")] }, "fiscal@x.com");
+from("principal", { to: [a("ana@x.com")], cc: [a("loja@x.com")] }, null);
+from("dois dela: dúvida", { to: [a("loja@x.com"), a("fiscal@x.com")] }, null);
+from("nenhum (cópia oculta)", { to: [a("lista@y.com")] }, null);
+from("enviada pelo alias", { from: [a("loja@x.com")], to: [a("ana@x.com")] }, "loja@x.com");
+
+// Resposta para outro domínio (spec 70, R3).
+const away = (name, sender, to, want, extra = {}) => {
+  const got = replyElsewhere({ from: [a(sender)], ...extra }, [a(to)])?.email ?? null;
+  if (got !== want) failures.push(`${name}: ${got}`);
+};
+away("mesmo domínio", "bia@x.com", "sac@X.com", null);
+away("subdomínio", "bia@mail.empresa.com.br", "sac@empresa.com.br", null);
+away("subdomínio curto", "bia@mail.abc.io", "sac@abc.io", null);
+away("outro .com.br", "bia@empresa.com.br", "bia@golpe.com.br", "bia@golpe.com.br");
+away("outro domínio", "bia@x.com", "bia@gmail.com", "bia@gmail.com");
+away("lista", "bia@x.com", "grupo@listas.org", null, { unsubscribe: "mailto:sair@listas.org" });
 
 if (failures.length) {
   console.error(failures.join("\n"));

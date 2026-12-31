@@ -1,6 +1,8 @@
 <script lang="ts" module>
   export interface ComposeStart {
     owner?:import("./communication/records").AccountScope|null;
+    /** Outro endereço da pessoa por onde enviar (spec 67). */
+    from?: string | null;
     to?: string;
     cc?: string;
     subject?: string;
@@ -161,6 +163,8 @@
   }
 
   // svelte-ignore state_referenced_locally
+  let from = $state(service.mail?.aliases?.find((a) => a.toLowerCase() === start.from?.toLowerCase()) ?? start.from ?? "");
+  // svelte-ignore state_referenced_locally
   let to = $state(start.to ?? "");
   // svelte-ignore state_referenced_locally
   let cc = $state(start.cc ?? "");
@@ -203,7 +207,7 @@
   let templateOwner = $state("");
   let attachmentAsk = $state<{at:number|null; key:string} | null>(null);
   // A confirmação vale só para este texto, destinatários e remetente.
-  function confirmationKey() { return JSON.stringify([fingerprint(service),subject,body,to,cc,bcc]); }
+  function confirmationKey() { return JSON.stringify([fingerprint(service),from,subject,body,to,cc,bcc]); }
   function checkAttachment(at:number|null,confirmed?:string) {
     if (forgotAttachment(subject,body,files.length) && confirmed !== confirmationKey()) {
       attachmentAsk = {at,key:confirmationKey()};
@@ -245,6 +249,12 @@
   const accountId = service.id;
   // svelte-ignore state_referenced_locally
   const owner = start.owner ?? scopeOf(service);
+  /** Endereço principal e o que está escolhido no "De" (spec 67). */
+  const main = owner.mail?.[0] ?? "";
+  const aliases = $derived(service.mail?.aliases ?? []);
+  /** Escolhido que saiu de "Meus endereços": aparece, e o envio o recusa. */
+  const strayFrom = $derived(!!from && !aliases.some((a) => a.toLowerCase() === from.toLowerCase()));
+  const sender = $derived(from || main);
   const windowLocked = getWindowLock();
   const sameAccount = $derived(!windowLocked() && !!service.reader && matchesScope(service, owner));
   // Voltar ao modo anterior não retoma uma ação de envio, agendamento ou
@@ -267,7 +277,7 @@
   let replaces = $state(start.replaces ?? null);
   /** Estado do editor como foi salvo (ou como abriu): igual = nada a salvar. */
   const contentKey = () =>
-    JSON.stringify([to, cc, bcc, subject, body, rich ? bodyHtml : "", files.map((f) => [f.name, f.size]), receipt, delivery, remind]);
+    JSON.stringify([from, to, cc, bcc, subject, body, rich ? bodyHtml : "", files.map((f) => [f.name, f.size]), receipt, delivery, remind]);
   // svelte-ignore state_referenced_locally
   let savedKey = $state(start.unsaved ? "" : contentKey());
   let savedAt = $state<Date | null>(null);
@@ -291,6 +301,7 @@
   function draftOf(): MailDraft {
     return {
       owner,
+      from: from || null,
       to: splitAddresses(to),
       cc: splitAddresses(cc),
       bcc: splitAddresses(bcc),
@@ -442,6 +453,7 @@
   function currentStart(): ComposeStart {
     return {
       owner,
+      from: from || null,
       to,
       cc,
       bcc,
@@ -809,7 +821,7 @@
   <header>
     <div class="sender">
       <h2>{start.inReplyTo ? t("Responder") : t("Nova mensagem")}</h2>
-      <span class="from">{t("De {conta}", { conta: owner.mail?.[0] ?? "" })}</span>
+      <span class="from">{t("De {conta}", { conta: sender })}</span>
     </div>
     <button type="button" class="icon-btn" disabled={sending || closing}
       aria-label={t("Modelos de e-mail")} title={t("Modelos de e-mail")}
@@ -839,6 +851,16 @@
   </header>
   {#if notice}<p class="notice" role="status">{notice}</p>{/if}
   <div class="fields">
+    {#if aliases.length || from}
+      <label class="row">
+        <span>{t("De")}</span>
+        <select bind:value={from} disabled={sending || closing} title={t("O provedor de e-mail precisa aceitar este endereço; alguns trocam pelo principal.")}>
+          <option value="">{main}</option>
+          {#each aliases as a (a)}<option value={a}>{a}</option>{/each}
+          {#if strayFrom}<option value={from}>{t("{endereco} (não está em Meus endereços)", { endereco: from })}</option>{/if}
+        </select>
+      </label>
+    {/if}
     <label class="row">
       <span>{t("Para")}</span>
       <AddressInput bind:field={toField} bind:value={to} {accountId} label={t("Para")} placeholder={t("nome@exemplo.com")} />
@@ -929,10 +951,10 @@
   {/if}
   <footer>
     <button type="submit" class="btn btn-primary" disabled={sending || empty || !sameAccount}
-      title={t("De {conta}",{conta:owner.mail?.[0] ?? ""})}>
+      title={t("De {conta}",{conta:sender})}>
       {#if sending}<LoaderCircle size={15} class="spin" /> {t("Enviando…")}{:else}<Send size={15} /> {t("Enviar")}{/if}
     </button>
-    <span class="sending-as" title={owner.mail?.[0]}>{owner.mail?.[0]}</span>
+    <span class="sending-as" title={sender}>{sender}</span>
     <button type="button" class="btn" onclick={() => picker?.click()} disabled={sending}>
       <Paperclip size={15} /> {t("Anexar")}
     </button>
@@ -1056,7 +1078,7 @@
 {#if attachmentAsk && sameAccount}
   {@const pending = attachmentAsk}
   <ConfirmDialog title={t("Faltou o anexo?")}
-    message={t("O texto menciona um anexo, mas nenhum arquivo foi adicionado. Remetente: {conta}.",{conta:service.mail?.user ?? ""})}
+    message={t("O texto menciona um anexo, mas nenhum arquivo foi adicionado. Remetente: {conta}.",{conta:sender})}
     confirmLabel={pending.at == null ? t("Enviar sem anexo") : t("Agendar sem anexo")}
     cancelLabel={t("Voltar ao e-mail")} danger={false}
     onclose={() => attachmentAsk = null}
@@ -1149,6 +1171,15 @@
     width: 58px;
     color: var(--text-muted);
     font-size: 13px;
+  }
+  .row select {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    background: var(--bg);
+    color: var(--text);
+    padding: 9px 0;
+    font: inherit;
   }
   .row input {
     flex: 1;
