@@ -42,11 +42,11 @@ O backup depende de a pessoa lembrar de exportar. Um disco com defeito leva cont
 
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
-| R1 | testes do núcleo (prazo); mock no Chromium; caso no Autoteste escrito, ainda não executado | — | — |
+| R1 | testes do núcleo (prazo); mock no Chromium; [Autoteste](https://github.com/ygormteus/papeo/actions/runs/53009699912) | Autoteste | Autoteste |
 | R2 | testes do núcleo | — | — |
-| R3 | mock no Chromium (`?backupfalha`); caso no Autoteste escrito, ainda não executado | — | — |
+| R3 | mock no Chromium (`?backupfalha`); [Autoteste](https://github.com/ygormteus/papeo/actions/runs/53009699912) | Autoteste | Autoteste |
 | R4 | lido no código; não verificado | — | — |
-| R5 | mock no Chromium; caso no Autoteste escrito, ainda não executado | — | — |
+| R5 | mock no Chromium; [Autoteste](https://github.com/ygormteus/papeo/actions/runs/53009699912) | Autoteste | Autoteste |
 | R6 | lido no código; não verificado | — | — |
-| R7 | testes do núcleo; caso no Autoteste escrito, ainda não executado | — | — |
+| R7 | testes do núcleo; [Autoteste](https://github.com/ygormteus/papeo/actions/runs/53009699912) | Autoteste | Autoteste |
 | R8 | lido no código; não verificado | — | — |

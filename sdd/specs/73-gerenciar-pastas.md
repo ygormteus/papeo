@@ -51,11 +51,11 @@ Criar, renomear ou excluir uma pasta e esvaziar a Lixeira ou o Spam exige abrir 
 
 | Req. | Evidência | macOS | Windows |
 |---|---|---|---|
-| R1 | testes do núcleo com o servidor IMAP falso; mock no Chromium; caso no Autoteste escrito, ainda não executado | — | — |
+| R1 | testes do núcleo com o servidor IMAP falso; mock no Chromium; [Autoteste](https://github.com/ygormteus/papeo/actions/runs/53009699912) | Autoteste | Autoteste |
 | R2 | testes do núcleo com o servidor IMAP falso | — | — |
-| R3 | testes de `follow_folder`; mock no Chromium; caso no Autoteste escrito, ainda não executado | — | — |
-| R4 | testes do núcleo com o servidor IMAP falso; caso no Autoteste escrito, ainda não executado. Gmail real não verificado | — | — |
-| R5 | testes do núcleo com o servidor IMAP falso; mock no Chromium; caso no Autoteste escrito, ainda não executado | — | — |
-| R6 | testes do núcleo com o servidor IMAP falso; mock no Chromium; caso no Autoteste escrito, ainda não executado | — | — |
+| R3 | testes de `follow_folder`; mock no Chromium; [Autoteste](https://github.com/ygormteus/papeo/actions/runs/53009699912) | Autoteste | Autoteste |
+| R4 | testes do núcleo com o servidor IMAP falso; [Autoteste](https://github.com/ygormteus/papeo/actions/runs/53009699912). Gmail real não verificado | Autoteste | Autoteste |
+| R5 | testes do núcleo com o servidor IMAP falso; mock no Chromium; [Autoteste](https://github.com/ygormteus/papeo/actions/runs/53009699912) | Autoteste | Autoteste |
+| R6 | testes do núcleo com o servidor IMAP falso; mock no Chromium; [Autoteste](https://github.com/ygormteus/papeo/actions/runs/53009699912) | Autoteste | Autoteste |
 | R7 | lido no código; não verificado | — | — |
 | R8 | testes do núcleo com o servidor IMAP falso | — | — |
