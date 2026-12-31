@@ -12,6 +12,7 @@
     ChevronDown,
     ChevronRight,
     LoaderCircle,
+    ListFilter,
     ListTree,
     Mail,
     MailOpen,
@@ -21,6 +22,7 @@
     Reply,
     Search,
     Signature,
+    SlidersHorizontal,
     Star,
     Trash2,
     X,
@@ -39,13 +41,14 @@
     folder,
     current,
     messages,
+    hidden = 0,
     total,
     selected,
     loading,
     error,
     more,
     moreError,
-    searched,
+    searching,
     filter,
     hasArchive,
     hasJunk,
@@ -55,9 +58,13 @@
     query = $bindable(),
     picked = $bindable(),
     searchInput = $bindable(),
+    advanced = $bindable(false),
+    searchPanel,
+    snoozedPanel,
     oncompose,
     onsignature,
     onaliases,
+    onrules,
     onsite,
     onchoosefolder,
     onsearch,
@@ -94,6 +101,8 @@
     folder: string;
     current: MailFolder | undefined;
     messages: MailSummary[];
+    /** Carregadas que não estão à vista (adiadas, spec 68). */
+    hidden?: number;
     total: number;
     selected: number | null;
     loading: boolean;
@@ -101,7 +110,13 @@
     /** Buscando a próxima leva da rolagem infinita (spec 27). */
     more: boolean;
     moreError: string;
-    searched: string;
+    /** Há busca por texto ou filtros da pesquisa valendo. */
+    searching: boolean;
+    /** Painel dos filtros da pesquisa (spec 66). */
+    advanced?: boolean;
+    searchPanel?: Snippet;
+    /** Adiados, no topo da lista (spec 68). */
+    snoozedPanel?: Snippet;
     filter: MailFilter;
     hasArchive: boolean;
     hasJunk: boolean;
@@ -116,6 +131,7 @@
     oncompose: () => void;
     onsignature: () => void;
     onaliases: () => void;
+    onrules: () => void;
     onsite: () => void;
     onchoosefolder: (path: string) => void;
     onsearch: (e: SubmitEvent) => void;
@@ -187,15 +203,27 @@
     <button class="icon-btn" onclick={() => oncompose()} aria-label={t("Escrever")} title={t("Escrever")}><PenLine size={15} /></button>
     <button class="icon-btn" onclick={onsignature} aria-label={t("Assinatura")} title={t("Assinatura")}><Signature size={15} /></button>
     <button class="icon-btn" onclick={onaliases} aria-label={t("Meus endereços")} title={t("Meus endereços")}><AtSign size={15} /></button>
+    <button class="icon-btn" onclick={onrules} aria-label={t("Regras")} title={t("Regras")}><ListFilter size={15} /></button>
     <button class="icon-btn" onclick={onsite} aria-label={t("Abrir no site")} title={t("Abrir no site")}><Globe size={15} /></button>
   </div>
   <form class="search" onsubmit={onsearch} role="search">
     <Search size={15} />
     <input bind:this={searchInput} bind:value={query} placeholder={t("Buscar em {nome}", { nome: current ? folderName(current) : t("e-mails") })} aria-label={t("Buscar e-mails")} />
-    {#if searched}
+    {#if searching}
       <button type="button" class="icon-btn ghost" onclick={onclearsearch} aria-label={t("Limpar a busca")}><X size={14} /></button>
     {/if}
-    {#if !searched && filter === "all"}
+    <button
+      type="button"
+      class="icon-btn ghost"
+      class:active={advanced}
+      onclick={() => (advanced = !advanced)}
+      aria-expanded={advanced}
+      aria-label={t("Filtros da busca")}
+      title={t("Filtros da busca")}
+    >
+      <SlidersHorizontal size={15} />
+    </button>
+    {#if !searching && filter === "all"}
       <button type="button" class="icon-btn ghost" disabled={offline} onclick={onmarkallread} aria-label={t("Marcar todas como lidas")} title={tip(t("Marcar todas como lidas"))}>
         <CheckCheck size={15} />
       </button>
@@ -215,6 +243,7 @@
       <RefreshCw size={15} class={loading ? "spin" : ""} />
     </button>
   </form>
+  {#if advanced}{@render searchPanel?.()}{/if}
   <div class="filters" role="group" aria-label={t("Filtrar")}>
     {#each [["all", tk("Todas")], ["unread", tk("Não lidas")], ["flagged", tk("Com estrela")], ["attachments", tk("Com anexo")]] as [value, label] (value)}
       <button class="chip" class:on={filter === value} aria-pressed={filter === value} onclick={() => onchoosefilter(value as MailFilter)}>{t(label)}</button>
@@ -241,6 +270,7 @@
     </div>
   {/if}
   {#if messages.length > 150}<HistoryMode bind:full={fullHistory} />{/if}
+  {@render snoozedPanel?.()}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <ul class="items" tabindex="0" {onkeydown} aria-busy={loading}>
@@ -249,8 +279,8 @@
         {offline ? t("Sem conexão. A lista guardada continua à vista; o ícone marca as que abrem sem rede.") : error}
         <button class="btn" onclick={() => onretry()}>{t("Tentar de novo")}</button>
       </li>
-    {:else if !messages.length && !loading}
-      <li class="empty">{searched ? t("Nada encontrado.") : t("Nenhuma mensagem.")}</li>
+    {:else if !messages.length && !loading && !total}
+      <li class="empty">{searching ? t("Nada encontrado.") : t("Nenhuma mensagem.")}</li>
     {/if}
     {#snippet row(m: MailSummary, nested: boolean)}
       <li class:nested>
@@ -333,7 +363,7 @@
     {:else}
       {#each messages as m (m.uid)}{@render row(m, false)}{/each}
     {/if}
-    {#if messages.length && messages.length < total && !error}
+    {#if messages.length < total && !error}
       {#if moreError}
         <li class="more error" role="alert">
           {moreError}
@@ -341,7 +371,7 @@
         </li>
       {:else}
         <!-- Nova a cada leva: o observador avisa de novo se o fim continuar à vista. -->
-        {#key `${messages.length}-${loading}`}
+        {#key `${messages.length + hidden}-${loading}`}
           <li class="more" use:nearEnd aria-hidden={!more}>
             {#if more}<LoaderCircle size={15} class="spin" /> {t("Carregando mais…")}{/if}
           </li>

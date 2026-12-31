@@ -1125,6 +1125,15 @@ mod tests {
             signature: format!("{CANARY} assinatura"),
             signature_html: format!("<b>{CANARY}</b>").into(),
             aliases: vec![format!("{CANARY}outro@{CANARY}.com")],
+            rules: vec![crate::mail_rules::MailRule {
+                from: format!("{CANARY}@{CANARY}.com"),
+                to: String::new(),
+                subject: format!("{CANARY} assunto"),
+                folder: format!("{CANARY} pasta"),
+                seen: true,
+                flagged: false,
+                enabled: true,
+            }],
         });
         s.talk = Some(TalkAccount {
             server: format!("https://nuvem.{CANARY}.com"),

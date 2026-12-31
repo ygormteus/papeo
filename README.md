@@ -97,6 +97,14 @@ Com a conta aberta no leitor, você tem as pastas do servidor, busca, filtros (n
 
 ![Leitor de e-mail do Papeo](assets/screenshots/leitor-email.png)
 
+Também dá para:
+
+- **Procurar com filtros** (de, para, assunto e período), na pasta aberta ou nas outras.
+- **Adiar** uma mensagem: ela sai da lista e volta ao topo na hora escolhida, com o Papeo aberto.
+- **Responder a um convite** de reunião. O evento não entra sozinho na sua agenda.
+- Criar **Regras** para mover ou marcar os e-mails novos. Elas funcionam com o Papeo aberto e nunca excluem nada.
+- **Enviar por outro endereço** seu, cadastrado em **Meus endereços**, se o provedor permitir.
+
 Em **Escrever**, a barra de formatação tem tamanho da letra, negrito, itálico, sublinhado, cor, listas, citação, alinhamento e link. A assinatura (também formatada) fica em **Assinatura**, e o envio pode ser desfeito por alguns segundos (**Configurações → Geral → Desfazer envio**).
 
 ![Editor de e-mail com formatação](assets/screenshots/editor-email.png)

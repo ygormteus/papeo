@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mail-invitation-reply"
+description = "Enables the mail_invitation_reply command without any pre-configured scope."
+commands.allow = ["mail_invitation_reply"]
+
+[[permission]]
+identifier = "deny-mail-invitation-reply"
+description = "Denies the mail_invitation_reply command without any pre-configured scope."
+commands.deny = ["mail_invitation_reply"]

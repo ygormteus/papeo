@@ -19,6 +19,8 @@
   } = $props();
 
   let dialog: HTMLDialogElement;
+  // Lido antes de o conteúdo pegar o foco: é para onde ele volta.
+  const opener = document.activeElement;
 
   // Algumas webviews deslocam o foco para a barra do navegador ou o body
   // nas bordas de um diálogo. Nos demais controles o Tab continua nativo.
@@ -54,6 +56,11 @@
     return () => {
       dialog.removeEventListener("keydown",wrapTab);
       dialog.close();
+      // O Svelte tira o diálogo da página e o foco cairia no body. Se quem
+      // fechou já levou o foco a outro lugar, fica lá.
+      const now = document.activeElement;
+      if (opener instanceof HTMLElement && opener.isConnected && (!now || now === document.body || !now.isConnected))
+        opener.focus({ preventScroll: true });
     };
   });
 </script>

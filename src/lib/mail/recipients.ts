@@ -46,3 +46,20 @@ export function replyRecipients<A extends Party>(
   const skip = new Set([...own, ...to.map(key)]);
   return { to, cc: all ? unique(rest, skip) : [] };
 }
+
+/** Endereço da pessoa por onde responder (spec 67, R2): o que recebeu a
+ * mensagem (ou a enviou, se for dela). `null` é o principal, que vale
+ * também na dúvida: mais de um endereço dela, ou nenhum. */
+export function replyFrom(
+  m: { from: Party[]; to: Party[]; cc: Party[] },
+  main: string,
+  aliases: string[],
+): string | null {
+  const own = new Map([main, ...aliases].map((e) => [e.trim().toLowerCase(), e.trim()] as const));
+  for (const list of [m.from, m.to, m.cc]) {
+    const mine = [...new Set(list.map((a) => a.email.trim().toLowerCase()).filter((e) => e && own.has(e)))];
+    if (!mine.length) continue;
+    return mine.length === 1 && mine[0] !== main.trim().toLowerCase() ? own.get(mine[0])! : null;
+  }
+  return null;
+}

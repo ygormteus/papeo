@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mail-sender-check"
+description = "Enables the mail_sender_check command without any pre-configured scope."
+commands.allow = ["mail_sender_check"]
+
+[[permission]]
+identifier = "deny-mail-sender-check"
+description = "Denies the mail_sender_check command without any pre-configured scope."
+commands.deny = ["mail_sender_check"]

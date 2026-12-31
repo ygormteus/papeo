@@ -12,8 +12,8 @@
 //! `RETURN (STATUS (UNSEEN))`), `STATUS`, `SELECT`/`EXAMINE`, `FETCH` por
 //! número de sequência e `UID FETCH` (resumo, `BODY[]`/`BODY.PEEK[]`,
 //! `RFC822.SIZE`, `BODYSTRUCTURE` respondido sem estrutura), `UID SEARCH`
-//! (`ALL`, `UNSEEN`, `FLAGGED`, `TEXT`, `HEADER`), `UID STORE`/`STORE` de
-//! marcações e `APPEND`. O resto recebe `BAD`.
+//! (texto, pessoas, assunto, datas, `UID`, `OR`…), `UID STORE`/`STORE` de
+//! marcações, `UID MOVE`/`COPY` e `APPEND`. O resto recebe `BAD`.
 
 #[cfg(test)]
 use crate::mail::Imap;
@@ -328,6 +328,16 @@ fn answer(
             }
             None => out.extend(format!("{tag} NO [TRYCREATE] pasta inexistente\r\n").bytes()),
         }
+    } else if let (Some(from), Some((args, keep))) = (
+        selected.clone(),
+        strip_ci(command, "UID MOVE ")
+            .map(|a| (a, false))
+            .or_else(|| strip_ci(command, "UID COPY ").map(|a| (a, true))),
+    ) {
+        match transfer(state, &from, args, keep) {
+            Some(code) => out.extend(ok(&format!("{code} feito"))),
+            None => out.extend(format!("{tag} NO [TRYCREATE] pasta inexistente\r\n").bytes()),
+        }
     } else if let Some(folder) = selected.as_deref().and_then(|p| state.folder_mut(p)) {
         if let Some(rest) = strip_ci(command, "UID FETCH ") {
             fetch(folder, rest, true, &mut out);
@@ -491,56 +501,137 @@ fn fetch(folder: &mut FakeFolder, args: &str, by_uid: bool, out: &mut Vec<u8>) {
     }
 }
 
-fn search(folder: &FakeFolder, criteria: &str) -> Vec<u32> {
-    let upper = criteria.to_ascii_uppercase();
-    let text = upper
-        .find("TEXT ")
-        .and_then(|i| first_string(&criteria[i + 5..]))
-        .map(|t| t.to_lowercase());
-    // `HEADER Nome "valor"`, um ou vários (com `OR`, basta um).
-    let mut headers: Vec<(String, String)> = Vec::new();
-    let mut from = 0;
-    while let Some(i) = upper[from..].find("HEADER ") {
-        from += i + "HEADER ".len();
-        if let Some((name, value)) = criteria[from..].split_once(' ') {
-            headers.push((
-                name.to_ascii_lowercase(),
-                first_string(value).unwrap_or_default(),
-            ));
-        }
+/// Critérios em átomos e textos entre aspas.
+fn criteria_words(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text.trim_start();
+    while !rest.is_empty() {
+        let quoted = rest.starts_with('"');
+        let Some(word) = first_string(rest) else {
+            break;
+        };
+        let used = if quoted {
+            let mut escaped = false;
+            rest[1..]
+                .char_indices()
+                .find(|(_, c)| {
+                    let end = *c == '"' && !escaped;
+                    escaped = *c == '\\' && !escaped;
+                    end
+                })
+                .map_or(rest.len(), |(i, _)| i + 2)
+        } else {
+            word.len()
+        };
+        out.push(word);
+        rest = rest[used..].trim_start();
     }
-    let any = upper.contains(" OR ") || upper.starts_with("OR ");
-    let header = |m: &FakeMessage, name: &str, value: &str| {
-        let (head, _) = split_raw(&m.raw);
-        String::from_utf8_lossy(head)
-            .replace("\r\n ", " ")
-            .lines()
-            .filter_map(|l| l.split_once(':'))
-            .any(|(k, v)| k.eq_ignore_ascii_case(name) && v.contains(value))
+    out
+}
+
+/// Tira de `words` um critério e diz se `m` bate com ele.
+fn criterion(
+    words: &mut std::slice::Iter<'_, String>,
+    folder: &FakeFolder,
+    m: &FakeMessage,
+) -> bool {
+    let has = |f: &str| m.flags.iter().any(|x| x == f);
+    let inside = |text: &str, value: &str| text.to_lowercase().contains(&value.to_lowercase());
+    let people = |list: &[crate::mailbox::Addr], value: &str| {
+        list.iter()
+            .any(|a| inside(&format!("{} <{}>", a.name, a.email), value))
     };
+    let Some(key) = words.next() else { return true };
+    let mut value = || words.next().cloned().unwrap_or_default();
+    let view = || crate::mailbox::message_view(m.uid, &m.raw);
+    // Dia da mensagem (o servidor de verdade usa a data de chegada).
+    let day = |text: &str| {
+        mail_parser::DateTime::parse_rfc822(&format!("{} 00:00:00 +0000", text.replace('-', " ")))
+            .map_or(0, |d| d.to_timestamp())
+    };
+    match key.to_ascii_uppercase().as_str() {
+        "CHARSET" => {
+            value();
+            true
+        }
+        "OR" => {
+            let a = criterion(words, folder, m);
+            let b = criterion(words, folder, m);
+            a || b
+        }
+        "UNSEEN" => !has("\\Seen"),
+        "FLAGGED" => has("\\Flagged"),
+        "DELETED" => has("\\Deleted"),
+        "UID" => pick(folder, &value(), true)
+            .iter()
+            .any(|(_, x)| x.uid == m.uid),
+        "TEXT" => inside(&String::from_utf8_lossy(&m.raw), &value()),
+        "FROM" => people(&view().from, &value()),
+        "TO" => people(&view().to, &value()),
+        "CC" => people(&view().cc, &value()),
+        "SUBJECT" => inside(&view().subject, &value()),
+        "SINCE" => view().date >= day(&value()),
+        "BEFORE" => view().date < day(&value()),
+        "HEADER" => {
+            let (name, value) = (value(), value());
+            let (head, _) = split_raw(&m.raw);
+            String::from_utf8_lossy(head)
+                .replace("\r\n ", " ")
+                .lines()
+                .filter_map(|l| l.split_once(':'))
+                .any(|(k, v)| k.eq_ignore_ascii_case(&name) && v.contains(&value))
+        }
+        _ => true,
+    }
+}
+
+fn search(folder: &FakeFolder, criteria: &str) -> Vec<u32> {
+    let words = criteria_words(criteria);
     folder
         .messages
         .iter()
         .filter(|m| {
-            headers.is_empty()
-                || if any {
-                    headers.iter().any(|(k, v)| header(m, k, v))
-                } else {
-                    headers.iter().all(|(k, v)| header(m, k, v))
-                }
-        })
-        .filter(|m| {
-            let has = |f: &str| m.flags.iter().any(|x| x == f);
-            (!upper.contains("UNSEEN") || !has("\\Seen"))
-                && (!upper.contains("FLAGGED") || has("\\Flagged"))
-                && text.as_ref().is_none_or(|t| {
-                    String::from_utf8_lossy(&m.raw)
-                        .to_lowercase()
-                        .contains(t.as_str())
-                })
+            let mut rest = words.iter();
+            let mut ok = true;
+            while rest.len() > 0 {
+                ok &= criterion(&mut rest, folder, m);
+            }
+            ok
         })
         .map(|m| m.uid)
         .collect()
+}
+
+/// `UID MOVE 1,2 "Pasta"` (ou `COPY`): devolve o `COPYUID`.
+fn transfer(state: &mut FakeState, from: &str, args: &str, keep: bool) -> Option<String> {
+    let (set, target) = args.split_once(' ')?;
+    let target = first_string(target)?;
+    state.folder(&target)?;
+    let taken: Vec<FakeMessage> = pick(state.folder(from)?, set, true)
+        .into_iter()
+        .map(|(_, m)| m.clone())
+        .collect();
+    let old: Vec<String> = taken.iter().map(|m| m.uid.to_string()).collect();
+    if !keep {
+        state
+            .folder_mut(from)?
+            .messages
+            .retain(|m| !taken.iter().any(|t| t.uid == m.uid));
+    }
+    let f = state.folder_mut(&target)?;
+    let new: Vec<String> = taken
+        .into_iter()
+        .map(|m| {
+            let flags: Vec<&str> = m.flags.iter().map(String::as_str).collect();
+            f.add(m.raw.clone(), &flags).to_string()
+        })
+        .collect();
+    Some(format!(
+        "[COPYUID {} {} {}]",
+        f.validity,
+        old.join(","),
+        new.join(",")
+    ))
 }
 
 /// `"Enviados" (\Seen) "mensagem"`: a mensagem é o literal, já entre aspas.
@@ -589,6 +680,8 @@ fn store(folder: &mut FakeFolder, args: &str, by_uid: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mail_rules::MailRule;
+    use crate::mail_search::SearchTerms;
     use crate::mailbox::{Filter, Role};
 
     pub(crate) fn mail(n: u32, subject: &str) -> Vec<u8> {
@@ -682,6 +775,330 @@ mod tests {
         let folders = r.folder_counts(std::time::Duration::from_secs(3)).unwrap();
         let inbox = folders.iter().find(|f| f.path == "INBOX").unwrap();
         assert_eq!(inbox.unseen, Some(2));
+    }
+
+    fn uids(page: &crate::mailbox::Page) -> Vec<u32> {
+        page.messages.iter().map(|m| m.uid).collect()
+    }
+
+    #[test]
+    fn search_terms_add_up_and_reach_the_server_as_text() {
+        let server = server();
+        {
+            let mut state = server.state();
+            let inbox = state.folder_mut("INBOX").unwrap();
+            inbox.add(
+                "From: Jos\u{e9} \"x\" <jose@loja.test>\r\nTo: a@b.test\r\nCc: pessoa@exemplo.test\r\nSubject: boleto\r\nDate: Sat, 5 Dec 2026 23:30:00 +0000\r\n\r\nvence logo\r\n",
+                &[],
+            );
+        }
+        let mut r = server.reader(false);
+        let mut find = |query: &str, terms: SearchTerms| {
+            uids(
+                &r.list_terms("INBOX", 0, query, Filter::All, &terms.checked().unwrap())
+                    .unwrap(),
+            )
+        };
+        let none = SearchTerms::default;
+        assert_eq!(
+            find(
+                "",
+                SearchTerms {
+                    from: "r2@".into(),
+                    ..none()
+                }
+            ),
+            [2]
+        );
+        // Cc conta como destinatário.
+        assert_eq!(
+            find(
+                "",
+                SearchTerms {
+                    to: "pessoa@exemplo.test".into(),
+                    ..none()
+                }
+            ),
+            [4, 3, 2, 1]
+        );
+        assert_eq!(
+            find(
+                "vence",
+                SearchTerms {
+                    from: "jos\u{e9}".into(),
+                    ..none()
+                }
+            ),
+            [4]
+        );
+        assert_eq!(
+            find(
+                "mensagem",
+                SearchTerms {
+                    subject: "boleto".into(),
+                    ..none()
+                }
+            ),
+            [] as [u32; 0]
+        );
+        // O último dia entra inteiro.
+        assert_eq!(
+            find(
+                "",
+                SearchTerms {
+                    since: "2026-12-02".into(),
+                    until: "2026-12-05".into(),
+                    ..none()
+                }
+            ),
+            [4]
+        );
+        assert_eq!(
+            find(
+                "",
+                SearchTerms {
+                    until: "2026-12-04".into(),
+                    ..none()
+                }
+            ),
+            [3, 2, 1]
+        );
+        assert_eq!(
+            r.count_terms(
+                "INBOX",
+                "",
+                Filter::Unread,
+                &SearchTerms {
+                    from: "exemplo".into(),
+                    ..none()
+                }
+            )
+            .unwrap(),
+            2
+        );
+        assert_eq!(
+            r.count_terms("Lixeira", "x", Filter::All, &none()).unwrap(),
+            0
+        );
+        // Aspas e barras não fecham o texto.
+        assert!(r
+            .list_terms(
+                "INBOX",
+                0,
+                "",
+                Filter::All,
+                &SearchTerms {
+                    from: "a\" ALL \\".into(),
+                    ..none()
+                }
+            )
+            .unwrap()
+            .messages
+            .is_empty());
+        assert!(server
+            .sent("UID SEARCH")
+            .last()
+            .unwrap()
+            .contains("FROM \"a\\\" ALL \\\\\""));
+    }
+
+    fn rule(from: &str, folder: &str) -> MailRule {
+        serde_json::from_value(serde_json::json!({ "from": from, "folder": folder })).unwrap()
+    }
+
+    fn after(
+        r: &mut Reader<TcpStream>,
+        path: &str,
+        validity: Option<u32>,
+        last: u32,
+        rules: &[MailRule],
+        done: &[String],
+    ) -> crate::mail::ImapResult<crate::mailbox::RuleRun> {
+        let mut run = crate::mailbox::RuleRun::default();
+        r.rules_after(path, validity, last, rules, done, &mut run)?;
+        Ok(run)
+    }
+
+    #[test]
+    fn rules_treat_only_new_mail_once_and_in_order() {
+        let server = server();
+        server.state().folders.push(FakeFolder::new("Avisos", 3));
+        server.state().folders.push(FakeFolder::new("Resto", 4));
+        let mut r = server.reader(false);
+        assert_eq!(r.newest("INBOX").unwrap(), (3, Some(7)));
+        assert_eq!(r.newest("Lixeira").unwrap(), (0, Some(9)));
+        let mut read = rule("r2@exemplo.test", "Avisos");
+        read.seen = true;
+        let rules = [read, rule("@exemplo.test", "Resto")];
+        // Nada novo: `4:*` devolve a 3, que já foi vista.
+        let run = after(&mut r, "INBOX", Some(7), 3, &rules, &[]).unwrap();
+        assert_eq!((run.last, run.moved), (3, 0));
+
+        let run = after(&mut r, "INBOX", Some(7), 1, &rules, &[]).unwrap();
+        assert_eq!(
+            (run.last, run.moved, run.marked, run.more),
+            (3, 2, 1, false)
+        );
+        {
+            let state = server.state();
+            let left = &state.folder("INBOX").unwrap().messages;
+            assert_eq!(left.iter().map(|m| m.uid).collect::<Vec<_>>(), [1]);
+            let kept = &state.folder("Avisos").unwrap().messages;
+            assert_eq!(kept.len(), 1);
+            assert_eq!(kept[0].flags, ["\\Seen"]);
+        }
+        // Devolvida à Caixa de Entrada, ela tem outro UID e fica.
+        r.move_to("Avisos", &[1], "INBOX").unwrap();
+        let again = after(&mut r, "INBOX", Some(7), run.last, &rules, &run.done).unwrap();
+        assert_eq!((again.last, again.moved), (4, 0));
+        // Outra geração da pasta: nada é feito.
+        assert!(matches!(
+            after(&mut r, "INBOX", Some(6), 0, &rules, &[]),
+            Err(crate::mail::ImapError::Stale)
+        ));
+    }
+
+    #[test]
+    fn rules_leave_mail_in_place_when_the_folder_is_missing() {
+        let server = server();
+        server.state().folders.push(FakeFolder::new("Resto", 4));
+        let mut r = server.reader(false);
+        let run = after(
+            &mut r,
+            "INBOX",
+            Some(7),
+            0,
+            &[rule("exemplo", "Sumiu")],
+            &[],
+        )
+        .unwrap();
+        assert_eq!((run.last, run.moved), (3, 0));
+        assert_eq!(run.failed, ["Sumiu"]);
+        assert_eq!(server.state().folder("INBOX").unwrap().messages.len(), 3);
+        // Queda no meio: erro, e quem chamou não avança.
+        server.fail_on("UID MOVE", Fault::Drop);
+        assert!(after(
+            &mut r,
+            "INBOX",
+            Some(7),
+            0,
+            &[rule("exemplo", "Resto")],
+            &[]
+        )
+        .is_err());
+        assert_eq!(server.state().folder("INBOX").unwrap().messages.len(), 3);
+    }
+
+    #[test]
+    fn applying_now_reaches_old_mail_and_respects_the_first_rule() {
+        let server = server();
+        server.state().folders.push(FakeFolder::new("Resto", 4));
+        let mut r = server.reader(false);
+        let mut star = rule("r1@exemplo.test", "");
+        star.flagged = true;
+        let mut off = rule("exemplo", "Resto");
+        off.enabled = false;
+        let rules = [off, star, rule("exemplo", "Resto")];
+        let (uids, validity) = r.rules_find("INBOX", &rules).unwrap();
+        let mut run = crate::mailbox::RuleRun::default();
+        r.rules_on("INBOX", validity, &uids, &rules, &mut run)
+            .unwrap();
+        assert_eq!((run.moved, run.marked, run.done.len()), (2, 1, 3));
+        let state = server.state();
+        let left = &state.folder("INBOX").unwrap().messages;
+        assert_eq!(left.len(), 1);
+        assert!(left[0].flags.iter().any(|f| f == "\\Flagged"));
+    }
+
+    #[test]
+    fn a_refused_move_leaves_the_mail_unread_and_asks_for_another_try() {
+        let server = server();
+        server.state().folders.push(FakeFolder::new("Resto", 4));
+        let mut r = server.reader(false);
+        let mut read = rule("r2@exemplo.test", "Sumiu");
+        read.seen = true;
+        let unread = |server: &FakeImap| {
+            let state = server.state();
+            let inbox = state.folder("INBOX").unwrap();
+            assert_eq!(inbox.messages.len(), 3);
+            !inbox.messages[1].flags.iter().any(|f| f == "\\Seen")
+        };
+        // Pasta que não existe: a mensagem fica como chegou.
+        let run = after(&mut r, "INBOX", Some(7), 0, &[read.clone()], &[]).unwrap();
+        assert!(unread(&server) && !run.refused && run.marked == 0);
+        assert_eq!(run.failed, ["Sumiu"]);
+        // Recusa passageira: desfaz a marca e pede outra tentativa.
+        read.folder = "Resto".into();
+        server.fail_on("UID MOVE", Fault::No("[OVERQUOTA] caixa cheia".into()));
+        let run = after(&mut r, "INBOX", Some(7), 0, &[read.clone()], &[]).unwrap();
+        assert!(unread(&server) && run.refused && run.done.is_empty());
+        // Recusa definitiva: não insiste.
+        server.fail_on("UID MOVE", Fault::No("[NOPERM] proibido".into()));
+        let run = after(&mut r, "INBOX", Some(7), 0, &[read.clone()], &[]).unwrap();
+        assert!(unread(&server) && !run.refused && run.failed == ["Resto"]);
+        // Marca recusada: nada muda, com aviso, e vale tentar de novo.
+        server.fail_on("UID STORE", Fault::No("[UNAVAILABLE] ocupado".into()));
+        let run = after(&mut r, "INBOX", Some(7), 0, &[read.clone()], &[]).unwrap();
+        assert!(unread(&server) && run.refused && run.unmarked && run.gone.is_empty());
+        // A Lixeira nunca é destino.
+        read.folder = "Lixeira".into();
+        let run = after(&mut r, "INBOX", Some(7), 0, &[read], &[]).unwrap();
+        assert!(unread(&server) && run.failed == ["Lixeira"]);
+    }
+
+    #[test]
+    fn a_server_without_move_never_copies_twice() {
+        let server = server();
+        server.state().caps.retain(|c| c != "MOVE");
+        server.state().folders.push(FakeFolder::new("Resto", 4));
+        let mut r = server.reader(false);
+        let rules = [rule("r2@exemplo.test", "Resto")];
+        // Cópia recusada: nada saiu do lugar, vale tentar de novo.
+        server.fail_on("UID COPY", Fault::No("[OVERQUOTA] caixa cheia".into()));
+        let run = after(&mut r, "INBOX", Some(7), 0, &rules, &[]).unwrap();
+        assert!(run.refused && run.done.is_empty());
+        // Copiada, mas sem apagar daqui: não repete.
+        server.fail_on("UID STORE", Fault::No("ocupado".into()));
+        let run = after(&mut r, "INBOX", Some(7), 0, &rules, &[]).unwrap();
+        assert!(!run.refused && run.done.len() == 1 && run.gone.is_empty());
+        let again = after(&mut r, "INBOX", Some(7), 0, &rules, &run.done).unwrap();
+        assert_eq!(again.moved, 0);
+        assert_eq!(server.state().folder("Resto").unwrap().messages.len(), 1);
+    }
+
+    #[test]
+    fn a_server_that_refuses_accents_still_applies_the_rule() {
+        let server = server();
+        server.state().folders.push(FakeFolder::new("Resto", 4));
+        let mut r = server.reader(false);
+        let mut accent = rule("r2@exemplo.test", "Resto");
+        accent.subject = "reunião".into();
+        server.fail_on("UID SEARCH CHARSET", Fault::No("[BADCHARSET]".into()));
+        // A peneira volta sem o acento, e a regra confere o assunto.
+        let (uids, validity) = r.rules_find("INBOX", &[accent.clone()]).unwrap();
+        assert_eq!(uids, [2]);
+        let mut run = crate::mailbox::RuleRun::default();
+        r.rules_on("INBOX", validity, &uids, &[accent], &mut run)
+            .unwrap();
+        assert_eq!(run.moved, 0);
+    }
+
+    #[test]
+    fn a_round_that_drops_still_tells_what_it_did() {
+        let server = server();
+        server.state().folders.push(FakeFolder::new("Avisos", 3));
+        server.state().folders.push(FakeFolder::new("Resto", 4));
+        let mut r = server.reader(false);
+        let mut star = rule("r1@exemplo.test", "");
+        star.flagged = true;
+        let rules = [star, rule("exemplo", "Resto")];
+        server.fail_on("UID MOVE", Fault::Drop);
+        let mut run = crate::mailbox::RuleRun::default();
+        assert!(r
+            .rules_after("INBOX", Some(7), 0, &rules, &[], &mut run)
+            .is_err());
+        assert_eq!((run.marked, run.done.len(), run.last), (1, 1, 0));
+        assert!(run.acted);
     }
 
     #[test]

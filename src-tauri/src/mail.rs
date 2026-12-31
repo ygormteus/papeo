@@ -299,6 +299,7 @@ pub fn forget(app: &AppHandle, id: &str) -> Result<(), String> {
         crate::relay::forget(app, id),
         secrets::delete(app, id),
         crate::address_book::forget(app, id),
+        crate::mail_rules::forget(app, id),
         crate::communication::forget(app, id),
         crate::mail_cache::forget(app, id),
         crate::mail_offline::forget(app, id),
@@ -606,6 +607,7 @@ impl core::Sink for AppSink<'_> {
     fn connected(&mut self) {
         *self.connected = true;
         set_status(self.app, self.id, self.control.generation, MailStatus::Ok);
+        crate::mail_rules::logged_in(self.id);
     }
 
     fn unread(&mut self, count: u32) {
@@ -635,6 +637,7 @@ impl core::Sink for AppSink<'_> {
         }
         // Pode ser a resposta que um lembrete espera (spec 65).
         crate::reminders::new_mail(self.id);
+        crate::mail_rules::new_mail(self.id);
     }
 
     fn stopped(&self) -> bool {
@@ -812,6 +815,7 @@ pub(crate) fn open(
             signature: String::new(),
             signature_html: Default::default(),
             aliases: Vec::new(),
+            rules: Vec::new(),
         };
         imap.login(&saved.user, &account.login_secret(&saved.secret))?;
     }

@@ -160,6 +160,50 @@ pub fn search(app: &AppHandle, id: &str, query: &str) -> (Vec<Addr>, bool) {
     })
 }
 
+/// Se o remetente pede atenção (spec 70); o segundo valor é o de `search`.
+pub fn suspicion(
+    app: &AppHandle,
+    id: &str,
+    from: &Addr,
+) -> (Option<papeo_core::address_book::Suspicion>, bool) {
+    let (_, backfill) = search(app, id, "");
+    let found = with_book(app, |book, _| {
+        // Conta sem endereços ainda confere o nome que mostra outro.
+        book.accounts
+            .get(id)
+            .map_or_else(Default::default, Clone::clone)
+            .suspicion(from)
+    });
+    (found, backfill)
+}
+
+/// "Conheço este endereço" (spec 70, R4).
+pub fn trust(app: &AppHandle, id: &str, from: &Addr) -> bool {
+    let contacts = app.state::<MailContacts>();
+    let forgets = contacts
+        .inner
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .forgets;
+    // Como em `note`: a conta que saiu no meio não volta para o arquivo.
+    if !crate::mail_cache::has_mail(app, id) {
+        return false;
+    }
+    let when = now();
+    with_book(app, |book, inner| {
+        if inner.forgets != forgets {
+            return false;
+        }
+        let known = book
+            .accounts
+            .entry(id.to_owned())
+            .or_default()
+            .trust(from, when);
+        inner.dirty |= known;
+        known
+    })
+}
+
 /// Fim da leitura dos enviados antigos (`ok`: não precisa repetir).
 pub fn backfilled(app: &AppHandle, id: &str, ok: bool) {
     backfilled_in(&app.state::<MailContacts>(), id, ok);

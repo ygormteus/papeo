@@ -1933,6 +1933,7 @@ fn recovery_case(app: &AppHandle, id: &str) -> Result<(), String> {
     crate::mail::init(app);
     crate::mailbox::init(app);
     crate::address_book::init(app, base.join("mail-contacts.json"));
+    crate::mail_rules::init(app, base.join("mail-rules.json"));
     crate::outbox::init(app, &base);
     crate::mail_cache::init_test(app, base.join("mail-cache"));
     crate::mail_offline::init_test(app, base.join("mail-offline"));
@@ -1950,6 +1951,7 @@ fn recovery_case(app: &AppHandle, id: &str) -> Result<(), String> {
         signature: String::new(),
         signature_html: "".into(),
         aliases: Vec::new(),
+        rules: Vec::new(),
     };
     app.state::<AppState>().update(|inner| {
         inner.service_mut(id)?.mail = Some(account.clone());
@@ -1991,6 +1993,7 @@ fn recovery_case(app: &AppHandle, id: &str) -> Result<(), String> {
     std::fs::create_dir_all(base.join("mail-offline").join(id)).map_err(|e| e.to_string())?;
     write(base.join("mail-offline").join(id).join("index.bin"), "{}")?;
     write(base.join("mail-contacts.json"), "{}")?;
+    write(base.join("mail-rules.json"), "{}")?;
     // Envio na espera (5 s) quando a recuperação acontece.
     let draft: crate::mailbox::Draft = serde_json::from_value(serde_json::json!({
         "to": ["a@exemplo.invalid"], "subject": "em espera", "body": "oi", "attachments": []
@@ -2056,6 +2059,7 @@ fn recovery_case(app: &AppHandle, id: &str) -> Result<(), String> {
         for gone in [
             "mail-secrets.json",
             "mail-contacts.json",
+            "mail-rules.json",
             "mail-cache",
             "mail-offline",
         ] {
@@ -2183,6 +2187,9 @@ fn mail_bed(app: &AppHandle) -> Result<MailBed, String> {
     {
         crate::address_book::init(app, base.join("mail-contacts.json"));
     }
+    if app.try_state::<crate::mail_rules::RuleState>().is_none() {
+        crate::mail_rules::init(app, base.join("mail-rules.json"));
+    }
     if app.try_state::<crate::outbox::Outbox>().is_none() {
         crate::outbox::init_test(app, &base);
     }
@@ -2239,6 +2246,7 @@ fn mail_bed(app: &AppHandle) -> Result<MailBed, String> {
         signature: String::new(),
         signature_html: "".into(),
         aliases: Vec::new(),
+        rules: Vec::new(),
     };
     app.state::<AppState>().update(|inner| {
         inner.config.services.push(service);
@@ -2304,8 +2312,9 @@ fn dir_leaks(dir: &std::path::Path, needles: &[&str]) -> Result<Option<String>, 
 /// E-mail no app de verdade, contra servidores IMAP e SMTP falsos com TLS:
 /// não lidas por pasta (spec 40), busca global (spec 47), adiantamento sem
 /// rede sem marcar como lido (specs 42 e 49), desfazer envio (spec 16),
-/// envio agendado (spec 41) e o editor com imagem, anexo e lembrete (specs
-/// 63 a 65).
+/// envio agendado (spec 41), o editor com imagem, anexo e lembrete (specs
+/// 63 a 65), a procura por remetente, o envio por outro endereço, a resposta
+/// de convite e as regras (specs 66, 67, 69 e 71).
 fn mail_cases(app: &AppHandle) -> Result<(), String> {
     let bed = mail_bed(app)?;
     mail_counts_case(app, &bed)?;
@@ -2313,7 +2322,10 @@ fn mail_cases(app: &AppHandle) -> Result<(), String> {
     mail_prefetch_case(app, &bed)?;
     mail_undo_case(app, &bed)?;
     mail_scheduled_case(app, &bed)?;
-    mail_compose_case(app, &bed)
+    mail_compose_case(app, &bed)?;
+    mail_alias_case(app, &bed)?;
+    mail_invitation_case(app, &bed)?;
+    mail_rules_case(app, &bed)
 }
 
 /// Spec 40: não lidas por pasta; Lixeira não conta; a segunda rodada em
@@ -2901,6 +2913,259 @@ fn mail_compose_case(app: &AppHandle, bed: &MailBed) -> Result<(), String> {
         return Err("e-mail (lembrete): a procura enviou um e-mail".into());
     }
     println!("SELFTEST ok   e-mail: lembrete espera a resposta de uma pessoa e se conclui com ela (spec 65)");
+    Ok(())
+}
+
+const ALIAS: &str = "vendas@exemplo.invalid";
+
+/// Specs 66 e 67: a procura por remetente numa pasta, e o envio pelo outro
+/// endereço da pessoa. Um endereço fora da lista não envia nada.
+fn mail_alias_case(app: &AppHandle, bed: &MailBed) -> Result<(), String> {
+    use papeo_core::mailbox::Filter;
+    let scope = crate::mailbox::sender_scope(app, &bed.id)?;
+    let count = |from: &str| {
+        let terms = papeo_core::mail_search::SearchTerms {
+            from: from.into(),
+            ..Default::default()
+        };
+        tauri::async_runtime::block_on(crate::mailbox::search_count(
+            app.clone(),
+            scope.clone(),
+            "Arquivo".into(),
+            String::new(),
+            Filter::All,
+            terms,
+        ))
+    };
+    let got = (count("remetente4@")?, count("ninguem@")?);
+    if got != (1, 0) {
+        return Err(format!("e-mail (filtros): {got:?}, esperado (1, 0)"));
+    }
+    println!("SELFTEST ok   e-mail: procura por remetente em outra pasta (spec 66)");
+
+    app.state::<AppState>().update(|inner| {
+        if let Some(mail) = inner.service_mut(&bed.id)?.mail.as_mut() {
+            mail.aliases = vec![ALIAS.into()];
+        }
+        Ok(())
+    })?;
+    let before = bed.smtp.received().len();
+    let send = |from: &str| -> Result<(), String> {
+        let mut draft = mail_draft("Autoteste remetente 6701")?;
+        draft.from = Some(from.into());
+        // Como a tela: o envio direto exige a conta dona do rascunho.
+        draft.owner = Some(scope.clone());
+        let draft = crate::mailbox::authorize_draft(app, &bed.id, draft)?;
+        tauri::async_runtime::block_on(crate::mailbox::send(app.clone(), bed.id.clone(), draft))
+    };
+    let refused = send("outro@exemplo.invalid");
+    let why = refused.as_ref().err().map(String::as_str).unwrap_or("");
+    if !why.contains("outro@exemplo.invalid") || bed.smtp.received().len() != before {
+        return Err(format!(
+            "e-mail (remetente): endereço que não é da pessoa: {refused:?}"
+        ));
+    }
+    send(ALIAS)?;
+    let received = bed.smtp.received();
+    let from = received
+        .get(before)
+        .and_then(|raw| {
+            raw.lines()
+                .find(|l| l.to_ascii_lowercase().starts_with("from:"))
+        })
+        .unwrap_or_default();
+    if received.len() != before + 1 || !from.contains(ALIAS) {
+        return Err(format!("e-mail (remetente): saiu com {from:?}"));
+    }
+    println!("SELFTEST ok   e-mail: sai pelo outro endereço da pessoa, e só por ele (spec 67)");
+
+    // Spec 70: um `De` forjado com o endereço da pessoa, fora de Enviados,
+    // não faz do destinatário alguém conhecido.
+    let forged = "From: autoteste@exemplo.invalid\r\nTo: Golpe <golpista70@exemplo.invalid>\r\n\
+                  Subject: Forjado 7001\r\nDate: Tue, 1 Dec 2026 11:30:00 +0000\r\n\
+                  Message-ID: <forjado-7001@exemplo.invalid>\r\n\r\nOi\r\n";
+    if let Some(inbox) = bed.imap.state().folder_mut("INBOX") {
+        inbox.add(forged, &[]);
+    }
+    let page = tauri::async_runtime::block_on(crate::mailbox::list(
+        app.clone(),
+        scope,
+        "INBOX".into(),
+        0,
+        String::new(),
+        crate::mailbox::ListOptions::default(),
+    ))?;
+    if !page.messages.iter().any(|m| m.subject == "Forjado 7001")
+        || !crate::address_book::search(app, &bed.id, "golpista70")
+            .0
+            .is_empty()
+    {
+        return Err("e-mail (contatos): o destinatário de um e-mail forjado entrou".into());
+    }
+    println!("SELFTEST ok   e-mail: remetente forjado não cria contato conhecido (spec 70)");
+    Ok(())
+}
+
+/// Spec 69: o convite aberto oferece resposta pelo endereço convidado; o
+/// clique envia um `REPLY` ao organizador e marca o original.
+fn mail_invitation_case(app: &AppHandle, bed: &MailBed) -> Result<(), String> {
+    let scope = crate::mailbox::sender_scope(app, &bed.id)?;
+    let raw = format!(
+        "From: agenda@exemplo.invalid\r\nTo: {ALIAS}\r\nSubject: Convite 6901\r\n\
+         Date: Tue, 1 Dec 2026 11:00:00 +0000\r\nMessage-ID: <convite-6901@exemplo.invalid>\r\n\
+         Content-Type: text/calendar; method=REQUEST; charset=utf-8\r\n\r\n\
+         BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\n\
+         UID:evento-6901@exemplo.invalid\r\nSEQUENCE:0\r\nSUMMARY:Planejamento\r\n\
+         DTSTART:20270110T120000Z\r\nDTEND:20270110T130000Z\r\n\
+         ORGANIZER:mailto:organizador@exemplo.invalid\r\n\
+         ATTENDEE;RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:{ALIAS}\r\n\
+         END:VEVENT\r\nEND:VCALENDAR\r\n"
+    );
+    let (uid, validity) = {
+        let mut state = bed.imap.state();
+        let inbox = state
+            .folder_mut("INBOX")
+            .ok_or("e-mail (convite): sem Caixa de Entrada")?;
+        (inbox.add(raw, &[]), inbox.validity)
+    };
+    let before = bed.smtp.received().len();
+    let open = || {
+        tauri::async_runtime::block_on(crate::mailbox::open(
+            app.clone(),
+            scope.clone(),
+            "INBOX".into(),
+            uid,
+            true,
+            None,
+            Some(validity),
+        ))
+        .map(|view| view.invitation.and_then(|i| i.reply))
+    };
+    match open()? {
+        Some(r)
+            if r.from == ALIAS
+                && r.organizer == "organizador@exemplo.invalid"
+                && r.status == "NEEDS-ACTION" => {}
+        other => return Err(format!("e-mail (convite): resposta oferecida {other:?}")),
+    }
+    if bed.smtp.received().len() != before {
+        return Err("e-mail (convite): abrir enviou uma resposta".into());
+    }
+    let notice = tauri::async_runtime::block_on(crate::mailbox::invitation_reply(
+        app.clone(),
+        scope.clone(),
+        "INBOX".into(),
+        uid,
+        Some(validity),
+        papeo_core::invitation::Answer::Accepted,
+    ))?;
+    let received = bed.smtp.received();
+    let sent = received.get(before).map(|raw| {
+        raw.replace("\r\n ", "")
+            .replace("\r\n\t", "")
+            .to_ascii_lowercase()
+    });
+    let sent = sent.unwrap_or_default();
+    let missing: Vec<&str> = [
+        "from: vendas@exemplo.invalid",
+        "to: organizador@exemplo.invalid",
+        "method:reply",
+        "uid:evento-6901@exemplo.invalid",
+        "partstat=accepted",
+    ]
+    .into_iter()
+    .filter(|w| !sent.contains(w))
+    .collect();
+    if notice.is_some() || received.len() != before + 1 || !missing.is_empty() {
+        return Err(format!(
+            "e-mail (convite): aviso {notice:?}, {} enviado(s), faltou {missing:?}",
+            received.len() - before
+        ));
+    }
+    let marked = bed
+        .imap
+        .state()
+        .folder("INBOX")
+        .and_then(|f| f.message(uid))
+        .is_some_and(|m| m.flags.iter().any(|f| f == "\\Answered"));
+    if !marked || open()?.map(|r| r.status).as_deref() != Some("ACCEPTED") {
+        return Err("e-mail (convite): o original não ficou como respondido".into());
+    }
+    println!("SELFTEST ok   e-mail: aceitar um convite responde ao organizador pelo endereço convidado (spec 69)");
+    Ok(())
+}
+
+/// Spec 71: com a regra ligada, só o que chega depois vai para a pasta. O
+/// laço de manutenção não roda no autoteste: `tick` faz o papel dele.
+fn mail_rules_case(app: &AppHandle, bed: &MailBed) -> Result<(), String> {
+    let id = &bed.id;
+    let mail = || raw_mail(71, "Boletim 7101", "Novidades");
+    let old = {
+        let mut state = bed.imap.state();
+        let inbox = state
+            .folder_mut("INBOX")
+            .ok_or("e-mail (regras): sem Caixa de Entrada")?;
+        inbox.add(mail(), &[])
+    };
+    let rules = papeo_core::mail_rules::checked(
+        serde_json::from_value(serde_json::json!([
+            { "from": "remetente71@", "folder": "Arquivo", "seen": true }
+        ]))
+        .map_err(|e| e.to_string())?,
+    )?;
+    app.state::<AppState>().update(|inner| {
+        if let Some(mail) = inner.service_mut(id)?.mail.as_mut() {
+            mail.rules = rules;
+        }
+        Ok(())
+    })?;
+    crate::mail_rules::changed(app, id, true);
+    let round = || {
+        crate::mail_rules::new_mail(id);
+        crate::mail_rules::tick(app);
+    };
+    let file = base_dir().join("mail-rules.json");
+    wait_for("regras marcarem o começo", Duration::from_secs(30), || {
+        round();
+        std::fs::read_to_string(&file).is_ok_and(|t| t.contains(id.as_str()))
+    })?;
+    let new = {
+        let mut state = bed.imap.state();
+        let inbox = state
+            .folder_mut("INBOX")
+            .ok_or("e-mail (regras): sem Caixa de Entrada")?;
+        inbox.add(mail(), &[])
+    };
+    wait_for("regra mover o e-mail novo", Duration::from_secs(30), || {
+        round();
+        bed.imap
+            .state()
+            .folder("INBOX")
+            .is_some_and(|f| f.message(new).is_none())
+    })?;
+    let (kept, moved) = {
+        let state = bed.imap.state();
+        let kept = state
+            .folder("INBOX")
+            .is_some_and(|f| f.message(old).is_some());
+        let moved: Vec<Vec<String>> = state
+            .folder("Arquivo")
+            .map(|f| {
+                f.messages
+                    .iter()
+                    .filter(|m| String::from_utf8_lossy(&m.raw).contains("Boletim 7101"))
+                    .map(|m| m.flags.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        (kept, moved)
+    };
+    if !kept || moved.len() != 1 || !moved[0].iter().any(|f| f == "\\Seen") {
+        return Err(format!(
+            "e-mail (regras): o antigo ficou: {kept}; no Arquivo: {moved:?}"
+        ));
+    }
+    println!("SELFTEST ok   e-mail: a regra move e marca o que chega depois dela, e o antigo fica (spec 71)");
     Ok(())
 }
 

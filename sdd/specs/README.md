@@ -68,6 +68,12 @@ Como escrever e o ciclo de cada uma: [`../README.md`](../README.md). Modelo:
 | 63 | [Anexos recolhidos no editor de e-mail](63-anexos-recolhidos.md) | implementada (conferência no app nativo pendente) |
 | 64 | [Arrastar, colar e rodapé enxuto no editor de e-mail](64-editor-arrastar-colar-e-rodape.md) | implementada (conferência no app nativo pendente) |
 | 65 | [Lembrar se ninguém responder](65-lembrete-sem-resposta.md) | implementada (conferência com contas reais e no app nativo pendente) |
+| 66 | [Pesquisa de e-mail com filtros](66-pesquisa-com-filtros.md) | implementada (conferência com contas reais e no app nativo pendente) |
+| 67 | [Escolher de qual endereço enviar](67-escolher-endereco-de-envio.md) | implementada (conferência com contas reais e no app nativo pendente) |
+| 68 | [Adiar um e-mail](68-adiar-email.md) | implementada (conferência com contas reais e no app nativo pendente) |
+| 69 | [Responder convites de reunião](69-responder-convites.md) | implementada (conferência com contas reais e no app nativo pendente) |
+| 70 | [Alerta de remetente suspeito](70-alerta-de-remetente.md) | implementada (conferência com contas reais e no app nativo pendente) |
+| 71 | [Regras para e-mails novos](71-regras-de-email.md) | implementada (conferência com contas reais e no app nativo pendente) |
 
 Nas tabelas de verificação, "não verificado" é dívida conhecida: o
 requisito existe no código, mas ninguém o viu funcionar naquela

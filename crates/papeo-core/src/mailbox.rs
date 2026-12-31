@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::i18n::{tr, trf};
 use crate::mail::{clip, push_string, Imap, ImapError, ImapResult, Part, Response, Transport};
+use crate::mail_rules::MailRule;
+use crate::mail_search::SearchTerms;
 
 /// Mensagens por página da lista.
 pub const PAGE_SIZE: u32 = 50;
@@ -334,6 +336,55 @@ fn copied(lines: &[&str]) -> (Option<u32>, Vec<(u32, u32)>) {
 pub struct Moved {
     pub uids: Vec<u32>,
     pub validity: Option<u32>,
+}
+
+/// Mensagens tratadas pelas regras de cada vez.
+pub const RULES_BATCH: usize = 100;
+
+/// O que uma rodada das regras fez (spec 71).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleRun {
+    /// Até que UID já foi visto.
+    #[serde(skip)]
+    pub last: u32,
+    /// Ficaram mensagens novas para a próxima.
+    pub more: bool,
+    pub moved: u32,
+    pub marked: u32,
+    /// Marcas das mensagens tratadas.
+    #[serde(skip)]
+    pub done: Vec<String>,
+    /// Pastas de destino que não existem ou recusaram.
+    pub failed: Vec<String>,
+    /// O servidor recusou marcar como lida ou com estrela.
+    pub unmarked: bool,
+    /// UIDs que saíram da pasta, e a geração dela.
+    pub gone: Vec<u32>,
+    pub validity: Option<u32>,
+    /// Alguma recusa pode ser passageira (caixa cheia, servidor ocupado):
+    /// vale tentar de novo.
+    #[serde(skip)]
+    pub refused: bool,
+    /// Mandou algum comando de mudança, mesmo que a rodada tenha caído.
+    #[serde(skip)]
+    pub acted: bool,
+}
+
+impl RuleRun {
+    fn fail(&mut self, folder: &str) {
+        if !self.failed.iter().any(|f| f == folder) {
+            self.failed.push(folder.to_owned());
+        }
+    }
+}
+
+/// Recusa que tentar de novo não resolve.
+fn lasting(text: &str) -> bool {
+    let text = text.to_ascii_uppercase();
+    ["[TRYCREATE", "[NONEXISTENT", "[NOPERM", "[CANNOT"]
+        .iter()
+        .any(|code| text.contains(code))
 }
 
 /// Filtro rápido da lista (spec 28).
@@ -1410,6 +1461,30 @@ fn delivery_report(message: &mail_parser::Message<'_>) -> Vec<DeliveryLine> {
         .unwrap_or_default()
 }
 
+/// O convite da mensagem e os bytes dele.
+fn first_invitation(message: &mail_parser::Message<'_>) -> Option<crate::invitation::Invitation> {
+    message
+        .parts()
+        .filter(|p| {
+            p.is_content_type("text", "calendar")
+                || p.attachment_name()
+                    .is_some_and(|n| n.to_ascii_lowercase().ends_with(".ics"))
+        })
+        .take(3)
+        .find_map(|p| {
+            let body = p.decoded();
+            crate::invitation::parse(&body).map(|item| crate::invitation::Invitation {
+                source: body.into_owned(),
+                ..item
+            })
+        })
+}
+
+/// Bytes do convite de uma mensagem inteira, para responder (spec 69).
+pub fn invitation_body(raw: &[u8]) -> Option<Vec<u8>> {
+    first_invitation(&MessageParser::default().parse(raw)?).map(|item| item.source)
+}
+
 /// Monta a mensagem para a tela a partir do e-mail inteiro.
 pub fn message_view(uid: u32, raw: &[u8]) -> MessageView {
     let mut view = MessageView {
@@ -1443,15 +1518,7 @@ pub fn message_view(uid: u32, raw: &[u8]) -> MessageView {
     view.unsubscribe = header_field(raw, "List-Unsubscribe").and_then(|v| unsubscribe_target(&v));
     view.receipt_to = receipt_request(raw);
     view.delivery = delivery_report(&message);
-    view.invitation = message
-        .parts()
-        .filter(|p| {
-            p.is_content_type("text", "calendar")
-                || p.attachment_name()
-                    .is_some_and(|n| n.to_ascii_lowercase().ends_with(".ics"))
-        })
-        .take(3)
-        .find_map(|p| crate::invitation::parse(&p.decoded()));
+    view.invitation = first_invitation(&message);
 
     // Imagens embutidas: `cid:` vira `data:` (só imagem, com teto).
     let mut inline: HashMap<String, String> = HashMap::new();
@@ -1711,6 +1778,10 @@ pub fn receipt_report(header: &[u8], reader: &str) -> Option<ReceiptReport> {
 /// Rascunho aberto para continuar no editor (spec 18).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DraftView {
+    /// Endereço de quem envia (spec 67).
+    pub from: String,
+    /// O escolhido que já não estava em Meus endereços ao salvar.
+    pub chosen_from: Option<String>,
     pub to: Vec<String>,
     pub cc: Vec<String>,
     pub bcc: Vec<String>,
@@ -1737,6 +1808,16 @@ const SUBJECT_MAX: usize = 300;
 /// Cabeçalho do Papeo que guarda, só no rascunho, o prazo do lembrete sem
 /// resposta (spec 65), em dias.
 pub const REMIND_HEADER: &str = "X-Papeo-Remind";
+
+/// Cabeçalho do Papeo que guarda, só no rascunho, o remetente escolhido que
+/// saiu de Meus endereços (spec 67, R4): sem ele o editor voltaria com o
+/// principal, e o e-mail sairia por outro endereço sem a pessoa saber.
+pub const FROM_HEADER: &str = "X-Papeo-From";
+
+/// Endereço que cabe em `FROM_HEADER`.
+pub fn from_header(email: &str) -> bool {
+    email.contains('@') && email.len() <= 254 && email.chars().all(|c| c.is_ascii_graphic())
+}
 
 /// Prazo aceito para o lembrete sem resposta, em dias (spec 65).
 pub fn remind_days(days: Option<u32>) -> Option<u32> {
@@ -1879,6 +1960,14 @@ pub fn draft_view(raw: &[u8]) -> Option<DraftView> {
         .map(|h| crate::signature::sanitize_body_html_with(&h, inline))
         .unwrap_or_default();
     let mut view = DraftView {
+        from: addresses(message.from().as_ref())
+            .into_iter()
+            .next()
+            .map(|a| a.email)
+            .unwrap_or_default(),
+        chosen_from: header_field(raw, FROM_HEADER)
+            .map(|v| v.trim().to_owned())
+            .filter(|v| from_header(v)),
         to: list(message.to().as_ref()),
         cc: list(message.cc().as_ref()),
         bcc: list(message.bcc().as_ref()),
@@ -2412,9 +2501,21 @@ impl<S: Transport> Reader<S> {
         query: &str,
         filter: Filter,
     ) -> ImapResult<Page> {
+        self.list_terms(path, skip, query, filter, &SearchTerms::default())
+    }
+
+    /// Como `list_from`, com os filtros da pesquisa (spec 66).
+    pub fn list_terms(
+        &mut self,
+        path: &str,
+        skip: u32,
+        query: &str,
+        filter: Filter,
+        terms: &SearchTerms,
+    ) -> ImapResult<Page> {
         let exists = self.select(path)?;
         let query = query.trim();
-        if query.is_empty() && filter == Filter::All {
+        if query.is_empty() && filter == Filter::All && terms.is_empty() {
             if exists == 0 {
                 return Ok(self.page(Vec::new(), 0));
             }
@@ -2425,7 +2526,7 @@ impl<S: Transport> Reader<S> {
             messages.sort_by_key(|m| std::cmp::Reverse(m.uid));
             return Ok(self.page(messages, exists));
         }
-        let mut uids = self.search(query, filter)?;
+        let mut uids = self.search(query, filter, terms)?;
         let total = uids.len() as u32;
         let chunk = uid_window(&mut uids, skip as usize, PAGE_SIZE as usize);
         if chunk.is_empty() {
@@ -2465,7 +2566,7 @@ impl<S: Transport> Reader<S> {
         if !current() {
             return Ok(Page::default());
         }
-        let mut uids = self.search(query, Filter::All)?;
+        let mut uids = self.search(query, Filter::All, &SearchTerms::default())?;
         if !current() {
             return Ok(Page::default());
         }
@@ -2482,6 +2583,21 @@ impl<S: Transport> Reader<S> {
         let mut messages = self.fetch_summaries(&set, true)?;
         messages.sort_by_key(|m| std::cmp::Reverse(m.uid));
         Ok(self.page(messages, total))
+    }
+
+    /// Quantas mensagens da pasta batem com a pesquisa (spec 66, R3). Pasta
+    /// vazia não gasta uma busca.
+    pub fn count_terms(
+        &mut self,
+        path: &str,
+        query: &str,
+        filter: Filter,
+        terms: &SearchTerms,
+    ) -> ImapResult<u32> {
+        if self.select(path)? == 0 {
+            return Ok(0);
+        }
+        Ok(self.search(query.trim(), filter, terms)?.len() as u32)
     }
 
     /// Página com a UIDVALIDITY da pasta aberta.
@@ -2549,7 +2665,7 @@ impl<S: Transport> Reader<S> {
     }
 
     /// UIDs que batem com `query` e o filtro na pasta aberta.
-    fn search(&mut self, query: &str, filter: Filter) -> ImapResult<Vec<u32>> {
+    fn search(&mut self, query: &str, filter: Filter, terms: &SearchTerms) -> ImapResult<Vec<u32>> {
         let query = crate::clip(query, QUERY_MAX);
         let gmail = self.gmail && self.has_cap("X-GM-EXT-1");
         // Gmail: a busca do próprio Gmail entende "tem anexo".
@@ -2558,7 +2674,7 @@ impl<S: Transport> Reader<S> {
             (true, Filter::Attachments, false) => format!("has:attachment {query}"),
             _ => query.to_string(),
         };
-        let utf8 = !raw.is_ascii();
+        let utf8 = !raw.is_ascii() || !terms.is_ascii();
         let mut parts = vec![Part::Text(
             if utf8 {
                 "UID SEARCH CHARSET UTF-8"
@@ -2577,10 +2693,11 @@ impl<S: Transport> Reader<S> {
             }
             Filter::Attachments => {}
         }
+        terms.push(&mut parts);
         if !raw.is_empty() {
             parts.push(Part::Text(if gmail { "X-GM-RAW" } else { "TEXT" }.into()));
             push_string(&mut parts, &raw);
-        } else if filter == Filter::All {
+        } else if filter == Filter::All && terms.is_empty() {
             parts.push(Part::Text("ALL".into()));
         }
         self.search_criteria(parts)
@@ -2890,6 +3007,15 @@ impl<S: Transport> Reader<S> {
         if uids.is_empty() || path == target {
             return Ok(Moved::default());
         }
+        let (moved, copied) = self.transfer(path, uids, target)?;
+        if copied {
+            self.expunge(&uid_set(uids))?;
+        }
+        Ok(moved)
+    }
+
+    /// Move; sem `MOVE` no servidor, só copia (`true`: falta apagar daqui).
+    fn transfer(&mut self, path: &str, uids: &[u32], target: &str) -> ImapResult<(Moved, bool)> {
         check_path(target)?;
         self.ensure(path)?;
         let set = uid_set(uids);
@@ -2901,16 +3027,223 @@ impl<S: Transport> Reader<S> {
         let done = self.imap.last_ok.clone();
         lines.push(&done);
         let (validity, pairs) = copied(&lines);
-        if verb == "COPY" {
-            self.expunge(&set)?;
-        }
-        Ok(Moved {
+        let moved = Moved {
             uids: uids
                 .iter()
                 .filter_map(|u| pairs.iter().find(|(from, _)| from == u).map(|(_, to)| *to))
                 .collect(),
             validity,
+        };
+        Ok((moved, verb == "COPY"))
+    }
+
+    /// Maior UID da pasta (0: vazia) e a geração dela: de onde as regras
+    /// começam numa conta nova (spec 71, R3).
+    pub fn newest(&mut self, path: &str) -> ImapResult<(u32, Option<u32>)> {
+        let exists = self.select(path)?;
+        let validity = self.selected.as_ref().and_then(|s| s.validity);
+        if exists == 0 {
+            return Ok((0, validity));
+        }
+        let responses = self
+            .imap
+            .command(vec![Part::Text(format!("FETCH {exists} (UID)"))])?;
+        let top = responses
+            .iter()
+            .filter_map(|r| fetch_items(&tokens(r))?.get("UID")?.number())
+            .max();
+        top.map(|uid| (uid, validity)).ok_or_else(|| {
+            ImapError::Protocol(tr("O servidor não informou a última mensagem.").into())
         })
+    }
+
+    /// Aplica as regras às mensagens com UID maior que `after` (spec 71),
+    /// até `RULES_BATCH` por vez, das mais antigas para as novas. `done`:
+    /// marcas das que uma regra já tratou (não são tratadas de novo). `run`
+    /// recebe o que foi feito também quando a rodada cai no meio.
+    pub fn rules_after(
+        &mut self,
+        path: &str,
+        validity: Option<u32>,
+        after: u32,
+        rules: &[MailRule],
+        done: &[String],
+        run: &mut RuleRun,
+    ) -> ImapResult<()> {
+        self.check_validity(path, validity, true)?;
+        // `n:*` devolve a última mesmo quando ela é menor que `n`.
+        let mut uids = self.search_criteria(vec![Part::Text(format!(
+            "UID SEARCH UID {}:*",
+            after.saturating_add(1)
+        ))])?;
+        uids.retain(|u| *u > after);
+        let more = uids.len() > RULES_BATCH;
+        uids.truncate(RULES_BATCH);
+        if !uids.is_empty() {
+            let mut rows = self.identified(&uids)?;
+            rows.retain(|m| !done.contains(&crate::mail_rules::mark(m)));
+            self.run_rules(path, rules, rows, run)?;
+        }
+        run.last = uids.last().copied().unwrap_or(after);
+        run.more = more;
+        Ok(())
+    }
+
+    /// "Aplicar agora" (spec 71, R3): as mensagens da pasta que podem bater
+    /// com as regras, e a geração dela. `rules_on` confirma e age.
+    pub fn rules_find(
+        &mut self,
+        path: &str,
+        rules: &[MailRule],
+    ) -> ImapResult<(Vec<u32>, Option<u32>)> {
+        let mut found: Vec<u32> = Vec::new();
+        let exists = self.select(path)?;
+        let validity = self.selected.as_ref().and_then(|s| s.validity);
+        if exists == 0 {
+            return Ok((found, validity));
+        }
+        for rule in rules.iter().filter(|r| r.enabled) {
+            let terms = rule.terms();
+            found.extend(match self.search("", Filter::All, &terms) {
+                // Servidor que não busca com acento: a peneira fica só com o
+                // resto, e quem confirma é `matches`.
+                Err(ImapError::Rejected(_)) if !terms.is_ascii() => {
+                    self.search("", Filter::All, &terms.ascii_only())?
+                }
+                other => other?,
+            });
+        }
+        found.sort_unstable();
+        found.dedup();
+        Ok((found, validity))
+    }
+
+    /// Aplica as regras a estas mensagens (até `RULES_BATCH` por chamada).
+    pub fn rules_on(
+        &mut self,
+        path: &str,
+        validity: Option<u32>,
+        uids: &[u32],
+        rules: &[MailRule],
+        run: &mut RuleRun,
+    ) -> ImapResult<()> {
+        self.check_validity(path, validity, true)?;
+        let rows = self.identified(uids)?;
+        self.run_rules(path, rules, rows, run)
+    }
+
+    /// Resumos com o `Message-ID` (a marca das regras depende dele).
+    fn identified(&mut self, uids: &[u32]) -> ImapResult<Vec<Summary>> {
+        let before = std::mem::replace(&mut self.threads, true);
+        let rows = self.fetch_summaries(&uid_set(uids), true);
+        self.threads = before;
+        rows
+    }
+
+    /// A primeira regra que bate com a mensagem é a que vale. Pasta de
+    /// destino recusada: a mensagem fica, e a pasta entra em `failed`.
+    fn run_rules(
+        &mut self,
+        path: &str,
+        rules: &[MailRule],
+        rows: Vec<Summary>,
+        run: &mut RuleRun,
+    ) -> ImapResult<()> {
+        run.validity = self.selected.as_ref().and_then(|s| s.validity);
+        let active: Vec<&MailRule> = rules.iter().filter(|r| r.enabled).collect();
+        let mut groups: Vec<Vec<&Summary>> = vec![Vec::new(); active.len()];
+        for m in &rows {
+            if let Some(i) = active.iter().position(|r| r.matches(m)) {
+                groups[i].push(m);
+            }
+        }
+        for (rule, group) in active.iter().zip(groups) {
+            let pick = |keep: &dyn Fn(&Summary) -> bool| -> Vec<u32> {
+                group.iter().filter(|m| keep(m)).map(|m| m.uid).collect()
+            };
+            let uids = pick(&|_| true);
+            if uids.is_empty() {
+                continue;
+            }
+            let moves = !rule.folder.is_empty() && rule.folder != path;
+            // Conferida antes de marcar: sem destino, nada muda na mensagem.
+            // A Lixeira não é destino: regra nenhuma exclui.
+            if moves {
+                let ok = |list: Vec<Folder>| {
+                    list.iter()
+                        .any(|f| f.path == rule.folder && f.role != Some(Role::Trash))
+                };
+                if !ok(self.folders(false)?) && !ok(self.folders(true)?) {
+                    run.fail(&rule.folder);
+                    continue;
+                }
+            }
+            run.acted = true;
+            let mut marked: Vec<(&str, Vec<u32>)> = Vec::new();
+            let mut refused = None;
+            // Já há uma cópia no destino: repetir duplicaria a mensagem.
+            let mut copied = false;
+            for (on, flag, open) in [
+                (rule.seen, "\\Seen", pick(&|m| !m.seen)),
+                (rule.flagged, "\\Flagged", pick(&|m| !m.flagged)),
+            ] {
+                if on && !open.is_empty() && refused.is_none() {
+                    match self.set_flags(path, &open, &[flag], true) {
+                        Err(ImapError::Rejected(text)) => {
+                            run.unmarked = true;
+                            refused = Some(text);
+                        }
+                        other => {
+                            other?;
+                            marked.push((flag, open));
+                        }
+                    }
+                }
+            }
+            if moves && refused.is_none() {
+                let result = match self.transfer(path, &uids, &rule.folder) {
+                    Ok((_, true)) => {
+                        copied = true;
+                        // Já conta como tratada, mesmo se a conexão cair.
+                        run.done
+                            .extend(group.iter().map(|m| crate::mail_rules::mark(m)));
+                        self.expunge(&uid_set(&uids))
+                    }
+                    other => other.map(|_| ()),
+                };
+                match result {
+                    Err(ImapError::Rejected(text)) => {
+                        run.fail(&rule.folder);
+                        refused = Some(text);
+                    }
+                    other => {
+                        other?;
+                        run.moved += uids.len() as u32;
+                        run.gone.extend(&uids);
+                    }
+                }
+            }
+            if let Some(text) = refused {
+                // Ficou na Caixa de Entrada: não pode ficar como lida.
+                for (flag, open) in marked {
+                    match self.set_flags(path, &open, &[flag], false) {
+                        Err(ImapError::Rejected(_)) => {}
+                        other => other?,
+                    }
+                }
+                run.refused |= !copied && !lasting(&text);
+                continue;
+            }
+            run.marked += marked
+                .iter()
+                .map(|(_, open)| open.len() as u32)
+                .sum::<u32>();
+            if !copied {
+                run.done
+                    .extend(group.iter().map(|m| crate::mail_rules::mark(m)));
+            }
+        }
+        Ok(())
     }
 
     /// Marca todas as mensagens da pasta como lidas (um comando só).

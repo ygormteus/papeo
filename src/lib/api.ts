@@ -144,6 +144,52 @@ export interface MailAccount {
   signature?: string;
   /** Outros endereços da pessoa: ficam fora de "Responder a todos". */
   aliases?: string[];
+  /** Regras para e-mails novos, na ordem em que valem (spec 71). */
+  rules?: MailRule[];
+}
+
+/** Regra de e-mail (spec 71): as condições preenchidas valem juntas. */
+export interface MailRule {
+  from: string;
+  to: string;
+  subject: string;
+  /** Pasta de destino; vazio não move. */
+  folder: string;
+  seen: boolean;
+  flagged: boolean;
+  enabled: boolean;
+}
+
+/** Resultado de "Aplicar agora". */
+export interface MailRuleRun {
+  moved: number;
+  marked: number;
+  /** Ficaram mensagens para outra rodada. */
+  more: boolean;
+  /** Pastas de destino que não existem ou recusaram. */
+  failed: string[];
+  /** O servidor recusou marcar como lida ou com estrela. */
+  unmarked: boolean;
+  /** UIDs que saíram da Caixa de Entrada, e a geração dela. */
+  gone: number[];
+  validity: MailValidity;
+}
+
+/** Filtros da pesquisa (spec 66); datas `AAAA-MM-DD`, vazio não filtra. */
+export interface MailSearchTerms {
+  from: string;
+  /** Para ou Cc. */
+  to: string;
+  subject: string;
+  since: string;
+  until: string;
+}
+
+/** Remetente que pede atenção (spec 70): o nome é de um conhecido, ou mostra
+ * outro endereço (`email`). */
+export interface MailSuspicion {
+  kind: "known" | "shown";
+  email: string;
 }
 
 /** Para ligar ou alterar; senha vazia mantém a guardada. */
@@ -665,7 +711,30 @@ export const api = {
     filter: MailFilter = "all",
     validity: MailValidity = null,
     hub = false,
-  ) => invoke<MailPage>("mail_list", { scope: scopeOf(s), folder, skip, query, filter, validity, hub }),
+    terms: MailSearchTerms | null = null,
+  ) => invoke<MailPage>("mail_list", { scope: scopeOf(s), folder, skip, query, filter, validity, hub, terms }),
+  /** Quantas mensagens de uma pasta batem com a pesquisa (spec 66, R3). */
+  mailSearchFolder: (s: ServiceView, folder: string, query: string, filter: MailFilter, terms: MailSearchTerms) =>
+    invoke<number>("mail_search_folder", { scope: scopeOf(s), folder, query, filter, terms }),
+  /** Se o remetente pede atenção (spec 70); só olha os contatos guardados. */
+  mailSenderCheck: (s: ServiceView, from: MailAddr) =>
+    invoke<MailSuspicion | null>("mail_sender_check", { scope: scopeOf(s), from }),
+  /** "Conheço este endereço": o aviso não volta para ele. */
+  mailSenderKnown: (s: ServiceView, from: MailAddr) =>
+    invoke<void>("mail_sender_known", { scope: scopeOf(s), from }),
+  /** Responde ao convite (spec 69); o texto, se vier, é para mostrar (a
+   * resposta pode ter saído sem confirmação do servidor). */
+  mailInvitationReply: (
+    s: ServiceView,
+    folder: string,
+    uid: number,
+    validity: MailValidity,
+    answer: import("./mail/invitation").InvitationAnswer,
+  ) => invoke<string | null>("mail_invitation_reply", { scope: scopeOf(s), folder, uid, validity, answer }),
+  /** Regras para e-mails novos de uma conta (spec 71). */
+  setMailRules: (id: string, rules: MailRule[]) => invoke<Snapshot>("set_mail_rules", { id, rules }),
+  /** Aplica as regras salvas na Caixa de Entrada inteira. */
+  mailApplyRules: (s: ServiceView) => invoke<MailRuleRun>("mail_apply_rules", { scope: scopeOf(s) }),
   /** Pastas e mais novas guardadas no disco da última vez (spec 27). */
   mailCached: (s: ServiceView) => invoke<MailCache>("mail_cached", { scope: scopeOf(s) }),
   /** Busca global (spec 47): até 5 da Caixa de Entrada e dos Enviados, sem gravar nada. */
@@ -1536,6 +1605,8 @@ export type MailFilter = "all" | "unread" | "flagged" | "attachments";
 
 export interface MailDraft {
   owner?:AccountScope|null;
+  /** Outro endereço da pessoa por onde enviar (spec 67); vazio: o principal. */
+  from?: string | null;
   to: string[];
   cc: string[];
   bcc: string[];
@@ -1576,6 +1647,7 @@ export interface MailDeliveryLine {
 
 /** Rascunho da pasta Rascunhos aberto para continuar no editor. */
 export interface MailOpenedDraft {
+  from?: string | null;
   to: string[];
   cc: string[];
   bcc: string[];
@@ -1656,6 +1728,11 @@ export function onMailScheduled(cb: (id: string) => void): Promise<UnlistenFn> {
 
 export function onCentralChange(cb: (id: string) => void): Promise<UnlistenFn> {
   return listen<string>("papeo://central-changed", (e) => cb(e.payload));
+}
+
+/** As regras mudaram mensagens da conta `id` (spec 71). */
+export function onMailRules(cb: (id: string) => void): Promise<UnlistenFn> {
+  return listen<string>("papeo://mail-rules", (e) => cb(e.payload));
 }
 
 export function onMailOutbox(cb: (id: string) => void): Promise<UnlistenFn> {

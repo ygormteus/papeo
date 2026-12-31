@@ -147,6 +147,7 @@ voz do WhatsApp).
 | `silence.rs` | Saída do não perturbe/horário silencioso: resumo e notificação (spec 17) |
 | `lang.rs` | Idioma (spec 20): escolha + idioma do sistema (`sys-locale`), script `__PAPEO_LANG` das janelas auxiliares |
 | `address_book.rs` | Endereços conhecidos do leitor de e-mail (spec 25): lock próprio, `mail-contacts.json` gravado a cada 15 s se mudou |
+| `mail_rules.rs` | Regras para e-mails novos (spec 71): `tick` no laço de manutenção, uma rodada por vez em thread própria, com a conexão de leitura só se livre; `mail-rules.json` com lock próprio, nunca junto do `AppState` |
 | `outbox.rs` | Envios de e-mail em espera para desfazer (spec 16): fila na memória e em `outbox/` |
 | `cloud_work.rs` | Editar no Papeo um arquivo do Nextcloud (spec 51, etapa 3): `cloud_edit` baixa a cópia de trabalho em `cloud-work/` e abre no editor; cada gravação do editor nela (`saved`, chamado por `sheets`, `writer` e `pdf`) vai ao servidor com `If-Match`; 412 vira "Salvar como cópia"; registro `Works` com lock próprio; fechar ou sair do app com envio pendente, falho ou em conflito pergunta (`papeo://cloud-unsent`; "Voltar" chama `cloud_work_stay`); "Salvar como" no computador desliga a cópia (`moved`) |
 | `cloud_share.rs` | Anexar e compartilhar arquivos do Nextcloud (spec 51, etapa 4): links públicos pela OCS `files_sharing` (tipo 3; regras do servidor em `cloud/capabilities`), compartilhar na conversa do Talk (tipo 10) e cópia em base64 para anexar ao e-mail |
@@ -184,6 +185,9 @@ voz do WhatsApp).
 | `privacy.rs` | Texto das notificações conforme a prévia, `same_site`, ids de sessão |
 | `i18n/` | Idioma das mensagens do Rust (spec 20): `Language`, `Lang`, `tr`/`trf`/`tk`; catálogo inglês em `en_app.rs` e `en_core.rs` (frase em português como chave) |
 | `address_book.rs` | Endereços conhecidos por conta (spec 25): filtro de robôs e da própria conta, busca por começo de nome/endereço, teto de 3.000 |
+| `mail_search.rs` | Filtros da pesquisa do leitor (spec 66): `SearchTerms` conferidos e virados em critérios IMAP |
+| `mail_rules.rs` | Regras de e-mail (spec 71): `MailRule`, conferência e o que cada uma pega |
+| `invitation.rs` | Convites de calendário: leitura e resposta iTIP `REPLY` (spec 69) |
 | `signature.rs` | Assinatura formatada do leitor (spec 22) e texto com formatação (spec 31): limpeza do HTML (ammonia), versão HTML da mensagem, imagens `cid:` |
 | `util.rs` | `parse_unread`, `safe_file_name`, `unique_path`, `attachment_view`, `clip` |
 | `talk_labels.rs` | Etiquetas em mensagens do leitor do Talk (spec 60): `Book` (as etiquetas de uma conta: `load`, `save`, `set`, `remove`, `sync`), a cópia `Kept` dentro dos limites, o dono `Owner` e `observe` (o que uma resposta do chat diz de cada mensagem, também pela mensagem respondida: como está agora ou apagada) |
@@ -485,6 +489,7 @@ Todos ficam na pasta de dados do app (`app_config_dir`/`app_data_dir`).
 | Backup (`*.json` exportado) | `store.rs` | `kind: "papeo-backup"`, validação estrita, inclui o organizador visível, nunca o PIN nem as atualizações |
 | `app_cache_dir/anexos/` | `attachment.rs` | Temporários da visualização de anexos (sites e e-mail), apagados ao fechar e ao abrir |
 | `mail-contacts.json` | `address_book.rs` | Em `app_local_data_dir`. Endereços que cada conta do leitor usou (nome, endereço, contagens, última vez), por `id` do serviço. Ilegível: começa vazio. Sai junto com o IMAP da conta (`mail::forget`). Fora do backup e da sincronização |
+| `mail-rules.json` | `mail_rules.rs` | Em `app_local_data_dir` (spec 71). Por `id` do serviço: `login`, UIDVALIDITY e último UID visto na Caixa de Entrada, e as marcas das últimas 500 mensagens tratadas. Sem texto dos e-mails. Ilegível ou de outro login: recomeça do e-mail mais novo. Sai com `mail::forget` e com "Esqueci o PIN". Fora do backup e da sincronização |
 | `usage.json` | `usage.rs` | Em `app_local_data_dir`, modo 0600 (spec 33). `version` 1 e segundos por dia local (`num_days_from_ce`) e `id` do serviço, só dos últimos 7 dias. Grava a cada 5 min se mudou e ao sair. Ilegível, maior que 256 KB ou de versão mais nova: começa vazio. Lock próprio, nunca junto do `AppState`. Poda os dias vencidos ao gravar, mesmo com a opção desligada. Sai a conta removida, com dados apagados ou que não volta no backup restaurado; "Apagar histórico" e "Esqueci o PIN" apagam o arquivo e a sobra `usage.tmp-papeo`. Fora do backup e da sincronização |
 | `mail-cache/<id>.json` | `mail_cache.rs` | Em `app_local_data_dir`, cifrado com chave própria e gravação privada. Leitura do JSON antigo válida só para o dono, com migração na abertura (specs 27 e 62). `version` 1 e `account` (`usuário@servidor:porta`): de outra versão, de outra conta ou ilegível é ignorado e regravado. Pastas (com o número de não lidas da última rodada, `unseen`, opcional; spec 40) e as 50 mais novas (sem busca) de até 8 pastas usadas há pouco, para o leitor abrir na hora; com "Agrupar em conversas", cada mensagem leva também `messageId`, `inReplyTo`, `references` (até 40) e `thread` (`X-GM-THRID`), todos opcionais e omitidos quando vazios (arquivo antigo lê sem eles e fica plano até a lista nova); cada lista guarda a UIDVALIDITY (`validity`, opcional): a tela manda a geração da lista em cada ação por UID e, se a pasta mudou (ou a lista é de antes do campo), a lista daquela pasta sai do arquivo (`drop_list`) e a tela recarrega (spec 09, R15). Sai com `mail::forget`. Fora do backup e da sincronização |
 | `recent-docs.json` | `docs.rs` | Documentos recentes do editor e do leitor de PDF (spec 35 R30, R31; spec 36 R11; o tipo vem da extensão): lista `{path, at}` (caminho absoluto, segundos Unix), até 20, o mais novo primeiro, gravada inteira com `write_atomic` sob o lock próprio da lista (nunca junto do `AppState`). Ilegível: começa vazia. Entra ao abrir ou salvar arquivo do disco no editor; anexos não entram. "Esqueci o PIN" apaga. Fora do backup e da sincronização |
@@ -813,6 +818,12 @@ desligado até medir os seletores em conta real
   inválido vira Windows-1252, UTF-8 rotulado como Latin fica UTF-8 e o
   HTML sem charset usa o da `<meta>`; o `<body>` do e-mail vira
   `div.papeo-body` com fundo, cor, `style` e `class`.
+- **Adiar (spec 68):** só na tela e na central. A mensagem continua na Caixa
+  de Entrada do servidor; o leitor a tira da lista enquanto há uma
+  pendência `snooze-…` da mesma pasta e UIDVALIDITY.
+- **Remetente suspeito (spec 70):** `mail_sender_check` compara nome e
+  endereço com os contatos locais; "Conheço este endereço" grava a
+  confiança em `mail-contacts.json`. Nada vai para a rede.
 - **Editores (spec 38):** em abas no leitor (`MailReader.svelte` mantém
   os editores montados; ler outra mensagem só esconde) ou, com
   `mail_compose = window`, numa janela própria (`compose_window.rs`). O
@@ -1291,6 +1302,13 @@ oculta).
   processo é vigiado numa thread de `spawn_blocking` (prazo, cancelar,
   bloqueio do app, memória) a cada 250 ms; a escrita do áudio e a leitura
   das respostas ficam em threads próprias. A vez é devolvida por `Drop`.
+- Remetente escolhido (spec 67): `Draft.from` (`serde(default)`, também na
+  fila de espera e no agendado); só vale endereço de
+  `MailAccount::owns`.
+- E-mail adiado (spec 68): a chave `snooze-` das pendências da central
+  (`communication/snooze.ts`); mudá-la faz os adiados voltarem à lista.
+- Regras de e-mail (spec 71): `MailAccount.rules` (`serde(default)`, vai no
+  backup), `MailRule` em `api.ts` e o evento `papeo://mail-rules`.
 - Etiquetas do Talk (spec 60): `TalkLabels` tem mutex próprio, que cobre
   ler o arquivo, mudar e gravar (E/S curta). A ordem é `TalkLabels` →
   `AppState::lock()` (por um instante, para ler a conta); ninguém pega
