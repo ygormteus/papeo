@@ -2,7 +2,7 @@
 
 - **Estado:** implementada; conferência no app nativo pendente (pedido do
   usuário, 2026-12-30)
-- **Versão:** —
+- **Versão:** 0.32.0
 - **Relacionadas:** 18 (rascunhos), 22 (assinatura formatada), 31
   (formatação), 41 (agendar envio), 51 (Nextcloud), 56 e 61
   (confirmações), 63 (anexos recolhidos), 65 (lembrete)

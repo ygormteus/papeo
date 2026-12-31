@@ -1,7 +1,7 @@
 # 63 — Anexos recolhidos no editor de e-mail
 
 - **Estado:** implementada (pedido do usuário, 2026-12-30; conferência no app nativo pendente)
-- **Versão:** —
+- **Versão:** 0.32.0
 - **Relacionadas:** 09 (leitor de e-mail), 32 (janela separada), 42
   (anexos indisponíveis ao encaminhar)
 
