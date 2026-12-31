@@ -4,7 +4,7 @@
   import { sheetError } from "./sheet/errors";
   import { mergeWithPasswords } from "./pdfMerge";
   import { t, tk } from "./i18n.svelte";
-  import { Activity, ChevronDown, CirclePlus, FilePen, FileSpreadsheet, FileStack, FileText, FolderOpen, House, Info, ListTodo, Mail, MessageCircle, MessagesSquare, NotebookPen, Search, Settings, SquareCheck } from "@lucide/svelte";
+  import { Activity, ChevronDown, CirclePlus, FilePen, FileSpreadsheet, FileStack, FileText, FolderOpen, House, Info, Keyboard, ListTodo, Mail, MessageCircle, MessagesSquare, NotebookPen, Search, Settings, SquareCheck } from "@lucide/svelte";
   import Modal from "./Modal.svelte";
   import ServiceAvatar from "./ServiceAvatar.svelte";
   import {
@@ -47,6 +47,7 @@
     oncontact,
     onsetting,
     ondiagnostic,
+    onshortcuts,
     onmail,
     onhub,
     everything = false,
@@ -59,6 +60,8 @@
     onsetting: (target?: SettingsTarget) => void;
     /** Abre a pré-visualização do diagnóstico (spec 48). */
     ondiagnostic: () => void;
+    /** Lista de atalhos (spec 75). */
+    onshortcuts: () => void;
     /** Abre o leitor da conta numa mensagem achada (spec 47 R13). */
     onmail: (hit: MailHit, s: ServiceView) => void;
     onhub: (first: "mail" | "pending") => void;
@@ -78,7 +81,7 @@
 
   type Kind =
     | "service" | "chat" | "search" | "home" | "add" | "task" | "note" | "tasks" | "setting" | "sheet" | "writer"
-    | "open-sheet" | "open-pdf" | "merge-pdf" | "diagnostic" | "mail" | "talk" | "doc" | "more" | "info";
+    | "open-sheet" | "open-pdf" | "merge-pdf" | "diagnostic" | "keys" | "mail" | "talk" | "doc" | "more" | "info";
   type Entry = {
     key: string;
     kind: Kind;
@@ -493,6 +496,7 @@
       { key: "writer-open", kind: "open-sheet", group: "Papeo", label: tk("Abrir documento…"), run: () => launch(sheetApi.openDoc()) },
       { key: "pdf-open", kind: "open-pdf", group: "Papeo", label: tk("Abrir PDF…"), run: () => launch(sheetApi.openPdf()) },
       { key: "pdf-merge", kind: "merge-pdf", group: "Papeo", label: tk("Juntar PDFs…"), run: () => launch(mergeWithPasswords()) },
+      { key: "keys", kind: "keys", group: "Papeo", label: tk("Atalhos do teclado"), run: onshortcuts },
       { key: "diagnostic", kind: "diagnostic", group: "Papeo", label: tk("Copiar diagnóstico"), run: ondiagnostic },
     ];
     // Grupos da busca global na ordem do R3.
@@ -614,6 +618,8 @@
             <span class="glyph"><FileText size={17} /></span>
           {:else if entry.kind === "merge-pdf"}
             <span class="glyph"><FileStack size={17} /></span>
+          {:else if entry.kind === "keys"}
+            <Keyboard size={18} />
           {:else if entry.kind === "diagnostic"}
             <span class="glyph"><Activity size={17} /></span>
           {:else if entry.kind === "mail"}

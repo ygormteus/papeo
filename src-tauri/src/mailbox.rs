@@ -53,7 +53,7 @@ struct Slot {
 
 /// Última mensagem baixada inteira: pasta, UID, geração (UIDVALIDITY) e o
 /// conteúdo. Só serve para a mesma pasta, UID e geração.
-type LastRaw = (String, u32, Option<u32>, Arc<Vec<u8>>);
+pub(crate) type LastRaw = (String, u32, Option<u32>, Arc<Vec<u8>>);
 
 #[derive(Default)]
 pub struct MailReaders {
@@ -225,7 +225,7 @@ pub(crate) fn scoped_account(app: &AppHandle, scope: &Scope) -> Result<MailAccou
 
 /// A espera pela conexão, a autenticação e a chamada IMAP podem atravessar
 /// uma troca de conta. Nunca aplique um UID da sessão antiga ao novo login.
-fn with_scoped_reader<T>(
+pub(crate) fn with_scoped_reader<T>(
     app: &AppHandle,
     scope: &Scope,
     f: impl FnOnce(&mut Reader<Tls>, &MailAccount, &mut Option<LastRaw>) -> Result<T, ImapError>,
@@ -361,7 +361,7 @@ pub(crate) fn is_offline(err: &str) -> bool {
 }
 
 /// Roda fora da thread dos comandos (a rede pode demorar).
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(f)
@@ -428,7 +428,12 @@ pub async fn folder_counts(app: AppHandle, id: String) -> Result<Option<Vec<Fold
 /// Gmail só com a aba Principal (spec 40, R5): a Caixa de Entrada mostra o
 /// contador da conta. O lock do estado só por um instante, depois de soltar
 /// o da conexão.
-fn gmail_inbox(app: &AppHandle, id: &str, account: &MailAccount, folders: &mut [Folder]) {
+pub(crate) fn gmail_inbox(
+    app: &AppHandle,
+    id: &str,
+    account: &MailAccount,
+    folders: &mut [Folder],
+) {
     if !account.primary_only() {
         return;
     }
@@ -2649,6 +2654,66 @@ pub async fn invitation_reply(
             r.set_flags(&folder, &[uid], &["\\Answered"], true)
         });
         Ok(None)
+    })
+    .await
+}
+
+/// "Adicionar à agenda" (spec 74): grava o evento em Downloads, só com o
+/// que descreve a reunião, e abre no programa de calendário. `Ok(false)`:
+/// nenhum programa abriu (o arquivo fica lá, R3).
+pub async fn invitation_calendar(
+    app: AppHandle,
+    scope: Scope,
+    folder: String,
+    uid: u32,
+    validity: Option<u32>,
+) -> Result<bool, String> {
+    blocking(move || {
+        let result = with_scoped_reader(&app, &scope, |r, _, last| {
+            r.check_validity(&folder, validity, false)?;
+            full_raw(r, last, &folder, uid, validity)
+        });
+        let raw = stale_check(&app, &scope.id, &folder, result)?;
+        let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+        let body =
+            core::invitation_body(&raw).ok_or(tr("Este convite não pode ir para a agenda."))?;
+        // Estável (adicionar de novo não duplica o evento) e só deste convite:
+        // UIDs se repetem entre pastas e contas.
+        let fallback = format!(
+            "papeo-{}",
+            papeo_core::mail_rules::fnv(&[scope.id.as_bytes(), &body].concat())
+        );
+        let event = papeo_core::invitation::event(&body, &stamp, &fallback)
+            .ok_or(tr("Este convite não pode ir para a agenda."))?;
+        let title = papeo_core::invitation::parse(&body)
+            .map(|i| i.title)
+            .unwrap_or_default();
+        // O nome do arquivo nunca muda a extensão que vai ser aberta.
+        let name: String = title
+            .replace(['/', '\\', '.'], " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(80)
+            .collect();
+        let name = if name.is_empty() {
+            tr("convite").to_owned()
+        } else {
+            name
+        };
+        scoped_account(&app, &scope)?;
+        let path = write_new(
+            &crate::downloads::downloads_dir(&app),
+            &format!("{name}.ics"),
+            event.as_bytes(),
+            &[],
+        )?;
+        use tauri_plugin_opener::OpenerExt;
+        Ok(app
+            .opener()
+            .open_path(path.to_string_lossy(), None::<&str>)
+            .is_ok())
     })
     .await
 }

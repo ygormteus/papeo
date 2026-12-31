@@ -432,6 +432,8 @@ fn wipe_integrations(app: &AppHandle, ids: &[String]) -> Result<(), String> {
     note(crate::secrets::delete_all(app, ids));
     note(crate::address_book::forget_all(app));
     note(crate::mail_rules::forget_all(app));
+    // As tarefas saem: cópias sem elas empurrariam as boas para fora.
+    note(crate::auto_backup::forget(app));
     note(crate::usage::forget_all(app));
     note(crate::docs::forget_all(app));
     note(crate::cloud_work::forget_all(app));

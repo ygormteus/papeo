@@ -73,6 +73,7 @@
   const mailDialog = lazy(() => import("./lib/MailDialog.svelte"));
   const settingsPage = lazy(() => import("./lib/Settings.svelte"), false);
   const whatsNewDialog = lazy(() => import("./lib/WhatsNew.svelte"), false);
+  const shortcutsDialog = lazy(() => import("./lib/ShortcutsDialog.svelte"));
   const diagnosticDialog = lazy(() => import("./lib/DiagnosticDialog.svelte"));
   import {
     EMPTY_ORGANIZER,
@@ -208,6 +209,7 @@
   let paletteEverything = $state(false);
   /** Pré-visualização do diagnóstico aberta pela paleta (spec 48). */
   let diagnosticOpen = $state(false);
+  let shortcutsOpen = $state(false);
   let confirmRemove = $state<ServiceView | null>(null);
   let confirmClear = $state<ServiceView | null>(null);
   let customizing = $state<ServiceView | null>(null);
@@ -602,6 +604,7 @@
       paletteOpen ||
       !!hubOpen || !!socialFor ||
       diagnosticOpen ||
+      shortcutsOpen ||
       !!confirmRemove ||
       !!confirmClear ||
       !!customizing ||
@@ -616,7 +619,7 @@
     // Ao bloquear, fecha tudo o que estava aberto por cima.
     if (locked) {
       menu = null;
-      addOpen = paletteOpen = diagnosticOpen = false;
+      addOpen = paletteOpen = diagnosticOpen = shortcutsOpen = false;
       hubOpen = null;
       socialFor = "";
       confirmRemove = confirmClear = customizing = null;
@@ -1084,6 +1087,7 @@
       socialFor = "";
       addOpen = false;
       diagnosticOpen = false;
+      shortcutsOpen = false;
       customizing = null;
       mailingId = null;
       mailStart = null;
@@ -1507,11 +1511,19 @@
       // Abre o leitor na mensagem, com a pasta e a geração dela (spec 47 R13).
       run(api.mailReveal(h.serviceId, h.folder, h.message.uid, h.validity, h.message.subject, service));
     }}
+    onshortcuts={() => {
+      paletteOpen = false;
+      shortcutsOpen = true;
+    }}
     ondiagnostic={() => {
       paletteOpen = false;
       diagnosticOpen = true;
     }}
   />
+{/if}
+
+{#if shortcutsOpen && !snap.locked}
+  <shortcutsDialog.component lock={snap.settings.lock.enabled} modes={usesModes(snap)} onclose={() => (shortcutsOpen = false)} />
 {/if}
 
 {#if diagnosticOpen && !snap.locked}

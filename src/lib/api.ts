@@ -354,6 +354,13 @@ export interface ChatLink {
   chat: string;
 }
 
+/** `last` em segundos Unix; 0: nenhuma cópia ainda. */
+export interface AutoBackup {
+  dir: string | null;
+  last: number;
+  error: string | null;
+}
+
 export interface TaskFields {
   text: string;
   due?: string | null;
@@ -735,6 +742,21 @@ export const api = {
   setMailRules: (id: string, rules: MailRule[]) => invoke<Snapshot>("set_mail_rules", { id, rules }),
   /** Aplica as regras salvas na Caixa de Entrada inteira. */
   mailApplyRules: (s: ServiceView) => invoke<MailRuleRun>("mail_apply_rules", { scope: scopeOf(s) }),
+  /** Abre o evento do convite no calendário do computador (spec 74); `false`:
+   * nenhum programa abriu, o arquivo ficou em Downloads. */
+  mailInvitationCalendar: (s: ServiceView, folder: string, uid: number, validity: MailValidity) =>
+    invoke<boolean>("mail_invitation_calendar", { scope: scopeOf(s), folder, uid, validity }),
+  /** Pastas (spec 73): criar devolve o caminho; `notice`, algo que não
+   * acompanhou o nome novo. */
+  mailFolderCreate: (s: ServiceView, parent: string | null, name: string) =>
+    invoke<string>("mail_folder_create", { scope: scopeOf(s), parent, name }),
+  mailFolderRename: (s: ServiceView, folder: string, name: string) =>
+    invoke<{ path: string; notice: string | null }>("mail_folder_rename", { scope: scopeOf(s), folder, name }),
+  mailFolderDelete: (s: ServiceView, folder: string) =>
+    invoke<void>("mail_folder_delete", { scope: scopeOf(s), folder }),
+  /** Sem `seen`, só conta; com ele, apaga para sempre o que foi contado. */
+  mailFolderEmpty: (s: ServiceView, folder: string, seen: MailEmptying | null = null) =>
+    invoke<MailEmptying>("mail_folder_empty", { scope: scopeOf(s), folder, seen }),
   /** Pastas e mais novas guardadas no disco da última vez (spec 27). */
   mailCached: (s: ServiceView) => invoke<MailCache>("mail_cached", { scope: scopeOf(s) }),
   /** Busca global (spec 47): até 5 da Caixa de Entrada e dos Enviados, sem gravar nada. */
@@ -1245,6 +1267,11 @@ export const api = {
   /** Abre no navegador padrão (plugin opener; só http/https). */
   openUrl: (url: string) => invoke<void>("plugin:opener|open_url", { url }),
   exportConfig: (path: string) => invoke<void>("export_config", { path }),
+  /** Backup automático deste computador (spec 76). */
+  autoBackupState: () => invoke<AutoBackup>("auto_backup_state"),
+  /** Liga na pasta (e grava a primeira cópia) ou desliga (`null`). */
+  autoBackupSet: (dir: string | null) => invoke<AutoBackup>("auto_backup_set", { dir }),
+  autoBackupNow: () => invoke<AutoBackup>("auto_backup_now"),
   previewBackup: (path: string) =>
     invoke<{ services: string[]; tasks?: number | null; notes?: number | null }>("preview_backup", { path }),
   importConfig: (path: string) => invoke<Snapshot>("import_config", { path }),
@@ -1389,6 +1416,13 @@ export interface MailFolder {
   role?: MailRole | null;
   /** Não lidas (spec 40); ausente enquanto o servidor não disse. */
   unseen?: number | null;
+}
+
+/** O que "Esvaziar" vai apagar (spec 73). */
+export interface MailEmptying {
+  count: number;
+  last: number;
+  validity: MailValidity;
 }
 
 export interface MailAddr {
@@ -1731,6 +1765,10 @@ export function onCentralChange(cb: (id: string) => void): Promise<UnlistenFn> {
 }
 
 /** As regras mudaram mensagens da conta `id` (spec 71). */
+/** Uma cópia automática terminou, com ou sem erro (spec 76). */
+export function onAutoBackup(cb: () => void): Promise<UnlistenFn> {
+  return listen("papeo://auto-backup-changed", () => cb());
+}
 export function onMailRules(cb: (id: string) => void): Promise<UnlistenFn> {
   return listen<string>("papeo://mail-rules", (e) => cb(e.payload));
 }

@@ -4,6 +4,7 @@
 mod address_book;
 mod assistant;
 mod attachment;
+mod auto_backup;
 mod cloud;
 mod cloud_share;
 mod cloud_work;
@@ -23,6 +24,7 @@ mod lang;
 mod lock;
 mod mail;
 mod mail_cache;
+mod mail_folders;
 mod mail_offline;
 mod mail_rules;
 mod mail_view;
@@ -386,6 +388,8 @@ fn spawn_maintenance(app: AppHandle) {
             reminders::tick(&app);
             // Regras para e-mails novos (spec 71): também bloqueado.
             mail_rules::tick(&app);
+            // Backup semanal (spec 76): só desbloqueado.
+            auto_backup::tick(&app);
             sync::tick(&app, woke);
             updater::tick(&app, started);
         }
@@ -590,6 +594,10 @@ pub fn run() {
                     handle,
                     app.path().app_local_data_dir()?.join("mail-rules.json"),
                 );
+                auto_backup::init(
+                    handle,
+                    app.path().app_local_data_dir()?.join("auto-backup.json"),
+                );
                 outbox::init(handle, &app.path().app_local_data_dir()?);
                 scheduled::init(handle, &app.path().app_local_data_dir()?);
                 mail_cache::init(handle, app.path().app_local_data_dir()?.join("mail-cache"));
@@ -791,6 +799,14 @@ pub fn run() {
             commands::mail_sender_known,
             commands::set_mail_rules,
             commands::mail_apply_rules,
+            commands::mail_invitation_calendar,
+            commands::mail_folder_create,
+            commands::mail_folder_rename,
+            commands::mail_folder_delete,
+            commands::mail_folder_empty,
+            commands::auto_backup_state,
+            commands::auto_backup_set,
+            commands::auto_backup_now,
             commands::mail_send_later,
             commands::mail_send_cancel,
             commands::mail_send_waiting,

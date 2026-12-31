@@ -4,6 +4,7 @@
 
 pub mod address_book;
 pub mod assistant;
+pub mod auto_backup;
 pub mod cloud_files;
 pub mod communication;
 pub mod diagnostic;

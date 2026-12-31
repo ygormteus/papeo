@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 /// Regras por conta.
 pub const RULES_MAX: usize = 50;
 const PATTERN_MAX: usize = 200;
-const FOLDER_MAX: usize = 500;
+const FOLDER_MAX: usize = crate::mailbox::FOLDER_PATH_MAX;
 
 fn yes() -> bool {
     true
@@ -122,19 +122,36 @@ pub fn kept(rules: Vec<MailRule>) -> Vec<MailRule> {
         .collect()
 }
 
+/// As regras que levam a uma pasta renomeada seguem o nome novo (spec 73,
+/// R3). `true`: alguma mudou.
+pub fn follow_folder(rules: &mut [MailRule], renamed: &crate::mailbox::Renamed) -> bool {
+    let mut changed = false;
+    for rule in rules {
+        if let Some(new) = renamed.apply(&rule.folder) {
+            changed |= new != rule.folder;
+            rule.folder = new;
+        }
+    }
+    changed
+}
+
 /// Marca de uma mensagem já tratada, estável entre pastas e versões
 /// (FNV-1a). Devolvida pela pessoa à Caixa de Entrada, ela ganha outro UID;
 /// a regra não a leva de novo.
 pub fn mark(m: &Summary) -> String {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     let id = if m.message_id.is_empty() {
         format!("{}\n{}\n{}\n{}", m.date, m.size, m.from.email, m.subject)
     } else {
         m.message_id.clone()
     };
-    for b in id.bytes() {
-        hash = (hash ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
-    }
+    fnv(id.as_bytes())
+}
+
+/// FNV-1a em hexadecimal: estável entre versões, sem uso de segurança.
+pub fn fnv(bytes: &[u8]) -> String {
+    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, b| {
+        (hash ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
     format!("{hash:016x}")
 }
 
@@ -196,5 +213,24 @@ mod tests {
         assert!(checked(vec![rule("ana"); RULES_MAX + 1]).is_err());
         let old: MailRule = serde_json::from_str(r#"{"from":"a","seen":true}"#).unwrap();
         assert!(old.enabled);
+    }
+
+    #[test]
+    fn rules_follow_a_renamed_folder() {
+        let renamed = crate::mailbox::Renamed {
+            from: "Avisos".into(),
+            to: "Banco".into(),
+            delimiter: Some('/'),
+        };
+        let mut rules = ["Avisos", "Avisos/2026", "Avisos2", ""].map(|folder| MailRule {
+            folder: folder.into(),
+            ..rule("a")
+        });
+        assert!(follow_folder(&mut rules, &renamed));
+        assert_eq!(
+            rules.each_ref().map(|r| r.folder.as_str()),
+            ["Banco", "Banco/2026", "Avisos2", ""]
+        );
+        assert!(!follow_folder(&mut rules, &renamed));
     }
 }

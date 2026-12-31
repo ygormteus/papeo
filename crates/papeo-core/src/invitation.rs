@@ -122,12 +122,129 @@ fn mailto(value: &str) -> Option<String> {
     crate::mailbox::receipt_address(addr).filter(|a| a.contains('@'))
 }
 
+/// O que a leitura do `VEVENT` achou, antes de decidir o que fazer com ele.
+#[derive(Default)]
+struct Scan {
+    out: Request,
+    asked: bool,
+    done: bool,
+    cancelled: bool,
+    bad_organizer: bool,
+    /// Local e repetição: só para a agenda (spec 74).
+    extra: Vec<String>,
+}
+
 /// O convite em `body`, se pede resposta e um de `own` está entre os
 /// convidados (spec 69, R1, R6).
 pub fn request(body: &[u8], own: &[String]) -> Option<Request> {
+    let scan = scan(body, own)?;
+    let out = scan.out;
+    let own_event = own
+        .iter()
+        .any(|o| o.trim().eq_ignore_ascii_case(&out.to.organizer));
+    let ok = scan.asked
+        && scan.done
+        && !scan.cancelled
+        && !scan.bad_organizer
+        && has(&out.event, "UID")
+        && has(&out.event, "DTSTART")
+        && !own_event
+        && !out.organizer.is_empty()
+        && !out.attendee.is_empty();
+    ok.then_some(out)
+}
+
+fn has(event: &[String], name: &str) -> bool {
+    event
+        .iter()
+        .any(|l| property(l).is_some_and(|(k, _, v)| k == name && !v.is_empty()))
+}
+
+/// Parâmetros de `head`, sem cortar dentro de aspas.
+fn params(head: &str) -> Vec<&str> {
+    let mut quoted = false;
+    head.split(|c: char| {
+        quoted ^= c == '"';
+        c == ';' && !quoted
+    })
+    .skip(1)
+    .collect()
+}
+
+/// `TZID` ou `VALUE` sem link nem aspas soltas.
+fn plain_param(param: &str) -> bool {
+    let Some((key, value)) = param.split_once('=') else {
+        return false;
+    };
+    let inner = value
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .unwrap_or(value);
+    if key.eq_ignore_ascii_case("VALUE") {
+        return !inner.is_empty()
+            && inner
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    }
+    key.eq_ignore_ascii_case("TZID") && !inner.contains('"') && !inner.contains("://")
+}
+
+/// O evento como arquivo para o programa de calendário do computador (spec
+/// 74, R2): título, local, datas, fuso, repetição e identificador. Alarmes,
+/// anexos, links, convidados e descrição não passam. `stamp` como em
+/// `Request::reply`; `fallback` identifica o evento sem `UID`.
+pub fn event(body: &[u8], stamp: &str, fallback: &str) -> Option<String> {
+    let scan = scan(body, &[])?;
+    let event = &scan.out.event;
+    if !scan.done || scan.cancelled || !has(event, "DTSTART") {
+        return None;
+    }
+    let mut out = String::new();
+    for line in [
+        "BEGIN:VCALENDAR",
+        "PRODID:-//Papeo//Convites//PT",
+        "VERSION:2.0",
+        "METHOD:PUBLISH",
+    ] {
+        fold(&mut out, line);
+    }
+    for line in &scan.out.zones {
+        fold(&mut out, line);
+    }
+    fold(&mut out, "BEGIN:VEVENT");
+    let mut seen = Vec::new();
+    for line in event.iter().chain(&scan.extra) {
+        let Some((key, head, value)) = property(line) else {
+            continue;
+        };
+        // Repetida, a primeira vale; datas extras podem vir em várias linhas.
+        if value.is_empty() || (seen.contains(&key) && !matches!(&*key, "RDATE" | "EXDATE")) {
+            continue;
+        }
+        // Só estes parâmetros: os outros (`ALTREP`) podem levar links.
+        let params: String = params(head)
+            .into_iter()
+            .filter(|p| plain_param(p))
+            .map(|p| format!(";{p}"))
+            .collect();
+        fold(&mut out, &format!("{key}{params}:{value}"));
+        seen.push(key);
+    }
+    if !seen.iter().any(|k| k == "UID") {
+        fold(&mut out, &format!("UID:{fallback}"));
+    }
+    fold(&mut out, &format!("DTSTAMP:{stamp}"));
+    fold(&mut out, "END:VEVENT");
+    fold(&mut out, "END:VCALENDAR");
+    Some(out)
+}
+
+fn scan(body: &[u8], own: &[String]) -> Option<Scan> {
     let calendar = unfold(body)?;
     let mut out = Request::default();
     let (mut asked, mut in_event, mut done) = (false, false, false);
+    let (mut cancelled, mut bad_organizer) = (false, false);
+    let mut extra = Vec::new();
     let (mut skip, mut guests) = (0u16, 0usize);
     // Dentro de um `VTIMEZONE`: a parte aberta (`STANDARD`, `DAYLIGHT`).
     let (mut zone, mut part, mut bad_zone) = (false, None::<String>, false);
@@ -176,6 +293,7 @@ pub fn request(body: &[u8], own: &[String]) -> Option<Request> {
         } else if !in_event {
             match key.as_str() {
                 "METHOD" if is("REQUEST") => asked = true,
+                "METHOD" if is("CANCEL") => cancelled = true,
                 "BEGIN" if is("VEVENT") && !done => in_event = true,
                 _ => {}
             }
@@ -192,10 +310,16 @@ pub fn request(body: &[u8], own: &[String]) -> Option<Request> {
             }
         } else if skip == 0 {
             match key.as_str() {
-                "STATUS" if is("CANCELLED") => return None,
-                "ORGANIZER" => {
-                    out.to.organizer = mailto(value)?;
-                    out.organizer = line.to_owned();
+                "STATUS" if is("CANCELLED") => cancelled = true,
+                "ORGANIZER" => match mailto(value) {
+                    Some(addr) => {
+                        out.to.organizer = addr;
+                        out.organizer = line.to_owned();
+                    }
+                    None => bad_organizer = true,
+                },
+                "LOCATION" | "RRULE" | "RDATE" | "EXDATE" if extra.len() < 50 => {
+                    extra.push(line.to_owned())
                 }
                 "ATTENDEE" if guests < ATTENDEES_MAX => {
                     guests += 1;
@@ -220,21 +344,6 @@ pub fn request(body: &[u8], own: &[String]) -> Option<Request> {
             }
         }
     }
-    let has = |name: &str| {
-        out.event
-            .iter()
-            .any(|l| property(l).is_some_and(|(k, _, v)| k == name && !v.is_empty()))
-    };
-    let own_event = own
-        .iter()
-        .any(|o| o.trim().eq_ignore_ascii_case(&out.to.organizer));
-    let ok = asked
-        && done
-        && has("UID")
-        && has("DTSTART")
-        && !own_event
-        && !out.organizer.is_empty()
-        && !out.attendee.is_empty();
     // Bloco cortado no teto não é um fuso válido.
     if bad_zone
         || zone
@@ -242,11 +351,19 @@ pub fn request(body: &[u8], own: &[String]) -> Option<Request> {
         || !out
             .event
             .iter()
+            .chain(&extra)
             .any(|l| property(l).is_some_and(|(_, h, _)| !param(h, "TZID").is_empty()))
     {
         out.zones.clear();
     }
-    ok.then_some(out)
+    Some(Scan {
+        out,
+        asked,
+        done,
+        cancelled,
+        bad_organizer,
+        extra,
+    })
 }
 
 /// Linhas de até 75 bytes (RFC 5545), sem partir um caractere.
@@ -496,5 +613,77 @@ mod tests {
             assert!(parse(invalid.as_bytes()).is_none());
         }
         assert!(parse(&vec![0; 256 * 1024 + 1]).is_none());
+    }
+
+    /// Só o que descreve o evento chega ao calendário (spec 74, R2).
+    #[test]
+    fn the_calendar_file_carries_only_the_event() {
+        let body = b"BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VTIMEZONE\r\nTZID:Casa\r\n\
+BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:-0300\r\nTZOFFSETTO:-0300\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n\
+BEGIN:VEVENT\r\nUID:abc@x\r\nSUMMARY;ALTREP=\"http://mau.test\":Reuni\xc3\xa3o\r\nLOCATION:Sala 2\r\n\
+DTSTART;TZID=Casa;X-A=1:20270105T100000\r\nDTEND;TZID=Casa:20270105T110000\r\nRRULE:FREQ=WEEKLY\r\n\
+ORGANIZER:http://sem-email\r\nATTENDEE:mailto:eu@x.com\r\nDESCRIPTION:clique http://mau.test\r\nURL:http://mau.test\r\n\
+ATTACH:http://mau.test/a\r\nBEGIN:VALARM\r\nACTION:PROCEDURE\r\nATTACH:calc.exe\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let ics = event(body, "20260101T000000Z", "papeo-1").unwrap();
+        for want in [
+            "METHOD:PUBLISH",
+            "SUMMARY:Reuni\u{e3}o",
+            "LOCATION:Sala 2",
+            "DTSTART;TZID=Casa:20270105T100000",
+            "DTEND;TZID=Casa:20270105T110000",
+            "RRULE:FREQ=WEEKLY",
+            "UID:abc@x",
+            "TZOFFSETTO:-0300",
+        ] {
+            assert!(ics.contains(want), "{want}\n{ics}");
+        }
+        for bad in [
+            "http",
+            "calc",
+            "ALARM",
+            "ATTENDEE",
+            "ORGANIZER",
+            "DESCRIPTION",
+            "X-A",
+        ] {
+            assert!(!ics.contains(bad), "{bad}\n{ics}");
+        }
+        assert_eq!(ics.matches("BEGIN:VEVENT").count(), 1);
+        assert_eq!(parse(ics.as_bytes()).unwrap().title, "Reuni\u{e3}o");
+    }
+
+    #[test]
+    fn a_cancelled_or_undated_event_has_no_calendar_file() {
+        let make = |method: &str, inside: &str| {
+            format!("BEGIN:VCALENDAR\r\nMETHOD:{method}\r\nBEGIN:VEVENT\r\n{inside}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+        };
+        let get = |m: &str, i: &str| event(make(m, i).as_bytes(), "20260101T000000Z", "papeo-1");
+        assert!(get("CANCEL", "DTSTART:20270105").is_none());
+        assert!(get("PUBLISH", "DTSTART:20270105\r\nSTATUS:CANCELLED").is_none());
+        assert!(get("PUBLISH", "SUMMARY:a").is_none());
+        assert!(get("PUBLISH", "DTSTART:20270105")
+            .unwrap()
+            .contains("UID:papeo-1"));
+    }
+
+    /// Aspas não escondem um link dentro de um parâmetro.
+    #[test]
+    fn quoted_parameters_do_not_smuggle_links() {
+        let body = concat!(
+            "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:1\r\n",
+            "SUMMARY;X=\"a;VALUE=http://mau\":Oi\r\n",
+            "DTSTART;TZID=\"(UTC-03:00) Fortaleza; CE\":20270105T100000\r\n",
+            "DTEND;TZID=\"http://mau\":20270105T110000\r\n",
+            "END:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        let out = event(body.as_bytes(), "20270101T000000Z", "x").unwrap();
+        assert!(
+            out.contains("SUMMARY:Oi\r\n") && !out.contains("mau"),
+            "{out}"
+        );
+        assert!(
+            out.contains("DTSTART;TZID=\"(UTC-03:00) Fortaleza; CE\":2027"),
+            "{out}"
+        );
     }
 }

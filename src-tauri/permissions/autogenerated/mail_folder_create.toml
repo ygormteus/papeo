@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mail-folder-create"
+description = "Enables the mail_folder_create command without any pre-configured scope."
+commands.allow = ["mail_folder_create"]
+
+[[permission]]
+identifier = "deny-mail-folder-create"
+description = "Denies the mail_folder_create command without any pre-configured scope."
+commands.deny = ["mail_folder_create"]

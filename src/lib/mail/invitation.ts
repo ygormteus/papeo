@@ -1,3 +1,6 @@
+import type { TaskFields } from "../api";
+import { dateKey } from "../tasks.ts";
+
 export interface Invitation {
   title: string;
   location: string;
@@ -55,6 +58,22 @@ export function instant(raw: string, zone: string): Date | null {
     /* Identificador proprietário de fuso, sem mapeamento seguro. */
   }
   return null;
+}
+
+const BEFORE = 15 * 60;
+
+/** Tarefa que lembra do evento (spec 74, R4): 15 minutos antes, ou na hora
+ * se já falta menos. `null`: cancelado, passado ou sem data segura (R5). */
+export function eventTask(inv: Invitation, noTitle: string, now = new Date()): TaskFields | null {
+  const start = inv.cancelled ? null : instant(inv.start, inv.zone);
+  if (!start) return null;
+  const text = inv.title.trim().slice(0, 200) || noTitle;
+  const due = dateKey(start);
+  if (inv.start.length === 8) return due >= dateKey(now) ? { text, due } : null;
+  const at = Math.floor(start.getTime() / 1000);
+  const current = Math.floor(now.getTime() / 1000);
+  if (at <= current) return null;
+  return { text, due, remindAt: at - BEFORE > current ? at - BEFORE : at };
 }
 
 export function invitationTime(inv: Invitation, locale: string): string | null {

@@ -323,6 +323,14 @@ fn account(app: &AppHandle, scope: &Scope) -> Outcome {
             let Some(inbox) = r.role_path(Role::Inbox)? else {
                 return Ok((None, true));
             };
+            // Relidas com a conexão presa: renomear uma pasta muda as regras
+            // enquanto a segura (spec 73, R3), e `live` é de antes da espera.
+            let rules = {
+                let state = app.state::<AppState>();
+                let inner = state.lock();
+                let mail = inner.service(&scope.id).ok().and_then(|s| s.mail.as_ref());
+                mail.map(|m| m.rules.clone()).unwrap_or_default()
+            };
             let done = match before.as_ref().filter(|s| s.login == login(live)) {
                 None => Vec::new(),
                 Some(seen) => {
@@ -330,7 +338,7 @@ fn account(app: &AppHandle, scope: &Scope) -> Outcome {
                         &inbox,
                         seen.validity,
                         seen.last,
-                        &live.rules,
+                        &rules,
                         &seen.done,
                         &mut run,
                     ) {

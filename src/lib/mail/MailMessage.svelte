@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { invitationTime, type InvitationAnswer } from "./invitation";
+  import { eventTask, invitationTime, type InvitationAnswer } from "./invitation";
   import AssistButton from "../communication/AssistButton.svelte";
   import FollowButton from "../communication/FollowButton.svelte";
   import type { ServiceView } from "../api";
@@ -10,10 +10,12 @@
     ArrowLeft,
     AudioLines,
     Ban,
+    CalendarPlus,
     Download,
     Flag,
-    Forward,
     FolderInput,
+    Forward,
+    HardDriveDownload,
     Image,
     Inbox,
     LoaderCircle,
@@ -24,13 +26,12 @@
     PackageCheck,
     Paperclip,
     Printer,
-    HardDriveDownload,
     RefreshCw,
-    WifiOff,
     Reply,
     ReplyAll,
     ShieldAlert,
     Trash2,
+    WifiOff,
   } from "@lucide/svelte";
   import { locale, t, tk } from "../i18n.svelte";
   import AddressList from "../AddressList.svelte";
@@ -81,6 +82,9 @@
     receiptBusy = false,
     onreceipt = () => {},
     inviteBusy = false,
+    calendarBusy = false,
+    oncalendar,
+    onremember,
     oninvite,
     onsnooze,
   }: {
@@ -140,6 +144,10 @@
     onreceipt?: (send: boolean) => void;
     /** Respondendo ao convite (spec 69). */
     inviteBusy?: boolean;
+    calendarBusy?: boolean;
+    /** Convite para a agenda do computador e para as tarefas (spec 74). */
+    oncalendar?: () => void;
+    onremember?: () => void;
     /** Aceitar, talvez ou recusar; ausente: sem botões. */
     oninvite?: (answer: InvitationAnswer) => void;
     /** Adiar (spec 68); ausente: a pasta não deixa. */
@@ -394,6 +402,12 @@
       {/if}
       {#if inv.location}<span>{inv.location}</span>{/if}
       {#if inv.recurring}<span>{t("Evento recorrente. Confira as demais datas no convite.")}</span>{/if}
+      {#if !windowed && !inv.cancelled && (oncalendar || (onremember && eventTask(inv, "-")))}
+        <div class="answers">
+          {#if oncalendar}<button class="btn" disabled={calendarBusy || noNet} title={noNet ? why : undefined} onclick={oncalendar}><CalendarPlus size={15} /> {t("Adicionar à agenda")}</button>{/if}
+          {#if onremember && eventTask(inv, "-")}<button class="btn" onclick={onremember}><AlarmClock size={15} /> {t("Criar lembrete")}</button>{/if}
+        </div>
+      {/if}
       {#if inv.reply && oninvite && !windowed}
         {@const now = ANSWERS.find((a) => a.status === inv.reply!.status.toUpperCase())}
         <div class="answers" aria-busy={inviteBusy}>

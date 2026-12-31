@@ -5,15 +5,16 @@
     AtSign,
     Ban,
     CheckCheck,
+    ChevronDown,
+    ChevronRight,
+    Ellipsis,
     FolderInput,
     Globe,
     HardDriveDownload,
     Inbox,
-    ChevronDown,
-    ChevronRight,
-    LoaderCircle,
     ListFilter,
     ListTree,
+    LoaderCircle,
     Mail,
     MailOpen,
     Paperclip,
@@ -67,6 +68,7 @@
     onrules,
     onsite,
     onchoosefolder,
+    onfoldermenu,
     onsearch,
     onclearsearch,
     onmarkallread,
@@ -134,6 +136,8 @@
     onrules: () => void;
     onsite: () => void;
     onchoosefolder: (path: string) => void;
+    /** Menu da pasta aberta (spec 73); ausente: sem rede. */
+    onfoldermenu?: (at: { x: number; y: number }) => void;
     onsearch: (e: SubmitEvent) => void;
     onclearsearch: () => void;
     onmarkallread: () => void;
@@ -200,6 +204,11 @@
         <option value={f.path}>{"  ".repeat(Math.min(f.depth, 4))}{folderName(f)}{n ? ` (${n})` : ""}</option>
       {/each}
     </select>
+    <button class="icon-btn" disabled={!onfoldermenu} aria-haspopup="menu" aria-label={t("Opções da pasta")} title={t("Opções da pasta")}
+      onclick={(e) => {
+        const r = e.currentTarget.getBoundingClientRect();
+        onfoldermenu?.({ x: r.left, y: r.bottom + 4 });
+      }}><Ellipsis size={15} /></button>
     <button class="icon-btn" onclick={() => oncompose()} aria-label={t("Escrever")} title={t("Escrever")}><PenLine size={15} /></button>
     <button class="icon-btn" onclick={onsignature} aria-label={t("Assinatura")} title={t("Assinatura")}><Signature size={15} /></button>
     <button class="icon-btn" onclick={onaliases} aria-label={t("Meus endereços")} title={t("Meus endereços")}><AtSign size={15} /></button>
