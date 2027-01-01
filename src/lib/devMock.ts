@@ -352,6 +352,7 @@ export function installDevMock() {
   const usesReader = (s: ServiceView) =>
     !siteView.has(s.id) && (!!s.mail || (!!s.talk && !s.talk.site) || !!s.whatsappReader || mailSetup.has(s.id));
   const mailbox = mockMailbox();
+  const autoBackup: import("./api").AutoBackup = { dir: null, last: 0, error: null };
   // Geração (UIDVALIDITY) de cada pasta. `papeoMockRecreate("INBOX")` no
   // console simula a pasta recriada no servidor: ações da lista antiga
   // recebem o erro de geração, como o backend devolve.
@@ -790,7 +791,8 @@ export function installDevMock() {
         "mail_preview_attachment", "mail_save_attachment", "mail_save_attachments", "mail_forward_attachments",
         "mail_transcribe", "mail_view_window", "mail_scheduled", "mail_schedule_now",
         "mail_schedule_edit", "mail_schedule_cancel", "mail_search_folder", "mail_sender_check",
-        "mail_sender_known", "mail_invitation_reply", "mail_apply_rules"].includes(cmd)) {
+        "mail_sender_known", "mail_invitation_reply", "mail_apply_rules", "mail_invitation_calendar", "mail_folder_create",
+        "mail_folder_rename", "mail_folder_delete", "mail_folder_empty"].includes(cmd)) {
       const start = draftCommand ? args.draft : cmd === "mail_compose_window" ? args.start : null;
       const scope = (start ? (start as {owner?: AccountScope}).owner : args.scope) as AccountScope | undefined;
       const current = services.find(s => s.id === scope?.id);
@@ -1122,6 +1124,38 @@ export function installDevMock() {
         mailbox.invite(String(args.answer).toUpperCase());
         return new Promise((r) => setTimeout(() => r(params.has("convitetalvez")
           ? "A resposta do convite pode ter sido enviada: o servidor não respondeu." : null), 400));
+      }
+      case "mail_invitation_calendar":
+        needNet();
+        checkGen(args);
+        return !params.has("semagenda");
+      // Pastas (spec 73). `?pastafalha`: o servidor recusa.
+      case "mail_folder_create":
+      case "mail_folder_rename":
+      case "mail_folder_delete":
+      case "mail_folder_empty": {
+        needNet();
+        if (params.has("pastafalha")) throw "O servidor recusou.";
+        const s = find();
+        const path = String(args.folder ?? "");
+        const rules = s.mail?.rules ?? [];
+        if (cmd === "mail_folder_delete" && rules.some((r) => r.folder === path))
+          throw "Uma regra leva e-mails para esta pasta. Mude ou exclua a regra antes.";
+        const out = cmd === "mail_folder_create" ? mailbox.create(args.parent as string | null, String(args.name))
+          : cmd === "mail_folder_rename" ? { path: mailbox.rename(path, String(args.name)), notice: null }
+          : cmd === "mail_folder_delete" ? mailbox.removeFolder(path)
+          : mailbox.empty(path, args.seen as import("./api").MailEmptying | null);
+        return new Promise((r) => setTimeout(() => r(out), 300));
+      }
+      case "auto_backup_state":
+        return { ...autoBackup };
+      case "auto_backup_set":
+      case "auto_backup_now": {
+        if (cmd === "auto_backup_set") Object.assign(autoBackup, { dir: args.dir, last: 0, error: null });
+        if (autoBackup.dir) Object.assign(autoBackup, params.has("backupfalha")
+          ? { error: "A pasta do backup não foi encontrada." }
+          : { last: Math.floor(Date.now() / 1000), error: null });
+        return new Promise((r) => setTimeout(() => r({ ...autoBackup }), 300));
       }
       case "set_mail_rules": {
         const s = find();
@@ -1857,6 +1891,9 @@ export function installDevMock() {
         };
         return snap();
       }
+      // Só a pasta do backup automático: os outros diálogos seguem sem resposta.
+      case "plugin:dialog|open":
+        return (args.options as { directory?: boolean } | undefined)?.directory ? "/Users/ana/Documentos/Backups do Papeo" : null;
       case "preview_backup":
         return { services: services.map((s) => s.name), tasks: org.tasks.filter((t) => !t.done).length, notes: 1 };
       case "sync_status":
@@ -2117,6 +2154,37 @@ function mockMailbox() {
   return {
     folders,
     messages: list,
+    create(parent: string | null, name: string) {
+      const path = parent ? `${parent}/${name}` : name;
+      if (folders.some((f) => f.path === path)) throw "Já existe uma pasta com este nome.";
+      const at = parent ? folders.findIndex((f) => f.path === parent) + 1 : folders.length;
+      folders.splice(at, 0, { path, name, depth: path.split("/").length - 1, role: null });
+      return path;
+    },
+    rename(from: string, name: string) {
+      const to = [...from.split("/").slice(0, -1), name].join("/");
+      if (folders.some((f) => f.path === to)) throw "Já existe uma pasta com este nome.";
+      for (const f of folders) {
+        if (f.path !== from && !f.path.startsWith(`${from}/`)) continue;
+        const path = to + f.path.slice(from.length);
+        const box = boxes.get(f.path);
+        boxes.delete(f.path);
+        if (box) boxes.set(path, box);
+        if (f.path === from) f.name = name;
+        f.path = path;
+      }
+      return to;
+    },
+    removeFolder(path: string) {
+      if (folders.some((f) => f.path.startsWith(`${path}/`))) throw "Exclua antes as pastas que estão dentro desta.";
+      boxes.set("Lixeira", [...list(path), ...list("Lixeira")]);
+      boxes.delete(path);
+      folders.splice(folders.findIndex((f) => f.path === path), 1);
+    },
+    empty(path: string, seen: import("./api").MailEmptying | null) {
+      if (seen) boxes.set(path, list(path).filter((m) => m.uid > seen.last));
+      return seen ?? { count: list(path).length, last: Math.max(0, ...list(path).map((m) => m.uid)), validity: 1 };
+    },
     suspicion: (email: string) => odd.get(email) ?? null,
     trust: (email: string) => void odd.delete(email),
     invite(status: string) {

@@ -512,6 +512,14 @@ pub(super) fn get(pt: &str) -> Option<&'static str> {
             "A conta mudou no meio. Tente de novo." => "The account changed midway. Try again.",
             "E-mail enviado sem o pedido de confirmação de entrega: o servidor de envio desta conta não aceitou esse pedido." => "Email sent without the delivery confirmation request: this account's outgoing server did not accept that request.",
             "Não deu para gravar a etiqueta ({erro})." => "Couldn't save the label ({erro}).",
+            "Backup automático indisponível." => "Automatic backup unavailable.",
+            "Um backup já está em andamento." => "A backup is already running.",
+            "As contas não puderam ser lidas do disco; o backup não foi feito." => "The accounts couldn't be read from disk; no backup was made.",
+            "A conexão caiu, e não deu para saber se a pasta mudou de nome. Se mudou, confira as regras que levam a ela." => "The connection dropped, so it is unclear whether the folder was renamed. If it was, check the rules that use it.",
+            "A pasta mudou de nome, mas nem todas as regras e pendências acompanharam: {erro}" => "The folder was renamed, but not all rules and pending items followed it: {erro}",
+            "Uma regra leva e-mails para esta pasta. Mude ou exclua a regra antes." => "A rule moves emails to this folder. Change or delete the rule first.",
+            "Este convite não pode ir para a agenda." => "This invitation can't be added to the calendar.",
+            "convite" => "invitation",
         _ => return None,
     })
 }

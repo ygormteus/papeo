@@ -74,6 +74,11 @@ Como escrever e o ciclo de cada uma: [`../README.md`](../README.md). Modelo:
 | 69 | [Responder convites de reunião](69-responder-convites.md) | implementada (conferência com contas reais e no app nativo pendente) |
 | 70 | [Alerta de remetente suspeito](70-alerta-de-remetente.md) | implementada (conferência com contas reais e no app nativo pendente) |
 | 71 | [Regras para e-mails novos](71-regras-de-email.md) | implementada (conferência com contas reais e no app nativo pendente) |
+| 72 | [Conferência antes de enviar](72-conferencia-antes-de-enviar.md) | implementada (conferência no app nativo pendente) |
+| 73 | [Gerenciar pastas do e-mail](73-gerenciar-pastas.md) | implementada (conferência com contas reais e no app nativo pendente) |
+| 74 | [Convite na agenda e lembrete](74-convite-na-agenda.md) | implementada (conferência com contas reais e no app nativo pendente) |
+| 75 | [Lista de atalhos](75-lista-de-atalhos.md) | implementada (conferência no app nativo pendente) |
+| 76 | [Backup automático](76-backup-automatico.md) | implementada (conferência no app nativo pendente) |
 
 Nas tabelas de verificação, "não verificado" é dívida conhecida: o
 requisito existe no código, mas ninguém o viu funcionar naquela

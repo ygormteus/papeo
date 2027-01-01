@@ -1445,6 +1445,36 @@ pub async fn export_config(
     .map_err(|e| e.to_string())?
 }
 
+/// Backup automático deste computador (spec 76).
+#[tauri::command]
+pub async fn auto_backup_state(app: AppHandle) -> CmdResult<crate::auto_backup::View> {
+    ensure_unlocked(&app)?;
+    crate::auto_backup::view(&app)
+}
+
+/// Liga na pasta escolhida no diálogo nativo, ou desliga (`None`).
+#[tauri::command]
+pub async fn auto_backup_set(
+    app: AppHandle,
+    dir: Option<PathBuf>,
+) -> CmdResult<crate::auto_backup::View> {
+    ensure_unlocked(&app)?;
+    tauri::async_runtime::spawn_blocking(move || crate::auto_backup::set(&app, dir))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn auto_backup_now(app: AppHandle) -> CmdResult<crate::auto_backup::View> {
+    ensure_unlocked(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::auto_backup::now(&app)?;
+        crate::auto_backup::view(&app)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Lê e confere o backup fora dos trabalhadores do runtime (arquivo de até
 /// alguns MB, talvez num disco lento ou na rede).
 async fn read_backup(path: String) -> CmdResult<papeo_core::Backup> {
@@ -2412,6 +2442,67 @@ pub async fn mail_invitation_reply(
 ) -> CmdResult<Option<String>> {
     ensure_unlocked(&app)?;
     crate::mailbox::invitation_reply(app, scope, folder, uid, validity, answer).await
+}
+
+/// "Adicionar à agenda" (spec 74). `false`: nenhum programa abriu.
+#[tauri::command]
+pub async fn mail_invitation_calendar(
+    app: AppHandle,
+    scope: papeo_core::communication::Scope,
+    folder: String,
+    uid: u32,
+    validity: Option<u32>,
+) -> CmdResult<bool> {
+    ensure_unlocked(&app)?;
+    crate::mailbox::invitation_calendar(app, scope, folder, uid, validity).await
+}
+
+/// Cria uma pasta (spec 73) e devolve o caminho dela.
+#[tauri::command]
+pub async fn mail_folder_create(
+    app: AppHandle,
+    scope: papeo_core::communication::Scope,
+    parent: Option<String>,
+    name: String,
+) -> CmdResult<String> {
+    ensure_unlocked(&app)?;
+    crate::mail_folders::create(app, scope, parent, name).await
+}
+
+#[tauri::command]
+pub async fn mail_folder_rename(
+    app: AppHandle,
+    scope: papeo_core::communication::Scope,
+    folder: String,
+    name: String,
+) -> CmdResult<crate::mail_folders::Moved> {
+    ensure_unlocked(&app)?;
+    let moved = crate::mail_folders::rename(app.clone(), scope, folder, name).await?;
+    // As regras podem ter mudado.
+    publish(&app);
+    Ok(moved)
+}
+
+#[tauri::command]
+pub async fn mail_folder_delete(
+    app: AppHandle,
+    scope: papeo_core::communication::Scope,
+    folder: String,
+) -> CmdResult<()> {
+    ensure_unlocked(&app)?;
+    crate::mail_folders::delete(app, scope, folder).await
+}
+
+/// Esvazia a Lixeira ou o Spam (spec 73): sem `seen`, só conta.
+#[tauri::command]
+pub async fn mail_folder_empty(
+    app: AppHandle,
+    scope: papeo_core::communication::Scope,
+    folder: String,
+    seen: Option<papeo_core::mailbox::Emptying>,
+) -> CmdResult<papeo_core::mailbox::Emptying> {
+    ensure_unlocked(&app)?;
+    crate::mail_folders::empty(app, scope, folder, seen).await
 }
 
 /// Se o remetente pede atenção (spec 70): só olha os contatos guardados.

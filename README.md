@@ -106,7 +106,8 @@ Também dá para:
 
 - **Procurar com filtros** (de, para, assunto e período), na pasta aberta ou nas outras.
 - **Adiar** uma mensagem: ela sai da lista e volta ao topo na hora escolhida, com o Papeo aberto.
-- **Responder a um convite** de reunião. O evento não entra sozinho na sua agenda.
+- **Responder a um convite** de reunião. **Adicionar à agenda** abre o evento no programa de calendário do computador, e **Criar lembrete** cria uma tarefa.
+- **Criar, renomear e excluir pastas** e esvaziar a Lixeira e o Spam, pelo menu **⋯** da pasta. Esvaziar apaga para sempre.
 - Criar **Regras** para mover ou marcar os e-mails novos. Elas funcionam com o Papeo aberto e nunca excluem nada.
 - **Enviar por outro endereço** seu, cadastrado em **Meus endereços**, se o provedor permitir.
 - **Ler e-mail sem rede**: ligue em **Configurações → Geral → E-mail** para guardar as mensagens cifradas no computador.
@@ -241,7 +242,7 @@ O [modo experimental com perfis WebView2](CONTRIBUTING.md) só afeta contas nova
 | Aumentar / diminuir o zoom | `⌘ +` / `⌘ −` | `Ctrl +` / `Ctrl −` |
 | Voltar o zoom a 100% | `⌘ ⇧ 0` | `Ctrl Shift 0` |
 
-No **leitor de e-mail**: `/` busca, `j`/`k` (ou as setas) andam na lista, `r` responde, `a` responde a todos, `f` encaminha, `e` arquiva, `#` apaga, `s` marca com estrela, `u` marca como não lida e `Esc` desfaz a seleção. No editor, `⌘ B`/`I`/`U` (Windows: `Ctrl`) formatam e `⌘ K` cria um link.
+No **leitor de e-mail**: `?` mostra a lista de atalhos, `/` busca, `j`/`k` (ou as setas) andam na lista, `r` responde, `a` responde a todos, `f` encaminha, `e` arquiva, `#` apaga, `s` marca com estrela, `u` marca como não lida e `Esc` desfaz a seleção. No editor, `⌘ B`/`I`/`U` (Windows: `Ctrl`) formatam e `⌘ K` cria um link.
 
 ## Perguntas frequentes
 

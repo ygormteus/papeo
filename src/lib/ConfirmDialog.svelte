@@ -9,6 +9,7 @@
     confirmLabel,
     cancelLabel,
     danger = true,
+    disabled = false,
     onclose,
     oncancel,
     onconfirm,
@@ -20,6 +21,8 @@
     cancelLabel?: string;
     /** Botão de confirmar em vermelho (ação destrutiva). */
     danger?: boolean;
+    /** Ainda não dá para confirmar. */
+    disabled?: boolean;
     /** Esc, clique fora e, sem `oncancel`, o botão secundário. */
     onclose: () => void;
     /** Botão secundário, quando ele não equivale a só fechar. */
@@ -37,7 +40,7 @@
   <div class="actions">
     <!-- svelte-ignore a11y_autofocus -->
     <button class="btn" onclick={oncancel ?? onclose} autofocus>{cancelLabel ?? t("Cancelar")}</button>
-    <button class="btn btn-primary" class:danger onclick={onconfirm}>{confirmLabel}</button>
+    <button class="btn btn-primary" class:danger {disabled} onclick={onconfirm}>{confirmLabel}</button>
   </div>
 </Modal>
 

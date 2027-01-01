@@ -4,7 +4,7 @@ import type { MailAddr } from "../api";
 
 /** Domínio registrável, por aproximação: dois rótulos, ou três quando o do
  * meio é curto (`empresa.com.br`). */
-function base(email: string): string {
+export function base(email: string): string {
   const labels = email.slice(email.lastIndexOf("@") + 1).trim().toLowerCase().replace(/\.$/, "").split(".");
   const tld = labels[labels.length - 1] ?? "";
   const second = labels[labels.length - 2] ?? "";

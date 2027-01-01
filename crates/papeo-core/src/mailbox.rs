@@ -3,8 +3,11 @@
 //! [`crate::mail`]; aqui só os comandos de leitura e a montagem do que a tela
 //! mostra (HTML limpo, anexos, imagens embutidas).
 
+mod manage;
+pub use manage::{encode_mutf7, Emptying, Renamed, FOLDER_NAME_MAX, FOLDER_PATH_MAX};
+
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 

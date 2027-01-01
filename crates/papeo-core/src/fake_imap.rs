@@ -13,7 +13,8 @@
 //! número de sequência e `UID FETCH` (resumo, `BODY[]`/`BODY.PEEK[]`,
 //! `RFC822.SIZE`, `BODYSTRUCTURE` respondido sem estrutura), `UID SEARCH`
 //! (texto, pessoas, assunto, datas, `UID`, `OR`…), `UID STORE`/`STORE` de
-//! marcações, `UID MOVE`/`COPY` e `APPEND`. O resto recebe `BAD`.
+//! marcações, `UID MOVE`/`COPY`, `APPEND`, `CREATE`, `RENAME`, `DELETE` e
+//! `UID EXPUNGE`/`EXPUNGE`. O resto recebe `BAD`.
 
 #[cfg(test)]
 use crate::mail::Imap;
@@ -281,9 +282,17 @@ fn answer(
         out.extend(b"* BYE ate logo\r\n");
         out.extend(ok("LOGOUT"));
         return (out, true);
+    } else if upper == "LIST \"\" \"\"" {
+        out.extend(b"* LIST (\\Noselect) \"/\" \"\"\r\n");
+        out.extend(ok("LIST"));
     } else if upper.starts_with("LIST ") {
         let status = upper.contains("RETURN (STATUS");
-        for f in &state.folders {
+        // `LIST "" "Pasta/*"`: só as de dentro.
+        let inside = first_string(command[5..].trim_start_matches("\"\" "))
+            .filter(|p| p != "*")
+            .and_then(|p| p.strip_suffix('*').map(str::to_owned))
+            .unwrap_or_default();
+        for f in state.folders.iter().filter(|f| f.path.starts_with(&inside)) {
             let flags = f.special.clone().unwrap_or_default();
             out.extend(format!("* LIST ({flags}) \"/\" {}\r\n", quote(&f.path)).bytes());
             if status {
@@ -293,6 +302,42 @@ fn answer(
             }
         }
         out.extend(ok("LIST"));
+    } else if upper.starts_with("SUBSCRIBE ") || upper.starts_with("UNSUBSCRIBE ") {
+        out.extend(ok("feito"));
+    } else if let Some(rest) = strip_ci(command, "CREATE ") {
+        match first_string(rest).filter(|p| state.folder(p).is_none()) {
+            Some(path) => {
+                state.folders.push(FakeFolder::new(&path, 900));
+                out.extend(ok("CREATE"));
+            }
+            None => out.extend(format!("{tag} NO [ALREADYEXISTS] ja existe\r\n").bytes()),
+        }
+    } else if let Some(rest) = strip_ci(command, "DELETE ") {
+        let path = first_string(rest).filter(|p| state.folder(p).is_some());
+        match path {
+            Some(path) => {
+                state.folders.retain(|f| f.path != path);
+                out.extend(ok("DELETE"));
+            }
+            None => out.extend(format!("{tag} NO pasta inexistente\r\n").bytes()),
+        }
+    } else if let Some(rest) = strip_ci(command, "RENAME ") {
+        // Os testes não usam aspas nem espaços duplos nos nomes.
+        let names = rest
+            .trim_matches('"')
+            .split_once("\" \"")
+            .map(|(a, b)| (a.to_owned(), b.to_owned()));
+        match names.filter(|(a, _)| state.folder(a).is_some()) {
+            Some((from, to)) => {
+                for f in &mut state.folders {
+                    if f.path == from || f.path.starts_with(&format!("{from}/")) {
+                        f.path = format!("{to}{}", &f.path[from.len()..]);
+                    }
+                }
+                out.extend(ok("RENAME"));
+            }
+            None => out.extend(format!("{tag} NO pasta inexistente\r\n").bytes()),
+        }
     } else if upper.starts_with("STATUS ") {
         match first_string(&command[7..]).and_then(|p| state.folder(&p)) {
             Some(f) => {
@@ -355,6 +400,19 @@ fn answer(
             );
             out.extend(b"\r\n");
             out.extend(ok("SEARCH"));
+        } else if let Some(rest) = strip_ci(command, "UID EXPUNGE ") {
+            let gone: Vec<u32> = pick(folder, rest, true)
+                .into_iter()
+                .filter(|(_, m)| m.flags.iter().any(|f| f == "\\Deleted"))
+                .map(|(_, m)| m.uid)
+                .collect();
+            folder.messages.retain(|m| !gone.contains(&m.uid));
+            out.extend(ok("EXPUNGE"));
+        } else if upper == "EXPUNGE" {
+            folder
+                .messages
+                .retain(|m| !m.flags.iter().any(|f| f == "\\Deleted"));
+            out.extend(ok("EXPUNGE"));
         } else if let Some(rest) = strip_ci(command, "UID STORE ") {
             store(folder, rest, true);
             out.extend(ok("STORE"));

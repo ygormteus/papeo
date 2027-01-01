@@ -364,6 +364,15 @@ pub fn reminder(
     }
 }
 
+/// Busca salva: a pasta vai nos filtros como `"folder": "/caminho"`.
+fn follow_search(filters: &str, renamed: &crate::mailbox::Renamed) -> Option<String> {
+    let mut json: serde_json::Value = serde_json::from_str(filters).ok()?;
+    let folder = json.get_mut("folder")?;
+    let new = renamed.apply(folder.as_str()?.strip_prefix('/')?)?;
+    *folder = format!("/{new}").into();
+    Some(json.to_string())
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(test, derive(Clone))]
 #[serde(deny_unknown_fields)]
@@ -414,6 +423,39 @@ impl Board {
             }
         }
         self.records
+    }
+
+    /// Pasta de e-mail renomeada (spec 73, R3): pendências e favoritas
+    /// seguem o nome novo. `true`: algo mudou.
+    pub fn follow_folder(&mut self, renamed: &crate::mailbox::Renamed) -> bool {
+        let mut changed = false;
+        for row in &mut self.records {
+            let path = match &mut row.data {
+                Data::Follow {
+                    origin: Origin::Mail { folder, .. },
+                    ..
+                } => folder,
+                Data::Folder { path, .. } => path,
+                Data::Search { filters, .. } => {
+                    if let Some(new) = follow_search(filters, renamed) {
+                        *filters = new;
+                        self.revision += 1;
+                        row.revision = self.revision;
+                        changed = true;
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            let Some(new) = renamed.apply(path).filter(|new| new != path) else {
+                continue;
+            };
+            *path = new;
+            self.revision += 1;
+            row.revision = self.revision;
+            changed = true;
+        }
+        changed
     }
 
     /// Lembretes em que uma resposta ainda interessa: os que a pessoa não
@@ -754,5 +796,50 @@ mod tests {
             board.change(&s, item, false, |_| true),
             Err(Conflict::Invalid)
         );
+    }
+
+    #[test]
+    fn the_board_follows_a_renamed_folder() {
+        let renamed = crate::mailbox::Renamed {
+            from: "Avisos".into(),
+            to: "Banco".into(),
+            delimiter: Some('/'),
+        };
+        let filters = |folder: &str| format!(r#"{{"folder":"{folder}","text":"a"}}"#);
+        assert_eq!(
+            follow_search(&filters("/Avisos/2026"), &renamed),
+            Some(filters("/Banco/2026"))
+        );
+        // Papel (`inbox`), outra pasta ou texto que não é JSON: nada muda.
+        assert_eq!(follow_search(&filters("Avisos"), &renamed), None);
+        assert_eq!(follow_search(&filters("/Outra"), &renamed), None);
+        assert_eq!(follow_search("x", &renamed), None);
+
+        let mut row = follow();
+        if let Data::Follow { origin, .. } = &mut row.data {
+            *origin = Origin::Mail {
+                folder: "Avisos".into(),
+                uid: 7,
+                validity: 1,
+                message_id: None,
+                peer: None,
+            };
+        }
+        let mut board = Board::new(Scope {
+            id: "a".into(),
+            session: "a".into(),
+            url: String::new(),
+            mail: None,
+            talk: None,
+            whatsapp: false,
+        });
+        board.records.push(row);
+        let before = board.revision;
+        assert!(board.follow_folder(&renamed));
+        assert!(board.revision > before);
+        assert_eq!(board.records[0].revision, board.revision);
+        assert!(matches!(&board.records[0].data,
+            Data::Follow { origin: Origin::Mail { folder, .. }, .. } if folder == "Banco"));
+        assert!(!board.follow_folder(&renamed));
     }
 }

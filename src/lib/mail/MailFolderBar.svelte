@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { AtSign, CalendarClock, CircleAlert, Folder, Globe, ListFilter, PenLine, Signature } from "@lucide/svelte";
+  import { AtSign, CalendarClock, CircleAlert, Ellipsis, Folder, FolderPlus, Globe, ListFilter, PenLine, Signature } from "@lucide/svelte";
   import { t } from "../i18n.svelte";
   import type { MailFolder, ServiceView } from "../api";
   import { ROLE_ICON, folderName, unseenOf } from "./folders";
@@ -22,6 +22,8 @@
     scheduledOn = false,
     scheduledWarn = false,
     onscheduled = () => {},
+    canManage = true,
+    onmenu,
   }: {
     folders: MailFolder[];
     /** Caminho da pasta aberta. */
@@ -44,9 +46,17 @@
     /** Selo de atenção: algum precisa da pessoa, ou o app não abre sozinho. */
     scheduledWarn?: boolean;
     onscheduled?: () => void;
+    /** Sem rede, as pastas não mudam (spec 73). */
+    canManage?: boolean;
+    /** Menu da pasta, ou criar na raiz (`null`). */
+    onmenu: (at: { x: number; y: number }, f: MailFolder | null) => void;
   } = $props();
 
   const status = $derived(mailStatus?.state);
+  function menuAt(e: MouseEvent, f: MailFolder | null) {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    onmenu({ x: r.left, y: r.bottom + 4 }, f);
+  }
 </script>
 
 <nav class="folders" aria-label={t("Pastas")}>
@@ -57,7 +67,13 @@
     {#each folders as f (f.path)}
       {@const Icon = f.role ? ROLE_ICON[f.role] : Folder}
       {@const n = unseenOf(f, unread)}
-      <li>
+      <li
+        class="row"
+        oncontextmenu={(e) => {
+          e.preventDefault();
+          if (canManage) onmenu({ x: e.clientX, y: e.clientY }, f);
+        }}
+      >
         <button
           class="folder"
           class:on={f.path === folder && !scheduledOn}
@@ -75,6 +91,10 @@
           <span>{folderName(f)}</span>
           {#if n}<span class="count" aria-label={t("{n} não lidas", { n })}>{n}</span>{/if}
         </button>
+        {#if canManage}
+          <button class="more" aria-haspopup="menu" aria-label={t("Opções de {pasta}", { pasta: folderName(f) })}
+            title={t("Opções de {pasta}", { pasta: folderName(f) })} onclick={(e) => menuAt(e, f)}><Ellipsis size={15} /></button>
+        {/if}
       </li>
     {/each}
     {#if scheduled}
@@ -84,6 +104,13 @@
           <span>{t("Agendados")}</span>
           {#if scheduledWarn}<span class="warn" aria-label={t("Precisa de atenção")}><CircleAlert size={13} /></span>{/if}
           <span class="count muted">{scheduled}</span>
+        </button>
+      </li>
+    {/if}
+    {#if folders.length}
+      <li>
+        <button class="folder new" disabled={!canManage} title={canManage ? undefined : t("Sem conexão")} onclick={(e) => menuAt(e, null)}>
+          <FolderPlus size={15} /> <span>{t("Nova pasta…")}</span>
         </button>
       </li>
     {/if}
@@ -139,6 +166,38 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .row {
+    position: relative;
+  }
+  /* O botão aparece com o ponteiro ou o foco na linha, no lugar do número. */
+  .more {
+    position: absolute;
+    top: 50%;
+    right: 4px;
+    transform: translateY(-50%);
+    display: inline-flex;
+    padding: 4px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: var(--bg-hover);
+    color: var(--text-muted);
+    cursor: pointer;
+    opacity: 0;
+  }
+  .row:hover .more,
+  .row:focus-within .more {
+    opacity: 1;
+  }
+  .more:hover {
+    color: var(--text);
+  }
+  .row:hover .count,
+  .row:focus-within .count {
+    visibility: hidden;
+  }
+  .folder.new {
+    color: var(--text-muted);
   }
   .folder:hover {
     background: var(--bg-hover);

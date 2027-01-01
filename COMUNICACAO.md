@@ -36,7 +36,7 @@ Em **Agendados → Enviar agora**, o Papeo mantém uma cópia protegida até a f
 
 Para contas com senha, abra **E-mail por IMAP… → Servidor de envio (SMTP)** pelo menu da conta. Teste a configuração detectada ou informe os dados de envio fornecidos pelo provedor. O modo personalizado pede sua própria credencial. **Testar conexão e login** verifica a conexão protegida e a autenticação sem mandar uma mensagem. Uma mudança de servidor pode exigir revisão dos envios pendentes. O login Microsoft continua no fluxo próprio.
 
-Convites de calendário compatíveis mostram data, hora e local. Confira a zona indicada, especialmente se o convite estiver cancelado, for recorrente ou usar uma zona desconhecida. A visualização não confirma presença.
+Convites de calendário compatíveis mostram data, hora e local. Confira a zona indicada, especialmente se o convite estiver cancelado, for recorrente ou usar uma zona desconhecida. A visualização não confirma presença. **Adicionar à agenda** abre o evento no programa de calendário do computador, que pede a confirmação dele.
 
 ## Use as redes sociais
 

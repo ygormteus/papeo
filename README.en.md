@@ -108,7 +108,8 @@ You can also:
 
 - **Search with filters** (from, to, subject and period), in the open folder or in the others.
 - **Snooze** a message: it leaves the list and returns to the top at the time you choose, while Papeo is open.
-- **Reply to a meeting invitation**. The event is not added to your calendar automatically.
+- **Reply to a meeting invitation**. **Add to calendar** opens the event in your computer's calendar app, and **Create reminder** creates a task.
+- **Create, rename and delete folders**, and empty Trash and Spam, from the folder's **⋯** menu. Emptying deletes the messages forever.
 - Create **Rules** to move or mark new email. They work while Papeo is open and never delete anything.
 - **Send from another address** of yours, registered in **My addresses**, if the provider allows it.
 - **Read email offline**: turn it on in **Settings → General → Email** to keep encrypted messages on your computer.
@@ -243,7 +244,7 @@ The [experimental mode with WebView2 profiles](CONTRIBUTING.md) (in Portuguese) 
 | Zoom in / out | `⌘ +` / `⌘ −` | `Ctrl +` / `Ctrl −` |
 | Reset zoom to 100% | `⌘ ⇧ 0` | `Ctrl Shift 0` |
 
-In the **email reader**: `/` searches, `j`/`k` (or the arrows) move through the list, `r` replies, `a` replies to all, `f` forwards, `e` archives, `#` deletes, `s` stars, `u` marks as unread and `Esc` clears the selection. In the editor, `⌘ B`/`I`/`U` (Windows: `Ctrl`) format text and `⌘ K` creates a link.
+In the **email reader**: `?` shows the list of shortcuts, `/` searches, `j`/`k` (or the arrows) move through the list, `r` replies, `a` replies to all, `f` forwards, `e` archives, `#` deletes, `s` stars, `u` marks as unread and `Esc` clears the selection. In the editor, `⌘ B`/`I`/`U` (Windows: `Ctrl`) format text and `⌘ K` creates a link.
 
 ## Frequently asked questions
 

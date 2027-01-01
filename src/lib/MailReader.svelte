@@ -10,14 +10,16 @@
   import ContextMenu from "./ContextMenu.svelte";
   import MailDraftTabs from "./mail/MailDraftTabs.svelte";
   import MailFolderBar from "./mail/MailFolderBar.svelte";
+  import MailFolderMenu, { type FolderChange } from "./mail/MailFolderMenu.svelte";
   import MailList from "./mail/MailList.svelte";
+  import ShortcutsDialog from "./ShortcutsDialog.svelte";
   import { scopeOf, matchesScope, type AccountScope } from "./communication/records";
   import MailSearch from "./mail/MailSearch.svelte";
   import MailSnooze from "./mail/MailSnooze.svelte";
   import MailSnoozed from "./mail/MailSnoozed.svelte";
   import { snoozedIn, snoozeKey, splitSnoozed, type Snoozed } from "./communication/snooze";
   import { cleanLabel, createItem, type Follow, type Item } from "./communication/records";
-  import type { InvitationAnswer } from "./mail/invitation";
+  import { eventTask, type InvitationAnswer } from "./mail/invitation";
   import MailMessageView from "./mail/MailMessage.svelte";
   import MailSending from "./mail/MailSending.svelte";
   import MailScheduledList from "./mail/MailScheduled.svelte";
@@ -311,6 +313,31 @@
     } catch (err) {
       error = errorMessage(err);
     }
+  }
+
+  // ---- Gerenciar pastas (spec 73)
+
+  let folderMenu = $state<{ x: number; y: number; folder: MailFolder | null } | null>(null);
+  async function folderChanged(change: FolderChange) {
+    const open = folder;
+    // O texto das que saíram para sempre não fica na memória.
+    if (change.kind !== "created") cache.clear();
+    if (change.kind === "renamed") {
+      await loadFolders(true);
+      // A aberta era ela, ou estava dentro dela: continua no nome novo.
+      const moved = open.startsWith(change.from) ? change.path + open.slice(change.from.length) : "";
+      if (folders.some((f) => f.path === moved) && !folders.some((f) => f.path === open)) chooseFolder(moved);
+      return;
+    }
+    await loadFolders(true);
+    if (change.kind === "created") return chooseFolder(change.path);
+    if (folder !== open) chooseFolder(folder);
+    else if (open === change.path) {
+      picked = [];
+      closeMessage();
+      void loadList();
+    }
+    void loadCounts();
   }
 
   // ---- Não lidas por pasta (spec 40)
@@ -1543,6 +1570,36 @@
     }
   }
 
+  // ---- Convite na agenda e nas tarefas (spec 74)
+
+  let calendarBusy = $state(false);
+  async function toCalendar() {
+    const m = message;
+    if (!m || calendarBusy) return;
+    const path = folder;
+    calendarBusy = true;
+    try {
+      const opened = await api.mailInvitationCalendar(service, path, m.uid, messageGen);
+      ontoast(opened ? t("Confirme no programa de calendário que abriu.") : t("Nenhum programa abriu o evento. O arquivo está em Downloads."));
+    } catch (err) {
+      if (isStaleMail(err)) return invalidate(path, err);
+      ontoast(errorMessage(err));
+    } finally {
+      calendarBusy = false;
+    }
+  }
+  async function rememberEvent() {
+    const inv = message?.invitation;
+    const task = inv && eventTask(inv, t("(sem título)"));
+    if (!task) return;
+    try {
+      await api.saveTask(null, task);
+      ontoast(t("Lembrete criado em Tarefas."));
+    } catch (err) {
+      ontoast(errorMessage(err));
+    }
+  }
+
   // ---- Descadastrar (List-Unsubscribe, spec 28)
 
   function unsubscribe(target: string) {
@@ -1836,11 +1893,13 @@
     return true;
   }
 
+  /** Lista de atalhos (spec 75). */
+  let keysOpen = $state(false);
   /** Atalhos de teclado do leitor (spec 28). */
   function shortcut(e: KeyboardEvent) {
     if (printKey(e)) return;
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
-    if (composing || unset || noPassword || moveMenu) return;
+    if (composing || unset || noPassword || moveMenu || folderMenu) return;
     const el = e.target as HTMLElement | null;
     if (el?.closest?.("input, textarea, select, [contenteditable]")) return;
     if (document.querySelector("[role='dialog'], dialog[open]")) return;
@@ -1852,6 +1911,8 @@
     switch (e.key) {
       case "/":
         return act(() => searchInput?.focus());
+      case "?":
+        return act(() => (keysOpen = true));
       case "e":
         if (offline) return;
         if (any && hasArchive && current?.role !== "archive" && current?.role !== "all")
@@ -1941,6 +2002,8 @@
       scheduled={scheduledList.length}
       scheduledOn={showScheduled}
       scheduledWarn={schedWarn}
+      canManage={!offline}
+      onmenu={(at, f) => (folderMenu = { ...at, folder: f })}
       onscheduled={() => {
         showScheduled = true;
         closeMessage();
@@ -1959,6 +2022,7 @@
       />
     {:else}
     <MailList
+      onfoldermenu={offline || !current ? undefined : (at) => (folderMenu = { ...at, folder: current ?? null })}
       {folders}
       {folder}
       {current}
@@ -2125,6 +2189,9 @@
           onreceipt={answerReceipt}
           {inviteBusy}
           oninvite={answerInvite}
+          {calendarBusy}
+          oncalendar={toCalendar}
+          onremember={rememberEvent}
           onsnooze={current?.role === "inbox" && messageGen !== null
             ? () => (snoozing = { message: m, folder, gen: messageGen! })
             : undefined}
@@ -2150,6 +2217,12 @@
 
 {#if moveMenu}
   <ContextMenu x={moveMenu.x} y={moveMenu.y} items={moveMenu.items} maxX={window.innerWidth} onclose={() => (moveMenu = null)} />
+{/if}
+{#if folderMenu}
+  <MailFolderMenu {service} at={folderMenu} {ontoast} onchanged={(c) => void folderChanged(c)} onclose={() => (folderMenu = null)} />
+{/if}
+{#if keysOpen}
+  <ShortcutsDialog lock modes onclose={() => (keysOpen = false)} />
 {/if}
 {#if snoozing}
   <MailSnooze subject={snoozing.message.subject || t("(sem assunto)")} onsnooze={snooze} onclose={() => (snoozing = null)} />

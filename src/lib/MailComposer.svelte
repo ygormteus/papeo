@@ -71,6 +71,7 @@
   import { fingerprint, scopeOf, matchesScope } from "./communication/records";
   import { getWindowLock } from "./communication/windowLock";
   import { forgotAttachment } from "./communication/mail";
+  import { checkSend, type SendCheck } from "./mail/check";
   import AddressInput from "./AddressInput.svelte";
   import MailEditor from "./MailEditor.svelte";
   import MailAttachments from "./mail/MailAttachments.svelte";
@@ -205,12 +206,19 @@
   let clearFrom: HTMLElement | null = null;
   const templates = lazy(() => import("./communication/Templates.svelte"), false);
   let templateOwner = $state("");
-  let attachmentAsk = $state<{at:number|null; key:string} | null>(null);
-  // A confirmação vale só para este texto, destinatários e remetente.
-  function confirmationKey() { return JSON.stringify([fingerprint(service),from,subject,body,to,cc,bcc]); }
-  function checkAttachment(at:number|null,confirmed?:string) {
-    if (forgotAttachment(subject,body,files.length) && confirmed !== confirmationKey()) {
-      attachmentAsk = {at,key:confirmationKey()};
+  let sendAsk = $state<{at:number|null; key:string; noFile:boolean; check:SendCheck} | null>(null);
+  // A confirmação vale só para este texto, anexos, destinatários e remetente.
+  function confirmationKey() { return JSON.stringify([fingerprint(service),from,subject,body,to,cc,bcc,files.map((f) => [f.name, f.size])]); }
+  /** Uma pergunta só, com tudo o que parece esquecido (spec 72). */
+  function checkBefore(at:number|null,confirmed?:string) {
+    if (confirmed === confirmationKey()) return true;
+    const noFile = forgotAttachment(subject,body,files.length);
+    const known = start.inReplyTo ? [...splitAddresses(start.to ?? ""),...splitAddresses(start.cc ?? "")] : [];
+    const check = checkSend(
+      {from:sender,subject,to:splitAddresses(to),cc:splitAddresses(cc),bcc:splitAddresses(bcc)},
+      known, [main,...(service.mail?.aliases ?? [])]);
+    if (noFile || check.noSubject || check.crowd || check.outside.length) {
+      sendAsk = {at,key:confirmationKey(),noFile,check};
       sending=false;
       return false;
     }
@@ -267,7 +275,7 @@
       actionGeneration++;
       scheduling = false;
       templateOwner = "";
-      attachmentAsk = null;
+      sendAsk = null;
       clearAsk = false;
       cloudPicking = false;
       cloudLink = null;
@@ -715,7 +723,7 @@
     // salvamento atrasado o recriaria.
     await saving?.catch(() => {});
     if (!canSubmit(ticket)) return;
-    if (!checkAttachment(null,confirmed)) return;
+    if (!checkBefore(null,confirmed)) return;
     const draft = draftOf();
     try {
       if (undoSecs > 0) {
@@ -781,7 +789,7 @@
     if (!canSubmit(ticket, failed)) return;
     await saving?.catch(() => {});
     if (!canSubmit(ticket)) return;
-    if (!checkAttachment(at,confirmed)) return;
+    if (!checkBefore(at,confirmed)) return;
     try {
       await api.mailSchedule(accountId, draftOf(), at);
       finished = true;
@@ -1075,22 +1083,46 @@
   />
 {/if}
 
-{#if attachmentAsk && sameAccount}
-  {@const pending = attachmentAsk}
-  <ConfirmDialog title={t("Faltou o anexo?")}
-    message={t("O texto menciona um anexo, mas nenhum arquivo foi adicionado. Remetente: {conta}.",{conta:sender})}
-    confirmLabel={pending.at == null ? t("Enviar sem anexo") : t("Agendar sem anexo")}
+{#if sendAsk && sameAccount}
+  {@const pending = sendAsk}
+  {@const c = pending.check}
+  {@const onlyFile = pending.noFile && !c.noSubject && !c.crowd && !c.outside.length}
+  <ConfirmDialog title={onlyFile ? t("Faltou o anexo?") : t("Conferir antes de enviar")}
+    message={onlyFile
+      ? t("O texto menciona um anexo, mas nenhum arquivo foi adicionado. Remetente: {conta}.",{conta:sender})
+      : t("Remetente: {conta}.",{conta:sender})}
+    confirmLabel={onlyFile
+      ? pending.at == null ? t("Enviar sem anexo") : t("Agendar sem anexo")
+      : pending.at == null ? t("Enviar assim mesmo") : t("Agendar assim mesmo")}
     cancelLabel={t("Voltar ao e-mail")} danger={false}
-    onclose={() => attachmentAsk = null}
+    onclose={() => sendAsk = null}
     onconfirm={() => {
-      attachmentAsk = null;
-      if (pending.key !== confirmationKey()) return;
-      if (pending.at != null) void schedule(pending.at,pending.key);
-      else void send(undefined,pending.key);
-    }}/>
+      // Lidos antes de fechar: `pending` acompanha `sendAsk`.
+      const { at, key } = pending;
+      sendAsk = null;
+      if (key !== confirmationKey()) return;
+      if (at != null) void schedule(at,key);
+      else void send(undefined,key);
+    }}>
+    {#if !onlyFile}
+      <ul class="checks">
+        {#if c.noSubject}<li>{t("O assunto está vazio.")}</li>{/if}
+        {#if pending.noFile}<li>{t("O texto menciona um anexo, mas nenhum arquivo foi adicionado.")}</li>{/if}
+        {#if c.crowd}<li>{t("{n} pessoas em Para e Cc vão ver os endereços umas das outras. Para esconder, use Cco.",{n:c.crowd})}</li>{/if}
+        {#if c.outside.length}<li>{t("Vai para colegas e também para fora da empresa:")} <strong>{c.outside.slice(0,8).join(", ")}{c.outside.length > 8 ? " " + t("e mais {n}",{n:c.outside.length-8}) : ""}</strong></li>{/if}
+      </ul>
+    {/if}
+  </ConfirmDialog>
 {/if}
 
 <style>
+  .checks {
+    margin: -8px 0 20px;
+    padding-left: 20px;
+    display: grid;
+    gap: 8px;
+    overflow-wrap: anywhere;
+  }
   .sending-as {
     font-size: 12px;
     color: var(--text-muted);

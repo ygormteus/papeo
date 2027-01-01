@@ -2325,7 +2325,9 @@ fn mail_cases(app: &AppHandle) -> Result<(), String> {
     mail_compose_case(app, &bed)?;
     mail_alias_case(app, &bed)?;
     mail_invitation_case(app, &bed)?;
-    mail_rules_case(app, &bed)
+    mail_rules_case(app, &bed)?;
+    mail_folders_case(app, &bed)?;
+    auto_backup_case(app)
 }
 
 /// Spec 40: não lidas por pasta; Lixeira não conta; a segunda rodada em
@@ -3166,6 +3168,144 @@ fn mail_rules_case(app: &AppHandle, bed: &MailBed) -> Result<(), String> {
         ));
     }
     println!("SELFTEST ok   e-mail: a regra move e marca o que chega depois dela, e o antigo fica (spec 71)");
+    Ok(())
+}
+
+/// Spec 73: criar, renomear (a regra acompanha), recusar a exclusão com
+/// regra, excluir levando as mensagens à Lixeira e esvaziar só o contado.
+fn mail_folders_case(app: &AppHandle, bed: &MailBed) -> Result<(), String> {
+    use crate::mail_folders as folders;
+    use tauri::async_runtime::block_on;
+    let scope = crate::mailbox::sender_scope(app, &bed.id)?;
+    let wrong = |what: &str| format!("e-mail (pastas): {what}");
+    let path = block_on(folders::create(
+        app.clone(),
+        scope.clone(),
+        None,
+        "Ações".into(),
+    ))?;
+    bed.imap
+        .state()
+        .folder_mut(&path)
+        .ok_or_else(|| wrong("a pasta criada não existe no servidor"))?
+        .add(raw_mail(73, "Contrato 7301", "Texto"), &[]);
+    let rule = |folder: &str| -> Result<(), String> {
+        let rules = if folder.is_empty() {
+            Vec::new()
+        } else {
+            papeo_core::mail_rules::checked(
+                serde_json::from_value(
+                    serde_json::json!([{ "from": "nunca73@", "folder": folder }]),
+                )
+                .map_err(|e| e.to_string())?,
+            )?
+        };
+        app.state::<AppState>().update(|inner| {
+            if let Some(mail) = inner.service_mut(&bed.id)?.mail.as_mut() {
+                mail.rules = rules;
+            }
+            Ok(())
+        })
+    };
+    rule(&path)?;
+    let moved = block_on(folders::rename(
+        app.clone(),
+        scope.clone(),
+        path,
+        "Papéis".into(),
+    ))?;
+    let followed = app
+        .state::<AppState>()
+        .lock()
+        .service(&bed.id)?
+        .mail
+        .as_ref()
+        .is_some_and(|m| m.rules.iter().any(|r| r.folder == moved.path));
+    if !followed || moved.notice.is_some() {
+        return Err(wrong("a regra não acompanhou o nome novo"));
+    }
+    let delete = || {
+        block_on(folders::delete(
+            app.clone(),
+            scope.clone(),
+            moved.path.clone(),
+        ))
+    };
+    if delete().is_ok() {
+        return Err(wrong("excluiu uma pasta que é destino de regra"));
+    }
+    rule("")?;
+    delete()?;
+    let holds = |folder: &str, text: &str| {
+        bed.imap.state().folder(folder).is_some_and(|f| {
+            f.messages
+                .iter()
+                .any(|m| String::from_utf8_lossy(&m.raw).contains(text))
+        })
+    };
+    if bed.imap.state().folder(&moved.path).is_some() || !holds("Lixeira", "Contrato 7301") {
+        return Err(wrong("a pasta não saiu ou a mensagem não foi à Lixeira"));
+    }
+    let empty = |folder: &str, seen| {
+        block_on(folders::empty(
+            app.clone(),
+            scope.clone(),
+            folder.into(),
+            seen,
+        ))
+    };
+    if empty("INBOX", None).is_ok() {
+        return Err(wrong("aceitou esvaziar a Caixa de Entrada"));
+    }
+    let seen = empty("Lixeira", None)?;
+    // Chegou depois da pergunta: fica.
+    bed.imap
+        .state()
+        .folder_mut("Lixeira")
+        .ok_or_else(|| wrong("sem Lixeira"))?
+        .add(raw_mail(73, "Depois 7302", "Texto"), &[]);
+    empty("Lixeira", Some(seen))?;
+    if seen.count == 0 || holds("Lixeira", "Contrato 7301") || !holds("Lixeira", "Depois 7302") {
+        return Err(wrong("esvaziar não apagou só o que foi contado"));
+    }
+    println!("SELFTEST ok   e-mail: pasta criada, renomeada com a regra, excluída e Lixeira esvaziada (spec 73)");
+    Ok(())
+}
+
+/// Spec 76: ligar grava a primeira cópia, que abre como backup; a pasta que
+/// some vira erro visível e não é recriada; desligar deixa o arquivo.
+fn auto_backup_case(app: &AppHandle) -> Result<(), String> {
+    use crate::auto_backup as auto;
+    let base = base_dir();
+    let dir = base.join("copias");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    auto::init(app, base.join("auto-backup.json"));
+    let view = |v: auto::View| serde_json::to_value(v).map_err(|e| e.to_string());
+    let on = view(auto::set(app, Some(dir.clone()))?)?;
+    let files = || -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(&dir)
+            .map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default()
+    };
+    let first = files();
+    if first.len() != 1 || !on["error"].is_null() || on["last"].as_u64() == Some(0) {
+        return Err(format!("backup automático: {on} com {first:?}"));
+    }
+    papeo_core::read_backup(&first[0], crate::organizer::now_ms())
+        .map_err(|e| format!("backup automático: a cópia não abre: {e}"))?;
+    let away = base.join("copias-fora");
+    std::fs::rename(&dir, &away).map_err(|e| e.to_string())?;
+    auto::now(app)?;
+    let lost = view(auto::view(app)?)?;
+    if lost["error"].is_null() || dir.exists() {
+        return Err(format!("backup automático: pasta ausente: {lost}"));
+    }
+    std::fs::rename(&away, &dir).map_err(|e| e.to_string())?;
+    auto::set(app, None)?;
+    if files() != first {
+        return Err("backup automático: desligar mexeu nos arquivos".into());
+    }
+    println!("SELFTEST ok   backup automático: grava, mostra a pasta que sumiu e desliga sem apagar (spec 76)");
     Ok(())
 }
 
