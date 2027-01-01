@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api, type MailAddr } from "./api";
   import { t } from "./i18n.svelte";
+  import { concludeAddress } from "./mail/recipients";
 
   // Campo de endereços (Para, Cc, Cco) que completa com os endereços que a
   // conta já usou (spec 25): o pedaço depois da última vírgula é a busca.
@@ -68,7 +69,18 @@
   }
 
   function keydown(e: KeyboardEvent) {
-    if (!found.length) return;
+    if (!found.length) {
+      // Sem isto, Enter enviaria o formulário, ou seja, o e-mail. Com
+      // Ctrl/⌘ é o atalho de enviar; na composição de acentos, é do teclado.
+      if (e.key !== "Enter" || e.ctrlKey || e.metaKey || e.isComposing) return;
+      e.preventDefault();
+      const done = concludeAddress(value);
+      if (done === value) return;
+      value = done;
+      clearTimeout(timer);
+      seq++;
+      return;
+    }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       const step = e.key === "ArrowDown" ? 1 : -1;

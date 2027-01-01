@@ -63,3 +63,11 @@ export function replyFrom(
   }
   return null;
 }
+
+/** Enter num campo de endereços: fecha com vírgula o endereço digitado por
+ * último. Um nome solto, sem "@", fica como está (a lista de sugestões ainda
+ * pode completá-lo). */
+export function concludeAddress(text: string): string {
+  const last = text.slice(Math.max(text.lastIndexOf(","), text.lastIndexOf(";")) + 1);
+  return last.includes("@") ? `${text.trimEnd()}, ` : text;
+}
