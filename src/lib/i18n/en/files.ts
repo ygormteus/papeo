@@ -49,7 +49,7 @@ const en: Record<string, string> = {
   "Mover para cá": "Move here",
   "Mais ações: {nome}": "More actions: {nome}",
   "Mais ações": "More actions",
-  "Envios": "Uploads",
+  "Envios de arquivos": "Uploads",
   "Enviando {n} arquivo(s)": "Uploading {n} file(s)",
   "Limpar a lista": "Clear the list",
   "Progresso de {nome}": "Progress of {nome}",

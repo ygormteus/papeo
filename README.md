@@ -10,6 +10,10 @@
 </p>
 
 <p align="center">
+  <b>Português</b> · <a href="README.en.md">English</a>
+</p>
+
+<p align="center">
   <a href="https://github.com/ygormteus/papeo/releases/latest"><b>⬇️ Baixar o Papeo</b></a>
 </p>
 
@@ -21,7 +25,10 @@ Em vez de deixar várias abas abertas no navegador, você junta tudo numa janela
 
 - 💬 **WhatsApp, Telegram, Discord, Slack, Teams e Nextcloud Talk** prontos para usar — e qualquer outro site que você quiser.
 - ✉️ **Gmail, Outlook e outros e-mails**, pelo site (webmail) ou pelo **leitor de e-mail do Papeo** (IMAP): mais leve, com pastas, busca, anexos, rascunhos e editor com negrito, listas, cores e links.
-- 🗨️ **Nextcloud Talk** também no leitor do Papeo, sem carregar o site inteiro.
+- 🗨️ **Nextcloud Talk** também no leitor do Papeo, sem carregar o site inteiro. O **WhatsApp** tem um leitor parecido, ainda experimental.
+- 📥 **Central de comunicação**: caixas de e-mail reunidas, pendências, contatos e pesquisa nos leitores.
+- 📄 **Documentos**: abra e edite planilhas do Excel, documentos do Word e PDFs, inclusive os que estão no seu Nextcloud.
+- ✅ **Tarefas, lembretes e anotações** ligados às conversas.
 - 🪟 **Tela dividida** com duas ou três contas (o WhatsApp e o e-mail, por exemplo). Ou abra uma conta numa **janela separada**, para outro monitor.
 - 👥 **Mais de uma conta** do mesmo aplicativo, por exemplo um WhatsApp **Pessoal** e outro do **Trabalho**, cada um com seu login.
 - 🔔 **Notificações** do próprio computador, com contador de mensagens não lidas (também com a barra lateral recolhida) — e dá para **responder direto na notificação**.
@@ -29,10 +36,6 @@ Em vez de deixar várias abas abertas no navegador, você junta tudo numa janela
 - 🌙 **Não perturbe**: silencia tudo por 1 hora, 8 horas ou num horário fixo (ex.: das 22h às 7h).
 - 🔒 **Bloqueio com Touch ID** (Mac) ou **Windows Hello**, para ninguém ler suas conversas.
 - 🧊 **Economia de memória**: contas que você não está usando podem "dormir".
-
-### Em desenvolvimento
-
-A [Central de comunicação](COMUNICACAO.md) reúne caixas de e-mail, pendências, envios, contatos e pesquisas nos leitores. A versão em desenvolvimento também oferece atalhos para o Instagram Direct e outras redes, favoritos do Discord, espaços de trabalho e um assistente local opcional. A disponibilidade dos sites dentro do aplicativo depende do provedor.
 
 ## Como instalar
 
@@ -76,7 +79,7 @@ Mac: macOS 14 (Sonoma) ou mais novo. Windows: 10 ou 11.
 
 ### Adicione suas contas
 
-Clique em **Adicionar serviço**, escolha WhatsApp, Telegram, Discord, Slack, Teams, Nextcloud Talk, Gmail, Outlook, **Outro e-mail** ou **Outro site**, e faça login como faria no navegador (no WhatsApp, leia o QR code com o celular).
+Clique em **Adicionar serviço**, escolha WhatsApp, Telegram, Discord, Slack, Teams, Nextcloud Talk, Gmail, Outlook, **Outro e-mail** ou **Outro site**, e clique em **Continuar**. Depois faça login como faria no navegador (no WhatsApp, leia o QR code com o celular).
 
 No **Outlook**, escolha ao adicionar se a conta é pessoal (Outlook.com, Hotmail) ou de trabalho/escola (Microsoft 365); para receber avisos, ligue **Configurações → Geral → Notificações** no próprio Outlook.
 
@@ -88,6 +91,8 @@ Nas contas de e-mail e no Nextcloud Talk, escolha em **Abrir como**:
 - **Leitor do Papeo:** bem mais leve, porque não carrega o site. No e-mail, informe o servidor IMAP e a senha (no Gmail, uma [senha de app](https://myaccount.google.com/apppasswords)); o Papeo já sugere o servidor dos provedores mais comuns. No Talk, clique em **Conectar ao Talk** e aprove o acesso no navegador. Quando precisar, **Abrir no site** mostra a página completa.
 
 ![Janela de adicionar serviço](assets/screenshots/adicionar.png)
+
+Também há atalhos para Instagram Direct, Messenger, LinkedIn, Meta Business Suite, Google Chat, Bluesky e Element. Eles abrem o site oficial, e cada provedor decide se o site funciona dentro do aplicativo.
 
 Para ter **duas contas do mesmo aplicativo**, é só adicionar de novo (ou botão direito → **Adicionar outra conta**). Dica: dê nomes como "Pessoal" e "Trabalho" para não confundir.
 
@@ -105,14 +110,39 @@ Também dá para:
 - **Criar, renomear e excluir pastas** e esvaziar a Lixeira e o Spam, pelo menu **⋯** da pasta. Esvaziar apaga para sempre.
 - Criar **Regras** para mover ou marcar os e-mails novos. Elas funcionam com o Papeo aberto e nunca excluem nada.
 - **Enviar por outro endereço** seu, cadastrado em **Meus endereços**, se o provedor permitir.
+- **Ler e-mail sem rede**: ligue em **Configurações → Geral → E-mail** para guardar as mensagens cifradas no computador.
 
-Em **Escrever**, a barra de formatação tem tamanho da letra, negrito, itálico, sublinhado, cor, listas, citação, alinhamento e link. A assinatura (também formatada) fica em **Assinatura**, e o envio pode ser desfeito por alguns segundos (**Configurações → Geral → Desfazer envio**).
+Em **Escrever**, arraste arquivos para anexar ou cole uma imagem no meio do texto. A barra de formatação tem tamanho da letra, negrito, itálico, sublinhado, cor, listas, citação, alinhamento e link. A assinatura (também formatada) fica em **Assinatura**, e o envio pode ser desfeito por alguns segundos (**Configurações → Geral → Desfazer envio**).
+
+Em **Mais opções**, você pode agendar o envio ou pedir um lembrete se ninguém responder. O e-mail agendado sai com o Papeo aberto.
 
 ![Editor de e-mail com formatação](assets/screenshots/editor-email.png)
 
+### WhatsApp no leitor do Papeo (experimental)
+
+Ao adicionar o WhatsApp, escolha **Abrir como → Leitor do Papeo**. Ele conversa direto com o WhatsApp, sem carregar o site, e gasta menos memória. Você o vincula como um aparelho conectado, pelo QR code ou por um código.
+
+![Leitor de WhatsApp do Papeo](assets/screenshots/leitor-whatsapp.png)
+
+Dá para enviar e receber fotos, documentos e mensagens de voz, responder citando, etiquetar mensagens e **transcrever áudios no próprio computador**. Antes de transcrever, baixe o modelo em **Configurações → Geral → Transcrição de áudio**.
+
+**É um cliente não oficial.** Se preferir o WhatsApp Web, use **Abrir no site**.
+
+### Central de comunicação
+
+O botão **Central de comunicação**, na barra de cima, reúne o que precisa da sua atenção nos leitores:
+
+- **Caixa unificada**, com as contas de e-mail que você escolher;
+- **Pendências**, para lembrar de responder ou de cobrar um retorno;
+- **Buscar nos leitores**, **Contatos**, **Envios** e **Espaços de trabalho**.
+
+![Central de comunicação com a caixa unificada](assets/screenshots/central.png)
+
+Há também um **assistente local** opcional para resumir, traduzir ou sugerir respostas, com o Ollama instalado no seu computador. Veja [como usar a Central e o assistente](COMUNICACAO.md).
+
 ### Duas ou três contas ao mesmo tempo
 
-- **Tela dividida:** arraste uma conta da barra lateral para a esquerda ou a direita do conteúdo, use o botão **Dividir a tela** na barra de cima ou o botão direito → **Abrir em tela dividida**. Arraste o divisor do meio para mudar o tamanho; **Fechar divisão** volta a uma conta só.
+- **Tela dividida:** arraste uma conta da barra lateral para a esquerda ou a direita do conteúdo, use o botão **Dividir a tela** na barra de cima ou o botão direito → **Abrir em tela dividida**. Arraste o divisor do meio para mudar o tamanho; **Fechar divisão** volta a uma conta só. Os painéis podem ficar lado a lado ou um sobre o outro.
 - **Janela separada:** botão direito → **Abrir em janela separada** (ou o botão na barra de cima). A conta vai para uma janela própria, que dá para levar a outro monitor; fechar a janela devolve a conta à janela principal.
 
 ![Tela dividida com e-mail e Talk](assets/screenshots/tela-dividida.png)
@@ -148,15 +178,28 @@ Conversando com alguém, clique no botão de **bloco de notas** na barra do topo
 
 Tudo aparece também em **Tarefas** (barra lateral), no cartão **Para hoje** do Início, na janelinha da barra de menus e na busca (`⌘ K`). Nos lembretes, **Adiar 1 h** e **Concluir** funcionam direto na notificação.
 
+### Planilhas, documentos e PDFs
+
+Em **Documentos** (barra lateral), crie ou abra arquivos sem sair do Papeo:
+
+- **Planilhas** do Excel (`.xlsx`), com fórmulas e várias abas;
+- **Documentos** do Word (`.docx`), com estilos, tabelas e imagens, e a opção de exportar em PDF;
+- **PDFs**: leia, anote, preencha formulários, coloque uma assinatura visual, organize páginas e junte arquivos. A assinatura visual não é uma assinatura digital.
+
+![Planilha aberta no Papeo](assets/screenshots/planilha.png)
+
+Com uma conta Nextcloud, **Arquivos** mostra as suas pastas na nuvem. O que você edita no Papeo é salvo de volta no servidor.
+
 ### Veja anexos antes de baixar
 
 Em **Configurações → Arquivos → Anexos → Visualizar antes**, a planilha, o PDF, o documento ou a foto que alguém mandar abre numa janela do Papeo quando você clica, sem ir para a pasta de downloads. De lá:
 
 - **Salvar** guarda na pasta de downloads;
+- **Editar no Papeo** abre planilhas e documentos no editor do Papeo; PDFs abrem no leitor;
 - **Abrir no app** abre no Excel, Word, leitor de PDF etc. para editar (o Papeo salva uma cópia na pasta de downloads antes, então o que você editar não se perde);
 - fechar descarta o arquivo.
 
-No Mac, a visualização é a mesma do Quick Look (barra de espaço no Finder) e mostra também Excel, Word e PowerPoint. No Windows, PDF e imagens aparecem na janela; Excel e Word vão pelo **Abrir no app**. Outros tipos de arquivo são salvos direto, como antes.
+No Mac, a visualização é a mesma do Quick Look (barra de espaço no Finder) e mostra também Excel, Word e PowerPoint. No Windows, PDF e imagens aparecem na janela; Excel e Word vão pelo **Editar no Papeo** ou pelo **Abrir no app**. Outros tipos de arquivo são salvos direto, como antes.
 
 No leitor de e-mail, os anexos aparecem no topo da mensagem: clique para ver, ou use o botão ao lado para salvar.
 
@@ -190,6 +233,7 @@ O [modo experimental com perfis WebView2](CONTRIBUTING.md) só afeta contas nova
 | Ir para a tela inicial | `⌘ 0` | `Ctrl 0` |
 | Ir para a conta 1, 2, 3… | `⌘ 1` … `⌘ 9` | `Ctrl 1` … `Ctrl 9` |
 | Buscar uma conta | `⌘ K` | `Ctrl K` |
+| Buscar em e-mails, conversas, documentos e tarefas | `⌘ ⇧ F` | `Ctrl Shift F` |
 | Adicionar serviço | `⌘ N` | `Ctrl N` |
 | Configurações | `⌘ ,` | `Ctrl ,` |
 | Bloquear agora | `⌘ L` | `Ctrl L` |
@@ -205,10 +249,10 @@ No **leitor de e-mail**: `?` mostra a lista de atalhos, `/` busca, `j`/`k` (ou a
 **Minhas conversas passam pelo Papeo ou por algum servidor dele?**
 O Papeo se conecta aos sites e servidores das suas contas. As conversas não passam por um servidor do Papeo. Os leitores podem guardar dados locais para abrir mais rápido ou trabalhar sem rede. Você controla a consulta de versões em **Configurações → Sistema**.
 
-Na versão em desenvolvimento, o assistente só processa o trecho que você revisou e autorizou, usando o Ollama deste computador. [Veja os limites de privacidade e como usar](COMUNICACAO.md#experimente-o-assistente-local).
+O assistente local só processa o trecho que você revisou e autorizou, usando o Ollama deste computador. [Veja os limites de privacidade e como usar](COMUNICACAO.md#experimente-o-assistente-local).
 
 **Como atualizo?**
-O Papeo confere a cada 2 horas se há versão nova. Quando houver, aparece **Atualizar e reiniciar** na barra lateral, com **Ver o que mudou** para conhecer as novidades antes. É só clicar; seus logins continuam. Depois de atualizar, o Papeo mostra uma vez o que mudou.
+O Papeo confere a cada 2 horas se há versão nova. Quando houver, aparece **Atualizar e reiniciar** na barra lateral, com **Ver o que mudou** para conhecer as novidades antes. É só clicar; seus logins continuam. Depois de atualizar, o Papeo mostra uma vez o que mudou. Se preferir, escolha **Atualizar sozinho** em **Configurações → Sistema**.
 
 **Não chegam notificações. O que faço?**
 Confira se a conta não está dormindo (no leitor do Papeo, se não aparece "Senha recusada" no Início), se as notificações dela estão ligadas, se o **não perturbe** está desligado e se o computador permite notificações do Papeo.
