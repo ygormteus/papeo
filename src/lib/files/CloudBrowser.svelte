@@ -629,9 +629,9 @@
   </div>
 
   {#if transfers.length}
-    <section class="transfers" aria-label={t("Envios")}>
+    <section class="transfers" aria-label={t("Envios de arquivos")}>
       <header>
-        <strong>{pending ? t("Enviando {n} arquivo(s)", { n: String(pending) }) : t("Envios")}</strong>
+        <strong>{pending ? t("Enviando {n} arquivo(s)", { n: String(pending) }) : t("Envios de arquivos")}</strong>
         {#if transfers.length > pending}<button class="link-btn" onclick={clearDone}>{t("Limpar a lista")}</button>{/if}
       </header>
       <ul>

@@ -1,7 +1,5 @@
 # Como usar a Central de comunicação
 
-Estas instruções acompanham a versão em desenvolvimento. A versão publicada pode ter menos recursos.
-
 ## Deixe só as contas que precisa acompanhar
 
 Escolha **Central de comunicação** na barra de cima. No Início, **Caixa unificada** também abre a central quando há uma conta de e-mail no leitor. Em **Buscar**, digite “pendências” para ir direto à fila.

@@ -256,6 +256,7 @@ const en: Record<string, string> = {
   "Favoritar pasta": "Favorite folder",
   "Pastas favoritas": "Favorite folders",
   "Remover pasta dos favoritos": "Remove folder from favorites",
+  "Envios": "Outgoing",
   "Situação do envio": "Delivery status",
   "Todas as situações": "All statuses",
   "Nenhum envio corresponde aos filtros.": "No outgoing messages match the filters.",

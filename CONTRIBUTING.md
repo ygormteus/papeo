@@ -19,7 +19,7 @@ pnpm tauri dev      # app nativo com hot reload
 pnpm dev            # só a interface no navegador, com backend simulado (http://localhost:1420)
 ```
 
-`http://localhost:1420/?demo` carrega dados fictícios (usados nas capturas do README).
+`http://localhost:1420/?demo` carrega dados fictícios (usados nas capturas do README: em português em `assets/screenshots/`, em inglês em `assets/screenshots/en/`; ao mudar o `README.md`, atualize também o `README.en.md`).
 
 ## Checagens
 
