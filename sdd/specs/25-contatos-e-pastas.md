@@ -41,6 +41,10 @@ com o Papeo em português.
   Conversas) devem aparecer com o nome no idioma do Papeo; as outras, com
   o nome do servidor.
 
+- **R7.** Enter sem a lista aberta não deve enviar o e-mail: em Para, Cc e
+  Cco fecha com vírgula o endereço digitado (um nome sem "@" fica como
+  está); no Assunto, leva ao texto. Ctrl Enter (⌘ Enter no Mac) envia.
+
 ## Design
 
 - **Núcleo (`papeo_core::address_book`):** `AccountBook::note(addr, Seen,
@@ -77,3 +81,4 @@ com o Papeo em português.
 | R3 | `mailbox::{list, open, send, backfill_contacts}` | não verificado (servidor real) | — |
 | R5 | teste `trims_the_least_used`; `mail::forget` | não verificado | — |
 | R6 | `MailReader.folderName` | não verificado (Gmail, Outlook) | — |
+| R7 | `tests/mail-reply.test.mjs` (`concludeAddress`); mock no Chromium: Enter em Para, Cc, Cco e Assunto não envia, Ctrl Enter envia | não verificado | não verificado |

@@ -802,6 +802,13 @@
     }
   }
 
+  /** Enter no assunto vai para o texto; sem isto, enviaria o formulário. */
+  function subjectKey(e: KeyboardEvent) {
+    if (e.key !== "Enter" || e.ctrlKey || e.metaKey || e.isComposing) return;
+    e.preventDefault();
+    bodyField?.focus();
+  }
+
   function keydown(e: KeyboardEvent) {
     if (e.key === "Escape" && scheduling) {
       e.stopPropagation();
@@ -880,7 +887,7 @@
       <label class="row"><span>Cc</span><AddressInput bind:value={cc} {accountId} label="Cc" /></label>
       <label class="row"><span>{t("Cco")}</span><AddressInput bind:value={bcc} {accountId} label={t("Cco")} /></label>
     {/if}
-    <label class="row"><span>{t("Assunto")}</span><input bind:value={subject} /></label>
+    <label class="row"><span>{t("Assunto")}</span><input bind:value={subject} onkeydown={subjectKey} /></label>
   </div>
   <MailEditor
     bind:this={bodyField}

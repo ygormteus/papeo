@@ -1,6 +1,6 @@
 // Testa os destinatários da resposta (spec 09, R19–R21,
 // `src/lib/mail/recipients.ts`): `pnpm test`.
-const { replyFrom, replyRecipients } = await import("../src/lib/mail/recipients.ts");
+const { concludeAddress, replyFrom, replyRecipients } = await import("../src/lib/mail/recipients.ts");
 const { replyElsewhere } = await import("../src/lib/mail/suspicious.ts");
 
 const failures = [];
@@ -89,6 +89,21 @@ away("subdomínio curto", "bia@mail.abc.io", "sac@abc.io", null);
 away("outro .com.br", "bia@empresa.com.br", "bia@golpe.com.br", "bia@golpe.com.br");
 away("outro domínio", "bia@x.com", "bia@gmail.com", "bia@gmail.com");
 away("lista", "bia@x.com", "grupo@listas.org", null, { unsubscribe: "mailto:sair@listas.org" });
+
+// Enter num campo de endereços (spec 25, R7): conclui o endereço, nunca um
+// nome solto, e não repete a vírgula.
+for (const [text, want] of [
+  ["a@x.com", "a@x.com, "],
+  ["Ana <a@x.com>, b@x.com ", "Ana <a@x.com>, b@x.com, "],
+  ['"Souza, Ana" <a@x.com>', '"Souza, Ana" <a@x.com>, '],
+  ["a@x.com, ", "a@x.com, "],
+  ["a@x.com; ana", "a@x.com; ana"],
+  ["ana", "ana"],
+  ["", ""],
+]) {
+  const got = concludeAddress(text);
+  if (got !== want) failures.push(`concludeAddress(${JSON.stringify(text)}): ${JSON.stringify(got)}`);
+}
 
 if (failures.length) {
   console.error(failures.join("\n"));
